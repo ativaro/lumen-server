@@ -14,7 +14,7 @@ Bereichswahl gibt es nicht; Besitz und Rechte laufen über `data_owner`, siehe
 Heutige Einzelverträge: [Notes](wissen.md), [Vault](vault-web.md),
 [Drive](drive-sync.md), [Geräte](device-management.md),
 [Gerätesicherung](backups.md) und [Mobile](mobile-access.md).
-Server/Mobile bleiben private Entwicklung; dieser Text verspricht keinen öffentlichen Dienst.
+Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys; dieser Text verspricht keinen öffentlichen Dienst.
 
 ## Historische Planung und Lieferfortschritte vom 06.10.2026
 

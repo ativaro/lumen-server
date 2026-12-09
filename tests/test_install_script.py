@@ -266,7 +266,7 @@ class InstallScriptTests(unittest.TestCase):
         output = self.text(result)
         self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
         self.assertIn("Update-Dienst ließ sich nicht einschalten", output)
-        self.assertIn(f"cd {self.directory} && sudo ./lumen updates start", output)
+        self.assertIn(f"sudo {self.directory}/lumen updates start", output)
 
     def test_a_foreign_folder_is_not_written_into_but_an_earlier_installation_is_updated(self):
         self.directory.mkdir()
@@ -287,7 +287,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(lines[-4], "Lumen is running. Set it up here: " + LINK)
         self.assertEqual(lines[-3:], ["The link is meant for you only.",
                                       "If the browser warns about the certificate, Lumen issued it itself (see the note above).",
-                                      f"Manage: cd {self.directory} && sudo ./lumen status | logs | stop | start"])
+                                      f"Manage: sudo {self.directory}/lumen status | logs | stop | start"])
         for sentence in ("Lumen: Downloading the checked installation package …", "Lumen: Installing Docker from the Ubuntu package sources …",
                          "Lumen: Setup is running (https://10.9.8.7) …", "Lumen: Turning on the update service …"):
             self.assertIn(sentence, output)

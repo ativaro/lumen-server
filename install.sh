@@ -71,18 +71,18 @@ text() { # key [value ...]
         en.setup_aborted) fmt='The setup was aborted. The message above gives the reason; your data is kept. After fixing it, run the same command again.' ;;
         de.updates_starting) fmt='Lumen: Der Update-Dienst wird eingeschaltet …' ;;
         en.updates_starting) fmt='Lumen: Turning on the update service …' ;;
-        de.link_unreadable) fmt='Der Einrichtungslink ließ sich nicht lesen. Ihn zeigt: cd %s && sudo ./lumen link' ;;
-        en.link_unreadable) fmt='The setup link could not be read. It is shown by: cd %s && sudo ./lumen link' ;;
+        de.link_unreadable) fmt='Der Einrichtungslink ließ sich nicht lesen. Ihn zeigt: sudo %s/lumen link' ;;
+        en.link_unreadable) fmt='The setup link could not be read. It is shown by: sudo %s/lumen link' ;;
         de.running) fmt='Lumen läuft. Hier einrichten: %s' ;;
         en.running) fmt='Lumen is running. Set it up here: %s' ;;
         de.link_private) fmt='Der Link ist nur für dich bestimmt.' ;;
         en.link_private) fmt='The link is meant for you only.' ;;
         de.certificate_hint) fmt='Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt (Hinweis weiter oben).' ;;
         en.certificate_hint) fmt='If the browser warns about the certificate, Lumen issued it itself (see the note above).' ;;
-        de.manage) fmt='Verwalten: cd %s && sudo ./lumen status | logs | stop | start' ;;
-        en.manage) fmt='Manage: cd %s && sudo ./lumen status | logs | stop | start' ;;
-        de.updates_failed) fmt='Der Update-Dienst ließ sich nicht einschalten (Meldung weiter oben). Später nachholen: cd %s && sudo ./lumen updates start' ;;
-        en.updates_failed) fmt='The update service could not be turned on (message above). Do it later: cd %s && sudo ./lumen updates start' ;;
+        de.manage) fmt='Verwalten: sudo %s/lumen status | logs | stop | start' ;;
+        en.manage) fmt='Manage: sudo %s/lumen status | logs | stop | start' ;;
+        de.updates_failed) fmt='Der Update-Dienst ließ sich nicht einschalten (Meldung weiter oben). Später nachholen: sudo %s/lumen updates start' ;;
+        en.updates_failed) fmt='The update service could not be turned on (message above). Do it later: sudo %s/lumen updates start' ;;
     esac
     shift
     printf -- "$fmt" "$@"
