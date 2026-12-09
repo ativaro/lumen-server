@@ -261,12 +261,12 @@ pub(crate) async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
     // What the others wrote reaches this device with this answer: their pages then show „angekommen“. The caller's
-    // own pages show nothing of it, so they are not told to read everything once more.
-    let arrived: Vec<Uuid> = sqlx::query_scalar("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) WHERE m.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id")
+    // own pages show nothing of it, so they are not told to read everything once more. `was` is the row before.
+    let arrived: Vec<(Uuid, i64, i64)> = sqlx::query_as("UPDATE chat_members m SET delivered=(SELECT max(seq) FROM chat_messages x WHERE x.chat_id=m.chat_id) FROM chat_members was WHERE m.user_id=lumen_uid() AND was.chat_id=m.chat_id AND was.user_id=m.user_id AND EXISTS(SELECT 1 FROM chat_messages y WHERE y.chat_id=m.chat_id AND y.seq>GREATEST(m.delivered,m.read) AND y.sender_id<>m.user_id AND y.note IS NULL) RETURNING m.chat_id,GREATEST(was.delivered,was.read),m.delivered")
         .fetch_all(tx.connection())
         .await?;
-    for chat in arrived {
-        tx.chat_announce_others(chat).await?;
+    for (chat, was, now) in arrived {
+        tx.chat_marked(chat, (was, now), false).await?;
     }
     let chats: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',c.id,'kind',c.kind,'name',c.name,'icon',c.icon,'muted',me.muted,'unread',(SELECT count(*) FROM chat_messages u WHERE u.chat_id=c.id AND u.seq>me.read AND u.note IS NULL AND u.withdrawn IS NULL AND u.sender_id<>me.user_id),'mentioned',EXISTS(SELECT 1 FROM chat_messages a WHERE a.chat_id=c.id AND a.seq>me.read AND me.user_id=ANY(a.mentions)),'members',(SELECT jsonb_agg(jsonb_build_object('id',o.user_id,'since',o.since,'read',o.read,'delivered',o.delivered) ORDER BY o.joined,o.user_id) FROM chat_members o WHERE o.chat_id=c.id),'last',l.message) FROM chat_members me JOIN chats c ON c.id=me.chat_id LEFT JOIN LATERAL (SELECT m.created,jsonb_build_object('id',m.id,'links',m.links,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',left(m.body,200),'file',m.file-'id','voice',m.voice,'withdrawn',m.withdrawn IS NOT NULL,'note',m.note,'about',m.about,'created',m.created) AS message FROM chat_messages m WHERE m.chat_id=c.id ORDER BY m.seq DESC LIMIT 1) l ON true WHERE me.user_id=lumen_uid() ORDER BY coalesce(l.created,c.created) DESC,c.id")
         .fetch_all(tx.connection())
@@ -1243,17 +1243,16 @@ pub(crate) async fn read(
     let mut tx = begin(&db, &headers, Method::POST).await?;
     room(&mut tx, chat).await?;
     // Never past the newest message there is.
-    let moved = sqlx::query("UPDATE chat_members m SET read=n.seq FROM (SELECT LEAST($2,coalesce(max(seq),0)) AS seq FROM chat_messages WHERE chat_id=$1) n WHERE m.chat_id=$1 AND m.user_id=lumen_uid() AND m.read<n.seq")
+    let moved: Option<(i64, i64)> = sqlx::query_as("UPDATE chat_members m SET read=n.seq FROM (SELECT LEAST($2,coalesce(max(seq),0)) AS seq FROM chat_messages WHERE chat_id=$1) n,chat_members was WHERE m.chat_id=$1 AND m.user_id=lumen_uid() AND was.chat_id=$1 AND was.user_id=m.user_id AND m.read<n.seq RETURNING was.read,m.read")
         .bind(chat)
         .bind(body.seq)
-        .execute(tx.connection())
+        .fetch_optional(tx.connection())
         .await?;
     // Nothing moves when someone was named by changing words they had read: that Mitteilung is settled all the same,
     // and whatever is still unread keeps its own.
-    let moved = moved.rows_affected() == 1;
-    settle(&mut tx, chat, !moved).await?;
-    if moved {
-        tx.chat_announce(chat, None).await?;
+    settle(&mut tx, chat, moved.is_none()).await?;
+    if let Some(moved) = moved {
+        tx.chat_marked(chat, moved, true).await?;
     }
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
