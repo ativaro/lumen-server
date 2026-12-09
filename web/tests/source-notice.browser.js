@@ -3,7 +3,7 @@ async (page, screenshot) => {
  // phone width, in a dark and a light theme. Every /api call is answered here with made-up data for one made-up account.
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback only');
- const browser=page.context().browser(),errors=[],checks=[];
+ const errors=[],checks=[];
  const check=(passed,label)=>{checks.push({passed:!!passed,label});if(!passed)errors.push(label);};
  const user={id:'user-a',name:'Person A',email:'a@test.invalid',csrf:'csrf-a',admin:false};
  const answer=path=>{
@@ -15,21 +15,23 @@ async (page, screenshot) => {
   if(path==='/conversations')return {items:[],next:null};
   return [];
  };
+ // One page for all views (the runner's screenshots are of its own page): the language and the theme go into the
+ // storage of the origin, the answers of the API follow `state`.
+ const state={signedIn:false};
+ page.on('pageerror',e=>errors.push('pageerror: '+e.message));
+ await page.addInitScript(()=>{window.EventSource=class{constructor(){setTimeout(()=>this.onopen?.(),0);}close(){}addEventListener(){}};});
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname.slice(4);
+  if(path==='/status')return route.fulfill({json:{ready:true}});
+  if(!state.signedIn)return route.fulfill({status:401,json:{detail:'Anmeldung erforderlich.'}});
+  return route.fulfill({json:answer(path)});
+ });
  async function open(width,height,theme,language,signedIn,start){
-  const context=await browser.newContext({viewport:{width,height}}),p=await context.newPage();
-  p.on('pageerror',e=>errors.push('pageerror: '+e.message));
-  await p.addInitScript(([theme,language])=>{
-   localStorage.setItem('lumen-language',language);localStorage.setItem('lumen-appearance',theme);
-   window.EventSource=class{constructor(){setTimeout(()=>this.onopen?.(),0);}close(){}addEventListener(){}};
-  },[theme,language]);
-  await p.route('**/api/**',route=>{
-   const path=new URL(route.request().url()).pathname.slice(4);
-   if(path==='/status')return route.fulfill({json:{ready:true}});
-   if(!signedIn)return route.fulfill({status:401,json:{detail:'Anmeldung erforderlich.'}});
-   return route.fulfill({json:answer(path)});
-  });
-  await p.goto(origin+start);
-  return {context,p};
+  state.signedIn=signedIn;
+  await page.setViewportSize({width,height});
+  await page.evaluate(([theme,language])=>{localStorage.setItem('lumen-language',language);localStorage.setItem('lumen-appearance',theme);},[theme,language]);
+  await page.goto(origin+start);
+  return {context:{close:async()=>{}},p:page};
  }
  // The link: where it leads, that it opens apart (nobody loses a form), that it is whole inside the window, and that
  // a finger finds it (44 px).
