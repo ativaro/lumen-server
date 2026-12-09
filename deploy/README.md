@@ -2,7 +2,7 @@
 
 ## Neue private Containerinstallation
 
-Der [private Installationsstart](../docs/private-install.md) setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist; für alle anderen gilt `./lumen install --build` (siehe [README](../README.md#selbst-bauen-und-mit-einem-befehl-starten)).
+Der [private Installationsstart](../docs/private-install.md) setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist; für alle anderen gilt `./lumen install --build` (siehe [README](../README.md#build-from-source)).
 Der Einzeiler lädt ein festes geprüftes Paket und führt in die Webeinrichtung.
 Docker/Compose müssen bereits laufen. Das Paket baut keine Quellen auf dem Zielhost.
 

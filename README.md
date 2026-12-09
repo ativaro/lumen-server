@@ -1,324 +1,204 @@
 # Lumen Server
 
-**Wir bauen ein System, das für dich arbeitet.**
+Lumen Server is a self-hosted server for the assistant Lumen. You run it on your own Linux machine and open it in a browser. It combines conversations with a language model of your choice and a set of personal apps: notes, files, photos, mail and calendar, projects, routines and more.
 
-Lumen hilft dir, Informationen wiederzufinden, Inhalte zu verstehen und Vorhaben voranzubringen. Du beschreibst, was du brauchst. Lumen nutzt die Inhalte, die du freigibst, und hilft beim nächsten Schritt. Du bestimmst, worauf es zugreifen und welche Aktionen es ausführen darf.
+Lumen sees only what you share with it. Mail and calendar drafts, edits to existing notes and entries in its memory take effect only after you say yes.
 
-**Lumen Server ist die gemeinsame Basis dieses Systems.** Hier kommen deine Gespräche, Projekte, Notizen und Dateien zusammen. Lumen kann damit arbeiten und Aufgaben weiterführen, während dein Browser geschlossen ist. Du betreibst den Server selbst und öffnest ihn im Browser oder verbindest Lumen Mobile. Dafür brauchst du keinen Lumen Desktop.
+Lumen Server works on its own in the browser. Two companions can connect to it, with rights you grant for each device:
 
-Die drei Teile ergänzen sich:
+| Part | What it is | License |
+| --- | --- | --- |
+| **Lumen Server** (this repository) | The server and its web apps | [AGPL-3.0-only](LICENSE) |
+| **Lumen Desktop** | Connects your Linux computer to the server. Source: [github.com/ativaro/lumen](https://github.com/ativaro/lumen) | GPL-3.0-only |
+| **Lumen Mobile** | A separate app. It is not part of this repository. | Lumen EULA |
 
-| Teil | Wofür du ihn nutzt |
+The interface is available in German and English. Most in-depth documentation in this repository is currently in German. The [documentation index](docs/README.md) lists all of it.
+
+## What works today
+
+Names below are the names in the English interface. The main navigation holds Conversations, Chat & Meet, Inbox, Notes, Projects, Code & Automation, Infrastructure, Bookmarks, Audio Studio, Drive, Photos, Vault and Backups. Other apps open from inside these. [Capabilities and limits](CAPABILITIES.md) gives the full list.
+
+- **Conversations**: talk to Lumen, continue earlier conversations, use files as context. Lumen works with the tools of the other apps under your rights. It can schedule its own later start (a "wake-up"), hand reading and research to subtasks and use a sandboxed shell of its own. [Assistant tools](docs/assistant-tools.md)
+- **Compose** (from Conversations): translate, rewrite or correct text. [Apps](docs/apps.md)
+- **Projects**: bring material, conversations and tasks together for one undertaking and share the project with other accounts. Linked originals keep their own permissions. [Projects](docs/projects.md)
+- **Notes**: rich text, collections, tags and search. Concurrent edits are detected instead of overwritten. You decide for each note whether Lumen may use it. [Notes](docs/wissen.md)
+- **Memory** (Settings → Memory & learning): confirmed memories that Lumen may use later, kept apart from notes. You can review and delete them. Search finds stored content by text and by meaning, and the meaning search runs locally on the server. [Memory and search](docs/memory/README.md)
+- **Drive**: versioned files and folders with preview, search and sharing. Selected folders of a connected desktop can be synced. Sync is not a backup. [Drive](docs/drive-sync.md)
+- **Reader** (open a file in Drive): read PDFs and Office or OpenDocument files without downloading them, and save pages and passages. Macros are not run. [Document reading](docs/document-reading.md)
+- **Photos**: a library built from a Drive folder, with albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/bibliothek.md)
+- **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Sending and calendar changes need your approval of the specific draft. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
+- **Chat & Meet**: chat with other people on your server, one to one or in groups. Meetings with audio, video and screen sharing work only where you run and configure a LiveKit server. [Chat & Meet](docs/apps.md)
+- **Code & Automation**: reusable tools, small apps built in a conversation, and flows made from building blocks. Generated apps run sandboxed. They do not get network access, credentials or access to other apps automatically. [Code & Automation](docs/code-automation-v3.md)
+- **Routines** (from Code & Automation): recurring tasks that run at a time, at an interval or on supported events, also while your browser is closed. Your permissions and quiet time still apply. [Task control](docs/task-control.md)
+- **Audio Studio**: upload or record audio, transcribe it on the server once the speech model is installed, and turn text into listening scripts. [Audio](docs/media-contract.md)
+- **Devices & contracts** (from Projects): keep receipts, contracts and deadlines. Reminders do not cancel contracts or pay anything. [Household](docs/household-contract.md)
+- **Vault**: personal and shared password vaults. They are decrypted in the browser, and the server stores only encrypted versions. Lumen can use a secret only after you confirm the specific action. [Vault](docs/vault-web.md)
+- **Backups**: an overview of encrypted device backups, with versions, checks, storage use and restore requests. The key stays with you. [Backups](docs/backups.md)
+- **Infrastructure**: keep track of other IT systems you enter, with read-only checks over SSH or their web interface, findings and plans. Changes need your yes in the browser. [Infrastructure](docs/infrastructure.md)
+- **Bookmarks**: a start page with tiles for your own services, their status and a sentence from Lumen. [Apps](docs/apps.md)
+- **Notifications**, **Tasks** and **Today**: one place for notices and reminders, a list of all runs with status and diagnostics, and an overview of the day. [Notifications](docs/notifications.md), [Task control](docs/task-control.md)
+
+Settings holds your account, AI & models, storage, devices, server updates, About and more.
+
+## How it is built
+
+The server runs as a few containers, described in [`deploy/container/compose.yaml`](deploy/container/compose.yaml).
+
+| Service | Role |
 | --- | --- |
-| **Lumen Server** | Deine Inhalte und Produktiv-Apps im Browser; Aufgaben, die im Hintergrund weiterlaufen. |
-| **Lumen Mobile** | Unterwegs auf freigegebene Inhalte zugreifen, Gedanken festhalten und Gespräche fortsetzen. |
-| **Lumen Desktop** | Deinen Linux-Computer einbinden: lokale Dateien, Programme und Systemfunktionen mit Lumen verbinden. |
+| `web` | Caddy. It serves HTTPS and the web app (React, TypeScript) and passes requests on to `api`. |
+| `api` | `lumen-backend api`, a Rust service: the API, the device connection, the MCP tool endpoint and the entry point for device backups. |
+| `worker` | `lumen-backend worker`, a Rust service: the job queue and clock. It starts OpenCode, the engine that talks to your model provider, in a sandbox per account. |
+| `code-runtime` | The code service for Code & Automation projects and Lumen's own shell. It runs in a Landlock and seccomp sandbox. |
+| `db` | PostgreSQL. Access to resources is checked there per person (row-level security). |
+| `rest` | A restic rest-server, append-only, that stores encrypted device backups. |
+| update service | Optional, separate Rust service in [`updater/`](updater). It is the only part with Docker access. |
 
-**Lizenzen:** Lumen Server (dieses Repository) steht unter [AGPL-3.0-only](LICENSE). Lumen Desktop steht unter GPL-3.0-only und liegt öffentlich unter [github.com/ativaro/lumen](https://github.com/ativaro/lumen). Lumen Mobile ist eine eigene App unter der Lumen-EULA und nicht Teil dieses Repositorys.
+`worker` and `code-runtime` share the network of `api`. Only `web` publishes a port. Lumen Desktop and Lumen Mobile connect to the same web address over HTTPS.
 
-Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst Lumen nach einer Zusammenfassung und hältst die nächsten Schritte als Aufgaben fest. Später kannst du auf dem Handy weitersehen. Welche Inhalte und Aktionen dort verfügbar sind, bestimmen die Freigaben und der Funktionsumfang der jeweiligen App.
-
-> **Aktueller Stand:** Der Quellcode von Lumen Server ist öffentlich und steht unter [AGPL-3.0-only](LICENSE). Für alle offen steht der Weg, den Server selbst zu bauen und zu starten: `./lumen install --build` (siehe [Installation](#installation)). Vorgebaute Containerpakete und eine zugehörige Image-Registry gibt es nur über einen privaten Zugang; dieses Angebot wird noch nicht öffentlich bereitgestellt. Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys; sie wird noch nicht öffentlich angeboten. Preise und künftige Angebote sind nicht festgelegt.
+| Directory | Contents |
+| --- | --- |
+| [`web/`](web) | The web app |
+| [`rust/`](rust) | The `lumen-backend` program (API, worker, code service) and further Rust programs |
+| [`server/`](server) | Tool contract, skills, SQL migrations and data files |
+| [`updater/`](updater) | The update service |
+| [`deploy/`](deploy) | Dockerfiles, Caddy configuration, installer, Helm chart, recovery tool |
+| [`docs/`](docs) | Documentation |
 
 ## Installation
 
-### Selbst bauen und mit einem Befehl starten
+### Requirements
 
-Im geklonten Repository auf einem Linux-x86_64-Host mit mindestens zwei Prozessorkernen, AVX2, Linux-Kern 6.12 oder neuer, Docker Engine, Docker Compose und Docker Buildx (Ubuntu: `docker-buildx`):
+The installer checks these before it builds anything:
+
+- Linux on an x86_64 processor with at least 2 cores and AVX2.
+- Linux kernel 6.12 or newer. Lumen's sandbox needs Landlock ABI 6.
+- Docker Engine running as a system service, with Docker Compose and Docker Buildx, and your user allowed to use it. On Ubuntu the packages are `docker.io`, `docker-compose-v2` and `docker-buildx`.
+- Internet access for the public build dependencies. Python and Node are not needed on the host.
+
+The images are large and take several GiB. ARM, rootless Docker and a Docker engine on another machine are not supported.
+
+### Build from source
+
+In a clone of this repository:
 
 ```sh
 ./lumen install --build
 ```
 
-Vor dem Bauen prüft der Installer Prozessorkerne, AVX2 und den Linux-Kern. Er zeigt den freien Docker-Speicher, baut
-die Lumen-Images und richtet Datenbank, Schlüssel und Datenordner ein. Nach
-erfolgreicher Prüfung öffnet er die Ersteinrichtung unter **http://localhost:18080**.
-Auf einem Server ohne grafische Sitzung zeigt er stattdessen den privaten Link.
-Eine private Registry, Python/Node auf dem Host und manuelle `.env`-Dateien sind
-für diesen Weg nicht nötig. Daten liegen standardmäßig unter
-`~/.local/share/lumen-server/instance`; mit `--directory` ist der Ort wählbar.
-`--no-open` verhindert den Browserstart.
+The installer works in four steps:
 
-`localhost` erreicht nur der Server selbst. Für Browser auf anderen Geräten die
-Webadresse gleich beim ersten Aufruf angeben, zum Beispiel mit der IP-Adresse des
-Servers: `./lumen install --build --origin https://192.168.1.20`. Das Zertifikat
-stellt Lumen dann selbst aus, `--email` bleibt weg. Die Webadresse lässt sich später
-nicht ändern: Gib dem Server im Router eine feste IP-Adresse.
+1. Checks Docker, processor and kernel.
+2. Builds the images (API, web, code runtime and backup service) and pulls the PostgreSQL image.
+3. Prepares a private installation: keys, database password and data folders.
+4. Starts the services, waits until they are healthy and checks the web page.
 
-Für einen vorhandenen Kubernetes-Cluster gibt es denselben Einstieg mit
-`--kubernetes`; Details und weitere Betriebsbefehle stehen in der
-[Installationsanleitung](deploy/container/README.md).
+When it is done, it opens the setup page at **http://localhost:18080**. On a machine without a graphical session, or with `--no-open`, it prints a private setup link instead. The link contains the setup code, so do not share it. Create your own account with a long passphrase. After the first administrator account exists, the initial setup is closed.
 
-### Vorgebautes Containerpaket (noch nicht öffentlich angeboten)
+Data lives in `~/.local/share/lumen-server/instance` (more exactly `${XDG_DATA_HOME:-$HOME/.local/share}/lumen-server/instance`). It holds the keys in `.env`, the database in `db/`, uploads and app data in `app/`, device backups in `backups/` and the TLS data. On the first install the folder must be new or empty. `compose.yaml` and `images.env` in it belong to the installed version, so do not edit them. Put your own settings in `.env` and `compose.override.yaml`.
 
-Dieser Weg setzt ein privates Paketangebot voraus (Konto, Lesetoken und Container-Registry), das noch nicht öffentlich ist. Für alle anderen gilt der Weg oben: `./lumen install --build`. Die folgenden Schritte beschreiben den Betreiberweg für alle, die einen privaten Zugang bereits haben.
+| Option | Meaning |
+| --- | --- |
+| `--directory PATH` | Use another data folder. |
+| `--origin URL` | The web address of the server. It cannot be changed after the first install. |
+| `--bind IP` | The host address the web port listens on. The default is `127.0.0.1` for `localhost` addresses and `0.0.0.0` otherwise. |
+| `--email ADDRESS` | For your own public domain: the e-mail address for a public HTTPS certificate. |
+| `--name NAME` | The name of the installation (default `lumen-server`). |
+| `--no-open` | Do not open a browser. |
 
-Das vorbereitete Paket enthält feste, geprüfte Container-Images. Du musst weder Python noch Node installieren und keinen Quellcode bauen.
+### Use it from other devices
 
-Du brauchst:
-
-- Einen **Linux-Server mit x86_64-Prozessor und mindestens zwei Kernen**, Docker Engine und Docker Compose sowie Zugriff auf den lokalen Docker-Dienst.
-- Einen passenden Kernel für die KI-Abschirmung (**Landlock ABI 6 oder neuer**) und **AVX2** für die enthaltene lokale Bedeutungssuche. Der Installer prüft diese Fähigkeiten.
-- Einen dauerhaft verfügbaren lokalen Datenordner und ausreichend Platz für Docker, Updates und eigene Inhalte. Allein das API-Image belegt entpackt ungefähr **5,7 GiB**. Die Bedeutungssuche verwendet gemeinsam für alle Konten ungefähr **500 MiB RAM**; weitere Dienste und Aufgaben brauchen zusätzlichen Speicher.
-- Das privat bereitgestellte Containerpaket und Zugang zur zugehörigen Image-Registry (beides wird noch nicht öffentlich angeboten). ARM und Rootless Docker sind für dieses Paket noch nicht freigegeben.
-
-**1. Einmaligen privaten Zugang vorbereiten.** Für eine eigene Serverinstallation benötigst du ein persönliches Forgejo-Konto mit Leserechten auf Repository und Containerpakete sowie einen Lesetoken. Wer einen bestehenden Lumen Server verwendet, braucht nur dessen Adresse und eine Einladung.
-
-**2. Eine Zeile ausführen.** Der [private Installationsstart](docs/private-install.md) enthält den kopierbaren Befehl. Er lädt den festgelegten Installer und das geprüfte Paket, übernimmt die Registry-Anmeldung vorübergehend und startet die Container. Docker Engine und Compose müssen bereits installiert sein.
-
-Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adresse für ein öffentliches HTTPS-Zertifikat. Der gewählte Datenordner muss bei der ersten Einrichtung leer sein. Schlüssel und Daten werden dort einmalig angelegt und bei späteren Starts beibehalten.
-
-`localhost` ist nur auf dem Server selbst erreichbar. Für Browser und Mobilgeräte auf anderen Geräten brauchst du eine erreichbare HTTPS-Adresse: eine eigene Domain oder die IP-Adresse des Servers, etwa `https://192.168.1.20`. Bei einer eigenen Domain müssen DNS und der gewählte HTTPS-Port zum Server zeigen. Bei einer IP-Adresse oder internen Adresse (E-Mail leer lassen) verwendet Lumen eine lokale Zertifizierungsstelle. Exportiere deren **öffentliches** Zertifikat und vertraue ihm auf deinen Geräten:
+`localhost` reaches only the server itself. For browsers and phones on other devices, give the web address on the first install, for example the IP address of the server:
 
 ```sh
-~/.local/share/lumen-server/lumen certificate > lumen-server-ca.crt
+./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
 ```
 
-**3. Im Browser einrichten.** Öffne den nach dem Start angezeigten geschützten Einrichtungslink. Lege dein eigenes Konto mit einer langen Passphrase an. Der Link ist nur für dich bestimmt; nach dem ersten Administratorkonto ist diese Ersteinrichtung gesperrt.
+Because the address cannot be changed later, give the server a fixed IP address first. Without `--email`, Lumen issues the certificate itself with a local certificate authority. Your browser will warn until you trust it. Export its **public** certificate and trust that file on your devices:
 
-**4. Lumen vorbereiten.** Der Browser führt dich durch KI-Anbieter, Speicher und Geräte. Du kannst Schritte später ergänzen. Für KI-Antworten brauchst du einen erreichbaren Anbieter und ein verfügbares Modell; Anbieterzugänge und mögliche Nutzungskosten sind von Lumen getrennt. Zusätzlicher Speicher für Tresore und Gerätesicherungen wird ausdrücklich eingerichtet.
+```sh
+./lumen certificate --directory /srv/lumen > lumen-server-ca.crt
+```
 
-Die vollständige Anleitung einschließlich interner HTTPS-Adressen, Betreiberkonfiguration und Fehlersuche steht unter [Containerpaket installieren und betreiben](deploy/container/README.md).
+For your own domain, point DNS at the host and add `--email`. Lumen then gets a public certificate. The HTTPS port must be reachable. More on addresses, certificates and reverse proxies is in [`deploy/container/README.md`](deploy/container/README.md).
 
 ### Kubernetes
 
-Die Lumen-Images lassen sich direkt aus diesem Repository bauen,
-ohne Zugang zu einer Lumen-Registry. Das
-[Helm-Chart mit Bau-, Secret-, Ingress- und Installationsanleitung](deploy/charts/lumen-server/README.md)
-paketiert API, Worker, Web, Code, PostgreSQL und Backups für eine eigene neue
-Kubernetes-Installation. Die Standardwerte passen zu den selbst gebauten Images;
-Installationsschlüssel werden beim ersten Start erzeugt und bleiben erhalten.
-Ein anpassbares Argo-CD-Beispiel liegt ebenfalls bei.
-Bestehende Serverdaten werden dabei nicht automatisch übernommen.
+With an existing cluster, `kubectl` and Helm, `./lumen install --build --kubernetes --context NAME` builds the images, makes them available to the cluster (directly for a local Kind cluster, through a registry you give with `--registry` for any other) and installs the Helm chart. See the [chart README](deploy/charts/lumen-server/README.md) and [`deploy/container/README.md`](deploy/container/README.md).
 
-### Geräte verbinden
+### After the installation
 
-**Lumen Mobile:** Verwende die App Lumen Mobile (eine eigene App, nicht Teil dieses Repositorys; sie wird noch nicht öffentlich angeboten) und die mobile Geräteanmeldung deines Servers. Bestätige die Zuordnung und prüfe die freigegebenen Bereiche. Die App bekommt nur ihre eigenen Geräteberechtigungen; eine Verbindung schaltet nicht sämtliche Serverfunktionen frei. [Mobile-Freigaben](docs/mobile-access.md).
+1. Open **Settings → AI & models** and set up a model provider. Lumen cannot answer without one. Provider access and costs are separate from Lumen, and the anonymous OpenCode starter access is switched off. Other HTTPS provider addresses must be allowed by the operator with `LUMEN_PROVIDER_ORIGINS`.
+2. Invite other people. Each person has their own account.
+3. Connect devices. For Lumen Desktop, open **Settings → Devices → Add device** and choose **Open in Lumen Desktop**. Then confirm the connection in the desktop dialog. The link expires after five minutes. Lumen Mobile connects through the mobile sign-in of your server ([Mobile access](docs/mobile-access.md)). Connected devices, mobile ones included, are listed under Settings → Devices. A device gets only the rights you grant, and you can disconnect it ([Disconnecting devices](docs/device-disconnection.md)).
+4. Back up the server (see below).
 
-**Lumen Desktop:** Öffne im Server **Geräte → Gerät hinzufügen**, gib einen Namen ein und wähle **In Lumen Desktop öffnen**. Prüfe Serveradresse, Konto und Rechte im nativen Dialog und bestätige die Verbindung. Die Anfrage gilt fünf Minuten und ist einmalig. Der Verbindungsdienst arbeitet danach auch bei geschlossenem Desktopfenster weiter. [Geräte verbinden, wiederverbinden und trennen](docs/device-disconnection.md).
-
-Für die eigenständige Nutzung im Browser ist kein verbundenes Gerät erforderlich.
-
-## Was du mit den Apps machen kannst
-
-### Lumen – Gespräche und Hilfe mit deinen Inhalten
-
-Frage in deinen eigenen Worten, lasse dir ausgewählte Unterlagen erklären oder entwickle einen Text weiter. Du kannst Gespräche fortsetzen und Dateien als Kontext auswählen. Lumen kann passende freigegebene Notizen und Dokumente finden, den Stand eines Projekts nachsehen, Wetterinformationen abrufen und Änderungsvorschläge vorbereiten.
-
-Die Antwort hängt vom eingerichteten Modell ab. Der Assistent bekommt keinen pauschalen Zugriff auf alle Kontoinhalte oder deinen Computer. Änderungen und externe Aktionen folgen den Berechtigungen und Bestätigungen des jeweiligen Werkzeugs. Ergebnisse und ausgeführte Schritte bleiben im Gespräch beziehungsweise Auftragsverlauf nachvollziehbar. [Verfügbare Assistentenwerkzeuge](docs/assistant-tools.md).
-
-### Lumen Projekte – aus Unterlagen werden nächste Schritte
-
-Ein Projekt bringt ausgewählte Notizen, Dateien, Gespräche und Aufgaben zu einem Vorhaben zusammen. Du kannst manuelle Aufgaben abhaken, Notizen und Fälligkeiten ergänzen, persönliche Erinnerungen setzen und bei Bedarf vorhandene Code-Aktionen ausdrücklich starten. Verknüpfte Quellen und Ergebnisse bleiben beim Projekt erreichbar.
-
-Unter **Analysen & Recherchen** startest du einen Auftrag in eigenen Worten. Vergleiche alle freigegebenen Projektquellen oder wähle bis zu 20 gezielt aus. Das laufende Ergebnis öffnet sich als Projektgespräch; abgeschlossene Ergebnisse sind auch unter Quellen verfügbar. Recherche darf zusätzlich öffentliche Webseiten suchen und lesen. Die Websuche ist unabhängig vom gewählten OpenCode-Modell und dessen Anbieter: Sie verwendet denselben schlüssellosen Exa-MCP-Suchdienst wie der vorhandene Desktop-Suchweg. Nur die öffentliche Suchanfrage und Ergebnisgrenzen werden übertragen, keine Modellzugangsdaten oder privaten Projektquellen. Der Suchdienst hat eigene Verfügbarkeits- und Kontingentgrenzen; bekannte HTTPS-Quellen bleiben unabhängig davon lesbar. Protokoll und Zugang sind in der [Exa-MCP-Dokumentation](https://exa.ai/docs/get-started/exa-mcp) beschrieben.
-
-Projekte können mit anderen Konten geteilt werden. Originale behalten ihre eigenen Freigaben: Wer ein Projekt sehen darf, bekommt damit nicht automatisch Zugriff auf jede verknüpfte private Datei. Ein Projekt wählt auch keinen globalen Arbeitsbereich für andere Apps aus. [Projekte und Aufgaben](docs/projects.md).
-
-### Lumen Notes – Gedanken festhalten und gezielt wiederverwenden
-
-Schreibe und bearbeite Notizen mit strukturiertem Text, Listen und Tabellen. Sammlungen, Tags und Suche helfen beim Ordnen. Gleichzeitige Änderungen werden erkannt, statt einen fremden Stand unbemerkt zu überschreiben.
-
-Pro Notiz entscheidest du, ob Lumen sie für KI-Aufgaben verwenden darf. Synchronisation und KI-Freigabe sind getrennte Entscheidungen. Notizen können als Projektquellen dienen. Der aktuelle Lumen Desktop öffnet dieselbe Server-App; er führt dafür keine zweite lokale Notizsammlung. Ältere Notizabgleiche besitzen eigene Regeln für Konflikte und lokale Entwürfe. [Lumen Notes](docs/wissen.md) · [Älterer Notizabgleich](docs/note-sync.md).
-
-### Lumen Gedächtnis – bewusst merken lassen
-
-Bestätigte Erinnerungen halten Informationen fest, die Lumen später berücksichtigen darf. Sie bleiben von normalen Notizen getrennt und können eingesehen und verwaltet werden. Lern- und Übernahmefunktionen werden ausdrücklich eingestellt.
-
-Die lokale Bedeutungssuche findet passende gespeicherte Inhalte auch bei anderer Wortwahl. Sie ist in den unterstützten Serverimages enthalten und wird gemeinsam im Speicher gehalten. Das Suchmodell aktiviert keine neuen Datenfreigaben und ersetzt nicht das KI-Modell für Antworten. [Gedächtnis und Lernen](docs/memory/README.md) · [Bedeutungssuche](docs/memory/installation.md).
-
-### Lumen Drive – Dateien an einem gemeinsamen Ort
-
-Lade Dateien hoch, organisiere sie in Ordnern, finde sie wieder und öffne oder lade sie herunter. Versionsstände helfen, Änderungen nachzuvollziehen und ältere Inhalte wiederzuverwenden. Ausgewählte Dateien lassen sich mit Projekten verknüpfen oder für eine KI-Aufgabe verwenden.
-
-Ein verbundener Desktop kann ausdrücklich ausgewählte Ordner abgleichen. Das öffnet nicht die gesamte Festplatte für den Server. Von der Administration freigegebene Server- und NAS-Verzeichnisse können lesend eingebunden werden. **Synchronisation ist kein Backup.** [Drive, Ordnerabgleich und Berechtigungen](docs/drive-sync.md).
-
-### Lumen Photos – Bilder und Videos übersichtlich sammeln
-
-Wähle ein Verzeichnis aus Drive als Fotobibliothek, importiere Aufnahmen und organisiere sie in Alben. Die Bibliothek bietet Vorschauen, Suche und Detailansichten sowie Funktionen für Duplikate, Orte und Bildanalysen. Ein persönlicher gesperrter Ordner ist separat verschlüsselt.
-
-Vorschauen entstehen auch bei geschlossenem Photos. Sind die lokalen Fotomodelle eingerichtet, läuft auch die Erkennung von Personen und Motiven im Hintergrund weiter. Die automatische Erkennung ist für aktivierte Bibliotheken standardmäßig eingeschaltet und lässt sich je Bibliothek in den Photos-Einstellungen ausschalten. Gesperrte Fotos bleiben ausgeschlossen. Entdecken zeigt den Fortschritt und einzelne fehlgeschlagene Analysen zum erneuten Versuchen; automatische Fehlerwiederholungen sind begrenzt. Bereits korrigierte Zuordnungen bleiben erhalten.
-
-Unterstützt werden neben JPEG und PNG unter anderem HEIC/HEIF, WebP, AVIF, JPEG XL, verschiedene RAW-Formate und Videoformate. Ob ein Video direkt abspielt, hängt auch vom Browser und seinen Codecs ab. RAW-Dateien erhalten Vorschauen; Lumen ist kein vollständiger RAW-Entwickler. Die vorhandene Bildbearbeitung ist auf JPEG/PNG begrenzt. Analyse- und Modellfunktionen benötigen ihre jeweiligen eingerichteten Komponenten.
-
-### Lumen Reader – Dokumente lesen und Stellen festhalten
-
-Öffne PDFs mit Seitenwechsel und Zoom, lies verfügbaren Text und speichere wichtige Seiten oder Textstellen. Die Markierungen bleiben mit der konkreten Dateiversion verknüpft; das Original wird nicht verändert. Auch andere unterstützte Inhalte lassen sich aus Drive öffnen.
-
-Word (DOCX/DOCM), Excel (XLSX/XLSM), PowerPoint (PPTX/PPTM) und OpenDocument
-(ODT/ODS/ODP) öffnen als Inhaltsansicht mit Dokumentteilen, Tabellenblättern und
-Folien. Lange Inhalte lassen sich abschnittsweise weiterlesen. Die Anzeige verwendet
-den gemeinsamen isolierten Serverleser, ohne Modellaufruf. Office-Layout und
-Diagramme werden nicht nachgebildet, Formeln nicht berechnet und Makros nicht ausgeführt.
-
-Die KI-Lesewerkzeuge können PDFs, Scans, moderne Office-/OpenDocument-Dateien und Rasterbilder als Quellen lesen. Sie verwenden lokale OCR und liefern Seiten-/Zellbelege; ein bildfähiges konfiguriertes Modell kann tatsächliche Seitenansichten prüfen. Das verändert weder Originale noch deren Textebene. Dateien mit erforderlichem Öffnungspasswort bleiben geschützt. [Dokumentenlesen und Grenzen](docs/document-reading.md), [Reader](docs/apps.md#reader).
-
-### Lumen Compose – Texte übersetzen und überarbeiten
-
-Übersetze Texte, formuliere sie um oder lasse nur Fehler korrigieren. Gib Zielsprache, Stil und Wunsch in eigenen Worten an. Der Auftrag speichert Status und Ergebnis; du kannst es kopieren oder als Datei weiterverwenden.
-
-Die Qualität und unterstützten Sprachen hängen vom gewählten Modell ab. Eine Textübersetzung erhält nicht automatisch das Layout eines ganzen PDF-Dokuments. [Textverarbeitung](docs/apps.md#translate).
-
-Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und Layoutbericht im Quellcode vorhanden. Er benötigt gesonderten Verarbeitungsspeicher und eigene Provider-/Auslieferungsprüfungen; daraus folgt noch keine allgemeine Freigabe für jeden installierten Server. [PDF-Vertrag und Grenzen](docs/apps.md#translate).
-
-### Lumen Inbox und Kalender – Nachrichten und Termine bearbeiten
-
-Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden eine gemeinsame Panorama-Oberfläche. Nachrichten lesen, beantworten, weiterleiten, mit Anhängen prüfen und bewusst sofort oder später versenden. **Gesendet wird erst nach deiner ausdrücklichen Freigabe der konkreten Version.** Mailregeln und optionale Hinweise arbeiten im Hintergrund; Lumen-Analysen bleiben Vorschläge.
-
-Native Lumen-Kalender können mit angemeldeten Lumen-Nutzern zum Ansehen oder Bearbeiten geteilt werden. Termine werden erst nach Annahme der Einladung sichtbar. Tag/Woche/Monat/Agenda, Einzel-/Folgeserien, Erinnerungen, Suche, freie Zeiten und ein wiederherstellbarer Papierkorb sind vorhanden. Google/Microsoft mit eigener Kalenderfreigabe und generisches CalDAV verwenden dieselbe Übersicht; externe Serien und Einladungen bearbeitest du im ursprünglichen Kalender. Quellenübergaben zu Reader, Drive, Notes, Projekten und Gesprächen erklären Kopie und Link und behalten die jeweiligen Rechte. [Inbox und Grenzen](docs/inbox.md) · [Kalender](docs/calendar-contract.md).
-
-### Lumen Code & Automation – eigene Helfer und Abläufe
-
-Die Sammlung zeigt Titel, Beschreibung, Projekt und Status zusammen. Lange Titel bleiben auch in schmalen Fenstern lesbar; **Beschreibung anzeigen** öffnet den vollständigen Text. Ein Klick auf den Titel oder **Öffnen** führt zum Eintrag. Werkzeuge, Automationen, Zeitpläne/Routinen und Code-Projekte behalten ihre jeweiligen Erstellungs- und Bearbeitungsansichten.
-
-Speichere wiederverwendbare Anweisungen als Werkzeuge, erstelle kleine Apps oder stelle Abläufe aus vorhandenen Bausteinen zusammen. Ein Ablauf kann beispielsweise einen ausgewählten Inhalt lesen, mit KI verarbeiten, dich um Prüfung bitten und das Ergebnis als Notiz oder Datei speichern.
-
-Im Code-Projekt entwickelst du eine App im Gespräch mit OpenCode. Plane zunächst schreibgeschützt oder baue eine private Prüffassung. Vorschau, tatsächliche Dateiänderungen und Prüfstatus stehen nebeneinander; du übernimmst Änderungen ausdrücklich und stellst die App anschließend privat bereit. Ausgewählte Lumen-Materialien helfen beim Bauen. Die fertige App kann über die Host-Oberfläche gewählte Quellen verwenden sowie geprüfte Notizen und Projektaufgaben mit Erinnerung anlegen. Die erste Vorschau unterstützt eigenständige HTML-Apps mit eingebettetem CSS und JavaScript.
-
-Manuelle Starts, Zeitpläne und unterstützte Datei-/Projektereignisse verwenden dieselben Quellen- und Aktionsrechte. Testläufe, einzelne Schritte, Pausieren, Fortsetzen, Bestätigen und Abbrechen machen den Ablauf nachvollziehbar. Eine geänderte Automation wird nicht still wieder aktiviert; automatische Starts benötigen einen erfolgreichen Test des aktuellen Plans.
-
-Kleine generierte Apps laufen abgeschirmt. Sie bekommen nicht automatisch Netzwerkzugriff, Zugangsdaten oder Zugriff auf andere Apps. Code & Automation ist keine Freigabe für beliebige Shellbefehle auf deinem Server. [Code-Sammlung](docs/code-automation.md) · [Aktuelle Bausteinabläufe](docs/code-automation-v3.md).
-
-### Lumen Routinen und Aufträge – auch bei geschlossenem Browser
-
-Routinen führen eingerichtete Aufgaben zu einem Zeitpunkt, in Intervallen oder bei unterstützten Änderungen aus. Die eine Ruhezeit und Zeitzonen sind berücksichtigt; unveränderte Berichte sollen dich nicht immer wieder benachrichtigen.
-
-Aufträge laufen auf dem Server weiter und zeigen Status, Fehler sowie dauerhafte Ergebnisse. Du kannst laufende Arbeit abbrechen. Automatische Läufe sind begrenzt, unter anderem auf 24 Starts je Konto und Tag; Rechte und nötige Freigaben gelten auch im Hintergrund. Die Desktopverbindung und externe Dienste müssen erreichbar sein, wenn ein konkreter Schritt sie braucht.
-
-### Lumen Audio – aufnehmen, verstehen und anhören
-
-Lade eine Aufnahme hoch oder starte bewusst eine Browseraufnahme. Lumen kann Sprache lokal auf dem Server transkribieren und daraus mit dem eingerichteten KI-Modell eine Zusammenfassung oder ein Hörskript erstellen. Diktat und ein ausdrücklich gestarteter Sprachdialog sind ebenfalls vorhanden.
-
-Spracherkennung und optionale Vertonung benötigen die passenden Modelle und genügend Arbeitsspeicher. Die vorhandene lokale Erkennung ist pro Verarbeitung auf 15 Minuten beziehungsweise 32 MB begrenzt. Mikrofon und Wiedergabe werden nicht heimlich aktiviert. [Aufnahme und Transkription](docs/media-contract.md) · [Lokale Stimmen](docs/voice-contract.md).
-
-### Lumen Haushalt – Verträge, Geräte und Fristen
-
-Halte Verträge, Geräte und eigene Ereignisse fest. Ergänze Anbieter, Referenz, Beginn, Frist, Notizen und ausgewählte Belege. Dokumente bleiben mit ihren Dateiversionen und bestehenden Zugriffsrechten verbunden.
-
-Fristerinnerungen werden bewusst eingerichtet. Sie berücksichtigen Vorlauf und die Ruhezeit, kündigen aber keine Verträge und lösen keine Zahlung oder Nachricht aus. [Haushalt](docs/household-contract.md).
-
-### Lumen Vault – Geheimnisse geschützt aufbewahren
-
-Verwalte Passwörter, Tokens und vertrauliche Einträge in einem persönlichen Tresor. Im Browser werden Tresordaten lokal entschlüsselt; der Server speichert verschlüsselte Fassungen. Gemeinsame Tresore besitzen eigene Mitglieder und Rollen. Auf geeigneten Geräten erleichtert ein Passkey die Entsperrung; die Masterpassphrase bleibt für die Wiederherstellung wichtig.
-
-Lumen kann veröffentlichte Beschreibungen von Einträgen finden, damit es einen passenden Zugang vorschlagen kann. Mit **Für Lumen nicht freigeben** verbirgst du einen Eintrag auch aus diesem Katalog. Das eigentliche Secret darf erst nach deiner Bestätigung für die konkret gezeigte Aktion verwendet werden und wird nicht als Klartext an das Sprachmodell gegeben. Bei einem verschlossenen Tresor musst du ihn zuerst entsperren. Eine ausdrücklich bestätigte Dienstsitzung kann für die angezeigte Laufzeit weitergelten.
-
-Geräte-Passkeys benötigen passende Browser-/Betriebssystemunterstützung; andernfalls bleibt die Masterpassphrase. Der Browser, seine Erweiterungen und der Serverbetreiber gehören zur Vertrauensgrenze. [Tresor, Freigaben und Grenzen](docs/vault-web.md) · [Dienstfreigaben aus dem Tresor](docs/vault-mcp-sessions.md).
-
-### Lumen Sicherungen – getrennt vom Tresor
-
-Sicherungen haben einen eigenen Menüeintrag. Dort siehst du die gemeldeten verschlüsselten Gerätesicherungen, Stände, Markierungen, Prüfzeiten und Speicherverbrauch. Eine Wiederherstellungsanfrage führt zur Auswahl des Zielgeräts und der nötigen zeitlich begrenzten Freigabe.
-
-Die eigentlichen Daten werden mit Restic auf dem Desktop verschlüsselt. Nur du besitzt den unabhängigen Sicherungsschlüssel. Ohne ihn kann auch der Server nicht wiederherstellen. Dateiauswahl und Entschlüsselung erfolgen auf dem Zielgerät in Lumen Vault. Die Aufräumvorschau löscht keine Stände und aktiviert keinen automatischen Löschplan.
-
-Eine Gerätesicherung ersetzt keine Sicherung des Servers selbst. Ein sichtbarer Erfolgsstatus ersetzt außerdem keine überprüfte Wiederherstellung. [Gerätesicherungen](docs/backups.md) · [Server sichern und wiederherstellen](docs/server-recovery.md).
-
-### Lumen Mitteilungen – sehen, was dich braucht
-
-Die Mitteilungszentrale sammelt Hinweise zu Aufgaben, Erinnerungen und Ergebnissen. Du kannst sie lesen, schließen, später erinnern lassen oder das zugehörige Objekt öffnen. Der Zustand eigener Servermeldungen kann auf verbundenen Geräten abgeglichen werden.
-
-Das Öffnen einer Mitteilung genehmigt keine darin vorgeschlagene Aktion. Fremde Desktopbenachrichtigungen werden nicht automatisch auf den Server kopiert oder an die KI gesendet. Mobile Zustellung benötigt die jeweiligen Geräte- und Mitteilungsfreigaben. [Mitteilungen](docs/notifications.md).
-
-### Lumen Geräte und System – Verbindungen unter deiner Kontrolle
-
-Sieh verbundene Desktops und Mobilgeräte, verwalte deren Zugriffsrechte und widerrufe Verbindungen. Für Desktops gibt es freigegebene Statusabfragen, Diagnose- und ausgewählte Verwaltungsaktionen. Wake-on-LAN benötigt einen dafür eingerichteten Sender im selben lokalen Netz.
-
-Der Start von Lumen System wird am Desktop bestätigt. Statusabfragen richten sich nach den dort eingerichteten Rechten; es gibt keine allgemeine Bildschirmüberwachung oder beliebige Fernsteuerung. Vor dem Trennen zeigt Lumen, welche Funktionen wegfallen. Getrennte Geräte bleiben als verwaist erkennbar; Kontoinhalte und Sicherungen werden nicht ungefragt gelöscht. [Diagnose](docs/device-diagnostics.md) · [Geräteverwaltung](docs/device-management.md) · [Trennen und Datenentscheidung](docs/device-disconnection.md).
-
-### Lumen Einstellungen – KI, Speicher und Freigaben
-
-Richte deinen KI-Anbieter ein, teste eine Modellverbindung und wähle die passende Nutzung. Zugangsschlüssel werden verschlüsselt gespeichert. Der anonyme OpenCode-Startzugang ist derzeit deaktiviert. OpenCode mit eigenem Schlüssel sowie andere eingerichtete Anbieter und freigegebene eigene Anbieteradressen bleiben nutzbar; deren Kosten richten sich nach dem gewählten Zugang.
-
-Die Speicherverwaltung verbindet freigegebene Datenträger, NAS-Ziele oder S3-kompatiblen Speicher mit den jeweiligen Datenklassen. Der Assistent hilft beim Einordnen und Prüfen; ein KI-Vorschlag ersetzt keine erfolgreiche Verbindungsprüfung. Externe Ziele werden vom Betreiber zuerst bereitgestellt. Ein fehlendes optionales Ziel wird nicht still durch einen neuen lokalen Datenbestand ersetzt. [Speicher einrichten](docs/storage.md).
-
-## Deine Daten und die Grenzen
-
-- **Konten und Freigaben:** Jede Person meldet sich mit ihrem eigenen Konto an. Einladungen, Projektrechte und Gerätefreigaben begrenzen den Zugriff. Für Konten stehen Passphrasen, optionale Zwei-Faktor-Anmeldung und Wiederherstellungscodes bereit; ein Tresor-Passkey ist davon getrennt.
-- **KI-Anbieter:** Inhalte, die du für eine KI-Aufgabe verwendest, können an den eingerichteten Anbieter übertragen werden. Selbstbetrieb bedeutet nicht automatisch, dass jede KI-Verarbeitung lokal stattfindet.
-- **Verschlüsselung:** HTTPS schützt die Verbindung. Tresore und Gerätesicherungen haben zusätzliche eigene Verschlüsselung. Normale Notizen, Gespräche und Projekte sind nicht dadurch insgesamt Ende-zu-Ende-verschlüsselt.
-- **Geräte:** Ein verbundenes Gerät erhält nur die erteilten Bereiche und Aktionen. Synchronisation kann widerrufen werden; bereits heruntergeladene Daten oder abgeschlossene externe Aktionen lassen sich dadurch nicht zurückholen.
-- **Betrieb:** Der Betreiber ist für Updates, Zertifikate, Speicher und überprüfte Serversicherungen verantwortlich. Modellantworten können fehlerhaft sein; wichtige Ergebnisse und Aktionen bleiben prüfbedürftig.
-
-Die genaue technische Abgrenzung steht in [SECURITY.md](SECURITY.md), dem [Konto- und Projektmodell](docs/account-resources.md) und den [Sync-Verträgen](docs/sync-security.md).
-
-## Betrieb, Quellcode und weiterführende Informationen
-
-### Installation mit dem privaten Containerpaket verwalten
-
-Für eine Installation mit dem oben beschriebenen privaten Containerpaket verwenden die Befehle denselben privaten Datenordner wie bei der Installation:
-
-```sh
-~/.local/share/lumen-server/lumen status
-~/.local/share/lumen-server/lumen logs
-~/.local/share/lumen-server/lumen stop
-~/.local/share/lumen-server/lumen start
-```
-
-Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Der getrennte Rust-Updater prüft signierte Releases, sichert Daten und Schlüssel und installiert aus Lumen heraus. Der voreingestellte Updatekanal gehört zum privaten Paketangebot, das noch nicht öffentlich ist; einen eigenen Kanal stellt der Betreiber ein. Automatische Installation ist standardmäßig ausgeschaltet. [Server-Updates einrichten](docs/server-updates.md) · [Containerbetrieb](deploy/container/README.md).
-
-### Quellcodeinstallation verwalten
+### Day to day
 
 ```sh
 ./lumen status
+./lumen logs
 ./lumen stop
 ./lumen start
-./lumen logs
+./lumen link
+./lumen --help
 ```
 
-Bei einem eigenen Datenpfad jeweils `--directory /dein/pfad` ergänzen. Schlüssel
-und Daten werden bei Start/Stop beibehalten. Ein erneutes `install --build` baut
-den gewählten Quellstand; vor einem Update Daten und Schlüssel sichern. Die
-bisherigen Einstiege `./install-source.sh` und `./install.sh --from-source` führen
-zum selben Installer. Es gibt keine zweite Vorbereitung über `deploy/install.py`.
+Add `--directory PATH` if you chose another data folder. Starting and stopping never delete data and never build images.
 
-<details>
-<summary>Technische Hinweise zur Desktopanbindung</summary>
+To update, check out the revision you want and run `./lumen install --build` again. This builds that revision and restarts your installation with its existing keys and data. The previous image references stay in `images.previous.env`. That is not a database backup and not an automatic rollback, so back up first.
 
-Aktuelle Lumen-Desktopinstallationen enthalten den nativen Verbindungsdialog. Für ältere Installationen kann `python3 desktop/install.py` den `lumen-server://`-Handler und den zunächst inaktiven Benutzerdienst ergänzen. Der Dienst baut ausgehende HTTPS-Verbindungen auf; er öffnet keinen eingehenden Port.
+The in-app update service (Settings → Server → Updates, `./lumen updates configure|status|check`) installs signed releases from a channel and registry that the operator provides with `--channel` and `--registry`. There is no public channel yet. See [Server updates](docs/server-updates.md).
 
-Der ältere Connector bleibt für automatisierte Abläufe verfügbar:
+### Back up the server
+
+Before an update, back up the keys, the app data and a consistent database state, encrypted. See [`deploy/container/README.md`](deploy/container/README.md). The device backups in the Backups app do not replace this.
+
+[`deploy/recovery.py`](deploy/recovery.py) is the documented backup and restore tool for older Compose installations that run from the repository root with a `.env` there. It does not read the data folder that `./lumen install --build` creates. See [Server recovery](docs/server-recovery.md) for what it needs and covers.
 
 ```sh
-python3 desktop/lumen_connect.py mcp-config
-python3 desktop/lumen_connect.py backup-init
-python3 desktop/lumen_connect.py backup ~/Documents
-python3 desktop/lumen_connect.py snapshots
-python3 desktop/lumen_connect.py check
-python3 desktop/lumen_connect.py restore latest ~/Lumen-Wiederherstellung
+python3 deploy/recovery.py --repository /path/to/recovery-repo --password-file /path/to/password-file backup --init
+python3 deploy/recovery.py --repository /path/to/recovery-repo --password-file /path/to/password-file restore --destination /path/to/restored --project lumen-restored
 ```
 
-Die erzeugte `opencode-mcp.json` enthält einen privaten Bearer-Zugang und gehört weder ins Git noch in Chat-Prompts. Der MCP-Endpunkt ist `https://DEIN-SERVER/mcp/`; allgemeine OAuth-Registrierung für fremde Clients wird damit nicht angeboten. Restic muss lokal installiert sein. Bewahre `backup.key` getrennt auf. Für eine Wiederherstellung brauchst du außerdem Repository-Adresse, Sicherungszugang und ein vertrautes TLS-Zertifikat; das Ziel muss leer sein. Laufende Lumen-Datenbanken über die vorhandenen konsistenten Desktop-Exporte sichern, nicht durch unkoordinierte Dateikopien.
+Use `--init` only the first time. The tool needs `restic` on the host.
 
-</details>
+## Security and privacy
 
-Die Weboberfläche verwendet React/TypeScript, die API einen nativen Rust-Dienst, die Datenhaltung PostgreSQL und die Auftragsverarbeitung einen separaten Worker. OpenCode führt die freigegebenen Modellaufträge aus; Caddy stellt HTTPS bereit. Die Engine ist kontogebunden und mit Landlock/seccomp begrenzt. [Engine-Abschirmung](docs/engine-isolation.md).
+- **Accounts**: every person has their own account, by invitation, with a passphrase, optional TOTP and recovery codes. Session cookies are HttpOnly and Secure, and login attempts are rate limited.
+- **Rights**: PostgreSQL row-level security decides who may read which resource. Runs of Lumen check your rights, your devices' rights and the selected sources again. Projects do not widen access.
+- **Confirmations**: Lumen only drafts mail and calendar changes, edits to existing notes and entries in its memory. They take effect after your yes.
+- **Sandbox**: the engine starts with all tools denied. Lumen's tools check typed arguments and your current permissions. Engine and code processes run in a Landlock and seccomp sandbox. If the sandbox is not available, they do not start.
+- **What stays where**: your data stays on your server. Text you use in an AI task goes to the model provider you set up. Speech recognition, OCR, meaning search and photo analysis run on the server once their models are installed.
+- **Encryption**: HTTPS protects the connection. Vault entries and device backups have their own encryption, and the keys stay with you. Notes, conversations and projects are not end-to-end encrypted, so the server administrator is inside the trust boundary. Provider keys are encrypted at rest with a key the server owns.
+- **Docker access**: only the optional update service gets the Docker socket.
 
-- [Dokumentation: Installation, Alltag, Betrieb und technische Verträge](docs/README.md)
-- [Funktionsumfang und Grenzen](CAPABILITIES.md)
-- [Sicherheitsgrenzen und Meldeweg für Sicherheitslücken](SECURITY.md)
-- [Weitere App-Details](docs/apps.md)
-- [Lizenz: AGPL-3.0-only](LICENSE), [Geltungsbereich](LICENSE-PLAN.md) und [Hinweise zu Drittkomponenten](THIRD_PARTY_NOTICES.md)
+No external security audit is claimed. See [`SECURITY.md`](SECURITY.md) for the boundaries and the open limits.
 
-Zugangsdaten, persönliche Inhalte, `.env`, Container-Volumes und lokale Laufzeitdaten gehören nicht in dieses Repository.
+To report a vulnerability, use the private way on GitHub: open the Security tab of this repository and choose "Report a vulnerability". Please do not open a public issue for it.
 
-### Drive-Dokumentwerkzeuge
+## License
 
-Drive bietet Lumen-Einstiege für einzelne und mehrere Dokumente: besprechen,
-zusammenfassen, analysieren, erklären, übersetzen und beschreiben. Die Auswahl öffnet einen
-Gesprächsentwurf; Inhalte liest das Modell über die vorhandenen paginierten Werkzeuge.
-Originale bleiben über ihre Server-ID und aktuellen Rechte gebunden.
+Lumen Server is licensed under [AGPL-3.0-only](LICENSE). [`LICENSE-PLAN.md`](LICENSE-PLAN.md) describes the scope of the grant. Third-party components keep their own licenses. They are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md), and their license texts are in [`licenses/`](licenses).
 
-Die Inhaltssuche bereitet Drive-Dateien schrittweise mit dem lokalen Leser vor; Photos
-behalten ihre eigene Verarbeitung. Unter „Inhaltssuche & Vorbereitung“ sind Fortschritt,
-Wiederholen und Abschalten erreichbar. Ableitungen liegen im PostgreSQL-Datenvolume,
-mit 2 MiB pro Datei und 128 MiB pro Nutzer als logischem JSON-Budget; PostgreSQL- und
-Suchindex-Overhead kommen hinzu. Ausschalten entfernt eigene Ableitungen, keine Originale.
-Nicht vorbereitete Quellen bleiben direkt über den Leser nutzbar.
+A running server shows its license and where its source code is: under **Settings → About**, on the sign-in page and at `/notices/SOURCE.txt`, which is the file [`licenses/SOURCE.txt`](licenses/SOURCE.txt) (AGPL section 13). If you run a modified version, offer its source code in the same way. The `Source:` line in that file is where the address goes.
 
-Office-Inhalte und OCR lassen sich abschnittsweise im Reader öffnen. Die PDF-Werkstatt
-schreibt aus expliziten Seitenrezepten eine neue persönliche Drive-PDF: zusammenfügen,
-auswählen, ordnen, drehen, lokale OCR und dauerhaft schwärzen. Schwärzungen bauen sämtliche
-Ausgabeseiten aus bereinigten Pixeln neu auf. Das separate, bereits für Compose eingerichtete
-`LUMEN_COMPOSE_SCRATCH`-Volume ist erforderlich; es gibt keinen Systemdisk-Fallback.
-Keine neuen Abhängigkeiten oder externen Konverter. Alte binäre DOC/XLS/PPT bleiben
-als nicht unterstützt ausgewiesen.
+## Known limits
+
+- There are no prebuilt packages and no one-command installer yet. Today you build from source.
+- One host with Docker Compose is the main way to run it. Kubernetes uses a Helm chart, and the Docker-based update service is not installed there.
+- Linux x86_64 only, with kernel 6.12 or newer. ARM and rootless Docker are not supported.
+- The web address is fixed at the first install.
+- Lumen needs a model provider that you set up. Answers can be wrong, so check important results and actions.
+- There is no sign-in with passkeys (they unlock the Vault only) and no single sign-on, and no account e-mail delivery. A password reset needs a recovery code you saved earlier.
+- Meetings need a LiveKit server that you run yourself.
+- For installations made with `./lumen install --build`, there is no ready-made server backup tool yet.
+- Lumen Server is self-hosted software for an operator and the people they invite. It is not a public multi-tenant service, its sandbox does not qualify mutually hostile tenants, and it has not had an external security audit.
+
+## More documentation
+
+- [Documentation index](docs/README.md)
+- [Capabilities and limits](CAPABILITIES.md)
+- [Install and operate](deploy/container/README.md)
+- [Running from a development checkout](deploy/README.md)
+- [Security](SECURITY.md)

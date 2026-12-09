@@ -1,6 +1,6 @@
 # Lumen Server privat installieren
 
-> Dieser Weg setzt ein privates Paketangebot voraus (Konto, Lesetoken und Container-Registry), das noch nicht öffentlich ist. Für alle anderen gilt `./lumen install --build` ([Installation im README](../README.md#selbst-bauen-und-mit-einem-befehl-starten)).
+> Dieser Weg setzt ein privates Paketangebot voraus (Konto, Lesetoken und Container-Registry), das noch nicht öffentlich ist. Für alle anderen gilt `./lumen install --build` ([Installation im README](../README.md#build-from-source)).
 
 Dieser Download ist für den Betreiber und eingeladene Tester mit einer eigenen
 Serverinstallation. Wer nur einen bestehenden Lumen Server verwendet, braucht
@@ -17,7 +17,7 @@ ist ein eigener Schritt. Die alte Prüfsumme nicht auf ein neues Paket anwenden.
 
 Der Zielhost benötigt Linux x86_64, eine laufende Docker Engine mit Compose,
 Bash, curl und die üblichen GNU-Kommandozeilenwerkzeuge. Kernel/AVX2 und Speicher:
-[Voraussetzungen](../README.md#vorgebautes-containerpaket-noch-nicht-öffentlich-angeboten).
+[Voraussetzungen](../README.md#requirements).
 Docker wird in diesem Schritt noch nicht automatisch installiert.
 
 Der Betreiber gibt dem **persönlichen Forgejo-Konto** Leserechte auf
@@ -74,7 +74,7 @@ Der ausgegebene Starter kennt den gewählten Datenordner:
 Dieselbe Einzeile kann nach einem abgebrochenen Versuch erneut gestartet werden.
 Sie ersetzt keine Daten und lehnt veränderte vorhandene Paketdateien ab. Dieser
 feste Download installiert dieselbe Version; er ist kein Updatebefehl. Vorhandene
-Quellcodeinstallationen werden nicht automatisch migriert. [Selbst bauen](../README.md#selbst-bauen-und-mit-einem-befehl-starten).
+Quellcodeinstallationen werden nicht automatisch migriert. [Selbst bauen](../README.md#build-from-source).
 
 Für automatisierte Tests akzeptiert `install.sh --auth-file /privater/pfad`
 eine eigene Datei (Modus 600 oder 400) mit genau zwei Zeilen: Benutzer und Token.
