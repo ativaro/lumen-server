@@ -292,9 +292,9 @@ def test_a_run_nobody_watches_works_without_network_after_private_and_foreign_co
     # Private content and, by the first command, something foreign.
     closed = use(run, ONLINE + "; echo still here")
     assert "PermissionError" in closed["output"] and closed["output"].endswith("still here\n") and "ohne Netz" in closed["network"]
-    # The rule such a run reads says so too: the closed free command line is not this computer.
+    # The rule such a run reads says so too.
     rule = " ".join((Path(__file__).parents[1] / "server/skills/lumen-acts/SKILL.md").read_text().split())
-    assert "no free command line goes to a system (your own computer, `lumen_computer_run`, stays open, only without network)" in rule
+    assert "Your own computer, `lumen_computer_run`, stays open, only without network." in rule
     read(watched, "lumen_web_read")
     assert use(watched, ONLINE)["output"] == "network\n"
 

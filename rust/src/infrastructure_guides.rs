@@ -1714,12 +1714,6 @@ pub(crate) async fn send(
     }
 }
 
-/// The answer to a free line once the run holds private and foreign content and nobody watches.
-const CLOSED_LINE: ApiError = ApiError(
-    StatusCode::FORBIDDEN,
-    "Dieser Lauf hat Privates von dir und fremden Inhalt gelesen. Solange niemand zuschaut, sendet Lumen darum nur Zeilen, die wörtlich in einer freigegebenen Aufgabe dieses Systems stehen, keine freie Zeile über den Lesezugang. Nichts wurde gesendet.",
-);
-
 /// `lumen_infrastructure_run`: one reading command or call on one system of a run of the app.
 /// Over a Lesezugang it is any reading line (`free`), sent through that access. Otherwise it is
 /// sent only if a guide approved for this system, unchanged since, lists it word for word as
@@ -1731,27 +1725,12 @@ pub(crate) async fn run(
 ) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or(OUTSIDE)?;
     let body: Run = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    // Once a run nobody watches holds private and foreign content, a line goes only if it stands
-    // word for word in an approved task, never as a free line over a Lesezugang.
-    let closed = !call.watched() && crate::acts::exposed(&mut call.request, task).await?;
     let checked = async |call: &mut ToolCall| {
         let tx = &mut call.request;
         if !crate::infrastructure::run(tx, task).await? {
             return Err(OUTSIDE);
         }
-        let resolved = if closed {
-            resolve(tx, body.system_id, &body.command, &body.values, true)
-                .await
-                .map_err(|error| {
-                    if error.0 == StatusCode::FORBIDDEN {
-                        CLOSED_LINE
-                    } else {
-                        error
-                    }
-                })?
-        } else {
-            reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?
-        };
+        let resolved = reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?;
         let reach = reach(tx, &resolved, false).await?;
         Ok((resolved, reach))
     };

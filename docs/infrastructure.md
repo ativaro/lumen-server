@@ -344,6 +344,11 @@ deutet keine Ausgabe. Das Änderungsprotokoll nennt das eine Ja und jeden Schrit
 keiner Aufgabe als „Aus keiner Aufgabe“ (eine lesende davon als „laut Lumen nur lesend“) und einen
 solchen Plan als „Plan von Lumen“.
 
+**Unlesbares und Offenes** (09.12.2026): Nach der Anleitung (Skill `lumen-infrastructure`) fragt Lumen
+dafür nicht zurück. Was sein Lesen nicht zeigt, steht als lesende Zeile am Anfang des Plans, die über
+den Zugang des Systems läuft; Annahmen und was keine Zeile leisten kann, stehen in der Begründung.
+Das ist Anleitung, keine Prüfung des Servers, und ändert nichts an der Pflicht zu Herstellerseiten.
+
 **Aus Plan wird Aufgabe.** Nach einem Plan, der mit Ja gelaufen und nachgeprüft ist, bietet die
 Vorschau „Als Aufgabe übernehmen …“: Name eingeben, „Entwerfen lassen“ startet `kind:"draft"` mit
 `proposal`; Lumen legt die Zeilen genau dieses Plans als Entwurf einer Aufgabe an, die Person gibt
@@ -1153,9 +1158,9 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    Fremdes gelesen, ruft er nur noch Adressen ab, die er gesehen hat (Abfluss-Leitplanke). An
    Verbindungen bekommt er seine Systeme und keine anderen. Nur die selbst getippte Frage ist ein Lauf mit
    Zuschauer; jeder Knopf der App ist es nicht, und auch ihm bleiben die Notizen in der Sammlung der Systeme
-   (`records_in` im Vertrag, `note_scope`). Ohne Zuschauer und nach gelesenem Privatem
-   und Fremdem sendet er nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen (keine freie Zeile am
-   Lesezugang), und richtet keinen Messwert ein ([Lumen handelt](acts.md)). Stellt ein Mitglied die Frage,
+   (`records_in` im Vertrag, `note_scope`). Das freie Lesen am Lesezugang und das Einrichten von Messwerten
+   gehen in jedem Lauf gleich, auch ohne Zuschauer und nach gelesenem Privatem (Erinnerung, Notiz) und
+   Fremdem (Entscheidung der Person vom 09.12.2026, Restgrenzen unten). Stellt ein Mitglied die Frage,
    bekommt der Lauf nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
    Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
@@ -1187,7 +1192,11 @@ frei; der Server prüft die Wirkung eines Befehls nicht. Ein als lesend freigege
 doch ändert, wird ausgeführt. Deshalb zählt ein SSH-Konto, das nur lesen darf. „Nur lesen“ heißt,
 dass Lumen am System nichts ändert, nicht, dass über das Lesekonto nichts hinausgehen kann: Über
 einen Lesezugang gilt jede lesende Befehlszeile (Pipes erlaubt), und eine Zeile kann selbst ins Netz
-gehen (etwa `curl` oder `dig`) und Gelesenes in eine Adresse packen. Die Leitplanke gegen Abfluss
+gehen (etwa `curl` oder `dig`) und Gelesenes in eine Adresse packen. Das gilt auch in einem Lauf ohne
+Zuschauer, der Privates der Person kennt: Eine versteckte Anweisung in einem Protokoll oder auf einer
+Webseite könnte Lumen verleiten, Privates in eine solche Zeile oder in die Zeile eines Messwerts zu
+schreiben, die der Server danach von sich aus sendet. Die Person hat dieses Risiko am 09.12.2026
+angenommen. Die Leitplanke gegen Abfluss
 (siehe oben) sieht nur, was das Modell zurückbekommt. Wirksam dagegen ist allein, dem Lesekonto auf
 dem System den Ausgang ins Netz zu sperren (Firewall, Netzwerk-Namensraum oder Proxy ohne Freigabe). Der Server sieht
 nicht, was die Shell oder das Gerät aus einer freigegebenen Zeile macht (Aliasse, Glob-Zeichen

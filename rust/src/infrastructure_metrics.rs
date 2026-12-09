@@ -308,15 +308,9 @@ async fn group(tx: &mut RequestTransaction, name: &str) -> Result<Vec<Uuid>, Api
 pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
     let task = call.task_id().ok_or(crate::infrastructure::OUTSIDE)?;
     let body: Measure = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let watched = call.watched();
     let tx = &mut call.request;
     if !crate::infrastructure::run(tx, task).await? {
         return Err(crate::infrastructure::OUTSIDE);
-    }
-    // The server would send such a line on its own from then on, with whatever it carries: not
-    // from a run nobody watches that holds private and foreign content. A Schwelle is only proposed.
-    if !body.metrics.is_empty() && !watched && crate::acts::exposed(tx, task).await? {
-        return Err(CLOSED);
     }
     if body.metrics.len() + body.thresholds.len() == 0
         || body.metrics.len() > 50
@@ -398,11 +392,6 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
     Ok(json!({"measured":set,"thresholds_proposed":proposed,
         "note":"The server reads each line on its own from now on, the first time within a minute; lumen_infrastructure_read shows the latest value or why none was read. A proposed Schwelle holds only once the user sets it in the app."}))
 }
-
-const CLOSED: ApiError = ApiError(
-    StatusCode::FORBIDDEN,
-    "Dieser Lauf hat Privates von dir und fremden Inhalt gelesen. Solange niemand zuschaut, richtet Lumen darum keinen Messwert selbst ein: Der Server würde die Zeile danach dauerhaft von sich aus senden. Es wurde nichts eingerichtet. Schlage den Messwert der Person als Vorschlag in deiner Meldung vor; Schwellen schlägt Lumen weiterhin selbst vor.",
-);
 
 const PROPOSE: &str = "INSERT INTO infrastructure_thresholds(id,user_id,system_id,group_name,metric,above,value,urgency,state,reason,task_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,'proposed',$8,$9) ON CONFLICT(user_id,coalesce(system_id::text,''),lower(coalesce(group_name,'')),lower(metric),state) DO UPDATE SET above=excluded.above,value=excluded.value,urgency=excluded.urgency,reason=excluded.reason,task_id=excluded.task_id,created=now()";
 

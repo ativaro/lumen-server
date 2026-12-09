@@ -51,9 +51,9 @@ pub(crate) async fn read_private(
 }
 
 /// The run holds the person's private content and has read what is not hers: what it knows could
-/// leave by any text it writes. In a run nobody watches the channels with free text are closed then:
-/// calls to remote and delegated services, a free line at a Lesezugang, a standing reading set up by
-/// `lumen_infrastructure_measure`, a request for access.
+/// leave by a text it writes. In a run nobody watches these ways are closed then: calls to remote
+/// and delegated services, a request for access, and Lumen's own computer has no network. Reading
+/// at a system of the Infrastructure app and its Messwerte stay open (user decision of 09.12.2026).
 pub(crate) async fn exposed(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(crate::outflow::foreign(tx, task).await? && read_private(tx, task).await?)
 }
@@ -67,7 +67,7 @@ async fn exposed_in(tx: &mut RequestTransaction, task: Option<Uuid>) -> Result<b
 }
 
 /// What a closed channel answers the model.
-pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, geht von hier kein frei formulierter Text mehr nach außen: kein Dienstaufruf, keine freie Befehlszeile, keine Anfrage nach Zugangsdaten, kein dauerhaftes Einrichten. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
+pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, ruft Lumen darum keinen Dienst auf und fragt keine Zugangsdaten an. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
 /// The tools that exist only in a run nobody watches.
 pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
 /// The areas with a level, in the order the page shows them.

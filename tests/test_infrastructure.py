@@ -3675,7 +3675,9 @@ def test_a_run_of_the_app_fetches_only_addresses_it_has_seen(monkeypatch, peer, 
     assert "free" in seen and "stammt nicht" not in json.dumps(seen["free"], ensure_ascii=False), seen
 
 
-def test_a_free_line_at_a_lesezugang_is_closed_once_a_run_nobody_watches_read_private_and_foreign_content(monkeypatch, target, rust_server, tmp_path):
+def test_a_run_nobody_watches_reads_freely_and_sets_up_a_messwert_after_reading_something_private(monkeypatch, target, rust_server, tmp_path):
+    """The user's decision of 09.12.2026: over a Lesezugang Lumen reads freely in every run, also without her after it was
+    given a memory or read a note. Systems are foreign to a run from its first step, so one private read was enough before."""
     from test_tool_rights import MAIL, receipt
 
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
@@ -3687,20 +3689,14 @@ def test_a_free_line_at_a_lesezugang_is_closed_once_a_run_nobody_watches_read_pr
     saved = owner.post("/api/infrastructure/systems", json=dict(ssh=dict(access=access["id"], fingerprint=access["fingerprint"]), reader=True, name="lesen-01", kind="server"))
     assert saved.status_code == 200, saved.text
     system, = owner.get("/api/infrastructure").json()["systems"]
-    owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=system["collection"], ai_allowed=True, body=sectioned(
-        "Zweck: Wartung.\n\n- liest: `uname -s`\n", system["name"]))).raise_for_status()
-    maintenance = guide(owner.get("/api/infrastructure").json(), "Wartung")
-    owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=maintenance["id"], hash=maintenance["hash"])).raise_for_status()
     seen = {}
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        run_ = lambda command, identity: call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=command), identity)  # noqa: E731
-        seen["before"] = value(run_("id -un", 20))
-        receipt(task, "lumen_inbox_read", MAIL)
-        # A free line carries what was read: it is closed. A line of the approved task stands word for word and goes.
-        seen["free"] = refusal(run_("id -un | tr a-z A-Z", 21))
-        seen["guide"] = value(run_("uname -s", 22))
+        receipt(task, "lumen_notes_read", MAIL)
+        seen["free"] = value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="id -un | tr a-z A-Z"), 20))
+        seen["measured"] = value(call(native, "lumen_infrastructure_measure", dict(metrics=[dict(
+            name="Last", command="cat /proc/loadavg", every=5, systems=[system["id"]])]), 21))
         check()
         return "Geprüft."
 
@@ -3711,8 +3707,8 @@ def test_a_free_line_at_a_lesezugang_is_closed_once_a_run_nobody_watches_read_pr
         db.execute("UPDATE tasks SET watched=false WHERE id=%s", (started.json()["id"],))
     step, task = run(started.json()["id"])
     assert task["state"] == "completed", task["error"]
-    assert seen["before"]["output"].strip() == target.user
-    assert "Privates" in seen["free"] and "freigegebenen Aufgabe" in seen["free"] and seen["guide"]["guide"] == "Wartung"
+    assert seen["free"]["reader"] is True and seen["free"]["output"].strip() == target.user.upper()
+    assert seen["measured"]["measured"][0]["read"] == "Lesezugang"
 
 
 def test_the_buttons_with_a_text_start_a_task_that_may_what_it_might_before(monkeypatch, target, rust_server, tmp_path):

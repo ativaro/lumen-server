@@ -242,9 +242,9 @@ declares in the contract what it needs and what it may do:
   read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
   sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
   Once such a run has read private content (a completed receipt of a `private` tool, a source handed
-  along) and foreign content, no call goes at all (`acts::exposed`), nor does a free line over a
-  Lesezugang, a standing reading from `lumen_infrastructure_measure` or a request for access
-  (`credentials`). „Private“ content is what any tool with `reads_private` showed, a contract field set
+  along) and foreign content, no call goes at all (`acts::exposed`), nor does a request for access
+  (`credentials`). Free reading at a Lesezugang and `lumen_infrastructure_measure` are the same in
+  every run (user decision of 09.12.2026). „Private“ content is what any tool with `reads_private` showed, a contract field set
   for EVERY tool (true when in doubt; false only for the web, weather, waiting, server counters, the time
   preview and `lumen_act`); a test fails for a tool without it.
 

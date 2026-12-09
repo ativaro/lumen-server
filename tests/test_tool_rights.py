@@ -379,8 +379,8 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
     public = {name for name, spec in tool_dispatch.TOOLS.items() if spec["reads_private"] is False}
     assert public == {"lumen_web_read", "lumen_web_search", "lumen_weather_places", "lumen_weather_forecast", "lumen_wait",
                       "lumen_system_status", "lumen_routine_preview", "lumen_act",
-                      # The Infrastructure app's own tools show its Bestand and what the systems answer, the subject of every run of the app
-                      # (a check that reads only systems keeps its free lines); and what a note creation answers is the note Lumen wrote itself.
+                      # The Infrastructure app's own tools show its Bestand and what the systems answer, the subject of every run of the app;
+                      # and what a note creation answers is the note Lumen wrote itself.
                       "lumen_infrastructure_read", "lumen_infrastructure_run", "lumen_infrastructure_record", "lumen_infrastructure_measure",
                       "lumen_infrastructure_desired", "lumen_infrastructure_incident", "lumen_infrastructure_plan", "lumen_infrastructure_propose",
                       "lumen_infrastructure_inventory", "lumen_notes_create",
@@ -440,27 +440,6 @@ def test_a_source_handed_along_and_a_stored_level_without_the_switch_still_wait_
     assert told["state"] == "proposed" and "held" in told and notes(user, "Mitgegeben") == 0
 
 
-@pytest.mark.parametrize("reads", READS, ids=lambda reads: "+".join(reads))
-def test_after_private_and_foreign_content_a_free_line_and_a_standing_reading_are_closed(isolated_database, reads):
-    client, user = account()
-    measure = dict(metrics=[dict(name="Last", command="uptime", every=5, systems=[str(uuid4())])])
-
-    def unwatched():
-        return infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-schedule:{uuid4()}")
-
-    run = unwatched()
-    read_all(run, reads)
-    status, text = refused(run, "lumen_infrastructure_measure", measure)
-    assert status == 403 and "Vorschlag" in text and "Privates" in text
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM infrastructure_metrics WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
-    # The same read in a conversation the person follows changes nothing.
-    chat = infrastructure_task(user)
-    read_all(chat, reads)
-    status, text = refused(chat, "lumen_infrastructure_measure", measure)
-    assert "Vorschlag" not in text
-
-
 def test_the_channels_close_only_with_both_the_private_and_the_foreign_content_in_an_ordinary_run(isolated_database):
     """An ordinary routine without sources or attachments has read nothing foreign at its start: only private content, or only foreign
     content, closes nothing; both do. (A run of the Infrastructure app counts as foreign from its first step: the test below.)"""
@@ -477,22 +456,15 @@ def test_the_channels_close_only_with_both_the_private_and_the_foreign_content_i
 
 
 @pytest.mark.parametrize("private", ["lumen_calendars_list", "lumen_notes_read"])
-def test_an_infrastructure_run_that_reads_something_private_has_its_channels_closed_for_it_counts_as_foreign_from_the_start(isolated_database, private):
+def test_an_infrastructure_run_counts_as_foreign_from_the_start_so_one_private_read_ends_requests_for_access(isolated_database, private):
     """What the systems deliver is foreign to the run before its first step (`outflow::foreign`, shared with the outflow guard): one
-    private read is enough to close a standing reading, where an ordinary routine needs foreign content besides."""
+    private read is enough there, where an ordinary routine needs foreign content besides."""
     client, user = account()
-    measure = dict(metrics=[dict(name="Last", command="uptime", every=5, systems=[str(uuid4())])])
     run = infrastructure_task(user, watched=False, idempotency_key=f"infrastructure-schedule:{uuid4()}")
+    assert "lumen_vault_request" in names(run)
     receipt(run, private, MAIL)
-    status, text = refused(run, "lumen_infrastructure_measure", measure)
-    assert status == 403 and "Vorschlag" in text and "Privates" in text
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM infrastructure_metrics WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
-    # The conversation the person follows keeps it.
-    chat = infrastructure_task(user)
-    receipt(chat, private, MAIL)
-    status, text = refused(chat, "lumen_infrastructure_measure", measure)
-    assert "Vorschlag" not in text
+    status, text = refused(run, "lumen_vault_request", {})
+    assert "lumen_vault_request" not in names(run) and status == 403 and "Privates" in text and "Zugangsdaten" in text
 
 
 def test_an_automatic_note_proposal_follows_the_rule_of_a_step(monkeypatch, isolated_database, rust_server):
