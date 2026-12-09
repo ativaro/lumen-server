@@ -1,7 +1,5 @@
 # Server-Updates
 
-> Die voreingestellten Updatekanäle und Registry-Adressen gehören zu einem privaten Paketangebot, das noch nicht öffentlich ist. Wer selbst baut (`./lumen install --build`, siehe README des Repositorys), aktualisiert durch erneutes Bauen aus dem gewählten Quellstand; einen eigenen Kanal und eine eigene Registry gibt der Betreiber mit `--channel` und `--registry` an.
-
 ## Ziel und Vertrag
 
 Ein Administrator kann unter **Einstellungen → Server → Updates** eine signierte
@@ -26,17 +24,19 @@ erhält keine Registry-Zugangsdaten, keinen Signierschlüssel und keinen Docker-
 Im API-Container prüft der Updater nur über `lumen-backend update-probe`
 (Wartungsprotokoll, Statusantwort, laufende Arbeit); Python wird dafür nicht verwendet.
 
-Veröffentlichungen verwenden `git.example.com/lumen/{server-api,server-web,code-runtime}`.
-`lumen` ist die Paketorganisation, Forgejo die Plattform. Die Registry bleibt privat.
-Ein Betreiber richtet den lesenden Paketbenutzer und den Ed25519-Vertrauensschlüssel
-am Host ein. Das ist keine anonyme Downloadquelle.
+Ein Release-Paket bringt die Adresse seines Kanals, die Registry seiner Images und den
+öffentlichen Prüfschlüssel mit (`update-source.json`, `release.pub`). Der Kanal ist
+öffentlich: Der Update-Dienst liest die signierte `release.json` und lädt die Images
+ohne Anmeldung. Die Signatur bleibt Pflicht; ohne den Prüfschlüssel wird nichts
+eingerichtet und nichts installiert. Wer einen eigenen oder privaten Kanal verwendet,
+nennt Kanal, Registry und Schlüssel selbst und meldet sich nur dann an (unten).
 
 ## Installationstransaktion
 
 1. HTTPS ohne Weiterleitungen; Ed25519-Signatur, Ablaufzeit, steigende Sequenz,
    vollständige Image-Gruppe und SHA-256-Verweise prüfen.
-2. Alle Images mit separater privater Docker-Anmeldung herunterladen. Bis dahin
-   bleiben laufende Dienste und Daten unverändert.
+2. Alle Images herunterladen, bei einem privaten Kanal mit der eigenen Docker-Anmeldung
+   des Update-Dienstes. Bis dahin bleiben laufende Dienste und Daten unverändert.
 3. Die `compose.yaml` der Version aus ihrem API-Image lesen und mit den neuen
    Images, `.env` und `compose.override.yaml` prüfen. Passt das nicht zusammen,
    endet der Vorgang hier ohne Ausfall.
@@ -126,7 +126,8 @@ Fassung kommt am Server mit dem Paket oder Quellstand:
 einen passenden laufen; während eines Updatevorgangs bricht es ab. Es verlangt die
 `compose.yaml` im Datenordner (`./lumen install` legt sie an). Im Quellrepository
 baut es das Image vorher (der Docker-Buildcache wird verwendet), im Paket lädt
-Docker das neue Image mit der Anmeldung des Hosts (`docker login`). Nur den neueren
+Docker das neue Image (bei einer privaten Registry mit der Anmeldung des Hosts,
+`docker login`). Nur den neueren
 Stand nehmen: Ein älteres Paket ersetzt auch einen neueren Dienst.
 
 Eine geänderte Einstellung eines benannten Volumes übernimmt Compose nicht, solange
@@ -153,29 +154,47 @@ den Datenordner sieht:
 
 ## Umsetzung und Prüfung
 
-### Einmalige Einrichtung auf dem Docker-Host
+### Einrichtung auf dem Docker-Host
 
-Den öffentlichen Ed25519-Schlüssel über einen getrennt geprüften Weg beziehen.
-Der private Signierschlüssel bleibt ausschließlich bei der Release-Erstellung.
+Aus einem Release-Paket genügt ein Befehl, ohne Frage und ohne Anmeldung:
 
 ```sh
-./lumen updates configure --directory /srv/lumen --public-key /private/lumen-release.pub
+./lumen updates start --directory /srv/lumen
 ./lumen updates status --directory /srv/lumen
 ```
 
-Der Dialog fragt Paketbenutzer und verborgenen Lesetoken ab. Im Quellrepository
-wird das Updater-Image bei Bedarf gebaut; ein veröffentlichtes Containerpaket
-enthält seinen festen Image-Verweis. Danach läuft der separate Container
-`<Installationsname>-updater` mit Neustartregel. Seine Konfiguration liegt privat
-unter `<Datenordner>/updater`, der Socket unter `<Datenordner>/updater-api`.
-Der kurze Socketpfad innerhalb der Container ist `/run/lumen-updater/control.sock`;
-auch lange Installationspfade funktionieren.
+Er richtet den Update-Dienst mit Kanal, Registry und Prüfschlüssel des Pakets ein und
+startet ihn. Ein veröffentlichtes Containerpaket enthält auch den festen Image-Verweis
+des Dienstes; im Quellrepository wird das Image bei Bedarf gebaut, dort bringt nichts
+einen Kanal mit, und alles wird wie unten genannt (`--channel`, `--registry`,
+`--public-key`). Danach läuft der separate Container `<Installationsname>-updater` mit
+Neustartregel. Seine Konfiguration liegt privat unter `<Datenordner>/updater`, der
+Socket unter `<Datenordner>/updater-api`. Der kurze Socketpfad innerhalb der Container
+ist `/run/lumen-updater/control.sock`; auch lange Installationspfade funktionieren.
 
-Standardkanal: `https://git.example.com/api/packages/lumen/generic/lumen-server/stable/release.json`.
-Dies ist die vorgesehene Adresse, keine Behauptung einer bereits veröffentlichten
-Version. Mit `--channel` und `--registry` kann der Betreiber eine andere eigene
-Forgejo-Adresse bzw. Organisation einrichten. Registry und Kanal müssen denselben
-Host verwenden. Git-Push-Zugang ersetzt keine geprüfte Paketberechtigung.
+Der Schlüssel im Paket ist der öffentliche Teil (eine PEM-Datei mit einem Ed25519-Schlüssel).
+Der private Signierschlüssel bleibt ausschließlich bei der Release-Erstellung. Wer dem
+Paket nicht traut, bezieht den Schlüssel über einen getrennt geprüften Weg und gibt ihn
+mit `--public-key` an: Was der Betreiber nennt, geht dem Paket vor.
+
+Eigener Kanal, eigene Registry:
+
+```sh
+./lumen updates configure --directory /srv/lumen \
+  --channel https://updates.example.org/stable/release.json \
+  --registry images.example.org/lumen --public-key /pfad/release.pub
+```
+
+Der Kanal wird ohne Weiterleitungen gelesen und muss HTTPS verwenden. Die Registry hat
+die Form `Rechnername/Name`; sie darf auf einem anderen Rechner liegen als der Kanal.
+
+Privater Kanal: `--login` fragt einmal am Host nach dem Paketbenutzer und einem
+verborgenen Lesetoken (nur in einem Terminal). Beides liegt privat in
+`<Datenordner>/updater/config.json`, wird nur für Kanal und Image-Abruf verwendet und
+fehlt in jeder Ausgabe. Mit Anmeldung müssen Registry und Kanal denselben Rechnernamen
+haben, damit die Zugangsdaten an keinen Fremden gehen; ohne Anmeldung gilt die Regel
+nicht. Ein Zugang mit Schreibrechten gehört nicht hierher, lesen genügt. Ein späteres
+`updates configure` ohne `--login` ersetzt die Anmeldung durch keine.
 
 `updater/backup.key` zusammen mit der geschützten Konfiguration getrennt sichern.
 Das lokale verschlüsselte Repository ist ein Rückweg für den Updatevorgang, kein
@@ -197,26 +216,45 @@ Neustart des Updater-Containers wiederaufgenommen. Bei `recovery_failed` keine
 manuelle Freigabe des Webzugangs erzwingen: Sicherung, freien Speicher und
 Containerfehler am Host prüfen und den Updater danach neu starten.
 
-### Private Releases erstellen
+### Releases erstellen
 
-Alle Images einschließlich des Updaters bauen und prüfen, in die private Registry
-übertragen und ihre tatsächlichen SHA-256-Digests ermitteln. Das bestehende
-Paketwerkzeug nimmt jetzt zusätzlich `--updater-image` entgegen. Signierte
-Kanalmetadaten entstehen mit den folgenden zusätzlichen Angaben:
+Alle Images einschließlich des Updaters bauen und prüfen, in die Registry übertragen
+und ihre tatsächlichen SHA-256-Digests ermitteln. Das Paketwerkzeug bekommt die
+Kanaladresse und den öffentlichen Schlüssel als Eingabe; das sind die einzigen Stellen
+dieser Werte, im Quellcode steht keine Adresse:
 
 ```sh
-python3 deploy/container_release.py --output /private/release-42 \
-  --api-image git.example.com/lumen/server-api@sha256:API_DIGEST \
-  --web-image git.example.com/lumen/server-web@sha256:WEB_DIGEST \
-  --code-runtime-image git.example.com/lumen/code-runtime@sha256:CODE_DIGEST \
-  --updater-image git.example.com/lumen/server-updater@sha256:UPDATER_DIGEST \
-  --version 1.2.0 --sequence 42 --schema 1 --expires UNIX_ZEITPUNKT \
-  --notes-file /private/release-notes.txt --signing-key /private/release.key
+python3 deploy/container_release.py build --output /pfad/release-42 --registry images.example.org/lumen \
+  --photo-models /pfad/fotomodelle --channel https://updates.example.org/stable/release.json \
+  --public-key /pfad/release.pub --deny /pfad/sperrliste.txt
 ```
 
-Das REST-Abbild der Sicherung (`rest-server`, fester Digest in
-`deploy/container_release.py`) wird in dieselbe Registry übertragen wie die
-Lumen-Images; eine Anmeldung genügt für alle. Ein signiert erstelltes Paket
+Das Paket enthält dann `update-source.json` (Kanal und Registry der Images) und
+`release.pub`. Signierte Kanalmetadaten und das Paket mit seiner Releasekennung entstehen
+danach mit den Digests der übertragenen Images und dem privaten Schlüssel, der nie in ein
+Paket oder Abbild gelangt (`--channel` und `--public-key` immer zusammen):
+
+```sh
+python3 deploy/container_release.py --output /pfad/release-42 \
+  --api-image images.example.org/lumen/lumen-server-api@sha256:API_DIGEST \
+  --web-image images.example.org/lumen/lumen-server-web@sha256:WEB_DIGEST \
+  --code-runtime-image images.example.org/lumen/lumen-code-runtime@sha256:CODE_DIGEST \
+  --rest-image images.example.org/lumen/lumen-rest-server@sha256:REST_DIGEST \
+  --updater-image images.example.org/lumen/lumen-server-updater@sha256:UPDATER_DIGEST \
+  --channel https://updates.example.org/stable/release.json --public-key /pfad/release.pub \
+  --version 1.2.0 --sequence 42 --schema 1 --expires UNIX_ZEITPUNKT \
+  --notes-file /pfad/release-notes.txt --signing-key /pfad/release.key
+```
+
+Das Abbild der Sicherung (`lumen-rest-server`) baut `build` wie die anderen; es wird in
+dieselbe Registry übertragen, und sein Digest kommt mit `--rest-image`. Alle Images einer
+Veröffentlichung, auch das der Sicherung und der Updater, müssen aus der Registry des
+API-Images stammen. Das Datenbank-Abbild nennt das Werkzeug selbst: die unveränderte Kopie
+von PostgreSQL in dieser Registry (Kopf von `deploy/container_release.py`). Das Paket
+entsteht wie bei `build` aus einem sauberen Export von `HEAD` (Quellhinweis mit der Zeile
+`Revision:`); das Werkzeug bricht ab, wenn der Baum nicht sauber ist oder ein auf diesem
+Rechner vorhandenes Image aus einer anderen Revision gebaut wurde (Etikett
+`org.opencontainers.image.revision`; fehlende Images werden genannt und nicht geprüft). Ein signiert erstelltes Paket
 enthält seine eigene Releasekennung (`installed-release.json`). Damit kennt der
 Update-Dienst den installierten Stand und bietet schon nach dem ersten Update
 den Rückweg an.
@@ -227,10 +265,11 @@ derselben sichtbaren Version. `schema` bezeichnet die rückwärtskompatible
 Datenvertragsgruppe. Bei inkompatiblen Datenänderungen erhöhen; die frühere
 Nummer nicht nur für einen bequemeren Rollback beibehalten.
 
-Die signierte `release.json` über Forgejos private Generic Package Registry als
-`lumen-server/stable/release.json` veröffentlichen. Das quellfreie Paket enthält
+Die signierte `release.json` unter der Kanaladresse veröffentlichen, die das Paket
+nennt; der Kanal liefert sie ohne Weiterleitung aus. Das quellfreie Paket enthält
 daneben seine eigene Dateiliste und Prüfsummen. Erst nach Container-, Funktions-
-und Wiederherstellungsprüfungen signieren. Leser bekommen keine Schreibrechte.
+und Wiederherstellungsprüfungen signieren. Wer die Kanalseite pflegt, braucht
+Schreibrechte dort, kein Leser und kein Update-Dienst.
 
 Der alte Quellarchiv-Updater samt separater Host-Weboberfläche wurde durch diesen
 Weg ersetzt. Der eigenständige Export/Restore älterer Installationen über
@@ -251,8 +290,8 @@ python -m pytest tests/test_source_installer.py
 npm --prefix web run build
 ```
 
-Abnahme: ungültige Signatur, alte Sequenz, falscher Digest, fehlende Anmeldung,
-nichtadministrativer Zugriff, parallele Aufträge, aktive Arbeit, erfolgreiche
+Abnahme: ungültige Signatur, alte Sequenz, falscher Digest, falscher Prüfschlüssel,
+abgewiesene Anmeldung eines privaten Kanals, nichtadministrativer Zugriff, parallele Aufträge, aktive Arbeit, erfolgreiche
 Installation, fehlgeschlagener Start und Prozessabbruch mit Wiederherstellung.
 Browserprüfung im vorhandenen Panorama-Layout einschließlich schmaler Ansicht.
 

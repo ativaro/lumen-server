@@ -10,6 +10,7 @@ __pycache__/
 .ruff_cache/
 *.pyc
 node_modules/
+!licenses/**/node_modules/
 web/dist/
 web/dist-recovery/
 output/

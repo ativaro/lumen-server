@@ -6,6 +6,8 @@ COPY web ./
 COPY deploy/code-execution.md /deploy/code-execution.md
 COPY server/lumen_about.json /server/lumen_about.json
 RUN npm run build && npm run build:diagnostics
+# License texts that Alpine's packages and Caddy's image do not bring: Debian's verbatim copies.
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS license-texts
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 RUN apk upgrade --no-cache && setcap -r /usr/bin/caddy
 COPY --from=build /build/dist /srv
@@ -18,3 +20,6 @@ CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
 
 COPY licenses /srv/notices
 COPY THIRD_PARTY_NOTICES.md /srv/THIRD_PARTY_NOTICES.md
+COPY LICENSE /srv/LICENSE
+COPY --from=license-texts /usr/share/common-licenses /srv/notices/common
+COPY --from=license-texts /usr/share/common-licenses/Apache-2.0 /srv/notices/caddy/LICENSE

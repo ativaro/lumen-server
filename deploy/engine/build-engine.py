@@ -126,7 +126,7 @@ def build(work, output):
     shutil.copy2(engine, output / "opencode")
     (output / "opencode").chmod(0o755)
     for name, file in {"OpenCode-MIT.txt": source / "LICENSE", "MCP-SDK-MIT.txt": sdk / "LICENSE",
-                       "source.tar.gz": work / "downloads/source.tar.gz", "upstream-source.patch": patch,
+                       "upstream-source.patch": patch,
                        "models.dev-api.json.gz": models_gz, "permission-metadata.patch": permission_patch}.items():
         shutil.copy2(file, output / name)
     receipt = {"version": version, "target": "linux-x64", "binary_sha256": digest(output / "opencode"),

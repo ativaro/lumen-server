@@ -34,7 +34,9 @@ RUN curl -fsSL https://registry.npmjs.org/npm/-/npm-11.21.2.tgz -o /tmp/npm.tgz 
     npm install -g --no-audit --no-fund /tmp/npm.tgz && rm /tmp/npm.tgz && npm --version | grep -qx 11.21.2
 WORKDIR /sdk
 COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && chmod -R a-w /sdk
+# A package ships its authors' instructions for coding agents; no published image carries them.
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && \
+    find /sdk \( -name AGENTS.md -o -name CLAUDE.md \) -delete && chmod -R a-w /sdk
 
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -51,6 +53,8 @@ COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-outp
 COPY --from=node /sdk /usr/local/lib/lumen-engine-sdk
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+# Node.js's license with those of everything it links; npm's own lies in its folder.
+COPY --from=node /usr/local/LICENSE /app/licenses/node/LICENSE
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 RUN useradd --uid 10001 --create-home lumen
 COPY LICENSE THIRD_PARTY_NOTICES.md /app/

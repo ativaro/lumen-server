@@ -18,9 +18,55 @@ use tokio::{process::Command, sync::Mutex as AsyncMutex};
 pub struct Config {
     pub channel: String,
     pub registry: String,
-    pub username: String,
-    pub token: String,
+    /// Only a private channel needs a package login; the public one is read without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     pub public_key: String,
+}
+
+impl Config {
+    fn login(&self) -> Option<(&str, &str)> {
+        Some((self.username.as_deref()?, self.token.as_deref()?))
+    }
+}
+
+/// What a release package brings for its updates: the file with the address of its channel and registry,
+/// and the public key that every release has to be signed with. The one place for the three values.
+pub const PACKAGE_SOURCE: &str = "update-source.json";
+pub const PACKAGE_KEY: &str = "release.pub";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageSource {
+    channel: String,
+    registry: String,
+}
+
+/// What `configure` is told. A value that is missing comes from the release package.
+#[derive(Default)]
+pub struct Wanted {
+    pub package: Option<PathBuf>,
+    pub channel: Option<String>,
+    pub registry: Option<String>,
+    pub public_key: Option<PathBuf>,
+    /// Package user and token of a private channel.
+    pub login: Option<(String, String)>,
+}
+
+/// The Ed25519 key of a PEM file as the 32 bytes the signature check needs, in base64.
+pub fn public_key_from_pem(pem: &str) -> Result<String> {
+    let der = BASE64_STANDARD.decode(
+        pem.lines()
+            .filter(|l| !l.starts_with("---"))
+            .collect::<String>(),
+    )?;
+    ensure!(
+        der.len() == 44 && der[..12] == [48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0],
+        "Ein öffentlicher Ed25519-PEM-Schlüssel wird benötigt."
+    );
+    Ok(BASE64_STANDARD.encode(&der[12..]))
 }
 
 pub struct Runtime {
@@ -55,15 +101,33 @@ pub fn root_metadata(root: &Path) -> Result<Value> {
     Ok(info)
 }
 
-pub fn configure(
-    root: &Path,
-    channel: String,
-    registry: String,
-    public_key: String,
-    username: String,
-    token: String,
-) -> Result<()> {
-    let metadata = root_metadata(root)?;
+/// The settings of the update service from what is given and what the package brings; nothing is written.
+fn settings(wanted: Wanted) -> Result<Config> {
+    let package = match &wanted.package {
+        Some(folder) => match fs::read(folder.join(PACKAGE_SOURCE)) {
+            Ok(data) => Some(serde_json::from_slice::<PackageSource>(&data)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        },
+        None => None,
+    };
+    let channel = wanted
+        .channel
+        .or(package.as_ref().map(|p| p.channel.clone()))
+        .context("Kein Versionskanal: dieses Paket nennt keinen. Mit --channel angeben.")?;
+    let registry = wanted
+        .registry
+        .or(package.as_ref().map(|p| p.registry.clone()))
+        .context("Keine Registry: dieses Paket nennt keine. Mit --registry angeben.")?;
+    let key_file = wanted
+        .public_key
+        .or(wanted.package.map(|p| p.join(PACKAGE_KEY)).filter(|p| p.is_file()))
+        .context("Kein Prüfschlüssel: dieses Paket bringt keinen mit. Mit --public-key die PEM-Datei des öffentlichen Ed25519-Schlüssels angeben.")?;
+    let public_key = public_key_from_pem(&fs::read_to_string(key_file)?)?;
+    let (username, token) = match wanted.login {
+        Some((username, token)) => (Some(username), Some(token)),
+        None => (None, None),
+    };
     let url = reqwest::Url::parse(&channel)?;
     ensure!(
         url.scheme() == "https"
@@ -74,32 +138,48 @@ pub fn configure(
         "Eine HTTPS-Kanaladresse ohne Zugangsdaten verwenden."
     );
     ensure!(
-        reqwest::Url::parse(&format!("https://{registry}"))?.host_str() == url.host_str()
-            && registry.split('/').count() == 2
+        registry.split('/').count() == 2
             && registry
                 .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b".-:/_".contains(&c)),
-        "Registry und Kanal müssen zur selben Plattform gehören."
+                .all(|c| c.is_ascii_alphanumeric() || b".-:/_".contains(&c))
+            && reqwest::Url::parse(&format!("https://{registry}"))?
+                .host_str()
+                .is_some(),
+        "Die Registry muss die Form Rechnername/Name haben."
     );
-    ensure!(
-        !username.is_empty() && !token.is_empty() && username.len() < 256 && token.len() < 4096,
-        "Paketbenutzer und Token fehlen."
-    );
-    ensure!(
-        BASE64_STANDARD.decode(&public_key)?.len() == 32,
-        "Ein Ed25519-Schlüssel mit 32 Bytes wird benötigt."
-    );
+    if username.is_some() {
+        // The login goes to both addresses; it must not reach a stranger.
+        ensure!(
+            reqwest::Url::parse(&format!("https://{registry}"))?.host_str() == url.host_str(),
+            "Mit Anmeldung müssen Registry und Kanal denselben Rechnernamen haben."
+        );
+        ensure!(
+            username
+                .as_ref()
+                .is_some_and(|u| !u.is_empty() && u.len() < 256)
+                && token
+                    .as_ref()
+                    .is_some_and(|t| !t.is_empty() && t.len() < 4096),
+            "Paketbenutzer und Token fehlen."
+        );
+    }
+    Ok(Config {
+        channel,
+        registry,
+        username,
+        token,
+        public_key,
+    })
+}
+
+pub fn configure(root: &Path, wanted: Wanted) -> Result<()> {
+    let metadata = root_metadata(root)?;
+    let config = settings(wanted)?;
     let home = root.join("updater");
     fs::create_dir_all(&home)?;
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-    let config = Config {
-        channel,
-        registry,
-        public_key,
-        username,
-        token,
-    };
     atomic(&home.join("config.json"), &serde_json::to_vec(&config)?)?;
+    registry_login(&home, &config)?;
     if !home.join("backup.key").exists() {
         let mut bytes = [0; 32];
         SystemRandom::new()
@@ -129,6 +209,25 @@ pub fn configure(
     Ok(())
 }
 
+/// Docker's login for the registry of this update service. Without a login there is none: a public registry is
+/// read without one, and a login left by an earlier setup goes.
+fn registry_login(home: &Path, config: &Config) -> Result<()> {
+    let file = home.join("docker/config.json");
+    let Some((username, token)) = config.login() else {
+        return match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    };
+    fs::create_dir_all(home.join("docker"))?;
+    let auth = BASE64_STANDARD.encode(format!("{username}:{token}"));
+    let registry = config.registry.split('/').next().unwrap();
+    atomic(
+        &file,
+        &serde_json::to_vec(&json!({"auths":{registry:{"auth":auth}}}))?,
+    )
+}
+
 impl Runtime {
     pub fn host_lock(&self) -> Result<fs::File> {
         let file = fs::OpenOptions::new()
@@ -137,6 +236,13 @@ impl Runtime {
         file.try_lock()
             .context("Eine Installation am Host läuft bereits.")?;
         Ok(file)
+    }
+    /// The host lock once the state agrees with what is installed. The lock is for what touches the installation,
+    /// so a caller keeps it only that long: never across a wait for the network.
+    pub fn host_lock_synced(&self) -> Result<fs::File> {
+        let lock = self.host_lock()?;
+        self.reconcile_images()?;
+        Ok(lock)
     }
     pub fn open(root: PathBuf) -> Result<Self> {
         root_metadata(&root)?;
@@ -282,10 +388,11 @@ impl Runtime {
         // Keep diagnostics private; never return child output through the control API.
         if !output.status.success() && args.first() != Some(&"inspect") {
             let mut diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
-            let mut secrets = vec![
-                self.config.token.clone(),
-                BASE64_STANDARD.encode(format!("{}:{}", self.config.username, self.config.token)),
-            ];
+            let mut secrets = vec![];
+            if let Some((username, token)) = self.config.login() {
+                secrets.push(token.to_owned());
+                secrets.push(BASE64_STANDARD.encode(format!("{username}:{token}")));
+            }
             if let Ok(metadata) = root_metadata(&self.root)
                 && let Some(values) = metadata["secrets"].as_object()
             {
@@ -451,17 +558,28 @@ impl Runtime {
         .context("Die Einstellungen dieser Version fehlen in ihrem API-Image.")
     }
 
+    /// The request for the signed release list: with the package login of a private channel, else as it is.
+    fn channel_request(&self) -> reqwest::RequestBuilder {
+        let request = self.client.get(&self.config.channel);
+        match self.config.login() {
+            Some((username, token)) => request.basic_auth(username, Some(token)),
+            None => request,
+        }
+    }
+
     pub async fn check(&self) -> Result<()> {
         self.phase("checking", "Freigegebene Version wird geprüft.")?;
-        let mut response = self
-            .client
-            .get(&self.config.channel)
-            .basic_auth(&self.config.username, Some(&self.config.token))
-            .send()
-            .await?;
+        let mut response = self.channel_request().send().await?;
+        let status = response.status();
         ensure!(
-            response.status().is_success(),
-            "Versionskanal ist nicht erreichbar oder die Anmeldung wurde abgewiesen."
+            status.is_success(),
+            "{}",
+            match (status.as_u16(), self.config.login().is_some()) {
+                (401 | 403, true) => "Der Versionskanal hat die Anmeldung abgewiesen.",
+                (401 | 403, false) =>
+                    "Der Versionskanal verlangt eine Anmeldung. Am Server ./lumen updates configure --login ausführen.",
+                _ => "Versionskanal ist nicht erreichbar.",
+            }
         );
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
@@ -517,18 +635,8 @@ impl Runtime {
 
     pub async fn download(&self) -> Result<()> {
         let candidate = self.candidate()?;
-        self.phase(
-            "downloading",
-            "Images werden aus der privaten Registry geladen.",
-        )?;
-        let registry = self.config.registry.split('/').next().unwrap();
-        fs::create_dir_all(self.home.join("docker"))?;
-        let auth =
-            BASE64_STANDARD.encode(format!("{}:{}", self.config.username, self.config.token));
-        atomic(
-            &self.home.join("docker/config.json"),
-            &serde_json::to_vec(&json!({"auths":{registry:{"auth":auth}}}))?,
-        )?;
+        self.phase("downloading", "Images werden geladen.")?;
+        registry_login(&self.home, &self.config)?;
         for image in candidate.images.values() {
             self.docker(&["pull", image]).await?;
         }
@@ -872,8 +980,8 @@ mod tests {
             serde_json::to_vec(&Config {
                 channel: "https://example.test/release.json".into(),
                 registry: "example.test/lumen".into(),
-                username: "user".into(),
-                token: "private-token".into(),
+                username: Some("user".into()),
+                token: Some("private-token".into()),
                 public_key: BASE64_STANDARD.encode([0; 32]),
             })
             .unwrap(),
@@ -920,8 +1028,8 @@ mod tests {
             serde_json::to_vec(&Config {
                 channel: "https://example.test/release.json".into(),
                 registry: "example.test/lumen".into(),
-                username: "synthetic".into(),
-                token: "synthetic".into(),
+                username: None,
+                token: None,
                 public_key: BASE64_STANDARD.encode([0; 32]),
             })
             .unwrap(),
@@ -972,8 +1080,8 @@ mod tests {
         let config = Config {
             channel: "https://example.test/release.json".into(),
             registry: "example.test/lumen".into(),
-            username: "synthetic".into(),
-            token: "synthetic".into(),
+            username: None,
+            token: None,
             public_key: BASE64_STANDARD.encode([0; 32]),
         };
         fs::write(
@@ -1040,8 +1148,8 @@ mod tests {
         let config = Config {
             channel: "https://example.test/release.json".into(),
             registry: "example.test/lumen".into(),
-            username: "synthetic".into(),
-            token: "synthetic".into(),
+            username: None,
+            token: None,
             public_key: BASE64_STANDARD.encode(key.public_key().as_ref()),
         };
         fs::write(
@@ -1184,8 +1292,8 @@ esac
             &serde_json::to_string(&Config {
                 channel: "https://example.test/release.json".into(),
                 registry: "example.test/lumen".into(),
-                username: "synthetic".into(),
-                token: "synthetic".into(),
+                username: None,
+                token: None,
                 public_key: BASE64_STANDARD.encode(key.public_key().as_ref()),
             })
             .unwrap(),
@@ -1264,6 +1372,246 @@ esac
         );
         assert_eq!(runtime.state.lock().unwrap().phase, "recovered");
         assert_eq!(own_files(), own);
+        fs::remove_dir_all(root).unwrap();
+    }
+    /// A public key as the package keeps it: the PEM file of the key a release is signed with.
+    fn public_pem() -> (String, [u8; 32]) {
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let raw: [u8; 32] = key.public_key().as_ref().try_into().unwrap();
+        let der = [&[48, 42, 48, 5, 6, 3, 43, 101, 112, 3, 33, 0][..], &raw[..]].concat();
+        let pem = format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            BASE64_STANDARD.encode(der)
+        );
+        (pem, raw)
+    }
+
+    fn package(name: &str, source: Option<&str>, key: Option<&str>) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "lumen-update-package-{name}-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        if let Some(source) = source {
+            fs::write(folder.join(PACKAGE_SOURCE), source).unwrap();
+        }
+        if let Some(key) = key {
+            fs::write(folder.join(PACKAGE_KEY), key).unwrap();
+        }
+        folder
+    }
+
+    const PUBLIC_SOURCE: &str = r#"{"channel":"https://updates.example.test/release.json","registry":"images.example.test/lumen"}"#;
+
+    #[test]
+    fn a_package_brings_channel_registry_and_key_and_needs_no_login() {
+        let (pem, raw) = public_pem();
+        let folder = package("public", Some(PUBLIC_SOURCE), Some(&pem));
+        let config = settings(Wanted {
+            package: Some(folder.clone()),
+            ..Wanted::default()
+        })
+        .unwrap();
+        assert_eq!(config.channel, "https://updates.example.test/release.json");
+        // Channel and registry may be on different hosts: nothing secret goes to either.
+        assert_eq!(config.registry, "images.example.test/lumen");
+        assert_eq!(BASE64_STANDARD.decode(&config.public_key).unwrap(), raw);
+        assert!(config.login().is_none());
+        // What is stored for an anonymous setup names no login, and a stored private setup still reads.
+        let stored = serde_json::to_string(&config).unwrap();
+        assert!(!stored.contains("username") && !stored.contains("token"));
+        let old = format!(
+            r#"{{"channel":"https://git.example.test/r.json","registry":"git.example.test/lumen","username":"u","token":"t","public_key":"{}"}}"#,
+            config.public_key
+        );
+        assert_eq!(
+            serde_json::from_str::<Config>(&old).unwrap().login(),
+            Some(("u", "t"))
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_the_operator_names_wins_over_the_package_and_nothing_replaces_the_key() {
+        let (pem, _) = public_pem();
+        let (own_pem, own_raw) = public_pem();
+        let folder = package("override", Some(PUBLIC_SOURCE), Some(&pem));
+        let own = folder.join("own.pub");
+        fs::write(&own, &own_pem).unwrap();
+        let config = settings(Wanted {
+            package: Some(folder.clone()),
+            channel: Some("https://own.example.test/stable/release.json".into()),
+            registry: Some("own.example.test/team".into()),
+            public_key: Some(own),
+            login: Some(("reader".into(), "secret".into())),
+        })
+        .unwrap();
+        assert_eq!(
+            config.channel,
+            "https://own.example.test/stable/release.json"
+        );
+        assert_eq!(config.registry, "own.example.test/team");
+        assert_eq!(BASE64_STANDARD.decode(&config.public_key).unwrap(), own_raw);
+        assert_eq!(config.login(), Some(("reader", "secret")));
+
+        // Without a key file there is no setup: the signature stays the one thing that is trusted.
+        let keyless = package("keyless", Some(PUBLIC_SOURCE), None);
+        let error = settings(Wanted {
+            package: Some(keyless.clone()),
+            ..Wanted::default()
+        })
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("Prüfschlüssel"));
+        // A key that is not an Ed25519 key is refused, not skipped.
+        fs::write(
+            keyless.join(PACKAGE_KEY),
+            "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n",
+        )
+        .unwrap();
+        assert!(
+            settings(Wanted {
+                package: Some(keyless.clone()),
+                ..Wanted::default()
+            })
+            .is_err()
+        );
+        for folder in [folder, keyless] {
+            fs::remove_dir_all(folder).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_source_tree_has_no_defaults_and_the_login_stays_with_its_own_platform() {
+        let (pem, _) = public_pem();
+        let key = package("tree", None, Some(&pem));
+        let given = |channel: &str, registry: &str, login: bool| Wanted {
+            package: Some(key.clone()),
+            channel: Some(channel.into()),
+            registry: Some(registry.into()),
+            login: login.then(|| ("reader".into(), "secret".into())),
+            ..Wanted::default()
+        };
+        // No update-source.json: channel and registry have to be named.
+        let error = settings(Wanted {
+            package: Some(key.clone()),
+            ..Wanted::default()
+        })
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("--channel"));
+        assert!(
+            settings(given(
+                "https://git.example.test/r.json",
+                "git.example.test/lumen",
+                true
+            ))
+            .is_ok()
+        );
+        // A login for a channel on one host and a registry on another would send it to a stranger.
+        let error = settings(given(
+            "https://git.example.test/r.json",
+            "images.example.test/lumen",
+            true,
+        ))
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("denselben Rechnernamen"));
+        assert!(
+            settings(given(
+                "https://git.example.test/r.json",
+                "images.example.test/lumen",
+                false
+            ))
+            .is_ok()
+        );
+        // The channel is read over HTTPS, without credentials in the address.
+        for channel in [
+            "http://git.example.test/r.json",
+            "https://user:pw@git.example.test/r.json",
+            "https://git.example.test/r.json?token=1",
+        ] {
+            assert!(
+                settings(given(channel, "git.example.test/lumen", false)).is_err(),
+                "{channel}"
+            );
+        }
+        assert!(
+            settings(given(
+                "https://git.example.test/r.json",
+                "git.example.test",
+                false
+            ))
+            .is_err()
+        );
+        assert!(
+            settings(given(
+                "https://git.example.test/r.json",
+                "git.example.test/a/b",
+                false
+            ))
+            .is_err()
+        );
+        fs::remove_dir_all(key).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_public_channel_is_asked_and_pulled_from_without_a_login() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root =
+            std::env::temp_dir().join(format!("lumen-update-anonymous-{}", std::process::id()));
+        fs::create_dir_all(root.join("updater/docker")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        let mut config = Config {
+            channel: "https://updates.example.test/release.json".into(),
+            registry: "images.example.test/lumen".into(),
+            username: Some("reader".into()),
+            token: Some("secret".into()),
+            public_key: BASE64_STANDARD.encode([0; 32]),
+        };
+        let write = |config: &Config| {
+            fs::write(
+                root.join("updater/config.json"),
+                serde_json::to_vec(config).unwrap(),
+            )
+            .unwrap()
+        };
+        let header = |runtime: &Runtime| {
+            let request = runtime.channel_request().build().unwrap();
+            request
+                .headers()
+                .get("authorization")
+                .map(|v| v.to_str().unwrap().to_owned())
+        };
+        write(&config);
+        let private = Runtime::open(root.clone()).unwrap();
+        assert!(header(&private).unwrap().starts_with("Basic "));
+        // Docker's login is written for the registry host, and goes again when the setup has none.
+        let login = root.join("updater/docker/config.json");
+        registry_login(&private.home, &private.config).unwrap();
+        let written = fs::read_to_string(&login).unwrap();
+        assert!(
+            written.contains("images.example.test")
+                && !written.contains("images.example.test/lumen")
+        );
+        config.username = None;
+        config.token = None;
+        write(&config);
+        let public = Runtime::open(root.clone()).unwrap();
+        assert!(header(&public).is_none());
+        registry_login(&public.home, &public.config).unwrap();
+        assert!(!login.exists());
+        registry_login(&public.home, &public.config).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

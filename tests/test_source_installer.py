@@ -73,8 +73,9 @@ elif args[:1]==['run']:
             import subprocess
             mount=next(a for a in args if a.startswith('type=bind,src='))
             directory=mount.split('src=',1)[1].split(',dst=',1)[0]
-            # The native installer itself; owners stay unchanged in this unprivileged test.
-            env=dict(os.environ, LUMEN_TEST_INSTALL_OWNERS='keep')
+            # The native installer itself; owners stay unchanged in this unprivileged test. As in a container, it sees
+            # only the variables that were passed with --env.
+            env={'LUMEN_TEST_INSTALL_OWNERS':'keep', **dict(a.split('=',1) for i,a in enumerate(args) if args[i-1]=='--env')}
             sys.exit(subprocess.run([BINARY,'container-install',*command,'--directory',directory],env=env).returncode)
 elif 'compose' in args:
     if 'ps' in args and 'web' in args: print('fixture-web')
@@ -104,7 +105,8 @@ class SourceInstallerTests(unittest.TestCase):
                         + str(self.root / "no-avx2") + ' ]; exit; }\nexec /usr/bin/grep "$@"\n')
         grep.chmod(0o755)
         self.data = self.root / "instance"
-        self.env = dict(os.environ, PATH=str(self.bin) + ":/usr/bin:/bin", HOME=str(self.root))
+        # The messages follow the system language; the assertions below read the German ones.
+        self.env = dict(os.environ, PATH=str(self.bin) + ":/usr/bin:/bin", HOME=str(self.root), LC_ALL="de_DE.UTF-8")
 
     def run_installer(self, *args, entry="lumen", directory=True, open_browser=False):
         command = ["sh", str(ROOT / entry), *args]
@@ -124,7 +126,7 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
         self.assertTrue(all(':building-' in c[c.index('-t')+1]
                             for c in self.calls() if c[0]=='build'))
-        self.assertFalse(any("git.example.com" in " ".join(c) for c in self.calls()))
+        self.assertFalse(any(c[:1] in (["login"], ["pull"]) for c in self.calls()))  # no registry is asked for anything
         settings = (self.data / ".env").read_bytes()
         self.assertIn(b"http://localhost:18080", settings)
         self.assertIn(b'LUMEN_COOKIE_SECURE="false"', settings)
@@ -132,12 +134,29 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertIn("LUMEN_API_IMAGE=lumen-server-api:build-" + "1" * 64, images)
         self.assertIn("LUMEN_REST_IMAGE=lumen-rest-server:build-" + "4" * 64, images)
         self.assertEqual(len([c for c in self.calls() if c[0] == "tag"]), 4)
+        # Every call of the helper program (check of the machine, preparation, answer of the web page) names the language.
+        helpers = [c for c in self.calls() if c[0] == "run" and ("container-install" in c or c[-1] == "preflight")]
+        self.assertGreaterEqual(len(helpers), 4)
+        self.assertTrue(all("LUMEN_LANG=de" in c for c in helpers), helpers)
         (self.data / "app" / "keep").write_text("private content")
         second = self.run_installer("start")
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual((self.data / ".env").read_bytes(), settings)
         self.assertEqual((self.data / "app" / "keep").read_text(), "private content")
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 5)
+
+    def test_the_helper_program_refuses_in_the_language_of_the_launcher(self):
+        # The refusal comes from the native program in its container; the launcher tells it which language to use.
+        german = ("de_DE.UTF-8", "Lumen: Die E-Mail-Adresse ist ungültig", "email address")
+        english = ("C", "Lumen: The email address is invalid", "E-Mail")
+        for locale, said, other in (german, english):
+            (self.root / "calls.jsonl").unlink(missing_ok=True)
+            self.env["LC_ALL"] = locale
+            result = self.run_installer("install", "--build", "--email", "no-address")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(said, result.stderr)
+            self.assertNotIn(other, result.stderr)
+            self.assertFalse((self.data / ".lumen-install.json").exists())
 
     def test_build_without_buildx_stops_before_any_build_and_names_the_package(self):
         (self.root / "no-buildx").touch()
@@ -339,6 +358,19 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertIn("Ein Updatevorgang läuft", result.stderr)
         self.assertEqual((removed, started), ([], []))
 
+    def test_the_launcher_waits_for_the_update_service_instead_of_failing(self):
+        lock = self.data / "updater-api/operation.lock"
+        lock.parent.mkdir(parents=True)
+        with lock.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            release = threading.Timer(2, lambda: fcntl.flock(held, fcntl.LOCK_UN))
+            release.start()
+            result = self.run_installer("start")
+            release.join()
+        # What comes after the lock is not the question here; it only must not be the refusal.
+        self.assertIn("warte", result.stdout)
+        self.assertNotIn("Updatevorgang", result.stderr)
+
     def test_updates_start_keeps_the_old_service_when_the_new_image_is_not_there(self):
         script = self.updater(running=OLD)
         (self.root / "no-updater-image").touch()
@@ -364,6 +396,51 @@ class SourceInstallerTests(unittest.TestCase):
         rebuilt = "lumen-server-updater:build-" + "b" * 64
         self.assertEqual((len(removed), started), (1, [rebuilt]))
         self.assertEqual((self.data / "updater.image").read_text(), rebuilt + "\n")
+
+    def configured_calls(self):
+        return [c for c in self.calls() if c[:1] == ["run"] and "configure" in c]
+
+    def test_updates_start_sets_the_service_up_from_what_the_package_brings(self):
+        """A release package names its channel and key: no question, no login, no option."""
+        script = self.updater()
+        (self.data / "updater/config.json").unlink()
+        (script.parent / "update-source.json").write_text("{}")
+        (script.parent / "release.pub").write_text("key")
+        result, removed, started = self.start_updates(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (call,) = self.configured_calls()
+        rest = call[call.index("configure") :]
+        self.assertEqual(rest, ["configure", str(self.data), "--package", "/run/package"])
+        # It reads nothing from the terminal or from a piped script, and sees the package read-only.
+        self.assertNotIn("-i", call)
+        self.assertIn(f"{script.parent}:/run/package:ro", call)
+        self.assertEqual(call[call.index("--network") + 1], "none")
+        self.assertEqual(started, [NEW])
+
+    def test_updates_configure_takes_a_channel_of_ones_own_and_asks_for_a_login_only_on_request(self):
+        script = self.updater()
+        public = self.root / "operator.pub"
+        public.write_text("key")
+        run = lambda *args: subprocess.run(["sh", str(script), "configure", "--directory", str(self.data), *args],
+                                           env=self.env, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        result = run("--channel", "https://updates.example.test/release.json", "--registry", "images.example.test/lumen",
+                     "--public-key", str(public))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (call,) = self.configured_calls()
+        self.assertEqual(call[call.index("configure") :],
+                         ["configure", str(self.data), "--package", "/run/package", "--channel", "https://updates.example.test/release.json",
+                          "--registry", "images.example.test/lumen", "--public-key", "/run/release.pub"])
+        self.assertIn(f"{public}:/run/release.pub:ro", call)
+        self.assertNotIn("--login", call)
+        # A login is typed at the host, in a terminal: without one nothing is configured.
+        (self.root / "calls.jsonl").unlink()
+        result = run("--login")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Terminal", result.stderr)
+        self.assertEqual(self.configured_calls(), [])
+        result = run("--public-key", str(self.root / "missing.pub"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.configured_calls(), [])
 
     def test_failed_service_start_is_not_reported_as_ready(self):
         (self.root / "fail-start").touch()
@@ -427,6 +504,8 @@ class SourceInstallerTests(unittest.TestCase):
             again = subprocess.run(["sh", str(package / "lumen"), action, "--directory", str(self.data), "--no-open"],
                                    env=self.env, capture_output=True, text=True, timeout=20)
             self.assertEqual(again.returncode, 0, again.stderr)
+            # Only an install, which a package would apply, says that the update service keeps the version, and where to update.
+            self.assertEqual("Einstellungen → Server → Updates" in again.stdout, action == "install", again.stdout)
             self.assertEqual(images.read_text(), updated, action + " rolled the update back")
             self.assertEqual(settings.read_text(), newer, action + " rolled the settings back")
             composed = [c for c in self.calls() if c[0] == "compose" and "--env-file" in c]
@@ -490,6 +569,7 @@ class SourceInstallerTests(unittest.TestCase):
         tools = {
             "helm": '#!/bin/sh\nprintf "%s\\n" "$@" >> ' + str(self.root / "helm-args") + "\n",
             "kubectl": """#!/bin/sh
+printf '%s\\n' "$*" >> """ + str(self.root / "kubectl-args") + """
 case "$*" in
  *'get secret'*) printf 'YSArJiU=';;
  *LUMEN_ORIGIN*) printf 'https://lumen.example.invalid';;
@@ -519,6 +599,9 @@ esac
         for key, value in zip(("api", "web", "code", "backups"), pushed):
             self.assertIn("images." + key + "=" + value + "\n", helm)
         self.assertIn("#setup=%61%20%2b%26%25", result.stdout)
+        # The check of the machine inside the cluster prints in the language of the launcher as well.
+        self.assertIn("exec lumen-server-app-0 -c api -- env LUMEN_LANG=de /usr/local/bin/lumen-backend container-install preflight",
+                      (self.root / "kubectl-args").read_text())
         self.assertFalse(self.data.exists())
 
 

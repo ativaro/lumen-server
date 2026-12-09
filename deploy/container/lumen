@@ -1,7 +1,159 @@
 #!/bin/sh
 set -eu
 umask 077
-fail() { printf 'Lumen: %s\n' "$*" >&2; exit 1; }
+# Language of every message: German if LC_ALL, LC_MESSAGES or LANG (the first of them that is not empty) begins with "de",
+# otherwise English. The same rule is in install.sh and updates.
+lang=en
+for locale in "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANG:-}"; do
+ if [ -n "$locale" ]; then
+  case $locale in de*) lang=de;; esac
+  break
+ fi
+done
+# All messages of this program (kubernetes.sh included), each in both languages: key, then the text as a printf format (%s
+# for a value, \n for a line break, no apostrophe). A test checks that every key exists in both languages and that no message
+# mixes them.
+text() { # key [value ...]
+ fmt="[$lang.$1]"
+ case $lang.$1 in
+  de.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PFAD --public-key DATEI]';;
+  en.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptions: --directory PATH --origin URL --bind IP --name NAME --email ADDRESS --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PATH] [--values FILE]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PATH --public-key FILE]';;
+  de.unknown_command) fmt='Unbekannter Befehl. Hilfe: ./lumen --help';;
+  en.unknown_command) fmt='Unknown command. Help: ./lumen --help';;
+  de.option_value) fmt='Wert fehlt für %s.';;
+  en.option_value) fmt='The value for %s is missing.';;
+  de.option_unknown) fmt='Unbekannte Option: %s';;
+  en.option_unknown) fmt='Unknown option: %s';;
+  de.kube_options) fmt='Kubernetes-Optionen benötigen --kubernetes.';;
+  en.kube_options) fmt='Kubernetes options need --kubernetes.';;
+  de.build_source_only) fmt='--build ist für install im Quellrepository vorgesehen.';;
+  en.build_source_only) fmt='--build is meant for install in the source repository.';;
+  de.linux_only) fmt='Lumen läuft nur auf Linux. Den Befehl auf dem Linux-Server ausführen.';;
+  en.linux_only) fmt='Lumen runs on Linux only. Run the command on the Linux server.';;
+  de.need_x86_64) fmt='Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';;
+  en.need_x86_64) fmt='Lumen needs a 64-bit computer with an Intel or AMD processor (x86_64). ARM is not supported yet.';;
+  de.need_processors) fmt='Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.';;
+  en.need_processors) fmt='This computer has only one processor core, and Lumen needs at least two. Give the virtual machine a second core (or ask your provider for one), then run the same command again.';;
+  de.need_avx2) fmt='Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
+  en.need_avx2) fmt='The processor lacks AVX2, which Lumen needs. In a virtual machine, set the processor type to "host"; otherwise use a newer computer. Then run the same command again.';;
+  de.need_kernel) fmt='Der Linux-Kern dieses Rechners (%s) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS.';;
+  en.need_kernel) fmt='The Linux kernel of this computer (%s) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). Use a newer Linux version, for example Ubuntu Server 26.04 LTS.';;
+  de.docker_missing) fmt='Docker fehlt. Auf Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Danach denselben Befehl noch einmal.';;
+  en.docker_missing) fmt='Docker is missing. On Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Then run the same command again.';;
+  de.compose_missing) fmt='Docker Compose fehlt. Auf Ubuntu: sudo apt install docker-compose-v2 (bei Docker aus dem Docker-Repository: sudo apt install docker-compose-plugin). Danach denselben Befehl noch einmal.';;
+  en.compose_missing) fmt='Docker Compose is missing. On Ubuntu: sudo apt install docker-compose-v2 (for Docker from the Docker repository: sudo apt install docker-compose-plugin). Then run the same command again.';;
+  de.docker_silent) fmt='Docker antwortet nicht. Dienst starten: sudo systemctl enable --now docker. Fehlt deinem Benutzer das Recht: sudo usermod -aG docker "$USER", dann ab- und wieder anmelden. Danach denselben Befehl noch einmal.';;
+  en.docker_silent) fmt='Docker does not respond. Start the service: sudo systemctl enable --now docker. If your user lacks the permission: sudo usermod -aG docker "$USER", then sign out and in again. Then run the same command again.';;
+  de.docker_remote) fmt='Docker zeigt auf einen anderen Rechner. Zurückstellen mit: unset DOCKER_HOST; docker context use default. Danach denselben Befehl noch einmal.';;
+  en.docker_remote) fmt='Docker points to another computer. Switch back with: unset DOCKER_HOST; docker context use default. Then run the same command again.';;
+  de.docker_rootless) fmt='Rootless Docker geht mit Lumen noch nicht. Das Docker verwenden, das als Systemdienst läuft: docker context use default.';;
+  en.docker_rootless) fmt='Rootless Docker does not work with Lumen yet. Use the Docker that runs as a system service: docker context use default.';;
+  de.no_buildx) fmt='Zum Selberbauen fehlt Docker Buildx. Auf Ubuntu: sudo apt install docker-buildx (bei Docker aus dem Docker-Repository: sudo apt install docker-buildx-plugin). Danach denselben Befehl noch einmal.';;
+  en.no_buildx) fmt='Docker Buildx is missing for building it yourself. On Ubuntu: sudo apt install docker-buildx (for Docker from the Docker repository: sudo apt install docker-buildx-plugin). Then run the same command again.';;
+  de.retry) fmt='Die Fehlermeldung steht darüber. Bei abgebrochenem Download oder vollem Speicher (df -h) denselben Befehl noch einmal; fertige Schritte werden wiederverwendet.';;
+  en.retry) fmt='The error message is above. After an interrupted download or full storage (df -h), run the same command again; finished steps are reused.';;
+  de.step_check) fmt='1/4 · Docker, Prozessor und Kernel prüfen …';;
+  en.step_check) fmt='1/4 · Checking Docker, processor and kernel …';;
+  de.check_build_failed) fmt='Die Systemprüfung ließ sich nicht bauen. %s';;
+  en.check_build_failed) fmt='The system check could not be built. %s';;
+  de.system_check_failed) fmt='Lumen kann auf diesem Rechner so nicht laufen. Der Satz darüber nennt den Grund.';;
+  en.system_check_failed) fmt='Lumen cannot run on this computer like this. The sentence above gives the reason.';;
+  de.step_build) fmt='2/4 · Lumen-Images bauen …';;
+  en.step_build) fmt='2/4 · Building the Lumen images …';;
+  de.image_build_failed) fmt='%s-Image konnte nicht gebaut werden. %s';;
+  en.image_build_failed) fmt='The %s image could not be built. %s';;
+  de.images_missing) fmt='Installationsimages fehlen. Im Quellrepository ./lumen install --build verwenden.';;
+  en.images_missing) fmt='The installation images are missing. In the source repository, use ./lumen install --build.';;
+  de.images_invalid) fmt='Ungültige Image-Konfiguration; Datei wurde nicht ausgeführt.';;
+  en.images_invalid) fmt='Invalid image configuration; the file was not executed.';;
+  de.images_incomplete) fmt='Unvollständige Image-Konfiguration.';;
+  en.images_incomplete) fmt='Incomplete image configuration.';;
+  de.images_link) fmt='Ungültige Image-Konfiguration.';;
+  en.images_link) fmt='Invalid image configuration.';;
+  de.kube_needs_source) fmt='Kubernetes benötigt das Quellrepository mit Helm-Chart.';;
+  en.kube_needs_source) fmt='Kubernetes needs the source repository with the Helm chart.';;
+  de.kube_flags) fmt='Kubernetes verwendet PVCs und Ingress-Werte statt --directory, --bind und --email.';;
+  en.kube_flags) fmt='Kubernetes uses PVCs and ingress values instead of --directory, --bind and --email.';;
+  de.prompt_origin) fmt='Webadresse [%s]: ';;
+  en.prompt_origin) fmt='Web address [%s]: ';;
+  de.prompt_directory) fmt='Datenordner [%s]: ';;
+  en.prompt_directory) fmt='Data folder [%s]: ';;
+  de.prompt_email) fmt='E-Mail für ein öffentliches Zertifikat [ohne eigene Domain oder bei IP-Adresse leer lassen]: ';;
+  en.prompt_email) fmt='Email for a public certificate [leave empty without your own domain or with an IP address]: ';;
+  de.folder_link) fmt='Einen echten Datenordner verwenden.';;
+  en.folder_link) fmt='Use a real data folder, not a symbolic link.';;
+  de.flock_missing) fmt='flock fehlt; keine parallele Installation riskieren.';;
+  en.flock_missing) fmt='flock is missing; do not risk a parallel installation.';;
+  de.update_wait) fmt='Der Update-Dienst arbeitet gerade. Ich warte bis zu 40 Sekunden …';;
+  en.update_wait) fmt='The update service is busy right now. Waiting up to 40 seconds …';;
+  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst updates status prüfen.';;
+  en.update_running) fmt='An update is in progress. Run ./lumen updates status first.';;
+  de.maintenance) fmt='Ein Update oder eine Wiederherstellung läuft. Zuerst updates status prüfen.';;
+  en.maintenance) fmt='An update or a restore is in progress. Run ./lumen updates status first.';;
+  de.folder_not_empty) fmt='Der Datenordner %s ist nicht leer. Einen leeren oder neuen Ordner wählen: --directory PFAD.';;
+  en.folder_not_empty) fmt='The data folder %s is not empty. Choose an empty or new folder: --directory PATH.';;
+  de.update_keeps_version) fmt='Lumen ist schon installiert, und der Update-Dienst verwaltet die Version. Die Version dieses Pakets wird nicht eingespielt, die laufende bleibt unverändert. Neue Versionen installierst du unter Einstellungen → Server → Updates.';;
+  en.update_keeps_version) fmt='Lumen is already installed, and the update service manages its version. The version in this package is not installed; the running version stays as it is. Install newer versions under Settings → Server → Updates.';;
+  de.step_prepare) fmt='3/4 · Installation vorbereiten …';;
+  en.step_prepare) fmt='3/4 · Prepare the installation …';;
+  de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.';;
+  en.origin_differs) fmt='This installation already has a different web address, and it cannot be changed yet. Run the command without --origin.';;
+  de.name_taken) fmt='Installationsname wird bereits von einer anderen Installation verwendet.';;
+  en.name_taken) fmt='The installation name is already used by another installation.';;
+  de.operator_invalid) fmt='Ungültige Betreiber-Konfiguration.';;
+  en.operator_invalid) fmt='Invalid operator configuration.';;
+  de.step_start) fmt='4/4 · Dienste starten und prüfen …';;
+  en.step_start) fmt='4/4 · Starting and checking the services …';;
+  de.start_failed) fmt='Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: ./lumen logs --directory "%s". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal.';;
+  en.start_failed) fmt='A service did not start; your data is kept. The cause is shown by: ./lumen logs --directory "%s". If the output above says port is already allocated or address already in use, another program is using the port: stop it and run the same command again.';;
+  de.web_not_running) fmt='Der Dienst web läuft nicht. Die Ursache zeigt: ./lumen logs --directory "%s"';;
+  en.web_not_running) fmt='The web service is not running. The cause is shown by: ./lumen logs --directory "%s"';;
+  de.web_unreachable) fmt='Die Weboberfläche ist nicht erreichbar. Die Ursache zeigt: ./lumen logs --directory "%s"';;
+  en.web_unreachable) fmt='The web interface cannot be reached. The cause is shown by: ./lumen logs --directory "%s"';;
+  de.ready) fmt='Lumen Server ist bereit: %s\nDatenordner: %s';;
+  en.ready) fmt='Lumen Server is ready: %s\nData folder: %s';;
+  de.setup_link) fmt='Privater Einrichtungslink (im Browser öffnen, nicht weitergeben): %s';;
+  en.setup_link) fmt='Private setup link (open it in the browser, do not share it): %s';;
+  de.certificate_warning) fmt='Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt. Ausgeben mit: ./lumen certificate --directory "%s" > lumen-server-ca.crt, dann diese Datei auf deinen Geräten als vertrauenswürdig eintragen.';;
+  en.certificate_warning) fmt='If the browser warns about the certificate, Lumen issued it itself. Print it with: ./lumen certificate --directory "%s" > lumen-server-ca.crt, then add this file as trusted on your devices.';;
+  de.kube_tool_missing) fmt='%s fehlt für die Kubernetes-Installation.';;
+  en.kube_tool_missing) fmt='%s is missing for the Kubernetes installation.';;
+  de.kube_context_missing) fmt='Einen vorhandenen Kubernetes-Kontext wählen.';;
+  en.kube_context_missing) fmt='Choose an existing Kubernetes context.';;
+  de.kube_context) fmt='Kubernetes-Kontext: %s · Namespace: %s';;
+  en.kube_context) fmt='Kubernetes context: %s · Namespace: %s';;
+  de.kube_actions) fmt='Kubernetes unterstützt hier install, status und logs; Daten werden nicht automatisch gelöscht.';;
+  en.kube_actions) fmt='Here Kubernetes supports install, status and logs; data is not deleted automatically.';;
+  de.kube_values) fmt='Die Values-Datei fehlt.';;
+  en.kube_values) fmt='The values file is missing.';;
+  de.kube_kind_missing) fmt='kind fehlt zum Laden der selbst gebauten Images.';;
+  en.kube_kind_missing) fmt='kind is missing, which is needed to load the images you built yourself.';;
+  de.kube_cluster_missing) fmt='Der gewählte lokale Kind-Cluster fehlt.';;
+  en.kube_cluster_missing) fmt='The chosen local kind cluster does not exist.';;
+  de.kube_registry_needed) fmt='Für diesen Cluster --registry HOST/PFAD angeben; dort werden die eigenen Images bereitgestellt.';;
+  en.kube_registry_needed) fmt='For this cluster, give --registry HOST/PATH; your own images are published there.';;
+  de.kube_registry_form) fmt='Registry als HOST/PFAD ohne Protokoll angeben.';;
+  en.kube_registry_form) fmt='Give the registry as HOST/PATH without a protocol.';;
+  de.kube_origin_plain) fmt='Eine reine Webadresse verwenden.';;
+  en.kube_origin_plain) fmt='Use a plain web address.';;
+  de.kube_code_unreadable) fmt='Der Einrichtungscode konnte nicht gelesen werden.';;
+  en.kube_code_unreadable) fmt='The setup code could not be read.';;
+  de.kube_forward_failed) fmt='Lokale Verbindung konnte nicht starten.';;
+  en.kube_forward_failed) fmt='The local connection could not start.';;
+  de.kube_forward_timeout) fmt='Lokale Verbindung wird nicht bereit.';;
+  en.kube_forward_timeout) fmt='The local connection does not become ready.';;
+  de.kube_ready_local) fmt='Lumen ist bereit. Privater Einrichtungslink: %s';;
+  en.kube_ready_local) fmt='Lumen is ready. Private setup link: %s';;
+  de.kube_ctrl_c) fmt='Strg+C beendet nur die lokale Verbindung; Lumen läuft im Cluster weiter.';;
+  en.kube_ctrl_c) fmt='Ctrl+C ends only the local connection; Lumen keeps running in the cluster.';;
+  de.kube_ready) fmt='Container sind bereit. Privater Einrichtungslink: %s';;
+  en.kube_ready) fmt='The containers are ready. Private setup link: %s';;
+ esac
+ shift
+ printf -- "$fmt" "$@"
+}
+say() { text "$@"; printf '\n'; }
+fail() { printf 'Lumen: ' >&2; text "$@" >&2; printf '\n' >&2; exit 1; }
 package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 source_root=
 if [ -f "$package/../../deploy/Dockerfile" ] && [ "$package" = "$(CDPATH= cd -- "$package/../.." && pwd -P)/deploy/container" ]; then
@@ -12,13 +164,10 @@ if [ "$#" -gt 0 ]; then shift; fi
 if [ "$action" = updates ]; then exec sh "$package/updates" "$@"; fi
 case "$action" in
  help|-h|--help)
-  printf '%s\n' 'Lumen: install [--build] | start | stop | status | logs | link | certificate' \
-   'Optionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open' \
-   'Kubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]' \
-   'Updates: updates configure --public-key DATEI | updates status | updates check'
+  say help
   exit 0;;
- install|start|stop|status|logs|link|certificate) ;;
- *) fail 'Unbekannter Befehl. Hilfe: ./lumen --help';;
+ install|start|stop|status|logs|link|certificate|check) ;;
+ *) fail unknown_command;;
 esac
 directory="$package/instance"
 origin=https://localhost:18443
@@ -46,7 +195,7 @@ while [ "$#" -gt 0 ]; do
   --no-open) open_browser=false;shift;;
   --kubernetes) kubernetes=true;shift;;
   --directory|--origin|--bind|--name|--email|--context|--namespace|--registry|--values)
-   [ "$#" -ge 2 ] && [ -n "$2" ] || fail "Wert fehlt für $1."
+   [ "$#" -ge 2 ] && [ -n "$2" ] || fail option_value "$1"
    case "$1" in
     --directory) directory=$2;directory_given=true;;
     --origin) origin=$2;origin_given=true;interactive=false;;
@@ -59,36 +208,41 @@ while [ "$#" -gt 0 ]; do
     --values) values=$2;kube_option=true;;
    esac
    shift 2;;
-  *) fail "Unbekannte Option: $1";;
+  *) fail option_unknown "$1";;
  esac
 done
-[ "$kube_option" = false ] || [ "$kubernetes" = true ] || fail 'Kubernetes-Optionen benötigen --kubernetes.'
-[ "$build" = false ] || { [ -n "$source_root" ] && [ "$action" = install ]; } || fail '--build ist für install im Quellrepository vorgesehen.'
-[ "$(uname -s)" = Linux ] || fail 'Lumen läuft nur auf Linux. Den Befehl auf dem Linux-Server ausführen.'
-command -v docker >/dev/null 2>&1 || fail 'Docker fehlt. Auf Ubuntu: sudo apt install docker.io docker-compose-v2 docker-buildx. Danach denselben Befehl noch einmal.'
-docker compose version >/dev/null 2>&1 || fail 'Docker Compose fehlt. Auf Ubuntu: sudo apt install docker-compose-v2 (bei Docker aus dem Docker-Repository: sudo apt install docker-compose-plugin). Danach denselben Befehl noch einmal.'
-docker info >/dev/null 2>&1 || fail 'Docker antwortet nicht. Dienst starten: sudo systemctl enable --now docker. Fehlt deinem Benutzer das Recht: sudo usermod -aG docker "$USER", dann ab- und wieder anmelden. Danach denselben Befehl noch einmal.'
+[ "$kube_option" = false ] || [ "$kubernetes" = true ] || fail kube_options
+[ "$build" = false ] || { [ -n "$source_root" ] && [ "$action" = install ]; } || fail build_source_only
+[ "$(uname -s)" = Linux ] || fail linux_only
+# The rules for the machine. `check` applies them to this computer before Docker is installed, `install` and `start` to what
+# Docker reports. Same rule and message as landlock_abi6 and preflight in rust/src/container_install.rs; change all together.
+need_x86_64() { case $1 in x86_64|amd64) ;; *) fail need_x86_64;; esac; }
+# Compose asks for two processors (cpus: 2), and Docker's own refusal says neither that nor what to do.
+need_processors() { [ "$1" -ge 2 ] || fail need_processors; }
+need_avx2() { grep -qw avx2 /proc/cpuinfo || fail need_avx2; }
+need_kernel() {
+ kernel_minor=${1#*.}
+ [ "${1%%.*}" -gt 6 ] || { [ "${1%%.*}" -eq 6 ] && [ "${kernel_minor%%[!0-9]*}" -ge 12 ]; } ||
+  fail need_kernel "$1"
+}
+if [ "$action" = check ]; then
+ need_x86_64 "$(uname -m)"; need_processors "$(nproc)"; need_avx2; need_kernel "$(uname -r)"
+ exit 0
+fi
+command -v docker >/dev/null 2>&1 || fail docker_missing
+docker compose version >/dev/null 2>&1 || fail compose_missing
+docker info >/dev/null 2>&1 || fail docker_silent
 endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
-case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail 'Docker zeigt auf einen anderen Rechner. Zurückstellen mit: unset DOCKER_HOST; docker context use default. Danach denselben Befehl noch einmal.';; esac
-case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail 'Rootless Docker geht mit Lumen noch nicht. Das Docker verwenden, das als Systemdienst läuft: docker context use default.';; esac
+case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) fail docker_remote;; esac
+case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) fail docker_rootless;; esac
 engine() {
  env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
 }
-case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) fail 'Lumen braucht einen 64-Bit-Rechner mit Intel- oder AMD-Prozessor (x86_64). ARM geht noch nicht.';; esac
-# Checked before anything is built or downloaded. Compose asks for two processors (cpus: 2), and Docker's
-# own refusal says neither that nor what to do.
+need_x86_64 "$(engine info --format '{{.Architecture}}')"
+# Checked before anything is built or downloaded.
 if [ "$kubernetes" = false ]; then
- case "$action" in install|start)
-  [ "$(engine info --format '{{.NCPU}}')" -ge 2 ] || fail 'Dieser Rechner hat nur einen Prozessorkern, Lumen braucht mindestens zwei. Bei der virtuellen Maschine oder beim Anbieter einen zweiten Kern zuteilen, dann denselben Befehl noch einmal.'
-  grep -qw avx2 /proc/cpuinfo || fail 'Dem Prozessor fehlt AVX2, das Lumen braucht. In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden. Danach denselben Befehl noch einmal.';;
- esac
- if [ "$action" = install ]; then
-  # Same rule and message as landlock_abi6 and preflight in rust/src/container_install.rs; change both together.
-  kernel=$(engine info --format '{{.KernelVersion}}')
-  minor=${kernel#*.}
-  [ "${kernel%%.*}" -gt 6 ] || { [ "${kernel%%.*}" -eq 6 ] && [ "${minor%%[!0-9]*}" -ge 12 ]; } ||
-   fail "Der Linux-Kern dieses Rechners ($kernel) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS."
- fi
+ case "$action" in install|start) need_processors "$(engine info --format '{{.NCPU}}')"; need_avx2;; esac
+ [ "$action" != install ] || need_kernel "$(engine info --format '{{.KernelVersion}}')"
 fi
 temporary=
 temporary_images=
@@ -101,21 +255,21 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 prepare_images() {
   # The old builder fails late (COPY --chmod) and silently skips the download checksums.
-  engine buildx version >/dev/null 2>&1 || fail 'Zum Selberbauen fehlt Docker Buildx. Auf Ubuntu: sudo apt install docker-buildx (bei Docker aus dem Docker-Repository: sudo apt install docker-buildx-plugin). Danach denselben Befehl noch einmal.'
+  engine buildx version >/dev/null 2>&1 || fail no_buildx
   build_tag=building-$$
-  retry='Die Fehlermeldung steht darüber. Bei abgebrochenem Download oder vollem Speicher (df -h) denselben Befehl noch einmal; fertige Schritte werden wiederverwendet.'
+  retry=$(text retry)
   temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag lumen-rest-server:$build_tag"
-  printf '%s\n' '1/4 · Docker, Prozessor und Kernel prüfen …'
-  engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail "Die Systemprüfung ließ sich nicht bauen. $retry"
-  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges "lumen-install-check:$build_tag" preflight || fail 'Lumen kann auf diesem Rechner so nicht laufen. Der Satz darüber nennt den Grund.'
+  say step_check
+  engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail check_build_failed "$retry"
+  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" "lumen-install-check:$build_tag" preflight || fail system_check_failed
   docker_root=$(engine info --format '{{.DockerRootDir}}')
   # For information only: some file systems refuse this to a user who may use Docker but not look into its folder.
   if [ -d "$docker_root" ]; then df -h "$docker_root" 2>/dev/null || true; fi
-  printf '%s\n' '2/4 · Lumen-Images bauen …'
-  engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail "API-Image konnte nicht gebaut werden. $retry"
-  engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail "Web-Image konnte nicht gebaut werden. $retry"
-  engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail "Code-Image konnte nicht gebaut werden. $retry"
-  engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail "Backup-Image konnte nicht gebaut werden. $retry"
+  say step_build
+  engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail image_build_failed API "$retry"
+  engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail image_build_failed Web "$retry"
+  engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail image_build_failed Code "$retry"
+  engine build -t "lumen-rest-server:$build_tag" "$source_root/deploy/rest-server" || fail image_build_failed Backup "$retry"
   db=postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402
   engine image inspect "$db" >/dev/null 2>&1 || engine pull "$db"
   temporary=$(mktemp)
@@ -134,12 +288,12 @@ prepare_images() {
   temporary_images=
 }
 read_images() {
-[ -f "$image_env" ] && [ ! -L "$image_env" ] || fail 'Installationsimages fehlen. Im Quellrepository ./lumen install --build verwenden.'
+[ -f "$image_env" ] && [ ! -L "$image_env" ] || fail images_missing
 if grep -Eqv '^LUMEN_[A-Z0-9_]+_IMAGE=(lumen-(server-api|server-web|code-runtime|rest-server):build-[a-f0-9]{64}|[A-Za-z0-9][A-Za-z0-9./:_-]*@sha256:[a-f0-9]{64})$' "$image_env"; then
- fail 'Ungültige Image-Konfiguration; Datei wurde nicht ausgeführt.'
+ fail images_invalid
 fi
 for role in API WEB CODE_RUNTIME DB REST; do
- [ "$(grep -c "^LUMEN_${role}_IMAGE=" "$image_env")" -eq 1 ] || fail 'Unvollständige Image-Konfiguration.'
+ [ "$(grep -c "^LUMEN_${role}_IMAGE=" "$image_env")" -eq 1 ] || fail images_incomplete
 done
 . "$image_env"
 }
@@ -149,29 +303,35 @@ open_link() {
  fi
 }
 if [ "$kubernetes" = true ]; then
- [ -n "$source_root" ] || fail 'Kubernetes benötigt das Quellrepository mit Helm-Chart.'
- [ "$directory_given" = false ] && [ -z "$bind$email" ] || fail 'Kubernetes verwendet PVCs und Ingress-Werte statt --directory, --bind und --email.'
+ [ -n "$source_root" ] || fail kube_needs_source
+ [ "$directory_given" = false ] && [ -z "$bind$email" ] || fail kube_flags
  . "$package/kubernetes.sh"
  exit
 fi
 if [ -z "$source_root" ] && [ "$action" = install ] && [ ! -e "$directory/.env" ] && [ "$interactive" = true ] && [ -t 0 ]; then
- printf 'Webadresse [%s]: ' "$origin";IFS= read -r answer;origin=${answer:-$origin}
- printf 'Datenordner [%s]: ' "$directory";IFS= read -r answer;directory=${answer:-$directory}
- printf 'E-Mail für ein öffentliches Zertifikat [ohne eigene Domain oder bei IP-Adresse leer lassen]: ';IFS= read -r email
+ text prompt_origin "$origin";IFS= read -r answer;origin=${answer:-$origin}
+ text prompt_directory "$directory";IFS= read -r answer;directory=${answer:-$directory}
+ text prompt_email;IFS= read -r email
 fi
 case "$directory" in /*) ;; *) directory="$PWD/$directory";; esac
-[ ! -L "$directory" ] || fail 'Einen echten Datenordner verwenden.'
+[ ! -L "$directory" ] || fail folder_link
 mkdir -p -- "$directory"
 directory=$(CDPATH= cd -- "$directory" && pwd -P)
 case "$action" in install|start|stop)
  if [ -f "$directory/updater-api/operation.lock" ]; then
-  command -v flock >/dev/null 2>&1 || fail 'flock fehlt; keine parallele Installation riskieren.'
+  command -v flock >/dev/null 2>&1 || fail flock_missing
   exec 9>"$directory/updater-api/operation.lock"
-  flock -n 9 || fail 'Ein Updatevorgang läuft. Zuerst updates status prüfen.'
+  # The update service holds the lock only while it works on the installation: a switch, a recovery, a download, and the
+  # moments it compares its state with the installed images. A check of its channel does not hold it. The wait stays for
+  # those moments, so that a call that comes just then does not fail.
+  flock -n 9 || {
+   say update_wait
+   flock -w 40 9 || fail update_running
+  }
  fi;;
 esac
 if [ -e "$directory/updater-api/maintenance" ]; then
- case "$action" in install|start|stop) fail 'Ein Update oder eine Wiederherstellung läuft. Zuerst updates status prüfen.';; esac
+ case "$action" in install|start|stop) fail maintenance;; esac
 fi
 image_env="$package/images.env"
 # Package images that this call installs into the data folder.
@@ -179,7 +339,7 @@ new_images=
 if [ -n "$source_root" ]; then
  image_env="$directory/images.env"
  if [ ! -e "$directory/.lumen-install.json" ] && [ -n "$(ls -A "$directory")" ]; then
-  fail "Der Datenordner $directory ist nicht leer. Einen leeren oder neuen Ordner wählen: --directory PFAD."
+  fail folder_not_empty "$directory"
  fi
  if [ "$action" = install ] && { [ "$build" = true ] || [ ! -f "$image_env" ]; }; then
   prepare_images
@@ -188,7 +348,7 @@ elif [ -f "$directory/images.env" ] && { [ "$action" != install ] || [ -d "$dire
  # The data folder records the running version and the update service writes it there. An older
  # package must never roll that back.
  image_env="$directory/images.env"
- [ "$action" != install ] || printf '%s\n' 'Der Update-Dienst führt die Version; Images und Einstellungen dieses Pakets werden nicht übernommen.'
+ [ "$action" != install ] || say update_keeps_version
 elif [ "$action" = install ]; then
  new_images="$package/images.env"
 fi
@@ -198,26 +358,26 @@ helper() {
  case "$1" in info|link) mount_mode=,readonly;; esac
  engine run --rm -i --network=none --read-only --user 0:0 --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER \
   --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/install$mount_mode" \
-  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install "$@"
+  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install "$@"
 }
 compose() {
  if [ -e "$directory/compose.override.yaml" ]; then
-  [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || fail 'Ungültige Betreiber-Konfiguration.'
+  [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || fail operator_invalid
   set -- -f "$directory/compose.override.yaml" "$@"
  fi
  engine compose --project-name "$name" --project-directory "$directory" --env-file "$image_env" --env-file "$directory/.env" -f "$directory/compose.yaml" "$@"
 }
 probe() {
  web=$(compose ps -q web)
- [ -n "$web" ] || fail "Der Dienst web läuft nicht. Die Ursache zeigt: ./lumen logs --directory \"$directory\""
+ [ -n "$web" ] || fail web_not_running "$directory"
  engine run --rm --network="container:$web" --volumes-from "$web:ro" --read-only --user 0:0 --cap-drop=ALL --security-opt=no-new-privileges \
-  --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail "Die Weboberfläche ist nicht erreichbar. Die Ursache zeigt: ./lumen logs --directory \"$directory\""
+  --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail web_unreachable "$directory"
 }
 case "$action" in
  install)
   engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || engine pull "$LUMEN_API_IMAGE"
-  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
-  printf '%s\n' '3/4 · Private Installation vorbereiten …'
+  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
+  say step_prepare
   if [ ! -e "$directory/.env" ]; then
    case "$origin" in http://localhost:*|http://localhost|http://127.0.0.1:*|https://localhost:*|https://localhost|https://127.0.0.1:*) bind=${bind:-127.0.0.1};; *) bind=${bind:-0.0.0.0};; esac
    ids=$(engine network ls -q)
@@ -226,7 +386,7 @@ case "$action" in
    export LUMEN_USED_NETWORKS LUMEN_HOST_ROUTES
    helper prepare --host-dir "$directory" --origin "$origin" --bind "$bind" --name "$name" --email "$email" --uid "$(id -u)" --gid "$(id -g)" >/dev/null
   fi
-  [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail 'Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.'
+  [ "$origin_given" = false ] || [ "$(helper info --field origin)" = "${origin%/}" ] || fail origin_differs
   ;;
 esac
 helper check --host-dir "$directory"
@@ -235,7 +395,7 @@ origin=$(helper info --field origin)
 pull=${new_images:+true}
 new_images=${temporary:-$new_images}
 for file in images.env images.previous.env .images.env.new installed-release.json compose.yaml .compose.yaml.new; do
- [ ! -L "$directory/$file" ] || fail 'Ungültige Image-Konfiguration.'
+ [ ! -L "$directory/$file" ] || fail images_link
 done
 # compose.yaml in the data folder holds the settings of the installed version, like images.env its images: installing
 # writes both, the update service replaces both, and an older package changes neither.
@@ -254,26 +414,26 @@ if [ -n "$new_images" ]; then
 fi
 compose config --quiet
 for container in $(engine ps -aq --filter "label=com.docker.compose.project=$name"); do
- [ "$(engine inspect "$container" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" = "$directory" ] || fail 'Installationsname wird bereits von einer anderen Installation verwendet.'
+ [ "$(engine inspect "$container" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" = "$directory" ] || fail name_taken
 done
 case "$action" in
  install|start)
   if [ "$pull" = true ]; then compose pull; fi
-  printf '%s\n' '4/4 · Dienste starten und prüfen …'
+  say step_start
   # worker and code-runtime keep the network api had when they started. After a stop or restart of api by hand they
   # have none (code-runtime still reports healthy), the database keeps the clock lock of the cut-off worker, and `up`
   # changes none of that. So unless all three run in one network, everything is stopped first; nothing is removed.
   # if worker and code-runtime were also restarted by hand, a clock lock left behind goes unnoticed here.
   net() { compose exec -T "$1" readlink /proc/self/ns/net 2>/dev/null; }
   api_net=$(net api) && [ "$(net code-runtime)" = "$api_net" ] && [ "$(net worker)" = "$api_net" ] || compose stop
-  compose up -d --wait --wait-timeout 180 || fail "Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: ./lumen logs --directory \"$directory\". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal."
+  compose up -d --wait --wait-timeout 180 || fail start_failed "$directory"
   probe
-  printf 'Lumen Server ist bereit: %s\nDatenordner: %s\n' "$origin" "$directory"
+  say ready "$origin" "$directory"
   if [ "$action" = install ]; then
    link=$(helper link)
-   printf 'Privater Einrichtungslink (im Browser öffnen, nicht weitergeben): %s\n' "$link"
+   say setup_link "$link"
    open_link
-   case "$origin" in https://*) printf 'Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt. Ausgeben mit: ./lumen certificate --directory "%s" > lumen-server-ca.crt, dann diese Datei auf deinen Geräten als vertrauenswürdig eintragen.\n' "$directory";; esac
+   case "$origin" in https://*) say certificate_warning "$directory";; esac
   fi
   ;;
  stop) compose stop;;

@@ -10,7 +10,7 @@ x-app: &app
     options: {max-size: "10m", max-file: "3"}
   init: true
   environment: &env
-    LUMEN_DATABASE_URL: postgresql://lumen:${LUMEN_DB_PASSWORD:?Run install.sh first}@db:5432/lumen
+    LUMEN_DATABASE_URL: postgresql://lumen:${LUMEN_DB_PASSWORD:?Run ./install-source.sh first}@db:5432/lumen
     LUMEN_SECRET_KEY: ${LUMEN_SECRET_KEY:?}
     LUMEN_SETUP_TOKEN: ${LUMEN_SETUP_TOKEN:?}
     LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}

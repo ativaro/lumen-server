@@ -1,0 +1,7 @@
+Root certificates in the updater image
+
+/etc/ssl/certs/ca-certificates.crt is the list of root certificates of Mozilla's CA programme as
+packaged by Alpine Linux (package ca-certificates, declared license "MPL-2.0 AND MIT"). The updater image
+carries it unchanged, copied from the Go build image named in deploy/Dockerfile.updater. The file is
+the source form of its contents. The text of the Mozilla Public License 2.0 is the file MPL-2.0 next to
+this notice; the original is at https://mozilla.org/MPL/2.0/.

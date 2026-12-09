@@ -1,7 +1,7 @@
 # Pinned OpenCode engine build
 
 This is a developer build recipe, not the server installation entry point.
-For a server installation run `./lumen install --build` from the repository root. The [private container installer](../../docs/private-install.md) needs a private package offer that is not public yet.
+For a server installation run `./lumen install --build` from the repository root.
 
 Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff`, `opencode-permission-metadata.diff` and
 `models.dev-api.json.gz` together into the builder. Python3.12+, git and a
@@ -17,8 +17,9 @@ archives, installs only the selected workspace with a frozen lock and disabled
 scripts, and invokes the unchanged upstream build script for Linux x64 only.
 The CLI/server binary omits the embedded standalone OpenCode Web UI.
 
-Output contains `opencode`, source inputs, MIT licenses and `receipt.json` with
-measured binary/source/security hashes. The pinned public models.dev snapshot
+Output contains `opencode`, the patches, MIT licenses and `receipt.json` with
+measured binary/source/security hashes. The upstream source archive stays in the
+work folder: the receipt names its address and checksum. The pinned public models.dev snapshot
 is bundled as a618KB input to keep build metadata stable. No provider
 configuration, model invocation, service call, installation or deployment occurs.
 
@@ -33,7 +34,7 @@ The SDK patch changes the SDK pin and corresponding lock/patch registration. All
 stock OpenCode SDK patch additions/removals are retained; only their surrounding
 SDK1.32 context changes. SDK1.32's cross-origin redirect and issuer-binding
 security changes remain. The original unused SDK1.29 patch file remains in the
-upstream source archive; the registered patch targets1.32.
+upstream source; the registered patch targets1.32.
 
 The separate permission patch drops only undefined top-level metadata values
 before publishing pending requests, in both the v1 and v2 permission services.

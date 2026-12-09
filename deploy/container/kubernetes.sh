@@ -1,30 +1,30 @@
 #!/bin/sh
 # Sourced by the shared launcher after its local Docker checks.
 for tool in kubectl helm; do
- command -v "$tool" >/dev/null 2>&1 || fail "$tool fehlt für die Kubernetes-Installation."
+ command -v "$tool" >/dev/null 2>&1 || fail kube_tool_missing "$tool"
 done
 context=${context:-$(kubectl config current-context)}
-[ -n "$context" ] || fail 'Einen vorhandenen Kubernetes-Kontext wählen.'
+[ -n "$context" ] || fail kube_context_missing
 kube() { kubectl --context "$context" --namespace "$namespace" "$@"; }
-printf 'Kubernetes-Kontext: %s · Namespace: %s\n' "$context" "$namespace"
+say kube_context "$context" "$namespace"
 case "$action" in
  status) kube get pods,pvc; exit;;
  logs) kube logs "statefulset/$name-app" --all-containers --tail=80; exit;;
  install) ;;
- *) fail 'Kubernetes unterstützt hier install, status und logs; Daten werden nicht automatisch gelöscht.';;
+ *) fail kube_actions;;
 esac
 kubectl --context "$context" cluster-info >/dev/null
-[ -z "$values" ] || [ -f "$values" ] || fail 'Die Values-Datei fehlt.'
+[ -z "$values" ] || [ -f "$values" ] || fail kube_values
 if [ -z "$registry" ]; then
  case "$context" in
   kind-*)
-   command -v kind >/dev/null 2>&1 || fail 'kind fehlt zum Laden der selbst gebauten Images.'
+   command -v kind >/dev/null 2>&1 || fail kube_kind_missing
    cluster=${context#kind-}
-   kind get clusters | grep -Fx -- "$cluster" >/dev/null || fail 'Der gewählte lokale Kind-Cluster fehlt.';;
-  *) fail 'Für diesen Cluster --registry HOST/PFAD angeben; dort werden die eigenen Images bereitgestellt.';;
+   kind get clusters | grep -Fx -- "$cluster" >/dev/null || fail kube_cluster_missing;;
+  *) fail kube_registry_needed;;
  esac
 else
- case "$registry" in *://*|*[!a-zA-Z0-9._:/-]*) fail 'Registry als HOST/PFAD ohne Protokoll angeben.';; esac
+ case "$registry" in *://*|*[!a-zA-Z0-9._:/-]*) fail kube_registry_form;; esac
  registry=${registry%/}
 fi
 prepare_images
@@ -47,17 +47,17 @@ set -- upgrade --install "$name" "$source_root/deploy/charts/lumen-server" \
  --set-string "images.backups=$backups_image"
 if [ -n "$values" ]; then set -- "$@" --values "$values"; fi
 if [ "$origin_given" = true ]; then
- case "$origin" in *[,\\\"]*) fail 'Eine reine Webadresse verwenden.';; esac
+ case "$origin" in *[,\\\"]*) fail kube_origin_plain;; esac
  set -- "$@" --set-string "server.origin=$origin"
  case "$origin" in https://*) set -- "$@" --set ingress.enabled=true;; esac
 fi
 helm "$@"
-kube exec "$name-app-0" -c api -- /usr/local/bin/lumen-backend container-install preflight
+kube exec "$name-app-0" -c api -- env "LUMEN_LANG=$lang" /usr/local/bin/lumen-backend container-install preflight
 helm test "$name" --kube-context "$context" --namespace "$namespace" --logs
 origin=$(kube get statefulset "$name-app" -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="LUMEN_ORIGIN")].value}')
 secret=$(kube get statefulset "$name-app" -o 'jsonpath={.spec.template.spec.containers[?(@.name=="api")].env[?(@.name=="LUMEN_SETUP_TOKEN")].valueFrom.secretKeyRef.name}')
 token=$(kube get secret "$secret" -o 'jsonpath={.data.LUMEN_SETUP_TOKEN}' | base64 --decode | od -An -v -tx1 | tr -s ' ' '%' | tr -d '\n')
-[ -n "$token" ] || fail 'Der Einrichtungscode konnte nicht gelesen werden.'
+[ -n "$token" ] || fail kube_code_unreadable
 link="$origin/#setup=$token"
 case "$origin" in
  http://localhost:*|http://127.0.0.1:*)
@@ -68,14 +68,14 @@ case "$origin" in
   trap 'kill "$forward" 2>/dev/null || true; rm -f -- "$forward_log"; cleanup' 0
   attempts=0
   until grep -q 'Forwarding from' "$forward_log"; do
-   kill -0 "$forward" 2>/dev/null || { cat "$forward_log" >&2; fail 'Lokale Verbindung konnte nicht starten.'; }
+   kill -0 "$forward" 2>/dev/null || { cat "$forward_log" >&2; fail kube_forward_failed; }
    attempts=$((attempts+1))
-   [ "$attempts" -lt 20 ] || fail 'Lokale Verbindung wird nicht bereit.'
+   [ "$attempts" -lt 20 ] || fail kube_forward_timeout
    sleep 1
   done
-  printf 'Lumen ist bereit. Privater Einrichtungslink: %s\n' "$link"
+  say kube_ready_local "$link"
   open_link
-  printf '%s\n' 'Strg+C beendet nur die lokale Verbindung; Lumen läuft im Cluster weiter.'
+  say kube_ctrl_c
   wait "$forward";;
- *) printf 'Container sind bereit. Privater Einrichtungslink: %s\n' "$link"; open_link;;
+ *) say kube_ready "$link"; open_link;;
 esac

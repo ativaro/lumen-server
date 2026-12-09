@@ -1,6 +1,9 @@
+import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
+import re
 import tarfile
 import pytest
 
@@ -31,6 +34,8 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
                 "updates",
                 "updater.image",
                 "docs/server-updates.md",
+                "licenses/SOURCE.txt",
+                "licenses/SOURCE-OFFER.txt",
             )
         }
         assert required <= set(archive.getnames())
@@ -43,6 +48,45 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
         m.pack(tmp_path / "out", images, "b" * 40, updater)
 
 
+def test_a_package_brings_its_update_channel_registry_and_public_key(tmp_path):
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    # Throwaway keys: the public key of a package is an input of its build, never part of the source.
+    private = tmp_path / "release.key"
+    public = tmp_path / "release.pub"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)], check=True, capture_output=True)
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")}
+    updater = "registry.test/lumen/updater@sha256:" + "a" * 64
+    channel = "https://updates.example.test/stable/release.json"
+    result = m.pack(tmp_path / "out", images, "b" * 40, updater, update_source=(channel, public))
+    with tarfile.open(result["archive"]) as archive:
+        source = json.load(archive.extractfile("lumen-server/update-source.json"))
+        key = archive.extractfile("lumen-server/release.pub").read()
+        files = json.load(archive.extractfile("lumen-server/release.json"))["files"]
+    # The registry is the one of the images; the key is the given one, as the update service reads it.
+    assert source == {"channel": channel, "registry": "registry.test/lumen"}
+    assert key.splitlines()[1] == "".join(l for l in public.read_text().splitlines() if not l.startswith("---")).encode()
+    assert files["update-source.json"] == hashlib.sha256(json.dumps(source, indent=2, sort_keys=True).encode() + b"\n").hexdigest()
+    assert "release.pub" in files
+    # The names are the ones the update service looks for.
+    rust = (root / "updater/src/runtime.rs").read_text()
+    assert f'PACKAGE_SOURCE: &str = "{m.UPDATE_SOURCE}"' in rust and f'PACKAGE_KEY: &str = "{m.UPDATE_KEY}"' in rust
+    # Nothing is made from an address or key the update service would refuse.
+    for number, bad in enumerate(["http://updates.example.test/r.json", "https://reader@updates.example.test/r.json",
+                                  "https://updates.example.test/r.json?token=1", "https://updates.example.test/r.json#x", "updates.example.test"]):
+        with pytest.raises(ValueError):
+            m.pack(tmp_path / f"bad{number}", images, "b" * 40, updater, update_source=(bad, public))
+        assert not (tmp_path / f"bad{number}").exists()
+    rsa = tmp_path / "rsa.pub"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "rsa", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(tmp_path / "rsa.key")], check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", str(tmp_path / "rsa.key"), "-pubout", "-out", str(rsa)], check=True, capture_output=True)
+    with pytest.raises(ValueError):
+        m.pack(tmp_path / "bad-key", images, "b" * 40, updater, update_source=(channel, rsa))
+    # An address is never built into the launcher: it comes with the package.
+    assert "http" not in (root / "deploy/container/updates").read_text()
+
+
 def test_signed_package_names_its_release_and_takes_every_lumen_image_from_one_registry(tmp_path):
     import base64
     import subprocess
@@ -51,15 +95,313 @@ def test_signed_package_names_its_release_and_takes_every_lumen_image_from_one_r
     key.chmod(0o600)
     api = "registry.test/lumen/server-api@sha256:" + "a" * 64
     images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("web", "db", "code_runtime")}
-    images.update(api=api, rest=m.rest_image(api))
-    assert images["rest"].startswith("registry.test/lumen/rest-server:") and "@sha256:" in images["rest"]
+    images.update(api=api, rest="registry.test/lumen/lumen-rest-server@sha256:" + "a" * 64)
     release = m.sign(images, "b" * 40, version="1.2", sequence=3, schema=1, expires=2**33, notes="n", signing_key=key)
+    # One registry for all of them: neither the backup nor the database image may come from somewhere else.
+    for role in ("rest", "db"):
+        with pytest.raises(ValueError):
+            m.sign(dict(images, **{role: "other.example.test/x@sha256:" + "a" * 64}), "b" * 40, version="1.2", sequence=3,
+                   schema=1, expires=2**33, notes="n", signing_key=key)
     result = m.pack(tmp_path / "out", images, "b" * 40, "registry.test/lumen/updater@sha256:" + "a" * 64, release)
     with tarfile.open(result["archive"]) as archive:
         packed = archive.extractfile("lumen-server/installed-release.json").read().decode()
     assert packed == release
     payload = json.loads(base64.b64decode(json.loads(packed)["payload"]))
     assert (payload["version"], payload["sequence"], payload["images"]) == ("1.2", 3, images)
+
+
+def throwaway_keys(folder):
+    """An Ed25519 key pair for one test: (private, public) files; never a key of a release."""
+    import subprocess
+    private, public = folder / "release.key", folder / "release.pub"
+    subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True, capture_output=True)
+    subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)], check=True, capture_output=True)
+    private.chmod(0o600)
+    return private, public
+
+
+def source_repo(folder):
+    """A git repository, committed and clean, with the files a package is made of (copies of this tree's): the tree
+    a release is made from."""
+    import shutil
+    import subprocess
+    root, repo = Path(__file__).resolve().parents[1], folder / "tree"
+    names = ["deploy/container/" + n for n in ("compose.yaml", "lumen", "updates", "README.md")]
+    names += ["docs/server-updates.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
+    names += [str(path.relative_to(root)) for part in ("updater", "updater-tools") for path in (root / "licenses" / part).rglob("*") if path.is_file()]
+    for name in names:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(root / name, repo / name)
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "tree"], cwd=repo, check=True)
+    return repo, subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+
+def sign_command(folder, output, registry, **more):
+    """The arguments of the signing way (the call without a command) for images in the given registry."""
+    private, public = throwaway_keys(folder)
+    (folder / "notes.txt").write_text("notes")
+    given = dict(api="lumen-server-api", web="lumen-server-web", code_runtime="lumen-code-runtime", rest="lumen-rest-server", updater="lumen-server-updater")
+    given.update(more)
+    command = ["--output", str(output), "--channel", "https://updates.example.test/stable/release.json", "--public-key", str(public),
+               "--version", "1.2", "--sequence", "3", "--schema", "1", "--expires", str(2**33), "--notes-file", str(folder / "notes.txt"),
+               "--signing-key", str(private)]
+    for role, name in given.items():
+        command += ["--" + role.replace("_", "-") + "-image", f"{registry}/{name}@sha256:" + "e" * 64]
+    return command
+
+
+def package_files(output):
+    """The files of the package archive a run left in output."""
+    with tarfile.open(next(Path(output).glob("lumen-server-*.tar.gz"))) as archive:
+        return {n.removeprefix("lumen-server/"): archive.extractfile(n).read() for n in archive.getnames() if archive.getmember(n).isfile()}
+
+
+def read_package(output):
+    """The files of the package a signing run left in output, and the images of its signed release."""
+    import base64
+    files = package_files(output)
+    payload = json.loads(base64.b64decode(json.loads(files["installed-release.json"])["payload"]))
+    return files, payload["images"]
+
+
+def test_the_signing_way_needs_the_backup_image_and_names_the_database_copy_of_the_registry(tmp_path, monkeypatch):
+    repo, head = source_repo(tmp_path)
+    monkeypatch.setattr(m, "ROOT", repo)
+    command = sign_command(tmp_path, tmp_path / "out", m.REGISTRY)
+    # --rest-image is a required argument, as the other images are; the fixed identifier of 19.11. is gone.
+    without = command[:command.index("--rest-image")] + command[command.index("--rest-image") + 2:]
+    with pytest.raises(SystemExit) as refused:
+        m.main(without)
+    assert refused.value.code == 2 and not (tmp_path / "out").exists()
+    assert not hasattr(m, "REST") and not hasattr(m, "rest_image") and "992bb9ae" not in Path(m.__file__).read_text()
+    m.main(command)
+    files, signed = read_package(tmp_path / "out")
+    mirror = m.REGISTRY + "/postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
+    given = {role: f"{m.REGISTRY}/{name}@sha256:" + "e" * 64 for role, name in
+             dict(api="lumen-server-api", web="lumen-server-web", code_runtime="lumen-code-runtime", rest="lumen-rest-server").items()}
+    # The signed release, the package's list of images and images.env all name the same images, the database one the
+    # copy in the registry of the others (not Docker Hub), the backup one the image of the command line.
+    assert signed == dict(given, db=mirror)
+    assert json.loads(files["release.json"])["images"] == signed
+    assert dict(line.split("=", 1) for line in files["images.env"].decode().splitlines()) == {
+        "LUMEN_" + role.upper() + "_IMAGE": image for role, image in signed.items()}
+    assert all(image.startswith(m.REGISTRY + "/") for image in signed.values())
+    assert files["updater.image"] == f"{m.REGISTRY}/lumen-server-updater@sha256:{'e' * 64}\n".encode()
+    assert b"docker.io" not in files["images.env"] and b"=postgres:" not in files["images.env"]
+    # No image of another registry gets into a release, whichever role it has, and nothing is written for it.
+    for role in ("rest", "updater"):
+        other = sign_command(tmp_path, tmp_path / ("other-" + role), m.REGISTRY)
+        other[other.index("--" + role + "-image") + 1] = "docker.io/library/" + role + "@sha256:" + "e" * 64
+        with pytest.raises(ValueError):
+            m.main(other)
+        assert not (tmp_path / ("other-" + role)).exists()
+
+
+def revision_lines(text):
+    return re.findall(r"^Revision:\s+(\S+)$", text, re.M)
+
+
+def test_both_ways_make_their_package_from_the_same_export_with_the_revision_of_head(tmp_path, monkeypatch):
+    import subprocess
+    repo, head = source_repo(tmp_path)
+    original = (repo / "licenses/SOURCE.txt").read_text()
+    assert revision_lines(original) == []
+    monkeypatch.setattr(m, "ROOT", repo)
+    # `build` without Docker: every call of it is written down, the git calls are real.
+    calls, real_run, real_output = [], subprocess.run, subprocess.check_output
+    monkeypatch.setattr(m.subprocess, "run", lambda command, *a, **k: calls.append(command) if command[0] == "docker" else real_run(command, *a, **k))
+    monkeypatch.setattr(m.subprocess, "check_output", lambda command, *a, **k: "sha256:" + "c" * 64 if command[:3] == ["docker", "image", "inspect"] else real_output(command, *a, **k))
+    monkeypatch.setattr(m, "refuse", lambda target, deny: None)
+    monkeypatch.setattr(m, "photo_state", lambda folder: Path(folder))
+    private, public = throwaway_keys(tmp_path)
+    m.build(tmp_path / "built", "registry.test/lumen", tmp_path, "https://updates.example.test/r.json", public, [b"x"])
+    monkeypatch.setattr(m.subprocess, "run", real_run)
+    monkeypatch.setattr(m.subprocess, "check_output", real_output)
+    monkeypatch.setattr(m, "image_revision", lambda image: None)
+    m.main(sign_command(tmp_path, tmp_path / "signed", "registry.test/lumen"))
+    notices = {way: package_files(output)["licenses/SOURCE.txt"].decode() for way, output in
+               (("build", tmp_path / "built/package"), ("signing", tmp_path / "signed"))}
+    # Exactly one line `Revision:` in each, and it is the revision of the tree: `git rev-parse HEAD`.
+    assert len(head) == 40 and all(revision_lines(text) == [head] for text in notices.values())
+    assert notices["build"] == notices["signing"] == m.source_notice(original, head)[0]
+    assert (tmp_path / "built/source/licenses/SOURCE.txt").read_text() == notices["build"]
+    # The images of `build` carry that revision as label (the backup image of its own program does not).
+    labelled = {command[command.index("-t") + 1]: f"org.opencontainers.image.revision={head}" in command for command in calls if command[1] == "build"}
+    assert labelled == {f"registry.test/lumen/{name}:{head[:12]}": name != "lumen-rest-server" for name in
+                        ("lumen-server-api", "lumen-code-runtime", "lumen-server-web", "lumen-rest-server", "lumen-server-updater")}
+
+
+def test_the_signing_way_refuses_an_unclean_tree_and_images_of_another_revision(tmp_path, monkeypatch, capsys):
+    import subprocess
+    repo, head = source_repo(tmp_path)
+    monkeypatch.setattr(m, "ROOT", repo)
+    labels, asked = {}, []
+
+    def label(image):
+        asked.append(image)
+        return labels.get(image.split("/")[-1].split("@")[0])
+
+    monkeypatch.setattr(m, "image_revision", label)
+    # A file that is not committed, and a changed one: nothing is signed or written.
+    (repo / "stray.txt").write_text("x")
+    with pytest.raises(SystemExit, match="Commit"):
+        m.main(sign_command(tmp_path, tmp_path / "unclean", "registry.test/lumen"))
+    (repo / "stray.txt").unlink()
+    (repo / "LICENSE").write_text("changed")
+    with pytest.raises(SystemExit, match="Commit"):
+        m.main(sign_command(tmp_path, tmp_path / "unclean", "registry.test/lumen"))
+    subprocess.run(["git", "checkout", "-q", "LICENSE"], cwd=repo, check=True)
+    assert not (tmp_path / "unclean").exists()
+    # An image built from another revision stops the signing; the names say which one.
+    labels.update({"lumen-server-web": "f" * 40, "lumen-server-api": head})
+    with pytest.raises(SystemExit, match="web image was built from revision " + "f" * 40):
+        m.main(sign_command(tmp_path, tmp_path / "other", "registry.test/lumen"))
+    assert not (tmp_path / "other").exists()
+    # The same revision, or images that are not here (no label), pass; the unchecked ones are named.
+    labels.update({"lumen-server-web": head})
+    asked.clear()
+    capsys.readouterr()
+    m.main(sign_command(tmp_path, tmp_path / "ok", "registry.test/lumen"))
+    # The images of Lumen are asked, not the backup and database images (they carry no label of `build`).
+    assert sorted(asked) == sorted(f"registry.test/lumen/{n}@sha256:" + "e" * 64 for n in ("lumen-server-api", "lumen-server-web", "lumen-code-runtime", "lumen-server-updater"))
+    error = capsys.readouterr().err
+    assert "not checked" in error and error.strip().endswith("code_runtime, updater")
+
+
+def test_the_label_of_a_local_image_is_found_by_its_digest():
+    import shutil
+    import subprocess
+    import tempfile
+    import uuid
+    if not shutil.which("docker") or subprocess.run(["docker", "version"], capture_output=True).returncode:
+        pytest.skip("no docker")
+    tags = ["lumen-label-test:" + uuid.uuid4().hex[:12] for _ in range(2)]
+    try:
+        for tag, lines in zip(tags, ("LABEL org.opencontainers.image.revision=" + "a" * 40 + "\n", "")):
+            with tempfile.TemporaryDirectory() as folder:
+                subprocess.run(["docker", "build", "--provenance=false", "-q", "-t", tag, "-f", "-", folder], input=("FROM scratch\n" + lines).encode(), check=True, capture_output=True)
+        ids = [subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", tag], text=True).strip() for tag in tags]
+        # Whatever the image is called in the release, the digest finds it here.
+        assert [m.image_revision("registry.test/anything@" + digest) for digest in ids] == ["a" * 40, None]
+        assert m.image_revision("registry.test/anything@sha256:" + "0" * 64) is None
+        assert m.image_revision("-x@sha256:bad") is None
+    finally:
+        subprocess.run(["docker", "rmi", *tags], capture_output=True)
+
+
+def test_the_database_image_is_a_copy_in_the_registry_of_the_other_images(tmp_path, monkeypatch):
+    import re
+    root = Path(__file__).resolve().parents[1]
+    # One registry per package: the database image is no longer downloaded from Docker Hub.
+    assert m.db_image("registry.test/lumen") == "registry.test/lumen/" + m.DB
+    assert m.db_image(m.REGISTRY).startswith(m.REGISTRY + "/postgres:") and m.db_image(m.REGISTRY).endswith(m.DB.split("@")[1])
+    assert re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.:_-]*/[a-zA-Z0-9][a-zA-Z0-9._-]*", m.REGISTRY)
+    # The self-build pulls the very same upstream image.
+    assert "db=" + m.DB + "\n" in (root / "deploy/container/lumen").read_text()
+    # The build takes the registry from the one constant unless the operator names another one.
+    seen = []
+    monkeypatch.setattr(m, "build", lambda *args: seen.append(args))
+    (tmp_path / "deny").write_text("example.test\n")
+    command = ["build", "--output", "o", "--photo-models", "p", "--channel", "https://updates.example.test/r.json",
+               "--public-key", "k", "--deny", str(tmp_path / "deny")]
+    m.tool(command)
+    m.tool(command + ["--registry", "registry.test/lumen"])
+    assert [args[1] for args in seen] == [m.REGISTRY, "registry.test/lumen"]
+    # The package of the older way, from images that are already published, names the same copy.
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "code_runtime")}
+    images.update(db=m.db_image("registry.test/lumen"), rest="registry.test/lumen/lumen-rest-server@sha256:" + "a" * 64)
+    result = m.pack(tmp_path / "out", images, "b" * 40, "registry.test/lumen/updater@sha256:" + "a" * 64)
+    with tarfile.open(result["archive"]) as archive:
+        env = archive.extractfile("lumen-server/images.env").read().decode().splitlines()
+    assert all(line.split("=", 1)[1].startswith("registry.test/lumen/") for line in env), env
+
+
+def tar_bytes(files, compression=""):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:" + compression) as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return stream.getvalue()
+
+
+def test_publication_check_reads_every_layer_nested_archive_and_the_build_history(tmp_path):
+    deny = [b"build.example.internal"]
+    below = tar_bytes({
+        "usr/share/doc/source.tar.gz": tar_bytes({"project-1/AGENTS.md": b"x", "project-1/.claude/a": b"x"}, "gz"),
+        "app/notes.txt": b"see BUILD.example.internal/page",
+        "usr/local/bin/opencode": b"Co-Authored-By: x\n at build.example.internal",
+        "usr/bin/gpg": b"This file was generated with care",
+        "app/broken.gz": b"\x1f\x8b\x08\x00 not really",
+        "root/tasks/plan.md": b"x",
+        "app/build.example.internal-\udcff": b"",
+    }, "gz")
+    # The layer above deletes a file; the layer below still hands it out and is read.
+    above = tar_bytes({"app/.wh.notes.txt": b"", "srv/page.js": b"/* Generated with [Claude Code] */"})
+    history = json.dumps({"history": [{"created_by": "RUN fetch https://build.example.internal/x"}]}).encode()
+    image = tmp_path / "image.tar"
+    image.write_bytes(tar_bytes({"blobs/sha256/low": below, "blobs/sha256/top": above, "blobs/sha256/cfg": history}))
+    hits = m.check(image, deny)
+    low = "blobs/sha256/low!"
+    assert hits == sorted([
+        low + "usr/share/doc/source.tar.gz!project-1/AGENTS.md: agent file",
+        low + "usr/share/doc/source.tar.gz!project-1/.claude/a: agent folder",
+        low + "app/notes.txt: build.example.internal",
+        # An unchanged foreign program may carry the agent words, never an internal name.
+        low + "usr/local/bin/opencode: build.example.internal",
+        low + "app/broken.gz: unreadable",
+        low + "root/tasks/plan.md: agent folder",
+        low + "app/build.example.internal-\udcff: build.example.internal",
+        "blobs/sha256/top!srv/page.js: generated with [claude",
+        "blobs/sha256/cfg: build.example.internal",
+    ])
+
+    clean = tmp_path / "clean.tar"
+    clean.write_bytes(tar_bytes({"blobs/sha256/low": tar_bytes({"app/run": b"OpenCode and Anthropic are named"}, "gz")}))
+    assert m.check(clean, deny) == []
+    folder = tmp_path / "folder"
+    (folder / ".codex").mkdir(parents=True)
+    (folder / "install.sh").write_text("curl https://build.example.internal/\n")
+    assert m.check(folder, deny) == [".codex: agent folder", "install.sh: build.example.internal"]
+
+
+def test_publication_check_needs_a_deny_list_that_names_something(tmp_path):
+    path = tmp_path / "deny.txt"
+    path.write_text("# only a comment\n")
+    with pytest.raises(ValueError):
+        m.deny_list(path)
+    path.write_text("Host.Internal\n")
+    assert m.deny_list(path)[0] == b"host.internal"
+
+
+def test_a_build_stamps_its_revision_under_the_one_source_address_of_the_notice():
+    text = (Path(__file__).resolve().parents[1] / "licenses/SOURCE.txt").read_text()
+    stamped, address = m.source_notice(text, "a" * 40)
+    assert address.startswith("https://") and f"Source:    {address}\nRevision:  {'a' * 40}\n" in stamped
+    assert stamped.replace(f"Revision:  {'a' * 40}\n", "") == text
+    with pytest.raises(ValueError):
+        m.source_notice("Source:    not an address\n", "a" * 40)
+
+
+def test_published_images_take_exactly_the_fixed_photo_models(tmp_path):
+    root, state = tmp_path / "source", tmp_path / "state"
+    (root / "deploy").mkdir(parents=True)
+    (state / "opt/photo-models").mkdir(parents=True)
+    model = state / "opt/photo-models/clip-image.onnx"
+    model.write_bytes(b"weights")
+    (root / m.PHOTO_PINS).write_text(hashlib.sha256(b"weights").hexdigest() + "  opt/photo-models/clip-image.onnx\n")
+    assert m.photo_state(state, root) == state
+    (state / "opt/photo-models/extra").write_bytes(b"x")
+    with pytest.raises(ValueError):
+        m.photo_state(state, root)
+    (state / "opt/photo-models/extra").unlink()
+    model.write_bytes(b"other weights")
+    with pytest.raises(ValueError):
+        m.photo_state(state, root)
 
 
 @pytest.mark.parametrize(
@@ -498,3 +840,140 @@ def test_native_routes_reach_gateway(tmp_path, group):
     finally:
         subprocess.run(['docker','rm','-f',name],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=False,timeout=15)
         for server in servers:server.shutdown();server.server_close()
+
+
+def test_the_source_offer_names_its_address_and_comes_with_every_image():
+    root = Path(__file__).resolve().parents[1]
+    offer = (root / "licenses/SOURCE-OFFER.txt").read_text()
+    assert re.search(r"^Source packages:\s+[a-z0-9-]+(\.[a-z0-9-]+)+/\S+\s*$", offer, re.M), "no address set"
+    assert offer.isascii() and not re.search(r"/home/|@", offer)
+    for name in ("deploy/Dockerfile", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.web"):
+        assert re.search(r"^COPY licenses ", (root / name).read_text(), re.M), name
+    for name in ("deploy/Dockerfile.updater", "deploy/rest-server/Dockerfile"):
+        assert re.search(r"^COPY .*licenses/SOURCE-OFFER\.txt", (root / name).read_text(), re.M), name
+
+
+DEBIAN_ROWS = (
+    "libc6 glibc 2.36-9+deb12u10 1\nlibc-bin glibc 2.36-9+deb12u10 1\nlibc-dev-bin glibc 2.36-9+deb12u10 0\n"
+    "libjpeg62-turbo libjpeg-turbo 1:2.1.5-2 0\nzlib1g zlib 1:1.2.13.dfsg-1 1\n"
+)
+
+
+def test_the_binary_packages_of_one_source_package_make_one_line_in_packages_txt():
+    assert m.source_packages("debian", DEBIAN_ROWS) == ["glibc=2.36-9+deb12u10", "zlib=1:1.2.13.dfsg-1"]
+    alpine = (
+        "P:busybox\nV:1.37.0-r31\no:busybox\nc:abc\nL:GPL-2.0-only\nF:bin\nR:busybox\n\n"
+        "P:busybox-binsh\nV:1.37.0-r31\no:busybox\nc:abc\nL:GPL-2.0-only\n\n"
+        "P:zlib\nV:1.3.1-r2\no:zlib\nc:def\nL:Zlib\n"
+    )
+    assert m.source_packages("alpine", alpine) == ["busybox=1.37.0-r31 abc"]
+
+
+def fake_set(monkeypatch, images):
+    """Images that list their packages and a fetch that finds every package except those named gone."""
+    fetched = []
+
+    def fetch(image, family, lines, folder):
+        fetched.append((image, list(lines)))
+        folder.mkdir(parents=True, exist_ok=True)
+        for line in lines:
+            (folder / (line.split("=")[0] + ".dsc")).write_text(line)
+        return {line for line in lines if line.startswith("gone=")}, 1000
+
+    monkeypatch.setattr(m, "list_in_image", lambda image: images[image])
+    monkeypatch.setattr(m, "fetch_in_image", fetch)
+    return fetched
+
+
+def test_a_source_package_that_is_gone_is_named_missing_and_fails_the_run(tmp_path, monkeypatch):
+    images = {
+        "registry.test/a:1": ("debian", DEBIAN_ROWS + "gone gone 1.0-1 1\n"),
+        "registry.test/b:1": ("debian", "libc6 glibc 2.36-9+deb12u10 1\nmake make-dfsg 4.3-4.1 1\n"),
+    }
+    fetched = fake_set(monkeypatch, images)
+    with pytest.raises(SystemExit) as failed:
+        m.sources(tmp_path / "set", list(images))
+    assert failed.value.code not in (0, None)
+    assert (tmp_path / "set/a_1/packages.txt").read_text() == "glibc=2.36-9+deb12u10\ngone=1.0-1 MISSING\nzlib=1:1.2.13.dfsg-1\n"
+    assert (tmp_path / "set/b_1/packages.txt").read_text() == "glibc=2.36-9+deb12u10\nmake-dfsg=4.3-4.1\n"
+    # One pool per family: what both images hold is fetched once.
+    assert fetched[1] == ("registry.test/b:1", ["make-dfsg=4.3-4.1"])
+    listed = [line.split("  ")[1] for line in (tmp_path / "set/SHA256SUMS").read_text().splitlines()]
+    assert listed == sorted(listed) and "debian/glibc.dsc" in listed and "a_1/packages.txt" in listed
+    with pytest.raises(SystemExit, match="missing"):  # an incomplete set never becomes an image
+        m.sources_image(tmp_path / "set", "registry.test/sources:x")
+
+
+def test_a_complete_set_is_checked_against_its_sums_before_it_becomes_an_image(tmp_path, monkeypatch):
+    fake_set(monkeypatch, {"registry.test/a:1": ("debian", DEBIAN_ROWS)})
+    m.sources(tmp_path / "set", ["registry.test/a:1"])
+    m.check_set(tmp_path / "set")
+    (tmp_path / "set/debian/glibc.dsc").write_text("changed")
+    with pytest.raises(SystemExit, match="SHA256SUMS"):
+        m.check_set(tmp_path / "set")
+
+
+def test_the_set_image_takes_several_tags_for_the_one_image(tmp_path, monkeypatch):
+    fake_set(monkeypatch, {"registry.test/a:1": ("debian", DEBIAN_ROWS)})
+    m.sources(tmp_path / "set", ["registry.test/a:1"])
+    builds = []
+    monkeypatch.setattr(m.subprocess, "run", lambda command, **k: builds.append(command))
+    m.tool(["sources-image", "--output", str(tmp_path / "set"), "--tag", "ghcr.io/example/sources:0123456789ab", "--tag", "ghcr.io/example/sources:latest"])
+    (command,) = builds
+    assert [command[n + 1] for n, word in enumerate(command) if word == "-t"] == ["ghcr.io/example/sources:0123456789ab", "ghcr.io/example/sources:latest"]
+    with pytest.raises(SystemExit):  # without a name there is nothing to push
+        m.tool(["sources-image", "--output", str(tmp_path / "set")])
+
+
+def test_the_files_of_a_set_are_grouped_into_layers_by_path_without_cutting_a_file():
+    mb = 10**6
+    sizes = {"debian/c.tar": 500 * mb, "SHA256SUMS": 1000, "debian/a.dsc": 300 * mb, "debian/b.dsc": 300 * mb, "debian/d.tar": 100 * mb,
+             "alpine/x/APKBUILD": 5000, "alpine/x/src.tar": 90 * mb}
+    groups = m.layer_groups(sizes)
+    # In the order of the paths, a layer ends where the next file would pass the limit, and a file above the limit is alone.
+    assert groups == [["SHA256SUMS", "alpine/x/APKBUILD", "alpine/x/src.tar", "debian/a.dsc"], ["debian/b.dsc"], ["debian/c.tar"], ["debian/d.tar"]]
+    assert m.layer_groups(dict(reversed(list(sizes.items())))) == groups
+    assert all(sum(sizes[path] for path in group) <= m.LAYER_BYTES or len(group) == 1 for group in groups)
+    assert sorted(path for group in groups for path in group) == sorted(sizes)
+    # A set of the size of a release (about 3 GB in 500 files, one source package of 0.9 GB) stays a handful of layers.
+    release = {f"debian/package-{number:03d}.tar.xz": 5 * mb for number in range(500)}
+    release["debian/fonts-noto.tar.xz"] = 900 * mb
+    release["SHA256SUMS"] = 50_000
+    layers = m.layer_groups(release)
+    assert len(layers) <= 12 and all(sum(release[path] for path in group) <= m.LAYER_BYTES or len(group) == 1 for group in layers)
+    # What would need more layers than a registry takes is refused, not cut differently.
+    with pytest.raises(SystemExit, match="more than 60"):
+        m.layer_groups({f"file-{number}": m.LAYER_BYTES for number in range(61)})
+    assert len(m.layer_groups({f"file-{number}": m.LAYER_BYTES for number in range(60)})) == 60
+
+
+@pytest.mark.parametrize("limit, layers", [(m.LAYER_BYTES, 1), (25, 4)])
+def test_the_set_image_gives_back_exactly_the_files_of_the_set(tmp_path, monkeypatch, limit, layers):
+    import shutil
+    import subprocess
+    import uuid
+    if not shutil.which("docker") or subprocess.run(["docker", "version"], capture_output=True).returncode:
+        pytest.skip("no docker")
+    monkeypatch.setattr(m, "LAYER_BYTES", limit)
+    fake_set(monkeypatch, {"registry.test/a:1": ("debian", DEBIAN_ROWS)})
+    m.sources(tmp_path / "set", ["registry.test/a:1"])
+    tag = "lumen-sources-test:" + uuid.uuid4().hex[:12]
+    container = "lumen-sources-test-" + uuid.uuid4().hex[:12]
+    try:
+        m.sources_image(tmp_path / "set", tag)
+        subprocess.run(["docker", "create", "--name", container, tag, "/none"], check=True, capture_output=True)
+        sums = (tmp_path / "set/SHA256SUMS").read_text()
+        (tmp_path / "back").mkdir()
+        for line in ["SHA256SUMS"] + [row.split("  ")[1] for row in sums.splitlines()]:
+            (tmp_path / "back" / line).parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["docker", "cp", f"{container}:/{line}", str(tmp_path / "back" / line)], check=True, capture_output=True)
+        assert (tmp_path / "back/SHA256SUMS").read_text() == sums and m.checksums(tmp_path / "back") == sums
+        # One layer per group, the set itself unchanged and no build context left beside it.
+        files = {path.relative_to(tmp_path / "set").as_posix(): path.stat().st_size for path in (tmp_path / "set").rglob("*") if path.is_file()}
+        found = subprocess.check_output(["docker", "image", "inspect", "--format", "{{len .RootFS.Layers}}", tag], text=True)
+        assert int(found) == len(m.layer_groups(files)) == layers
+        m.check_set(tmp_path / "set")
+        assert list(tmp_path.glob(".layers-*")) == []
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True)
+        subprocess.run(["docker", "rmi", tag], capture_output=True)

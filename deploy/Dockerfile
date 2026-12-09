@@ -27,7 +27,9 @@ ENTRYPOINT ["/build/rust/target/release/lumen-backend", "container-install"]
 FROM node:24.22.3-bookworm@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10 AS engine-sdk
 WORKDIR /sdk
 COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && chmod -R a-w /sdk
+# A package ships its authors' instructions for coding agents; no published image carries them.
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && \
+    find /sdk \( -name AGENTS.md -o -name CLAUDE.md \) -delete && chmod -R a-w /sdk
 
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
@@ -90,6 +92,14 @@ RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models && \
 RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models && \
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
     rm /opt/photo-edit-models/*.pth
+
+# Published images do not convert per build: the stage above ran once, its result is kept as the fixed state
+# named in deploy/photo-models.sha256 and handed in as `--build-context photo-models=<folder>`, which takes
+# the stage's place (deploy/container_release.py build). A new state, made only when the models change:
+#   docker build --target photo-models-state --output <folder> -f deploy/Dockerfile .
+FROM scratch AS photo-models-state
+COPY --from=photo-models /opt/photo-models /opt/photo-models
+COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
 
 # R08: no Python ships. Debian 12 with the packages the programs need; Python only exists in build stages.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e

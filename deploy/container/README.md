@@ -3,16 +3,18 @@
 Der gemeinsame Installer unterstützt selbst gebaute Images sowie feste
 Releasepakete. Docker ist der Standard für einen einzelnen Linux-x86_64-Host;
 Kubernetes verwendet dasselbe Programm mit dem vorhandenen Helm-Chart.
-Die Anwendung und ihre Datenverträge bleiben identisch.
+Die Anwendung und ihre Datenverträge bleiben identisch. Die Meldungen von `./lumen` und `./lumen updates` erscheinen
+auf Deutsch, wenn `LC_ALL`, `LC_MESSAGES` oder `LANG` (die erste nicht leere) mit `de` beginnt, sonst auf Englisch.
 
 ## Updates über Lumen
 
-Einmalig `./lumen updates configure --public-key /private/lumen-release.pub`
-ausführen, danach unter **Einstellungen → Server → Updates** prüfen,
-herunterladen oder mit Sicherung installieren. Bei einem eigenen Datenordner
-`--directory` ergänzen. Der getrennte Rust-Dienst verwendet den privaten
-Forgejo-Kanal und überlebt Neustarts der Anwendung. Automatische Installation
-ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md);
+Einmalig `./lumen updates start` ausführen (bei einem eigenen Datenordner `--directory`
+ergänzen). Der Update-Dienst wird mit dem Kanal, der Registry und dem Prüfschlüssel des
+Pakets eingerichtet, ohne Frage und ohne Anmeldung. Danach unter
+**Einstellungen → Server → Updates** prüfen, herunterladen oder mit Sicherung
+installieren. Der getrennte Rust-Dienst überlebt Neustarts der Anwendung. Automatische
+Installation ist zunächst ausgeschaltet. Einen eigenen oder privaten Kanal richtet
+`./lumen updates configure` ein. [Einrichtung und Rückweg](../../docs/server-updates.md);
 [was ein Update mitbringt](../../docs/server-updates.md#was-ein-update-mitbringt).
 
 Kubernetes bleibt unter Helm/GitOps-Verwaltung; dort wird kein Docker-Updater
@@ -80,7 +82,7 @@ Die vorherigen Image-Verweise bleiben in `images.previous.env`; das ist kein
 Datenbank-Backup und kein automatischer Daten-Rollback. Vor Updates die privaten
 Schlüssel, App-Daten und einen konsistenten Datenbankstand verschlüsselt sichern.
 
-Die früheren Aufrufe `./install-source.sh` und `./install.sh --from-source` führen
+Der frühere Aufruf `./install-source.sh` führt
 zum selben Ablauf. Für automatisierte Aufrufe stehen `--no-open` und explizite
 Werte zur Verfügung. Bei Fehlern meldet der Installer keinen erfolgreichen Start;
 angelegte Daten bleiben für Diagnose und Wiederaufnahme erhalten.
@@ -161,20 +163,19 @@ Details zu PVCs, automatischen Secrets, Upgrades und Entfernen:
 [Helm-Chart](../charts/lumen-server/README.md). Eine vorhandene Datenablage wird
 auch hier nicht automatisch übernommen.
 
-## Vorbereitetes privates Releasepaket
+## Fertiges Installationspaket
 
-Der [private Installationsstart](../../docs/private-install.md) bleibt für ein
-geprüftes Paket mit festgelegten Registry-Images verfügbar; er setzt ein privates
-Paketangebot voraus, das noch nicht öffentlich ist. Der Launcher darin
-verwendet die enthaltenen Image-Digests und lädt sie aus der freigegebenen
-Registry. `--build` ist ausschließlich im Quellrepository verfügbar.
+Ohne Selbstbau installiert der Befehl aus dem README des Repositorys ein geprüftes Paket mit festen Image-Digests, dem
+Startskript, den Lizenzen, dem Prüfschlüssel und der Adresse des Update-Kanals. Er legt es unter `/srv/lumen` ab, installiert
+bei Bedarf Docker aus Ubuntu und führt die folgenden Schritte aus. Mit einem schon entpackten Paket geht dasselbe von Hand:
 
 ```sh
-./lumen install --origin https://localhost:18443 --directory /srv/lumen
+./lumen check                                   # Prozessor, AVX2 und Kern prüfen; braucht kein Docker
+./lumen install --origin https://192.168.1.20   # statt der IP-Adresse eine eigene Domain mit --email möglich
+./lumen updates start
 ```
 
-Ohne explizite Werte fragt das Paket nach Adresse, Datenordner und optionaler
-Zertifikats-E-Mail. Es behält seinen bisherigen HTTPS-Standard. Die Vorbereitungs-
-und Prüfregeln sind dieselben wie beim Selbstbau. Der private Installer verwaltet
-seinen gewählten Datenpfad in einem separaten Starter; direkte Paketaufrufe müssen
-einen abweichenden Datenpfad erneut angeben.
+Die Images stehen mit festem Digest in `images.env`; Docker lädt sie anonym aus der Registry, die in `update-source.json`
+steht. Die Datenbank ist dort eine unveränderte Kopie des offiziellen PostgreSQL-Images. Ohne `--directory` liegen die Daten
+im Ordner `instance` neben dem Startskript. `--build` gibt es nur im Quellrepository. Die Prüfregeln sind dieselben wie
+beim Selbstbau.

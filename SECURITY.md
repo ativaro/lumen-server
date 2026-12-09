@@ -57,12 +57,15 @@ not claim authority over Helm or GitOps installations.
 
 ## Container package installer and server operation
 
-Building from source with `./lumen install --build` needs no account (see the README). The [private installer](docs/private-install.md) is the separate way to install a prebuilt container package; it needs a private package offer that is not public yet. It checks a fixed bootstrap hash and
-a fixed package hash before execution, then pulls images by immutable digest.
-Forgejo repository access and private package access are separate permissions.
-Its temporary registry configuration is removed on exit; an operator-supplied
-`--auth-file` remains the caller's responsibility. The installer neither installs
-Docker nor qualifies arbitrary host kernels, ARM or rootless operation.
+Building from source with `./lumen install --build` needs no account (see the README). The installation command of the README
+(`install.sh`) is the way to install a prebuilt container package without building: it needs no account or token. It runs
+as an administrator, so read the script before you run it. It downloads the package over HTTPS and checks it against the
+SHA-256 sum published beside it. That sum finds damaged or incomplete downloads; it comes from the same public place as the
+package, so trust rests on that repository and on HTTPS. The script then installs Docker and Compose from the Ubuntu package
+sources if they are missing and starts the package, which pulls the images by immutable digest. The update service verifies
+every later release by its Ed25519 signature before it installs anything. The installer does not qualify arbitrary host
+kernels, ARM or rootless operation; before it installs anything large it refuses a processor without AVX2, fewer than two
+cores and a kernel older than Linux 6.12.
 
 The web service has no Docker socket. The older source-installation recovery
 tool is not interchangeable with the source-free container package;

@@ -68,13 +68,13 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   const selected = policy ?? {mode:status?.mode ?? "notify",hour:status?.hour ?? 3};
   return <div className="server-updates">
     <section className="panel form-panel">
-      <div className="update-title"><ShieldCheck aria-hidden="true"/><div><h2>{tr("Lumen aktuell halten")}</h2><p>{tr("Geprüfte Versionen aus deiner privaten Lumen-Registry.")}</p></div></div>
+      <div className="update-title"><ShieldCheck aria-hidden="true"/><div><h2>{tr("Lumen aktuell halten")}</h2><p>{tr("Geprüfte Versionen von Lumen.")}</p></div></div>
       {error && <p role="alert" className="error">{error}</p>}
       {!status && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
       {status && !status.available && <>
-        <p>{tr(status.manager === "helm" ? "Diese Installation wird über Helm oder GitOps aktualisiert. Änderungen bleiben beim zuständigen Cluster-Verwalter." : "Der Update-Dienst ist noch nicht eingerichtet. Einmalig am Server Paket-Zugang und den öffentlichen Lumen-Signierschlüssel hinterlegen.")}</p>
-        {status.manager !== "helm" && <code>./lumen updates configure --public-key lumen-release.pub</code>}
-        <p>{tr("Zugangsdaten gehören ausschließlich in die Einrichtung am Server.")}</p>
+        <p>{tr(status.manager === "helm" ? "Diese Installation wird über Helm oder GitOps aktualisiert. Änderungen bleiben beim zuständigen Cluster-Verwalter." : "Der Update-Dienst ist noch nicht eingerichtet. Einmalig am Server starten:")}</p>
+        {status.manager !== "helm" && <code>./lumen updates start</code>}
+        {status.manager !== "helm" && <p>{tr("Ein eigener oder privater Kanal wird am Server mit ./lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.")}</p>}
       </>}
       {status?.available && <>
         <div className="settings-row"><span><strong>{tr("Installierter Stand")}</strong><small>{status.current ? status.current.revision.slice(0,12) : tr("Installiert außerhalb des Updatekanals")}</small></span><span className="settings-tag">{status.current?.version ?? tr("Keine Releasekennung")}</span></div>

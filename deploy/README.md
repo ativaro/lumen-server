@@ -1,14 +1,13 @@
 # Lumen Server · Installation und Betrieb
 
-## Neue private Containerinstallation
+## Neue Containerinstallation
 
-Der [private Installationsstart](../docs/private-install.md) setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist; für alle anderen gilt `./lumen install --build` (siehe [README](../README.md#build-from-source)).
-Der Einzeiler lädt ein festes geprüftes Paket und führt in die Webeinrichtung.
-Docker/Compose müssen bereits laufen. Das Paket baut keine Quellen auf dem Zielhost.
+Selbst bauen: `./lumen install --build` (siehe [README](../README.md#build-from-source)).
+Ohne Bauen: der [Installationsbefehl](../README.md#mit-einem-befehl-installieren) lädt ein festes geprüftes Paket nach
+`/srv/lumen` und führt in die Webeinrichtung. Das Paket baut keine Quellen auf dem Zielhost.
 
-Programme und dauerhafte Instanzdaten liegen getrennt. Der ausgegebene Starter
-kennt das ausgewählte Datenverzeichnis und unterstützt `status`, `logs`, `stop`,
-`start`, `link` und `certificate`. Bei Standardpfaden beispielsweise:
+Das Startskript `lumen` unterstützt `status`, `logs`, `stop`, `start`, `link`, `certificate` und `check`. Bei einer
+Selbstbau-Installation mit Standardpfaden beispielsweise:
 
 ```sh
 ~/.local/share/lumen-server/lumen status
@@ -29,8 +28,7 @@ separate Host-Weboberfläche wurden entfernt.
 
 Die folgenden Schritte gelten für das geklonte Quellprojekt mit seiner `.env`
 und `compose.yaml`. `./install-source.sh` erzeugt `.env` mit Modus 0600 und baut
-und startet die Compose-Dienste. `./install.sh --from-source` ist derselbe explizite
-Entwicklerweg. Bestehende Schlüssel und Daten werden nicht ersetzt.
+und startet die Compose-Dienste. Bestehende Schlüssel und Daten werden nicht ersetzt.
 
 Standard ist HTTPS auf `127.0.0.1:18443`. Datenbank und Restic-Dienst haben keine
 Host-Portfreigabe; der API-Eingang ist ausschließlich über Caddy erreichbar.

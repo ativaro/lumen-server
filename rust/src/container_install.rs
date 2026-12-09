@@ -30,10 +30,116 @@ const KEYS: [&str; 10] = [
     "format", "origin", "bind", "name", "uid", "gid", "host_dir", "email", "network", "secrets",
 ];
 
-/// A refusal with the German text the launcher prints; I/O and JSON failures print one general sentence.
+/// Every message of this program, each in both languages: name, German, English. `{0}`, `{1}` stand for values.
+/// The launcher passes the language it chose as `LUMEN_LANG` (`de` or `en`); anything else prints English. The
+/// command-line syntax of `usage` below is not a message of this table: it is the program's interface and
+/// English in both languages, and the launcher never provokes it.
+macro_rules! messages {
+    ($($name:ident: $de:literal, $en:literal;)*) => {
+        #[derive(Clone, Copy, Debug)]
+        enum Msg { $($name),* }
+        #[cfg(test)]
+        const ALL: &[Msg] = &[$(Msg::$name),*];
+        impl Msg {
+            /// (German, English)
+            fn texts(self) -> (&'static str, &'static str) {
+                match self { $(Msg::$name => ($de, $en)),* }
+            }
+        }
+    };
+}
+
+messages! {
+    InstallFile: "Installationsdatei muss privat und regulär sein.",
+        "The installation file must be private and a regular file.";
+    UnknownState: "Unbekannter Installationsstand.", "Unknown installation state.";
+    InvalidState: "Ungültiger Installationsstand.", "Invalid installation state.";
+    Moved: "Datenordner wurde verschoben. Eine geprüfte Wiederherstellung verwenden.",
+        "The data folder was moved. Use a verified restore.";
+    NoAvx2: "Diesem Prozessor fehlt AVX2, das Lumen braucht (x86_64 mit AVX2). In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden.",
+        "The processor lacks AVX2, which Lumen needs (x86_64 with AVX2). In a virtual machine, set the processor type to \"host\"; otherwise use a newer computer.";
+    KernelOld: "Der Linux-Kern dieses Rechners ({0}) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS.",
+        "The Linux kernel of this computer ({0}) is too old for the isolation Lumen uses (Landlock ABI 6, from Linux 6.12). Use a newer Linux version, for example Ubuntu Server 26.04 LTS.";
+    NoNetwork: "Kein freies internes Netz gefunden.", "No free internal network found.";
+    WebAddress: "Die Webadresse muss so aussehen: https://lumen.example.org oder https://192.168.1.20, ohne etwas dahinter.",
+        "The web address must look like this: https://lumen.example.org or https://192.168.1.20, with nothing after it.";
+    WebPort: "Der Port in der Webadresse muss zwischen 1 und 65535 liegen.",
+        "The port in the web address must be between 1 and 65535.";
+    Email: "Die E-Mail-Adresse ist ungültig. Beispiel: --email name@example.org",
+        "The email address is invalid. Example: --email name@example.org";
+    Owner: "Ungültiger Besitzer.", "Invalid owner.";
+    Bind: "--bind braucht eine IPv4-Adresse dieses Rechners, oder 0.0.0.0 für alle seine Adressen.",
+        "--bind needs an IPv4 address of this computer, or 0.0.0.0 for all of its addresses.";
+    HttpLocal: "Mit http:// geht es nur auf diesem Rechner selbst (http://localhost). Für andere Geräte https:// verwenden, zum Beispiel https://192.168.1.20.",
+        "http:// works only on this computer itself (http://localhost). For other devices use https://, for example https://192.168.1.20.";
+    EmailHttp: "Eine E-Mail-Adresse für das Zertifikat gehört nur zu https://. --email weglassen.",
+        "An email address for the certificate belongs only with https://. Leave out --email.";
+    Name: "Ungültiger Installationsname.", "Invalid installation name.";
+    DataPath: "Einen absoluten lokalen Datenordner verwenden.", "Use an absolute local data folder.";
+    DataFolder: "Datenordner muss ein echtes Verzeichnis sein.", "The data folder must be a real folder.";
+    AlreadyPrepared: "Installation bereits vorbereitet. Bestehende Webadresse und bestehenden Datenordner verwenden.",
+        "Installation already prepared. Use the existing web address and data folder.";
+    NotEmpty: "Einen leeren Datenordner für die neue Installation wählen.",
+        "Choose an empty data folder for the new installation.";
+    PrivateAddress: "Für eine IP-Adresse aus dem eigenen Netz gibt es kein öffentliches Zertifikat. --email weglassen; dann stellt Lumen das Zertifikat selbst aus.",
+        "There is no public certificate for an IP address from your own network. Leave out --email; Lumen then issues the certificate itself.";
+    UnknownNetworks: "Unbekannte Installationsnetze. Bestehenden geprüften Launcher verwenden.",
+        "Unknown installation networks. Use the existing verified launcher.";
+    EnvFile: "Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben. .env muss eine eigene Datei mit Rechten 600 sein.",
+        "The existing configuration was changed; no keys were overwritten. .env must be a file of its own with permissions 600.";
+    EnvImage: "{0} gehört nicht in .env, die Images stehen in images.env. Die Zeile aus .env entfernen.",
+        "{0} does not belong in .env; the images are set in images.env. Remove the line from .env.";
+    EnvTwice: "{0} steht mehr als einmal in .env. Die selbst ergänzte Zeile entfernen.",
+        "{0} appears more than once in .env. Remove the line you added yourself.";
+    EnvChanged: "Bestehende Konfiguration wurde geändert ({0} in .env); keine Schlüssel überschrieben.",
+        "The existing configuration was changed ({0} in .env); no keys were overwritten.";
+    DataSubfolder: "Ungültiges Datenverzeichnis.", "Invalid data folder.";
+    UpdaterFolder: "Ungültiger Ordner des Update-Dienstes.", "Invalid folder of the update service.";
+    NoAnswer: "Unter {0} antwortet noch nichts. Prüfen: Ist das die Adresse dieses Servers? Lässt seine Firewall (Ubuntu: sudo ufw allow {1}/tcp) und die des Anbieters Port {1} durch? Danach denselben Befehl noch einmal.",
+        "Nothing answers at {0} yet. Check: Is this the address of this server? Do its firewall (Ubuntu: sudo ufw allow {1}/tcp) and your provider's firewall let port {1} through? Then run the same command again.";
+    Io: "Die Installation ließ sich nicht lesen oder schreiben. Freien Speicher (df -h) und den Datenordner prüfen, dann denselben Befehl noch einmal.",
+        "The installation could not be read or written. Check the free storage (df -h) and the data folder, then run the same command again.";
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Language {
+    German,
+    English,
+}
+
+/// `LUMEN_LANG` is `de` or `en`, set by the launcher by the same rule as its own messages; missing or anything else is English.
+fn language(variable: Option<&str>) -> Language {
+    if variable == Some("de") {
+        Language::German
+    } else {
+        Language::English
+    }
+}
+
+fn render(language: Language, message: Msg, values: &[String]) -> String {
+    let (german, english) = message.texts();
+    let mut text = if language == Language::German {
+        german
+    } else {
+        english
+    }
+    .to_owned();
+    for (index, value) in values.iter().enumerate() {
+        text = text.replace(&format!("{{{index}}}"), value);
+    }
+    text
+}
+
+/// A refusal with its message and values; I/O and JSON failures print one general sentence.
 enum Failure {
-    Value(String),
+    Say(Msg, Vec<String>),
     Io,
+}
+
+impl Failure {
+    fn with(message: Msg, values: &[&str]) -> Self {
+        Failure::Say(message, values.iter().map(|v| (*v).to_owned()).collect())
+    }
 }
 
 impl From<std::io::Error> for Failure {
@@ -42,8 +148,8 @@ impl From<std::io::Error> for Failure {
     }
 }
 
-fn refuse<T>(text: &str) -> Result<T, Failure> {
-    Err(Failure::Value(text.to_owned()))
+fn refuse<T>(message: Msg) -> Result<T, Failure> {
+    Err(Failure::with(message, &[]))
 }
 
 struct Prepare {
@@ -74,7 +180,7 @@ fn real_dir(path: &Path) -> bool {
 fn private_file(path: &Path) -> Result<Value, Failure> {
     let info = fs::symlink_metadata(path)?;
     if !info.is_file() || info.mode() & 0o077 != 0 || info.len() > 16384 {
-        return refuse("Installationsdatei muss privat und regulär sein.");
+        return refuse(Msg::InstallFile);
     }
     serde_json::from_slice(&fs::read(path)?).map_err(|_| Failure::Io)
 }
@@ -90,29 +196,29 @@ fn hex64(value: &Value) -> bool {
 
 fn configuration(state: &Path) -> Result<Map<String, Value>, Failure> {
     if !real_dir(state) {
-        return refuse("Installationsordner muss ein echtes Verzeichnis sein.");
+        return refuse(Msg::DataFolder);
     }
     let Value::Object(value) = private_file(&state.join(".lumen-install.json"))? else {
-        return refuse("Unbekannter Installationsstand.");
+        return refuse(Msg::UnknownState);
     };
     if value.get("format") != Some(&json!(1))
         || value.len() != KEYS.len()
         || !KEYS.iter().all(|k| value.contains_key(*k))
     {
-        return refuse("Unbekannter Installationsstand.");
+        return refuse(Msg::UnknownState);
     }
     let texts = ["origin", "bind", "name", "host_dir", "email", "network"];
     // Python's `type(...) is int` rejects booleans and floats; serde keeps those apart already.
     if texts.iter().any(|k| !value[*k].is_string())
         || ["uid", "gid"].iter().any(|k| !value[*k].is_i64())
     {
-        return refuse("Ungültiger Installationsstand.");
+        return refuse(Msg::InvalidState);
     }
     let secrets_ok = value["secrets"].as_object().is_some_and(|s| {
         s.len() == SECRETS.len() && SECRETS.iter().all(|k| s.get(*k).is_some_and(hex64))
     });
     if !secrets_ok {
-        return refuse("Ungültiger Installationsstand.");
+        return refuse(Msg::InvalidState);
     }
     Ok(value)
 }
@@ -138,7 +244,7 @@ fn check(state: &Path, host_dir: Option<&str>) -> Result<Map<String, Value>, Fai
     let saved = read(state)?;
     let text = |k: &str| saved[k].as_str().unwrap_or_default().to_owned();
     if host_dir.is_none_or(|dir| dir.is_empty() || saved["host_dir"] != json!(dir)) {
-        return refuse("Datenordner wurde verschoben. Eine geprüfte Wiederherstellung verwenden.");
+        return refuse(Msg::Moved);
     }
     prepare(
         state,
@@ -174,18 +280,14 @@ fn preflight() -> Result<(), Failure> {
         .split_whitespace()
         .any(|flag| flag == "avx2");
     if !(cfg!(all(target_os = "linux", target_arch = "x86_64")) && avx2) {
-        return refuse(
-            "Diesem Prozessor fehlt AVX2, das Lumen braucht (x86_64 mit AVX2). In einer virtuellen Maschine den Prozessortyp auf „host“ stellen, sonst einen neueren Rechner verwenden.",
-        );
+        return refuse(Msg::NoAvx2);
     }
     let release = rustix::system::uname()
         .release()
         .to_string_lossy()
         .into_owned();
     if !landlock_abi6(&release) {
-        return Err(Failure::Value(format!(
-            "Der Linux-Kern dieses Rechners ({release}) ist zu alt für Lumens Abschirmung (Landlock ABI 6, ab Linux 6.12). Eine neuere Linux-Version verwenden, zum Beispiel Ubuntu Server 26.04 LTS."
-        )));
+        return Err(Failure::with(Msg::KernelOld, &[&release]));
     }
     Ok(())
 }
@@ -258,7 +360,7 @@ fn proxy_network() -> Result<String, Failure> {
             return Ok(candidate);
         }
     }
-    refuse("Kein freies internes Netz gefunden.")
+    refuse(Msg::NoNetwork)
 }
 
 fn email_ok(email: &str) -> bool {
@@ -283,11 +385,7 @@ fn email_ok(email: &str) -> bool {
 /// urlsplit-equivalent for the only accepted shape: `http(s)://host[:port][/]`.
 /// Returns whether it is HTTPS, the host and the port.
 fn web_origin(origin: &str) -> Result<(bool, String, u16), Failure> {
-    let plain = || {
-        refuse(
-            "Die Webadresse muss so aussehen: https://lumen.example.org oder https://192.168.1.20, ohne etwas dahinter.",
-        )
-    };
+    let plain = || refuse(Msg::WebAddress);
     let (secure, rest) = match (
         origin.strip_prefix("https://"),
         origin.strip_prefix("http://"),
@@ -322,7 +420,7 @@ fn web_origin(origin: &str) -> Result<(bool, String, u16), Failure> {
             // `u.port or 443`: Python turns an explicit port 0 into the default.
             Ok(0) => default,
             Ok(value) if value <= 65535 => value as u16,
-            _ => return refuse("Der Port in der Webadresse muss zwischen 1 und 65535 liegen."),
+            _ => return refuse(Msg::WebPort),
         },
     };
     Ok((secure, host.to_ascii_lowercase(), port))
@@ -350,42 +448,36 @@ fn write_private(path: &Path, content: &[u8], uid: u32, gid: u32) -> Result<(), 
 
 fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     if !p.email.is_empty() && !email_ok(&p.email) {
-        return refuse("Die E-Mail-Adresse ist ungültig. Beispiel: --email name@example.org");
+        return refuse(Msg::Email);
     }
     let (secure, host, port) = web_origin(&p.origin)?;
     let ip = host.parse::<Ipv4Addr>().ok();
     if p.uid.min(p.gid) < 0 || p.uid.max(p.gid) > 2147483647 {
-        return refuse("Ungültiger Besitzer.");
+        return refuse(Msg::Owner);
     }
     let (uid, gid) = (p.uid as u32, p.gid as u32);
     let Ok(address) = p.bind.parse::<Ipv4Addr>() else {
-        return refuse(
-            "--bind braucht eine IPv4-Adresse dieses Rechners, oder 0.0.0.0 für alle seine Adressen.",
-        );
+        return refuse(Msg::Bind);
     };
     // Plain HTTP only for a browser on the same machine; nothing else ever sees it unencrypted.
     if !secure && (!["localhost", "127.0.0.1"].contains(&host.as_str()) || !address.is_loopback()) {
-        return refuse(
-            "Mit http:// geht es nur auf diesem Rechner selbst (http://localhost). Für andere Geräte https:// verwenden, zum Beispiel https://192.168.1.20.",
-        );
+        return refuse(Msg::HttpLocal);
     }
     if !secure && !p.email.is_empty() {
-        return refuse(
-            "Eine E-Mail-Adresse für das Zertifikat gehört nur zu https://. --email weglassen.",
-        );
+        return refuse(Msg::EmailHttp);
     }
     if !name_ok(&p.name) {
-        return refuse("Ungültiger Installationsname.");
+        return refuse(Msg::Name);
     }
     let root = match &p.host_dir {
         Some(dir) if !dir.is_empty() => dir.clone(),
         _ => std::path::absolute(state)?.to_string_lossy().into_owned(),
     };
     if !Path::new(&root).is_absolute() || root.chars().any(|c| "\n\r\0$,`\\\"".contains(c)) {
-        return refuse("Einen absoluten lokalen Datenordner verwenden.");
+        return refuse(Msg::DataPath);
     }
     if !real_dir(state) {
-        return refuse("Datenordner muss ein echtes Verzeichnis sein.");
+        return refuse(Msg::DataFolder);
     }
     let origin = p.origin.trim_end_matches('/').to_owned();
     let expected = json!({
@@ -401,22 +493,18 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         if Value::Object(saved) != expected {
-            return refuse(
-                "Installation bereits vorbereitet. Bestehende Adresse und Datenablage verwenden.",
-            );
+            return refuse(Msg::AlreadyPrepared);
         }
         value
     } else {
         if fs::read_dir(state)?.next().is_some() {
-            return refuse("Einen leeren Datenordner für die neue Installation wählen.");
+            return refuse(Msg::NotEmpty);
         }
         // Caddy cannot obtain a public certificate for such an address and would serve nothing.
         if !p.email.is_empty()
             && ip.is_some_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
         {
-            return refuse(
-                "Für eine IP-Adresse aus dem eigenen Netz gibt es kein öffentliches Zertifikat. --email weglassen; dann stellt Lumen das Zertifikat selbst aus.",
-            );
+            return refuse(Msg::PrivateAddress);
         }
         let mut secrets = Map::new();
         for key in SECRETS {
@@ -479,7 +567,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         _ => None,
     };
     let Some(base) = base.map(u32::from) else {
-        return refuse("Unbekannte Installationsnetze. Bestehenden geprüften Launcher verwenden.");
+        return refuse(Msg::UnknownNetworks);
     };
     let at = |offset: u32| Ipv4Addr::from(base + offset);
     env.extend([
@@ -498,9 +586,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
     match fs::symlink_metadata(&path) {
         Ok(info) => {
             if !info.is_file() || info.mode() & 0o077 != 0 {
-                return refuse(
-                    "Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben. .env muss eine eigene Datei mit Rechten 600 sein.",
-                );
+                return refuse(Msg::EnvFile);
             }
             check_env(&String::from_utf8_lossy(&fs::read(&path)?), &derived)?;
         }
@@ -518,7 +604,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
             fs::DirBuilder::new().mode(0o700).create(&path)?;
         }
         if !real_dir(&path) {
-            return refuse("Ungültiges Datenverzeichnis.");
+            return refuse(Msg::DataSubfolder);
         }
         own(&path, owner, owner)?;
     }
@@ -534,7 +620,7 @@ fn prepare(state: &Path, p: Prepare) -> Result<Map<String, Value>, Failure> {
         fs::DirBuilder::new().mode(0o755).create(&control)?;
     }
     if !real_dir(&control) {
-        return refuse("Ungültiges Updater-Verzeichnis.");
+        return refuse(Msg::UpdaterFolder);
     }
     own(&control, 0, 10001)?;
     fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
@@ -562,21 +648,15 @@ fn check_env(text: &str, derived: &[(&str, String)]) -> Result<(), Failure> {
         .map(env_name)
         .find(|name| name.starts_with("LUMEN_") && name.ends_with("_IMAGE"))
     {
-        return Err(Failure::Value(format!(
-            "{name} gehört nicht in .env, die Images stehen in images.env. Die Zeile aus .env entfernen."
-        )));
+        return Err(Failure::with(Msg::EnvImage, &[name]));
     }
     for (key, line) in derived {
         let set: Vec<&str> = text.lines().filter(|l| env_name(l) == *key).collect();
         if set.len() > 1 {
-            return Err(Failure::Value(format!(
-                "{key} steht mehr als einmal in .env. Die selbst ergänzte Zeile entfernen."
-            )));
+            return Err(Failure::with(Msg::EnvTwice, &[key]));
         }
         if set != [line.as_str()] {
-            return Err(Failure::Value(format!(
-                "Bestehende Konfiguration wurde geändert ({key} in .env); keine Schlüssel überschrieben."
-            )));
+            return Err(Failure::with(Msg::EnvChanged, &[key]));
         }
     }
     Ok(())
@@ -619,9 +699,7 @@ fn probe(origin: &str) -> Result<(), Failure> {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    Err(Failure::Value(format!(
-        "Unter {origin} antwortet noch nichts. Prüfen: Ist das die Adresse dieses Servers? Lässt seine Firewall (Ubuntu: sudo ufw allow {port}/tcp) und die des Anbieters Port {port} durch? Danach denselben Befehl noch einmal."
-    )))
+    Err(Failure::with(Msg::NoAnswer, &[origin, &port.to_string()]))
 }
 
 const USAGE: &str = "usage: lumen-backend container-install {prepare,check,info,link,preflight,probe} [--directory DIR] \
@@ -725,11 +803,12 @@ pub fn main(arguments: &[String]) -> i32 {
             0
         }
         Err(failure) => {
-            let detail = match failure {
-                Failure::Value(text) => text,
-                Failure::Io => "Die Installation ließ sich nicht lesen oder schreiben. Freien Speicher (df -h) und den Datenordner prüfen, dann denselben Befehl noch einmal.".to_owned(),
+            let (message, values) = match failure {
+                Failure::Say(message, values) => (message, values),
+                Failure::Io => (Msg::Io, Vec::new()),
             };
-            eprintln!("Lumen: {detail}");
+            let language = language(std::env::var("LUMEN_LANG").ok().as_deref());
+            eprintln!("Lumen: {}", render(language, message, &values));
             1
         }
     }
@@ -749,6 +828,95 @@ mod tests {
             host_dir: Some(dir.to_string_lossy().into_owned()),
             email: String::new(),
         }
+    }
+
+    fn placeholders(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = text
+            .split('{')
+            .skip(1)
+            .map(|rest| rest.split('}').next().unwrap_or_default().to_owned())
+            .collect();
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn every_message_is_in_both_languages_and_does_not_mix_them() {
+        let german_marks = ['ä', 'ö', 'ü', 'ß', 'Ä', 'Ö', 'Ü', '„', '“'];
+        let german_words = [
+            " der ", " die ", " das ", " nicht ", " einen ", " noch ", " dann ",
+        ];
+        let english_words = [
+            " the ", " and ", " is ", " are ", " with ", " then ", " this ",
+        ];
+        for &message in ALL {
+            let (german, english) = message.texts();
+            assert!(!german.is_empty() && !english.is_empty(), "{message:?}");
+            assert_ne!(german, english, "{message:?} is not translated");
+            assert_eq!(placeholders(german), placeholders(english), "{message:?}");
+            assert!(
+                !english.contains(german_marks),
+                "{message:?} English has German letters"
+            );
+            assert!(
+                german_words
+                    .iter()
+                    .all(|w| !format!(" {english} ").contains(w)),
+                "{message:?} English has German words"
+            );
+            assert!(
+                english_words
+                    .iter()
+                    .all(|w| !format!(" {german} ").contains(w)),
+                "{message:?} German has English words"
+            );
+        }
+        // Each value a message names is replaced in both languages, however often it stands there.
+        let values = ["6.8.0-test".to_owned()];
+        for text in
+            [Language::German, Language::English].map(|l| render(l, Msg::KernelOld, &values))
+        {
+            assert!(
+                text.contains("(6.8.0-test)") && !text.contains('{'),
+                "{text}"
+            );
+        }
+        let answer = ["https://a.example".to_owned(), "443".to_owned()];
+        for text in [Language::German, Language::English].map(|l| render(l, Msg::NoAnswer, &answer))
+        {
+            assert!(
+                text.contains("https://a.example") && !text.contains('{'),
+                "{text}"
+            );
+            assert_eq!(text.matches("443").count(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_language_comes_from_lumen_lang_and_defaults_to_english() {
+        assert_eq!(language(Some("de")), Language::German);
+        assert_eq!(language(Some("en")), Language::English);
+        // Missing or invalid: English, like the launcher without a German system language.
+        for other in [
+            None,
+            Some(""),
+            Some("fr"),
+            Some("DE"),
+            Some("de_DE.UTF-8"),
+            Some(" de"),
+            Some("deutsch"),
+        ] {
+            assert_eq!(language(other), Language::English, "{other:?}");
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let mut wrong = prepared(folder.path());
+        wrong.email = "no-address".into();
+        let Err(Failure::Say(message, values)) = prepare(folder.path(), wrong) else {
+            panic!("an invalid email address is refused");
+        };
+        assert!(render(Language::German, message, &values).contains("E-Mail-Adresse ist ungültig"));
+        assert!(render(Language::English, message, &values).contains("email address is invalid"));
     }
 
     #[test]
@@ -807,16 +975,19 @@ mod tests {
         assert!(check(dir, Some(&dir.to_string_lossy())).is_ok());
         let mut moved = prepared(dir);
         moved.origin = "https://other.example".into();
-        assert!(
-            matches!(prepare(dir, moved), Err(Failure::Value(t)) if t.contains("bereits vorbereitet"))
-        );
+        assert!(matches!(
+            prepare(dir, moved),
+            Err(Failure::Say(Msg::AlreadyPrepared, _))
+        ));
         fs::write(dir.join(".env"), "changed").unwrap();
-        assert!(
-            matches!(check(dir, Some(&dir.to_string_lossy())), Err(Failure::Value(t)) if t.contains("geändert"))
-        );
-        assert!(
-            matches!(check(dir, Some("/elsewhere")), Err(Failure::Value(t)) if t.contains("verschoben"))
-        );
+        assert!(matches!(
+            check(dir, Some(&dir.to_string_lossy())),
+            Err(Failure::Say(Msg::EnvChanged, _))
+        ));
+        assert!(matches!(
+            check(dir, Some("/elsewhere")),
+            Err(Failure::Say(Msg::Moved, _))
+        ));
         assert_eq!(
             fs::metadata(dir.join("updater-api")).unwrap().mode() & 0o777,
             0o755
@@ -861,7 +1032,10 @@ mod tests {
             format!("{}LUMEN_OWN=1\n", derived.trim_end()),
         ] {
             assert!(
-                matches!(checked(broken.clone()), Err(Failure::Value(t)) if t.contains("geändert")),
+                matches!(
+                    checked(broken.clone()),
+                    Err(Failure::Say(Msg::EnvChanged, _))
+                ),
                 "{broken}"
             );
         }
@@ -878,21 +1052,24 @@ mod tests {
         local.origin = "http://localhost:18080".into();
         let mut remote = prepared(dir);
         remote.origin = "http://lumen.example".into();
-        assert!(
-            matches!(prepare(dir, remote), Err(Failure::Value(t)) if t.contains("nur auf diesem Rechner"))
-        );
+        assert!(matches!(
+            prepare(dir, remote),
+            Err(Failure::Say(Msg::HttpLocal, _))
+        ));
         let mut wide = prepared(dir);
         wide.origin = local.origin.clone();
         wide.bind = "0.0.0.0".into();
-        assert!(
-            matches!(prepare(dir, wide), Err(Failure::Value(t)) if t.contains("nur auf diesem Rechner"))
-        );
+        assert!(matches!(
+            prepare(dir, wide),
+            Err(Failure::Say(Msg::HttpLocal, _))
+        ));
         let mut certificate = prepared(dir);
         certificate.origin = local.origin.clone();
         certificate.email = "ops@example.org".into();
-        assert!(
-            matches!(prepare(dir, certificate), Err(Failure::Value(t)) if t.contains("gehört nur zu https://"))
-        );
+        assert!(matches!(
+            prepare(dir, certificate),
+            Err(Failure::Say(Msg::EmailHttp, _))
+        ));
         prepare(dir, local).ok().unwrap();
         let env = fs::read_to_string(dir.join(".env")).unwrap();
         assert!(
@@ -909,9 +1086,10 @@ mod tests {
         let mut public = prepared(dir);
         public.origin = "https://192.168.1.20".into();
         public.email = "ops@example.org".into();
-        assert!(
-            matches!(prepare(dir, public), Err(Failure::Value(t)) if t.contains("--email weglassen"))
-        );
+        assert!(matches!(
+            prepare(dir, public),
+            Err(Failure::Say(Msg::PrivateAddress, _))
+        ));
         let mut address = prepared(dir);
         address.origin = "https://192.168.1.20:8443/".into();
         prepare(dir, address).ok().unwrap();

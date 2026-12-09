@@ -12,7 +12,7 @@ Lumen Server steht unter [AGPL-3.0-only](LICENSE).
 
 | Bereich | Heute verfügbar | Grenze / maßgebliche Anleitung |
 | --- | --- | --- |
-| Installation | Selbst bauen mit `./lumen install --build`; ein privater geprüfter Download mit festen Container-Images setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist; geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Docker/Compose vorhanden; kein automatischer Linux-/DNS-Installer. [Installation](README.md#installation), [privater Weg](docs/private-install.md) |
+| Installation | Selbst bauen mit `./lumen install --build`; ein Befehl installiert Docker aus Ubuntu und ein geprüftes Paket mit festen Container-Images und schaltet den Update-Dienst ein; geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Ubuntu Server 26.04 LTS (x86_64, AVX2, ab zwei Kernen) für den einen Befehl; kein DNS-Installer. [Installation](README.md#installation) |
 | Konten | Persönliche Konten, Einladungen, Passphrase, optional TOTP und Recovery-Codes | Kein allgemeiner Passkey-Login oder SSO. [Sicherheit](SECURITY.md) |
 | Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. |
 | Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung; im Browser weiterschreiben, während Lumen arbeitet (gelesen vor dem nächsten Schritt) | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |

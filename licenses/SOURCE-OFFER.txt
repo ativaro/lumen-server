@@ -1,0 +1,44 @@
+Lumen Server images: source code of the free-software components
+
+The images of Lumen Server contain programs and libraries of other projects that are licensed
+under the GNU General Public License (GPL), the GNU Lesser General Public License (LGPL), the
+Mozilla Public License (MPL) or similar licenses. Examples: the Debian and Alpine system
+packages (bash, coreutils, busybox, glibc and many more), FFmpeg with x264 and x265, git, GCC
+and binutils in the code runtime image, LibRaw, and the parts of the Bun runtime that the
+OpenCode program carries. Lumen Server's own code is Copyright (c) 2026 Lumen contributors and
+licensed under AGPL-3.0-only; its source code is named in SOURCE.txt next to this file.
+
+Their license texts are in the images: /usr/share/doc/<package>/copyright and
+/usr/share/common-licenses/ (Debian-based images), /usr/share/licenses/common/ and
+/usr/share/licenses/rest-server/ (backup image), notices/common/ (web image) and licenses/ (all other
+notices; see THIRD_PARTY_NOTICES.md).
+
+Source code offer
+-----------------
+Everyone who has received one of these images may get the complete corresponding source code of
+these components, in exactly the versions that are in the image, free of charge. Every release
+of the images comes with a source package set. It holds:
+
+  - for each Debian package: the files that "apt-get source" delivers (original source
+    archive, Debian changes, .dsc file), for the source package named in packages.txt;
+  - for each Alpine package: its APKBUILD and the source archives it names;
+  - for LibRaw: the source archive in licenses/photo-formats/libraw/ of the source code;
+  - for the Bun runtime of the OpenCode program: the source code of Bun and of the WebKit
+    parts it links, in the versions named in the notices of the program;
+  - a packages.txt per image (name and version of every source package) and a SHA256SUMS file.
+
+Where to get it
+---------------
+Source packages:  ghcr.io/ativaro/lumen-sources
+                  (an OCI artifact next to the images in the same registry; one tag per release)
+
+The source packages stay available for at least three years after the last release of an image
+that contains the components. If you cannot find them, ask the operator of the server you use
+or the project named in SOURCE.txt.
+
+Replacing a library
+-------------------
+A library under the LGPL that is linked into a program of an image can be replaced with a changed
+version: build the program from the source package set and the build recipe of the image
+(deploy/ in the source code), then put it in the place of the program in the image. For LibRaw
+see licenses/photo-formats/README.md.

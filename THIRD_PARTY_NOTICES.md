@@ -9,11 +9,11 @@ see "Rust backend") and uses the separately executed programs ImageMagick, FFmpe
 
 Lumen-owned code is licensed under [AGPL-3.0-only](LICENSE). Dependencies retain their own licenses; Lumen's license does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
 
-Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in Lumen's license applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
+Container base images also carry their own bundled dependency notices. Published images name their source location and revision in `licenses/SOURCE.txt`. This inventory is not a legal certification of a distributed binary bundle.
 
-Docker services: PostgreSQL 18.7 (PostgreSQL License), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 1.18.34 (MIT). Upstream components are downloaded during the local build, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+Docker services: PostgreSQL 18.7 (PostgreSQL License; the database image is an unchanged copy of the official `postgres:18.7-bookworm` image, see "PostgreSQL image" below), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 1.18.34 (MIT). Published images contain these components under their own licenses, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
-whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
+whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/media_models.json`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
 Speaker separation in the Audio Studio (Stimmen) uses the speaker embedding model "ResNet34-LM" of the WeSpeaker project, trained on VoxCeleb2 (`voxceleb_resnet34_LM.onnx`), © the WeSpeaker authors, licensed under Creative Commons Attribution 4.0 International (CC BY 4.0). License text: https://creativecommons.org/licenses/by/4.0/legalcode; a copy is in the source and in fully rebuilt images under `licenses/speaker-model/LICENSE`. Source: https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM, revision f0c48c298fd835726c27956a5d617bad7115627e, SHA-256 7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068 (`server/media_models.json`). Lumen uses the file unmodified; it is downloaded only on administrator request together with the speech model and runs on the bundled ONNX Runtime 1.30.0 (MIT). Speaker vectors exist only while one recording is processed and are not stored.
 
@@ -37,12 +37,13 @@ retain their upstream licenses. The updater image also carries these texts under
 
 Its operational tools are security rebuilds of Docker CLI 29.9.3 and Compose
 5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.3. The final
-image uses `scratch` and carries no Debian userspace. Exact amended locks and
+image uses `scratch` and carries no Debian userspace, only the root certificate list of
+Mozilla's CA programme (MPL-2.0, as packaged by Alpine; notice and text in `licenses/updater/ca-certificates/`). Exact amended locks and
 build reports are in [deploy/updater-tools](deploy/updater-tools/README.md);
 transitive module notices are in
 [licenses/updater-tools/manifest.json](licenses/updater-tools/manifest.json).
-Upstream source archives, license texts, amended locks and build information
-also accompany the image. These builds are explicitly marked `lumen.1` and are
+License texts, amended locks, build information and the build recipe, which names
+each upstream source archive with its checksum, also accompany the image. These builds are explicitly marked `lumen.1` and are
 not unmodified upstream binaries. Sources: https://github.com/docker/cli,
 https://github.com/docker/compose and https://github.com/restic/restic.
 
@@ -271,7 +272,7 @@ remain unchanged. No Qt library is vendored into this server repository.
 
 `llama.cpp b11433` is built from hash-pinned upstream source (MIT); its compiler
 flags and archive digest are in `deploy/Dockerfile`, `deploy/fetch_voice.py` and
-`server/voice_model.py`. Original notices for llama.cpp, nlohmann/json, cpp-httplib,
+`server/media_models.json`. Original notices for llama.cpp, nlohmann/json, cpp-httplib,
 hash utilities, stb, miniaudio, subprocess and llamafile are retained under
 `licenses/llama.cpp/`. No OpenMP, GPU toolkit or Qwen Python dependency is added.
 
@@ -280,7 +281,7 @@ https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base
 Original license: `licenses/qwen3-tts/LICENSE`. Lumen downloads the ggml-org GGUF
 Q4_K_M backbone / Q8_0 projector conversion at immutable revision
 `ca27d74bc954b73dadab5b71ca265d87fc861a7c`; exact lengths and SHA-256 digests are in
-`server/voice_model.py`. These are quantized conversions of the upstream weights;
+`server/media_models.json`. These are quantized conversions of the upstream weights;
 Lumen does not modify weights or bundle personal voice recordings. The model is
 installed separately by the administrator, not part of the runtime image.
 
@@ -294,7 +295,7 @@ program or its source, and nothing from it is downloaded or linked at build or r
 
 ## Browser Vault
 
-KdbxWeb 2.1.1 (MIT), hash-wasm 4.12.0 (MIT; Argon2 derived from Go crypto,
+KdbxWeb 2.1.1 (MIT), hash-wasm 4.13.0 (MIT; Argon2 derived from Go crypto,
 BSD-3-Clause; BLAKE2b chosen under CC0), fflate 0.8.3 (MIT), and
 @xmldom/xmldom 0.8.15 (MIT) are pinned in the browser lockfile. Their notices
 are supplied under `licenses/web/`. Sources: https://github.com/keeweb/kdbxweb,
@@ -311,11 +312,9 @@ No GPL/AGPL dependency was added for this feature.
 
 ## Photo processing
 
-The offline `lumen-media` command adapts JPEG/PNG thumbnail and EXIF functions
-from the user's Pictus project (revision `9c53210`). No Pictus web server,
-database, AI models or face-recognition weights are included.
+The offline `lumen-media` command makes JPEG/PNG thumbnails and reads EXIF data.
 
-Linked dependencies: Go 1.26.5 standard library (BSD-3-Clause),
+Linked dependencies: Go 1.27.4 standard library (BSD-3-Clause),
 `github.com/disintegration/imaging` v1.6.2 (MIT),
 `github.com/rwcarlsen/goexif` v0.0.0-20190401172101-9e8deecbddbd (BSD-2-Clause),
 and `golang.org/x/image` v0.45.0 (BSD-3-Clause). Exact modules and checksums
@@ -335,9 +334,6 @@ memory contents are included in this repository.
 
 ## Local Lumen Fotos discovery
 
-- Motif taxonomy, prompt text, secondary-pet precision rule and person interaction
-  design ported from Pictus `9c5321023afccfe9f37b02437e3e92ed9e7720b6`
-  (`ai/pictus_ai.py`, `web/src/tabs/{Explore,Things,People}Tab.tsx`).
 - Photo analysis and the photo editing models are the separate program
   `lumen-photo-ai` (`rust/photo-ai`). Its locked crates (all MIT, Apache-2.0, ISC, Zlib, 0BSD, Unlicense or Unicode-3.0)
   and their original notice texts are in `licenses/photo-ai/manifest.json`.
@@ -356,6 +352,8 @@ memory contents are included in this repository.
   `licenses/photos/clip-model-card.md`. The image build converts the image
   encoder of these weights to ONNX and computes the text features of the fixed
   prompts with OpenCLIP 3.3.0 (MIT). The weights file itself does not ship.
+  Published images take these exports and those of the editing models below from
+  one fixed state (`deploy/photo-models.sha256`).
 - No Python environment ships for the photo models. The image build converts the
   models in a build stage with CPU PyTorch/Torchvision, OpenCLIP, Pillow, onnx
   and their dependencies, pinned and hashed in
@@ -398,9 +396,8 @@ These names describe nearby localities, not addresses or verified boundaries.
 ## Local photo text recognition
 
 Tesseract OCR (Apache-2.0) and official German/English trained data run locally.
-Documentation: https://tesseract-ocr.github.io/tessdoc/. The Debian bookworm
-packages are pinned in deploy/Dockerfile (engine 5.3.0-2, language data
-1:4.1.0-2); package copyright and dependency notices remain in the container's
+Documentation: https://tesseract-ocr.github.io/tessdoc/. They come from Debian
+bookworm (engine 5.3.0-2, language data 1:4.1.0-2); package copyright and dependency notices remain in the container's
 /usr/share/doc/. Leptonica and image codec libraries are supplied by Debian.
 No OCR service or runtime language download is used.
 
@@ -415,66 +412,7 @@ No first-run download or sandbox permission expansion is required.
 
 ## Notes visual editor
 
-Tiptap / ProseMirror and their Markdown dependencies are bundled locally. Upstream: https://github.com/ueberdosis/tiptap and https://prosemirror.net/. Original license texts are retained under `licenses/web/`.
-
-| Package | Version | License |
-|---|---|---|
-| @floating-ui/core | 1.8.0 | MIT |
-| @floating-ui/dom | 1.8.0 | MIT |
-| @floating-ui/utils | 0.2.12 | MIT |
-| @tiptap/core | 3.32.0 | MIT |
-| @tiptap/extension-blockquote | 3.32.0 | MIT |
-| @tiptap/extension-bold | 3.32.0 | MIT |
-| @tiptap/extension-bubble-menu | 3.32.0 | MIT |
-| @tiptap/extension-bullet-list | 3.32.0 | MIT |
-| @tiptap/extension-code | 3.32.0 | MIT |
-| @tiptap/extension-code-block | 3.32.0 | MIT |
-| @tiptap/extension-document | 3.32.0 | MIT |
-| @tiptap/extension-dropcursor | 3.32.0 | MIT |
-| @tiptap/extension-floating-menu | 3.32.0 | MIT |
-| @tiptap/extension-gapcursor | 3.32.0 | MIT |
-| @tiptap/extension-hard-break | 3.32.0 | MIT |
-| @tiptap/extension-heading | 3.32.0 | MIT |
-| @tiptap/extension-horizontal-rule | 3.32.0 | MIT |
-| @tiptap/extension-italic | 3.32.0 | MIT |
-| @tiptap/extension-link | 3.32.0 | MIT |
-| @tiptap/extension-list | 3.32.0 | MIT |
-| @tiptap/extension-list-item | 3.32.0 | MIT |
-| @tiptap/extension-list-keymap | 3.32.0 | MIT |
-| @tiptap/extension-ordered-list | 3.32.0 | MIT |
-| @tiptap/extension-paragraph | 3.32.0 | MIT |
-| @tiptap/extension-strike | 3.32.0 | MIT |
-| @tiptap/extension-table | 3.32.0 | MIT |
-| @tiptap/extension-task-item | 3.32.0 | MIT |
-| @tiptap/extension-task-list | 3.32.0 | MIT |
-| @tiptap/extension-text | 3.32.0 | MIT |
-| @tiptap/extension-underline | 3.32.0 | MIT |
-| @tiptap/extensions | 3.32.0 | MIT |
-| @tiptap/markdown | 3.32.0 | MIT |
-| @tiptap/pm | 3.32.0 | MIT |
-| @tiptap/react | 3.32.0 | MIT |
-| @tiptap/starter-kit | 3.32.0 | MIT |
-| @types/use-sync-external-store | 0.0.6 | MIT |
-| fast-equals | 5.4.5 | MIT |
-| linkifyjs | 4.3.3 | MIT |
-| marked | 17.0.6 | MIT |
-| orderedmap | 2.1.1 | MIT |
-| prosemirror-changeset | 2.4.4 | MIT |
-| prosemirror-commands | 1.7.2 | MIT |
-| prosemirror-dropcursor | 1.8.4 | MIT |
-| prosemirror-gapcursor | 1.4.1 | MIT |
-| prosemirror-history | 1.5.1 | MIT |
-| prosemirror-inputrules | 1.5.1 | MIT |
-| prosemirror-keymap | 1.2.3 | MIT |
-| prosemirror-model | 1.25.12 | MIT |
-| prosemirror-schema-list | 1.5.1 | MIT |
-| prosemirror-state | 1.4.4 | MIT |
-| prosemirror-tables | 1.8.5 | MIT |
-| prosemirror-transform | 1.12.2 | MIT |
-| prosemirror-view | 1.42.6 | MIT |
-| rope-sequence | 1.3.4 | MIT |
-| use-sync-external-store | 1.7.0 | MIT |
-| w3c-keyname | 2.2.8 | MIT |
+Tiptap / ProseMirror and their Markdown dependencies are bundled locally; their versions are in "Web runtime and fonts" above. Upstream: https://github.com/ueberdosis/tiptap and https://prosemirror.net/. Original license texts are retained under `licenses/web/`.
 
 ### OpenCode MCP transport security rebuild
 
@@ -487,11 +425,106 @@ its functional added and removed lines are unchanged. No custom MCP transport
 or service adapter is added. `deploy/engine/` contains pinned source, Bun and
 model-catalogue digests plus the complete source delta and build recipe.
 `lumen-backend` compiles the same catalogue snapshot in.
-The runtime image retains the upstream source archive, source patch, catalogue
-snapshot, MIT notices and measured build receipt in
+The images retain the source patches, catalogue snapshot, MIT notices and the
+measured build receipt, which names the upstream address and checksum, in
 `/app/licenses/opencode/build/`. Only Linux x64 has been qualified;
 other targets fail the recipe explicitly. Absolute build paths may change
 binary bytes; pinned inputs and a measured artifact digest are recorded.
+
+The model catalogue snapshot built into this program is from models.dev
+(https://github.com/sst/models.dev), MIT, Copyright (c) 2025 models.dev; license
+text in `licenses/models.dev/LICENSE`.
+
+The program is compiled with Bun 1.3.14 (MIT), whose runtime it carries. Bun
+statically links JavaScriptCore and WebCore (LGPL-2) from its patched WebKit
+(https://github.com/oven-sh/webkit) and further libraries, listed in
+https://github.com/oven-sh/bun/blob/bun-v1.3.14/LICENSE.md; `deploy/engine/`
+rebuilds the program, also with another Bun. The npm packages that the program's
+production dependency tree installs (856 package versions, of the pinned source's `bun.lock`) are
+inventoried with their declared licenses and the license texts they ship in
+`licenses/opencode/manifest.json`; the list is a superset of what the compiled program contains.
+For 16 packages that ship no license file, the license file of their repository is taken (the entry
+says so); 9 packages have no text at all (the package ships none and the repository has none, or
+names no repository). The file LICENSE.md of Bun 1.3.14 above, which lists the libraries inside the
+Bun runtime and their licenses, is `licenses/opencode/Bun-LICENSE.md`; the texts of those
+libraries themselves are not collected here.
+
+## OpenCode plugin SDK
+
+The API and code images carry the OpenCode plugin SDK 1.18.34 with the npm packages of
+[`deploy/engine-sdk/package-lock.json`](deploy/engine-sdk/package-lock.json), installed
+with `npm ci --ignore-scripts --omit=dev` below `/usr/local/lib/lumen-engine-sdk`. Each package keeps the license
+file it ships in its own folder there. Packages of the same name also appear in
+`licenses/opencode/manifest.json` with their license texts. OpenCode's own packages
+(`@opencode-ai/plugin`, `@opencode-ai/sdk`) are MIT; the text is `OpenCode-MIT.txt` in `/app/licenses/opencode/build/`.
+
+| Package | Version | License |
+|---|---|---|
+| @ai-sdk/provider | 3.0.8 | Apache-2.0 |
+| @msgpackr-extract/msgpackr-extract-darwin-arm64 | 3.0.6 | MIT |
+| @msgpackr-extract/msgpackr-extract-darwin-x64 | 3.0.6 | MIT |
+| @msgpackr-extract/msgpackr-extract-linux-arm | 3.0.6 | MIT |
+| @msgpackr-extract/msgpackr-extract-linux-arm64 | 3.0.6 | MIT |
+| @msgpackr-extract/msgpackr-extract-linux-x64 | 3.0.6 | MIT |
+| @msgpackr-extract/msgpackr-extract-win32-x64 | 3.0.6 | MIT |
+| @opencode-ai/plugin | 1.18.34 | MIT |
+| @opencode-ai/sdk | 1.18.34 | MIT |
+| @standard-schema/spec | 1.1.0 | MIT |
+| cross-spawn | 7.0.6 | MIT |
+| detect-libc | 2.1.2 | Apache-2.0 |
+| effect | 4.0.0-beta.107 | MIT |
+| fast-check | 4.10.2 | MIT |
+| isexe | 2.0.0 | ISC |
+| json-schema | 0.4.0 | (AFL-2.1 OR BSD-3-Clause) |
+| kubernetes-types | 1.30.0 | Apache-2.0 |
+| msgpackr | 2.1.4 | MIT |
+| msgpackr-extract | 3.0.6 | MIT |
+| node-gyp-build-optional-packages | 5.2.2 | MIT |
+| path-key | 3.1.1 | MIT |
+| pure-rand | 8.4.2 | MIT |
+| shebang-command | 2.0.0 | MIT |
+| shebang-regex | 3.0.0 | MIT |
+| uuid | 14.0.3 | MIT |
+| which | 2.0.2 | ISC |
+| zod | 4.6.7 | MIT |
+
+## Other programs in the images
+
+- Node.js 24.22.3 (code image): MIT, with the licenses of everything it links in
+  `licenses/node/LICENSE` of that image. npm 11.21.2: Artistic-2.0, in its folder.
+- Caddy 2.11.9 (web image): Apache-2.0, Copyright 2015 Matthew Holt and The Caddy
+  Authors; license text in `notices/caddy/LICENSE` of that image. The notices of
+  the Go modules inside Caddy's program (build information of the program, Go go1.27.3) are inventoried with their license texts in
+  `licenses/caddy/manifest.json`.
+- rest-server (backup image): its license, Go's and those of the modules compiled
+  into the program are in `/usr/share/licenses/rest-server/` of that image.
+- Alpine (web and backup image) and Debian packages keep their own licenses; the
+  common license texts are in `notices/common/` of the web image,
+  `/usr/share/licenses/common/` of the backup image and
+  `/usr/share/common-licenses/` of the Debian-based images.
+- Python 3.14.10 (code image only; the API image carries no Python): PSF License
+  Version 2, text in `/usr/local/lib/python3.14/LICENSE.txt` of that image. pip 26.3 and the
+  packages it bundles keep their notices in their `.dist-info` folders.
+- Debian packages of the code image beside Python: git, GCC 12 and its toolchain (binutils, make,
+  build-essential), curl, OpenSSH client, ripgrep and libseccomp2. Their copyright files are
+  in `/usr/share/doc/<package>/copyright` of that image.
+- FFmpeg (API image): the Debian build with its GPL components (x264, x265 and others). Lumen
+  starts it as a separate program and links none of its libraries. Its Debian packages and
+  dependencies keep their copyright files in `/usr/share/doc/<package>/copyright`.
+- GPL, LGPL and MPL components of the images (Debian and Alpine packages, FFmpeg with
+  x264/x265, LibRaw, the Bun runtime parts and others): the complete corresponding source code is
+  offered as described in [`licenses/SOURCE-OFFER.txt`](licenses/SOURCE-OFFER.txt); the source
+  packages of a release are made with `deploy/container_release.py sources`.
+
+## PostgreSQL image
+
+The database service is an unchanged copy of the official Docker image `postgres:18.7-bookworm`
+(digest pinned in `deploy/container_release.py`). It contains Debian 12 packages (copyright files in
+`/usr/share/doc/<package>/copyright`, common license texts in `/usr/share/common-licenses/`), PostgreSQL 18.7
+from the PostgreSQL Global Development Group's Debian archive (PostgreSQL License) and the helper programs
+`gosu` 1.20 (Apache-2.0; Go 1.24.6 standard library BSD-3-Clause, `github.com/moby/sys/user` v0.4.1
+Apache-2.0, `golang.org/x/sys` v0.1.0 BSD-3-Clause) and Docker's entry-point scripts. These components keep
+their own licenses; the source packages of its GPL, LGPL and MPL parts are part of the source offer above.
 
 ## Rust backend
 
@@ -517,7 +550,7 @@ standard-library notices are copied from the pinned Rust 1.100.0 build image.
 Lumen's license does not replace any of these third-party licenses.
 
 Notes cache revocation enables SQLx's minimal `sqlite-bundled` feature, using
-libsqlite3-sys 0.39.1 and SQLite 3.54.1. SQLite's source is in
+libsqlite3-sys 0.40.0 and SQLite 3.54.1. SQLite's source is in
 the public domain (the original notice is in the bundled sqlite3.h/sqlite3.c);
 the Rust binding retains its MIT license. Dynamic extension-loading features
 are not enabled. Existing cache databases and their journaling remain in place.
@@ -539,7 +572,7 @@ Opaque photo-key envelopes use RustCrypto PKCS#1 0.8.0, SPKI 0.8.1 and DER 0.8.3
 lockfile versions are included in `licenses/rust/manifest.json`.
 
 Local photo-place data is decompressed by flate2 1.1.11 (MIT OR Apache-2.0),
-miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.4, adler2 2.0.1
+miniz_oxide 0.9.1 (MIT OR Zlib OR Apache-2.0), crc32fast 1.5.6, adler2 2.0.1
 and simd-adler32 0.3.10. Exact original notices are in `licenses/rust/manifest.json`.
 
 The native memory encoder uses ort 2.0.0-rc.15 (MIT OR Apache-2.0, `load-dynamic`:
@@ -556,7 +589,7 @@ Apache-2.0, BSD, Zlib, 0BSD or Unlicense terms; exact versions and original noti
 included in the Rust manifest.
 
 The native Code project runtime reads and writes project archives with tar 0.4.46
-(MIT OR Apache-2.0) and filetime 0.2.29 (MIT OR Apache-2.0); their original
+(MIT OR Apache-2.0) and filetime 0.2.30 (MIT OR Apache-2.0); their original
 notices are included in `licenses/rust/manifest.json`.
 
 The program Lumen uploads to SSH build machines, `lumen-code-agent` (`rust/code-agent`,

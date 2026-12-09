@@ -262,7 +262,7 @@ mod tests {
                 .map(|r| {
                     (
                         r.to_owned(),
-                        format!("git.example.com/lumen/{r}@sha256:{}", "b".repeat(64)),
+                        format!("images.example.test/lumen/{r}@sha256:{}", "b".repeat(64)),
                     )
                 })
                 .collect(),
@@ -279,30 +279,30 @@ mod tests {
             verify(
                 &env,
                 key.public_key().as_ref(),
-                "git.example.com/lumen",
+                "images.example.test/lumen",
                 1000
             )
             .is_ok()
         );
-        assert!(verify(&env, &[0; 32], "git.example.com/lumen", 1000).is_err());
+        assert!(verify(&env, &[0; 32], "images.example.test/lumen", 1000).is_err());
         assert!(verify(&env, key.public_key().as_ref(), "evil.test", 1000).is_err());
         assert!(
             verify(
                 &env,
                 key.public_key().as_ref(),
-                "git.example.com/lumen",
+                "images.example.test/lumen",
                 2000
             )
             .is_err()
         );
         release
             .images
-            .insert("api".into(), "git.example.com/lumen/api:latest".into());
+            .insert("api".into(), "images.example.test/lumen/api:latest".into());
         assert!(
             verify(
                 &sign(&release),
                 key.public_key().as_ref(),
-                "git.example.com/lumen",
+                "images.example.test/lumen",
                 1000
             )
             .is_err()
@@ -312,7 +312,7 @@ mod tests {
             verify(
                 &sign(&release),
                 key.public_key().as_ref(),
-                "git.example.com/lumen",
+                "images.example.test/lumen",
                 1000
             )
             .is_err()
