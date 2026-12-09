@@ -5,10 +5,7 @@ use argon2::{
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use axum::http::StatusCode;
-use std::{
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
@@ -22,10 +19,10 @@ pub(crate) struct Turn(OwnedSemaphorePermit);
 
 /// Who finds both taken waits in line, so that many people signing in at the same moment all get in. Taken before a
 /// transaction begins: whoever waits keeps no connection of the pool.
-// a line of 100 and 30 s, sized for 70 people on one server; more than two at once costs 64 MiB each.
+// a line of 100 and `waiting::WAIT`, sized for 70 people on one server; more than two at once costs 64 MiB each.
 pub(crate) async fn turn() -> Result<Turn, ApiError> {
     static LINE: Semaphore = Semaphore::const_new(100);
-    crate::waiting::turn(slots(), &LINE, Duration::from_secs(30))
+    crate::waiting::turn(slots(), &LINE, crate::waiting::WAIT)
         .await
         .map(Turn)
         .ok_or(ApiError(
@@ -94,6 +91,7 @@ pub(crate) async fn hash(turn: Turn, password: Zeroizing<String>) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     /// Both tests use the process-wide slots; one of them holds both on purpose, so they never overlap.
     static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -119,6 +117,20 @@ mod tests {
             .await,
             Ok(false)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_check_that_waits_too_long_is_refused_before_an_app_gives_up() {
+        let _serial = SLOTS.lock().await;
+        let _both = (free().await, free().await);
+        let started = std::time::Instant::now();
+        let refused = turn().await;
+        assert!(matches!(
+            refused,
+            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
+        ));
+        // The desktop service waits 15 s for an answer, the iPhone 20 s, the web 30 s.
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[tokio::test]

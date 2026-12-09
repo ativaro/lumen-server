@@ -3,7 +3,20 @@
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// A place of `places`, at once or after waiting at most `wait`; `None` when `line` is full or the wait ran out. Places
+/// The longest anyone waits in a line or for a lock. Below what the apps wait for an answer (iPhone: 20 s without a
+/// byte, desktop service: 15 s, web: 30 s), with room for a second wait in one request: whoever is not served in time
+/// gets "ausgelastet" instead of a time error, and the server never works for a call nobody expects any more.
+pub(crate) const WAIT: Duration = Duration::from_secs(6);
+
+/// `SET` (or `SET LOCAL`) that lets a lock wait last `WAIT` instead of the pool's 2 s, and no statement timeout cut it.
+pub(crate) fn wait_for_locks(set: &str) -> sqlx::AssertSqlSafe<String> {
+    sqlx::AssertSqlSafe(format!(
+        "{set} statement_timeout=0; {set} lock_timeout='{}ms'",
+        WAIT.as_millis()
+    ))
+}
+
+/// A place of `places`, at once or after waiting at most `wait` (`WAIT`); `None` when `line` is full or the wait ran out. Places
 /// go to the waiting in the order they came (`tokio`'s semaphore is fair).
 pub(crate) async fn turn(
     places: &Arc<Semaphore>,

@@ -128,7 +128,7 @@ pub async fn put(
     };
     // One writer per disk or bucket. The others wait on their own connection; PostgreSQL grants the lock in the order
     // asked. Dropping this connection gives it back.
-    sqlx::raw_sql("SET statement_timeout=0; SET lock_timeout='60s'")
+    sqlx::raw_sql(crate::waiting::wait_for_locks("SET"))
         .execute(&mut db)
         .await?;
     sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")

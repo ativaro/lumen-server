@@ -152,6 +152,10 @@ def test_storage_budget_and_shared_writer_lock(destination, queue_binary, tmp_pa
         db.execute("UPDATE storage_targets SET budget_bytes=1073741824 WHERE id=%s", (location["id"],))
         db.commit()
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("filesystem:" + str(root.stat().st_dev),))
+        # A wait ends before an app gives up (iPhone: 20 s without data): with the answer "busy".
+        started = time.monotonic()
+        assert put(queue_binary, tmp_path, location, source, key, True) == 503
+        assert time.monotonic() - started < 10
         with ThreadPoolExecutor(1) as pool:
             # A second writer waits for the disk instead of being refused.
             waiting = pool.submit(put, queue_binary, tmp_path, location, source, key, True)

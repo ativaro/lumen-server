@@ -6,10 +6,9 @@ use uuid::Uuid;
 use super::{Database, RequestTransaction};
 use crate::{api::ApiError, file_upload::Owner};
 
-/// How many transfers may wait for one of the two that run, and how long one waits for a place or a lock.
+/// How many transfers may wait for one of the two that run (`waiting::WAIT` for a place or a lock).
 // fixed, sized for 70 people on one server. A sender holds its place while it sends.
 static UPLOAD_LINE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(100);
-const UPLOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const UPLOADS_BUSY: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Übertragungen sind ausgelastet. Bitte kurz warten und erneut versuchen.",
@@ -44,7 +43,7 @@ impl Database {
     /// transaction: whoever waits must not keep a connection of the pool.
     pub(crate) async fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         // Leave pool capacity for readers and each publisher's separate committed GC marker.
-        crate::waiting::turn(&self.upload_slots, &UPLOAD_LINE, UPLOAD_WAIT)
+        crate::waiting::turn(&self.upload_slots, &UPLOAD_LINE, crate::waiting::WAIT)
             .await
             .ok_or(UPLOADS_BUSY)
     }
@@ -187,7 +186,7 @@ impl RequestTransaction {
     /// An advisory lock a transfer waits for (PostgreSQL grants it in the order asked), instead of failing at once or
     /// after the two seconds of an ordinary request.
     pub(crate) async fn transfer_turn(&mut self, key: &str) -> Result<(), ApiError> {
-        sqlx::raw_sql("SET LOCAL statement_timeout=0; SET LOCAL lock_timeout='60s'")
+        sqlx::raw_sql(crate::waiting::wait_for_locks("SET LOCAL"))
             .execute(self.connection())
             .await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

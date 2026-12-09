@@ -206,15 +206,23 @@ def test_slow_uploads_leave_read_capacity_and_release_slots(destination, request
                 break
             assert time.monotonic()<deadline, 'Upload capacity was not bounded'
         with ThreadPoolExecutor(1) as pool:
+            started=time.monotonic()
             third=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
             assert rust.get('/api/me',headers=auth(owner),timeout=2).status_code==200
             assert rust.get('/readyz',timeout=2).status_code==204
             time.sleep(1)
             assert not third.done(), third.result().text
+            # Standing in line ends before an app gives up (iPhone: 20 s without data): with the answer "busy".
+            refused=third.result()
+            assert refused.status_code==503 and 'ausgelastet' in refused.text, refused.text
+            assert time.monotonic()-started<10
             # Cancelled uploads give their places back, and the one in line gets its turn.
+            fourth=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
+            time.sleep(1)
+            assert not fourth.done(), fourth.result().text
             for sock in sockets:
                 sock.close()
-            assert third.result().status_code==422
+            assert fourth.result().status_code==422
     finally:
         for sock in sockets:
             sock.close()
