@@ -36,6 +36,10 @@ receives the Docker socket; API, worker and Code containers do not. The API brid
 requires a server administrator and the existing CSRF checks. The updater accepts
 a closed command set over a UID-restricted Unix socket, verifies signed and pinned
 release cohorts, and checks that Compose resources belong to its installation.
+A signed release also brings the installation's `compose.yaml` (services, commands,
+mounts, privileges), taken from its pinned API image and run without inspecting its
+content. Whoever holds the release signing key and controls the update channel can
+therefore take over the host.
 Its registry credentials, trust anchor, encryption key and transaction journal
 are outside application data. The release signing key is never installed on the
 server. A failed candidate restores a verified encrypted checkpoint before opening

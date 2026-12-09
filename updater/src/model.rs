@@ -10,8 +10,17 @@ use std::{
     path::Path,
 };
 
+/// The images every version has. A version's settings may add services with images of their own.
 pub const ROLES: [&str; 5] = ["api", "web", "code_runtime", "db", "rest"];
 pub type Images = BTreeMap<String, String>;
+
+/// A role names the variable `LUMEN_<ROLE>_IMAGE` of `images.env`.
+fn role_name(role: &str) -> bool {
+    !role.is_empty()
+        && role
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,8 +85,8 @@ pub fn verify(envelope: &Envelope, key: &[u8], registry: &str, now: i64) -> Resu
         "Ungültige Quellrevision."
     );
     ensure!(
-        release.images.len() == ROLES.len()
-            && ROLES.iter().all(|r| release.images.contains_key(*r)),
+        ROLES.iter().all(|r| release.images.contains_key(*r))
+            && release.images.keys().all(|r| role_name(r)),
         "Unvollständige Image-Gruppe."
     );
     for (role, image) in &release.images {
@@ -107,6 +116,8 @@ pub enum Mode {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Recovery {
     pub images: Images,
+    /// The `compose.yaml` that ran with these images.
+    pub settings: String,
     pub current: Option<Release>,
     pub snapshot: Option<String>,
     pub changed: bool,
@@ -177,7 +188,7 @@ pub fn read_images(path: &Path) -> Result<Images> {
             .unwrap_or("")
             .to_lowercase();
         ensure!(
-            ROLES.contains(&role.as_str()) && !images.contains_key(&role),
+            role_name(&role) && !images.contains_key(&role),
             "Unbekanntes oder doppeltes Image."
         );
         ensure!(
@@ -190,7 +201,7 @@ pub fn read_images(path: &Path) -> Result<Images> {
         images.insert(role, value.to_owned());
     }
     ensure!(
-        images.len() == ROLES.len(),
+        ROLES.iter().all(|r| images.contains_key(*r)),
         "Unvollständige Image-Konfiguration."
     );
     Ok(images)
@@ -306,5 +317,67 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_version_may_add_images_for_services_of_its_own() {
+        let key = Ed25519KeyPair::from_pkcs8(
+            Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        let image = |name: &str| format!("registry.test/lumen/{name}@sha256:{}", "b".repeat(64));
+        let accepted = |role: &str, value: String| {
+            let mut images: Images = ROLES.into_iter().map(|r| (r.into(), image(r))).collect();
+            images.insert(role.into(), value);
+            let bytes = serde_json::to_vec(&Release {
+                format: 2,
+                sequence: 1,
+                version: "1".into(),
+                revision: "a".repeat(40),
+                expires: 2000,
+                schema: 1,
+                notes: String::new(),
+                images,
+            })
+            .unwrap();
+            let envelope = Envelope {
+                payload: BASE64_STANDARD.encode(&bytes),
+                signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
+            };
+            verify(
+                &envelope,
+                key.public_key().as_ref(),
+                "registry.test/lumen",
+                1000,
+            )
+        };
+        let release = accepted("meet_2", image("meet")).unwrap();
+        // Like the Lumen images it comes from the configured registry, by digest.
+        assert!(
+            accepted(
+                "meet_2",
+                "other.test/meet@sha256:".to_owned() + &"b".repeat(64)
+            )
+            .is_err()
+        );
+        assert!(accepted("meet_2", "registry.test/lumen/meet:latest".into()).is_err());
+        // The role becomes a variable name in images.env.
+        for role in ["", "Meet", "a=b", "a\nb"] {
+            assert!(accepted(role, image("meet")).is_err(), "{role}");
+        }
+        let folder =
+            std::env::temp_dir().join(format!("lumen-update-roles-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join("images.env");
+        write_images(&file, &release.images).unwrap();
+        assert!(
+            fs::read_to_string(&file)
+                .unwrap()
+                .contains(&format!("LUMEN_MEET_2_IMAGE={}\n", image("meet")))
+        );
+        assert_eq!(read_images(&file).unwrap(), release.images);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

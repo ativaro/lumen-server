@@ -12,7 +12,8 @@ ausführen, danach unter **Einstellungen → Server → Updates** prüfen,
 herunterladen oder mit Sicherung installieren. Bei einem eigenen Datenordner
 `--directory` ergänzen. Der getrennte Rust-Dienst verwendet den privaten
 Forgejo-Kanal und überlebt Neustarts der Anwendung. Automatische Installation
-ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md).
+ist zunächst ausgeschaltet. [Einrichtung und Rückweg](../../docs/server-updates.md);
+[was ein Update mitbringt](../../docs/server-updates.md#was-ein-update-mitbringt).
 
 Kubernetes bleibt unter Helm/GitOps-Verwaltung; dort wird kein Docker-Updater
 mit zusätzlichen Clusterrechten installiert.
@@ -50,7 +51,9 @@ Ein neuer Datenordner muss leer sein. Fremde Bestände, Symlinks und veränderte
 private Konfiguration werden abgewiesen. Eine bestehende Installation verwendet
 weiter ihre Schlüssel und Daten. Die versionierten Image-Verweise liegen in `images.env`
 im privaten Datenordner; spätere Änderungen eines Docker-Tags wechseln eine
-laufende Installation nicht still auf ein anderes Image.
+laufende Installation nicht still auf ein anderes Image. Daneben liegt die
+`compose.yaml` der installierten Version; `install` schreibt sie zusammen mit den
+Images, nicht von Hand ändern. Eigenes gehört in `.env` und `compose.override.yaml`.
 
 Der API-Build enthält vorhandene Medien- und KI-Laufzeiten und belegt mehrere
 GiB. Der Installer zeigt den verfügbaren Docker-Speicher; der tatsächliche Platz-

@@ -186,5 +186,8 @@ def test_the_gateway_is_never_stopped_without_a_deadline():
     code = (ROOT / "updater/src/runtime.rs").read_text()
     calls = re.findall(r"\.compose\(&\[(.*?)\]\)", code, re.S)
     assert not [call for call in calls if '"-1"' in call and '"web"' in call]
-    for call in re.finditer(r'"down",', code):
+    # Calls that name no service reach the gateway too: they come after its own stop.
+    for call in re.finditer(r'"down",|\["stop"\]', code):
         assert "self.stop_web().await?;" in code[: call.start()].rsplit("async fn", 1)[1]
+    # Only named core services go without a deadline: one that a version or the operator adds must not hold up a switch.
+    assert not [call for call in calls if '"-1"' in call and not ('"worker"' in call)]

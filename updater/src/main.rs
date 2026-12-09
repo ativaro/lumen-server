@@ -232,10 +232,6 @@ async fn run() -> Result<()> {
             ensure!(parsed["ok"] == true, "Update-Anfrage wurde abgewiesen.");
         }
         "serve" => {
-            let compose = PathBuf::from(
-                args.next()
-                    .unwrap_or_else(|| "/opt/lumen/compose.yaml".into()),
-            );
             let lock = fs::OpenOptions::new()
                 .create(true)
                 .truncate(false)
@@ -243,7 +239,7 @@ async fn run() -> Result<()> {
                 .mode(0o600)
                 .open(root.join("updater/process.lock"))?;
             lock.try_lock().context("Ein Updater läuft bereits.")?;
-            let runtime = Arc::new(Runtime::open(root.clone(), compose)?);
+            let runtime = Arc::new(Runtime::open(root.clone())?);
             runtime.verify_installation().await?;
             let recovery_lock = runtime.host_lock()?;
             if let Err(error) = runtime.recover().await {

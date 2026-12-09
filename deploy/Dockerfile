@@ -120,6 +120,8 @@ COPY --chown=lumen:lumen server/photo-data ./server/photo-data
 COPY --chown=lumen:lumen server/skills ./server/skills
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
+# The installation settings of this version: the update service takes them out of the signed image.
+COPY deploy/container/compose.yaml /app/compose.yaml
 USER 10001:10001
 # ONNX Runtime 1.30 (memory search in the worker, photo models) otherwise keeps a device identifier and an
 # upload queue below HOME.

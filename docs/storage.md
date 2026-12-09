@@ -39,7 +39,9 @@ Systemspeicher. Nur Zugriffe auf das fehlende Ziel werden abgewiesen.
    Linux-Docker-Host mit shared Mount-Propagation des Stamm-Dateisystems
    (`findmnt -T /srv/lumen/storage -o TARGET,PROPAGATION`). Docker Desktop unterstützt
    diese Propagation nicht; dort einen entsprechend eingerichteten Linux-Host nutzen.
-   Beispiel für `compose.override.yaml` (bestehende Image-/Volume-Einträge erhalten):
+   Beispiel für `compose.override.yaml` im Datenordner der Installation (bestehende
+   Image-/Volume-Einträge erhalten). `./lumen` und der Update-Dienst laden sie;
+   [Grenzen dabei](server-updates.md#eigene-composeoverrideyaml):
 
 ```yaml
 services:
@@ -70,6 +72,9 @@ services:
 ```dotenv
 LUMEN_STORAGE_ROOTS='{"nas":{"title":"Example NAS","path":"/storage/nas/lumen","marker":"example-nas-lumen-01"}}'
 ```
+
+Eigene Zeilen in `.env` sind erlaubt. Die Zeilen, die Lumen erzeugt hat, weder
+ändern noch ein zweites Mal setzen; `LUMEN_*_IMAGE` gehört nicht in `.env`.
 
 Nach einmaligem Neuerstellen von api/worker steht das Verzeichnis zur Auswahl.
 „Prüfen und hinzufügen“ überprüft Schreiben, Lesen, Überschreibschutz und Löschen

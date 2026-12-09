@@ -2,6 +2,7 @@
 
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+OLD = "registry.invalid/lumen/server-updater@sha256:" + "a" * 64
+NEW = "registry.invalid/lumen/server-updater@sha256:" + "b" * 64
 
 
 def native_binary():
@@ -46,13 +49,24 @@ elif args[:1]==['build']:
         sys.exit(19)
 elif args[:2]==['image','inspect']:
     image=args[-1]
+    if 'updater' in image and (fixture/'updater-identity').exists():
+        print('sha256:'+(fixture/'updater-identity').read_text()); sys.exit()
     char='1' if 'api' in image else '2' if 'web' in image else '3' if 'code' in image else '4'
     print('sha256:'+char*64)
 elif args[:2]==['network','ls']:
     print('fixture-network')
 elif args[:2]==['network','inspect']:
     print('172.17.0.0/16')
+elif args[:1]==['inspect'] and args[-1]=='lumen-server-updater':
+    if not (fixture/'updater-container').exists(): sys.exit(1)
+    status,image=(fixture/'updater-container').read_text().split()
+    fmt=args[args.index('--format')+1]
+    print(fmt.replace('{{.State.Running}}',str(status in ('running','restarting')).lower())
+          .replace('{{.State.Status}}',status).replace('{{.Config.Image}}',image))
 elif args[:1]==['run']:
+    if args[-2:-1]==['name']:
+        if (fixture/'no-updater-image').exists(): sys.exit(125)
+        print('lumen-server')
     if 'container-install' in args:
         command=args[args.index('container-install')+1:]
         if command[0] not in ('preflight','probe'):
@@ -253,6 +267,104 @@ class SourceInstallerTests(unittest.TestCase):
             self.assertEqual([verb for call in self.calls() if call[0] == "compose"
                               for verb in ("stop", "up", "down", "rm") if verb in call], steps, networks)
 
+    def test_own_lines_in_env_do_not_lock_the_launcher(self):
+        self.assertEqual(self.run_installer("install", "--build").returncode, 0)
+        env = self.data / ".env"
+        env.write_text(env.read_text() + "LUMEN_JOB_CONCURRENCY=3\n")
+        own = env.read_bytes()
+        for action in ("status", "start", "stop", "install"):
+            result = self.run_installer(action)
+            self.assertEqual(result.returncode, 0, action + ": " + result.stderr)
+        self.assertEqual(env.read_bytes(), own)
+        # What Lumen derived stays checked; the refusal comes before Compose runs.
+        env.write_text(env.read_text() + 'LUMEN_PORT="1"\n')
+        (self.root / "calls.jsonl").unlink()
+        result = self.run_installer("start")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LUMEN_PORT", result.stderr)
+        self.assertFalse(any(c[0] == "compose" and "up" in c for c in self.calls()))
+
+    def updater(self, running=None, status="running"):
+        """A configured update service next to a release package that brings the image NEW."""
+        package = self.root / "package"
+        package.mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "deploy/container/updates", package / "updates")
+        (package / "updater.image").write_text(NEW + "\n")
+        for folder in ("updater", "updater-api"):
+            (self.data / folder).mkdir(parents=True, exist_ok=True)
+        for name in (".lumen-install.json", "compose.yaml", "updater/config.json", "updater-api/operation.lock"):
+            (self.data / name).touch()
+        if running:
+            (self.root / "updater-container").write_text(status + " " + running)
+        self.env.pop("DOCKER_HOST", None)
+        (self.root / "calls.jsonl").unlink(missing_ok=True)
+        return package / "updates"
+
+    def start_updates(self, script):
+        result = subprocess.run(["sh", str(script), "start", "--directory", str(self.data)],
+                                env=self.env, capture_output=True, text=True, timeout=20)
+        removed = [c for c in self.calls() if c[0] == "rm"]
+        started = [c[c.index("serve") - 1] for c in self.calls() if c[:2] == ["run", "-d"]]
+        return result, removed, started
+
+    def test_updates_start_needs_the_settings_in_the_data_folder(self):
+        # The update service has no compose file of its own: it takes over the installed one.
+        script = self.updater(running=OLD)
+        (self.data / "compose.yaml").unlink()
+        result, removed, started = self.start_updates(script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("./lumen install", result.stderr)
+        self.assertEqual((removed, started), ([], []))
+
+    def test_updates_start_replaces_an_update_service_of_another_image(self):
+        for status in ("running", "restarting", "exited"):
+            result, removed, started = self.start_updates(self.updater(running=OLD, status=status))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((removed, started), ([["rm", "-f", "lumen-server-updater"]], [NEW]), status)
+            self.assertIn("ersetzt", result.stdout)
+
+    def test_updates_start_leaves_the_current_update_service_alone(self):
+        result, removed, started = self.start_updates(self.updater(running=NEW))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((removed, started), ([], []))
+        self.assertIn("läuft bereits", result.stdout)
+        self.assertNotIn("gestartet", result.stdout)
+
+    def test_updates_start_does_not_replace_the_service_during_a_switch(self):
+        script = self.updater(running=OLD)
+        with (self.data / "updater-api/operation.lock").open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            result, removed, started = self.start_updates(script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Ein Updatevorgang läuft", result.stderr)
+        self.assertEqual((removed, started), ([], []))
+
+    def test_updates_start_keeps_the_old_service_when_the_new_image_is_not_there(self):
+        script = self.updater(running=OLD)
+        (self.root / "no-updater-image").touch()
+        result, removed, started = self.start_updates(script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((removed, started), ([], []))
+
+    def test_package_image_wins_over_one_left_by_an_earlier_self_build(self):
+        script = self.updater(running=OLD)
+        (self.data / "updater.image").write_text(OLD + "\n")
+        result, removed, started = self.start_updates(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(started, [NEW])
+
+    def test_updates_start_rebuilds_a_self_built_update_service(self):
+        self.updater()
+        built = "lumen-server-updater:build-" + "a" * 64
+        (self.data / "updater.image").write_text(built + "\n")
+        (self.root / "updater-container").write_text("running " + built)
+        (self.root / "updater-identity").write_text("b" * 64)
+        result, removed, started = self.start_updates(ROOT / "deploy/container/updates")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rebuilt = "lumen-server-updater:build-" + "b" * 64
+        self.assertEqual((len(removed), started), (1, [rebuilt]))
+        self.assertEqual((self.data / "updater.image").read_text(), rebuilt + "\n")
+
     def test_failed_service_start_is_not_reported_as_ready(self):
         (self.root / "fail-start").touch()
         result = self.run_installer("install", "--build")
@@ -298,21 +410,36 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertEqual(len([c for c in self.calls() if c[0] == "build"]), 0)
         self.assertIn(b"https://localhost:18443", (self.data / ".env").read_bytes())
         # The update service reads and writes the running version in the data folder.
-        images = self.data / "images.env"
+        images, settings = self.data / "images.env", self.data / "compose.yaml"
         self.assertEqual(images.read_text(), (package / "images.env").read_text())
+        self.assertEqual(settings.read_text(), (package / "compose.yaml").read_text())
         self.assertEqual((self.data / "installed-release.json").read_text(), "signed release of this package")
-        updated = images.read_text().replace("a" * 64, "b" * 64)
+        # An update: new settings and new images in the data folder, here with a service that has an image of its own.
+        updated = images.read_text().replace("a" * 64, "b" * 64) + "LUMEN_MEET_IMAGE=registry.invalid/meet@sha256:" + "b" * 64 + "\n"
         images.write_text(updated)
+        newer = settings.read_text() + "# settings of the newer version\n"
+        settings.write_text(newer)
         (self.data / "updater").mkdir()
-        for action in ("start", "install"):
+        override = self.data / "compose.override.yaml"
+        override.write_text("services: {}\n")
+        for action in ("start", "install", "status"):
             (self.root / "calls.jsonl").unlink()
             again = subprocess.run(["sh", str(package / "lumen"), action, "--directory", str(self.data), "--no-open"],
                                    env=self.env, capture_output=True, text=True, timeout=20)
             self.assertEqual(again.returncode, 0, again.stderr)
             self.assertEqual(images.read_text(), updated, action + " rolled the update back")
+            self.assertEqual(settings.read_text(), newer, action + " rolled the settings back")
             composed = [c for c in self.calls() if c[0] == "compose" and "--env-file" in c]
             self.assertTrue(composed and all(c[c.index("--env-file") + 1] == str(images) for c in composed))
+            self.assertTrue(all([c[i + 1] for i, part in enumerate(c) if part == "-f"][:2] == [str(settings), str(override)]
+                                for c in composed), composed)
             self.assertFalse(any("pull" in c for c in self.calls()))
+        # Without an update service, installing a package brings its settings with its images.
+        shutil.rmtree(self.data / "updater")
+        done = subprocess.run(base, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(settings.read_text(), (package / "compose.yaml").read_text())
+        self.assertEqual(override.read_text(), "services: {}\n")
 
     def test_web_probe_of_the_real_installer_answers(self):
         # The fake Docker above skips `probe`; this runs the real program, which once crashed here.
