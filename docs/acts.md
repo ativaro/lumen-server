@@ -343,14 +343,14 @@ Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie.
 ## Was ein Lauf ohne Zuschauer angeboten bekommt
 
 Jedes Werkzeug im Vertrag (`server/tool_contract.json`) nennt für Änderungen `effect` und `area`.
-Ein Lauf ohne Zuschauer ändert nichts auf einen Schlag:
+Ein Lauf ohne Zuschauer ändert nichts auf einen Schlag, mit einer Ausnahme ([Neues in Drive](#neues-in-drive)):
 
 | `effect` | Bedeutung | Ohne Zuschauer |
 |---|---|---|
-| `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nicht angeboten; die Änderung ist ein Schritt mit `lumen_act` und folgt der Stufe des Bereichs |
+| `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nicht angeboten; die Änderung ist ein Schritt mit `lumen_act` und folgt der Stufe des Bereichs. Ausnahme: Werkzeuge mit `only_adds` ([Neues in Drive](#neues-in-drive)) |
 | `proposes` | bereitet etwas vor, das erst nach dem Ja der Person gilt (Mail- und Terminentwurf, Vorschlag zu Notiz oder Gedächtnis, pausierte Routine oder Automation, Plan, Vault-Anfrage) | wird angeboten, außer die Stufe seines Bereichs ist „nur lesen“ |
 | `records` | Lumens eigener Befund oder eine Meldung an die Person (Aufzeichnungen der Infrastruktur-App, `lumen_notification_send`) | unverändert |
-| `sets_up` | richtet etwas ein, das der Server danach dauerhaft von sich aus tut (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) oder in Lumens eigenem Rechner tut (`lumen_computer_run`, `lumen_computer_stop`; ohne Netz nach Privatem und Fremdem ohne Zuschauer; mit `computer` am Rechner der Person, auch aus ihren Routinen und Wecken, aber ohne Zuschauer nicht nach Fremdem: [Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person)) oder eine Datei dorthin oder von dort bringt (`lumen_files_transfer`; ohne Zuschauer nicht nach Drive, wie jede Änderung: [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) | angeboten; `lumen_infrastructure_measure` nach Privatem und Fremdem geschlossen (s. o.), `lumen_wake` bleibt offen, markiert das Wecken aber nach gelesenem Fremdem und meldet es der Person ([Wecken](code-automation.md#von-lumen-gesetzte-wecken-01122026)); `lumen_subtask` bleibt offen; der Teil wird nie beobachtet (er liest und denkt, der Lauf handelt, `parent_only`), und beide sind für den Abfluss und für „Privates und Fremdes gelesen“ eine Familie ([Teilaufträge](agent-continuity.md#subtasks-stage-4-2-december-2026)) |
+| `sets_up` | richtet etwas ein, das der Server danach dauerhaft von sich aus tut (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) oder in Lumens eigenem Rechner tut (`lumen_computer_run`, `lumen_computer_stop`; ohne Netz nach Privatem und Fremdem ohne Zuschauer; mit `computer` am Rechner der Person, auch aus ihren Routinen und Wecken, aber ohne Zuschauer nicht nach Fremdem: [Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person)) oder eine Datei dorthin oder von dort bringt (`lumen_files_transfer`; nach Drive ohne Zuschauer nur wie [Neues in Drive](#neues-in-drive): [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) | angeboten; `lumen_infrastructure_measure` nach Privatem und Fremdem geschlossen (s. o.), `lumen_wake` bleibt offen, markiert das Wecken aber nach gelesenem Fremdem und meldet es der Person ([Wecken](code-automation.md#von-lumen-gesetzte-wecken-01122026)); `lumen_subtask` bleibt offen; der Teil wird nie beobachtet (er liest und denkt, der Lauf handelt, `parent_only`), und beide sind für den Abfluss und für „Privates und Fremdes gelesen“ eine Familie ([Teilaufträge](agent-continuity.md#subtasks-stage-4-2-december-2026)) |
 | `steps` | `lumen_act` | nur in einem Lauf ohne Zuschauer |
 
 Bereich je Werkzeug (`area`): Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Wo es keinen passenden
@@ -367,6 +367,21 @@ lehnt die Leitplanke ab, ohne etwas zu senden, und der Beleg hält den Versuch f
 Dienste, die die Person einem Auftrag übergeben hat (`lumen_service_read`, [Dienstzugänge](service-access.md)):
 Ohne Zuschauer wird nur gelesen, `lumen_service_propose` (die Änderung mit dem Ja der Person, `effect: changes`) wird
 nicht angeboten. Eine Änderung am Haus ist ein Schritt mit `lumen_act`.
+
+## Neues in Drive
+
+Eigene Routinen und Wecken der Person legen neue Dateien und Ordner in ihr Drive, ohne Ja und ohne Schritt,
+auch nach fremdem Inhalt (Entscheidung des Besitzers vom 09.12.2026; Beispiel: der Anhang einer Mail in den
+Steuerordner). Die Regel steht an einer Stelle, `acts::offered`:
+
+- **Welche Werkzeuge:** die mit `only_adds` im Vertrag (`lumen_drive_copy`, `lumen_drive_create_folder`,
+  `lumen_drive_pdf_export`) und `lumen_files_transfer` nach Drive, das nach derselben Regel fragt wie die Kopie.
+  Sie ersetzen, verschieben und löschen nichts; ist der Name belegt, scheitert der Aufruf.
+- **Welcher Lauf:** `own_computer::her_run`, dieselbe Frage wie am eigenen Rechner: ihre eigene Routine oder ihr
+  Wecken, kein Teilauftrag, kein Mitglied, keine Code- oder Projekt-Automation, kein Gespräch, in dem ein Programm
+  in ihrem Namen einen Auftrag begonnen hat.
+- **Wohin:** nur in ihr eigenes Drive, nicht in den Ordner eines Projekts oder einer anderen Person.
+- **Stufe:** „nur lesen“ für Dateien sperrt auch das; „mit Ja ändern“ und „ohne Rückfrage“ ändern daran nichts.
 
 ## Beleg und Zurücknehmen
 

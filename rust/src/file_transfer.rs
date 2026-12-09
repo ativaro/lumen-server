@@ -2,9 +2,9 @@
 //! Lumen's computer on the Server and her own computer. On the way it lies in a spooled copy, so that its sum is
 //! known before anything is written, and nothing is ever replaced. Each end asks what reading or writing there
 //! asks elsewhere: Drive and mail the grants of the device the run comes from, her computer the rules of
-//! `own_computer::admit` with her one yes, and a write into Drive the rule of every change in a run nobody
-//! watches (that of `lumen_drive_copy`). A call that names her computer runs in the API process, where its
-//! mailbox lives.
+//! `own_computer::admit` with her one yes, and a write into Drive the rule of `lumen_drive_copy`
+//! (`acts::offered`: a conversation she watches, or her own routines and wakes). A call that names her computer
+//! runs in the API process, where its mailbox lives.
 use crate::{
     access::{Database, ToolCall},
     api::{ApiError, invalid},

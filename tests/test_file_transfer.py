@@ -17,8 +17,9 @@ from native_worker import running_task
 from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
 from test_own_computer import computer as computer  # noqa: F401  (fixture)
+from test_drive_sharing import grant
 from test_paired_computer import (NEEDS_YES, after_mail, asking, clock_run, decide, device, echo, parked, pc, person,
-                                  refused, resumed, routine_of, run)
+                                  refused, resumed, routine_of, run, woken_by)
 from test_rust_api import auth
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import imap_server as imap_server, mailbox as account_mailbox  # noqa: F401
@@ -137,9 +138,8 @@ def test_drive_and_lumens_computer_exchange_a_file_byte_for_byte(computer):
     kept_back(task, drive(original), into_drive(), "lumen_drive_copy")
 
 
-def test_a_mail_attachment_lands_in_the_tax_folder_and_on_the_computer_unchanged(computer, imap_server, monkeypatch,
-                                                                                 tmp_path):
-    invoice = b"%PDF-1.7\n" + os.urandom(PIECE + 4096)
+def mail_with(imap_server, monkeypatch, tmp_path, invoice):
+    """A mailbox with one mail that carries `invoice`; the person, and the attachment as a source."""
     plain, encoded = b"Rechnung anbei.", base64.encodebytes(invoice).replace(b"\n", b"\r\n")
     imap_server["messages"] = {1: b"From: Sender <sender@example.test>\r\nTo: Reader <reader@example.test>\r\n"
                                   b"Subject: Rechnung\r\nDate: Fri, 6 Nov 2026 10:00:00 +0100\r\n\r\n"}
@@ -148,9 +148,15 @@ def test_a_mail_attachment_lands_in_the_tax_folder_and_on_the_computer_unchanged
                                     + leaf("application/pdf", encoded, "BASE64", name="rechnung.pdf")
                                     + b' "MIXED" NIL NIL NIL NIL)')
     client, user, cfg, _ = account_mailbox(imap_server, monkeypatch, tmp_path)
+    row = tool_dispatch.invoke(running_task(user), "lumen_inbox_search", {"account_id": cfg["id"]})["messages"][0]
+    return client, user, {"place": "mail", "id": str(row["reference_id"]), "part": 0}
+
+
+def test_a_mail_attachment_lands_in_the_tax_folder_and_on_the_computer_unchanged(computer, imap_server, monkeypatch,
+                                                                                 tmp_path):
+    invoice = b"%PDF-1.7\n" + os.urandom(PIECE + 4096)
+    client, user, mail = mail_with(imap_server, monkeypatch, tmp_path, invoice)
     task = running_task(user)
-    row = tool_dispatch.invoke(task, "lumen_inbox_search", {"account_id": cfg["id"]})["messages"][0]
-    mail = {"place": "mail", "id": str(row["reference_id"]), "part": 0}
     folder = tool_dispatch.invoke(task, "lumen_drive_create_folder", {"name": "Steuer"})["id"]
     saved = move(task, mail, into_drive(folder_id=folder))
     assert (saved["name"], saved["folder_id"], saved["sha256"]) == ("rechnung.pdf", folder, digest(invoice))
@@ -163,6 +169,100 @@ def test_a_mail_attachment_lands_in_the_tax_folder_and_on_the_computer_unchanged
     # Somebody else's mail is not a source.
     _, stranger = account()
     kept_back(running_task(stranger), mail, into_drive())
+
+
+def stored(client):
+    return sorted((f["name"], str(f["folder_id"]), f["id"]) for f in client.get("/api/files").json())
+
+
+def turned_away(task, name, arguments, *statuses):
+    with pytest.raises(HTTPException) as refusal:
+        tool_dispatch.invoke(task, name, arguments)
+    assert refusal.value.status_code in (statuses or (403,)), (name, refusal.value.detail)
+    return refusal.value.detail
+
+
+def set_files_level(client, level):
+    revision = client.get("/api/acts/levels").json()["revision"]
+    client.put("/api/acts/levels", json={"revision": revision, "levels": {"files": level}}).raise_for_status()
+
+
+def test_her_routine_adds_to_her_drive_without_a_yes_and_replaces_nothing(vault_storage, computer, server, imap_server,
+                                                                          monkeypatch, tmp_path):
+    with connection() as db:  # a copy in Drive wants a checked storage beside the local one
+        db.execute("INSERT INTO storage_classes VALUES('data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",
+                   (vault_storage,))
+    invoice = b"%PDF-1.7\n" + os.urandom(4096)
+    owner, user, mail = mail_with(imap_server, monkeypatch, tmp_path, invoice)
+    routine = routine_of(owner)
+    folder = owner.post("/api/file-folders", json={"name": "Steuer"}).json()["id"]
+    own = upload(owner, "liste.txt", b"meine Liste\n", "text/plain")
+    # "Invoices from the mail into the tax folder": it has read a foreign mail, nobody watches, no yes.
+    task = after_mail(user, routine)
+    assert {TOOL, "lumen_drive_copy", "lumen_drive_create_folder", "lumen_drive_pdf_export"} <= {
+        entry["name"] for entry in tool_dispatch.catalogue(task)}
+    saved = move(task, mail, into_drive(folder_id=folder))
+    assert download(owner, saved["file_id"]) == invoice and saved["folder_id"] == folder
+    year = tool_dispatch.invoke(task, "lumen_drive_create_folder", {"name": "2026", "parent_id": folder})
+    copied = tool_dispatch.invoke(task, "lumen_drive_copy",
+                                  {"id": own, "revision": 1, "name": "kopie.txt", "folder_id": year["id"]})
+    assert download(owner, copied["id"]) == b"meine Liste\n"
+    # Nothing is replaced: a taken name is refused and what lies there stays. Changing what is there stays hers.
+    before = stored(owner)
+    assert kept_back(clock_run(user, routine), mail, into_drive(folder_id=folder), "existiert bereits") == 409
+    assert "existiert bereits" in turned_away(clock_run(user, routine), "lumen_drive_copy",
+                                              {"id": own, "revision": 1, "name": "rechnung.pdf", "folder_id": folder}, 409)
+    turned_away(clock_run(user, routine), "lumen_drive_create_folder", {"name": "2026", "parent_id": folder}, 409)
+    turned_away(clock_run(user, routine), "lumen_drive_edit", {"id": own, "revision": 1, "action": "trash"})
+    assert stored(owner) == before and download(owner, saved["file_id"]) == invoice
+    # A wake of hers is such a run as well.
+    woken = woken_by(running_task(user, tools_enabled=True))
+    assert move(woken, mail, into_drive(name="vom Wecken.pdf"))["sha256"] == digest(invoice)
+    # Her "nur lesen" for Dateien holds.
+    set_files_level(owner, "read")
+    before = stored(owner)
+    assert kept_back(clock_run(user, routine), mail, into_drive(name="gesperrt.pdf"), "nur lesen") == 403
+    assert "nur lesen" in turned_away(clock_run(user, routine), "lumen_drive_create_folder", {"name": "gesperrt"})
+    assert stored(owner) == before
+
+
+def test_nobody_but_her_own_routines_and_wakes_adds_to_drive_and_only_to_hers(computer, server, imap_server,
+                                                                              monkeypatch, tmp_path):
+    invoice = b"%PDF-1.7\n" + os.urandom(4096)
+    owner, user, mail = mail_with(imap_server, monkeypatch, tmp_path, invoice)
+    routine = routine_of(owner)
+    folder = owner.post("/api/file-folders", json={"name": "Steuer"}).json()["id"]
+    own = upload(owner, "liste.txt", b"meine Liste\n", "text/plain")
+    assert move(clock_run(user, routine), mail, into_drive())["sha256"] == digest(invoice)  # hers may
+    # A subtask, a member's question, a turn a program began in her name, a Code automation.
+    _, other = account()
+    code = routine_of(owner)
+    with connection() as db:
+        db.execute("UPDATE routines SET code_plan='{\"steps\":[]}' WHERE id=%s", (code,))
+    parent = clock_run(user, routine)
+    before = stored(owner)
+    for task in (running_task(user, watched=False, asked=False, delegated_by=parent["id"], delegated_generation=1),
+                 running_task(user, initiator_id=other["id"]), running_task(user, watched=False), clock_run(user, code)):
+        turned_away(task, TOOL, {"from": mail, "to": into_drive(name="neu.pdf")})
+        turned_away(task, "lumen_drive_create_folder", {"name": "neu"})
+        turned_away(task, "lumen_drive_copy", {"id": own, "revision": 1, "name": "neu.txt"})
+    assert stored(owner) == before
+    # Somebody else's account: neither her mail nor her folder nor her file.
+    stranger, them = account()
+    theirs = clock_run(them, routine_of(stranger))
+    assert kept_back(theirs, mail, into_drive()) in (403, 404)
+    turned_away(theirs, "lumen_drive_create_folder", {"name": "fremd", "parent_id": folder}, 403, 404)
+    turned_away(theirs, "lumen_drive_copy", {"id": own, "revision": 1, "name": "fremd.txt"}, 403, 404)
+    assert stored(owner) == before and not stranger.get("/api/files").json()
+    # A folder somebody else lets her write into is not her Drive: only watched, as before.
+    shared = stranger.post("/api/file-folders", json={"name": "Gemeinsam"}).json()
+    grant(stranger, shared, user, "folder", "editor")
+    inside = {"name": "neu", "parent_id": shared["id"]}
+    assert "eigenen Drive" in turned_away(clock_run(user, routine), "lumen_drive_create_folder", inside)
+    kept_back(clock_run(user, routine), mail, into_drive(folder_id=shared["id"]), "Ordner nicht gefunden")
+    turned_away(clock_run(user, routine), "lumen_drive_copy",
+                {"id": own, "revision": 1, "name": "neu.txt", "folder_id": shared["id"]}, 404)
+    assert tool_dispatch.invoke(running_task(user), "lumen_drive_create_folder", inside)["name"] == "neu"
 
 
 def test_a_file_comes_from_her_computer_to_drive_and_goes_there(computer, server):
@@ -212,12 +312,8 @@ def test_each_end_keeps_its_rights(computer, server):
     plain = running_task(user, UUID(device(owner, "Ohne")["id"]))
     for source, target in ((drive(original), here("a.txt")), (here("a.txt"), into_drive()), (mail, here("a.pdf"))):
         assert kept_back(plain, source, target) == 403
-    # Nobody watches: reading a place and writing on Lumen's computer go, changing Drive does not (as with a copy).
-    unwatched = clock_run(user, routine)
-    assert move(unwatched, drive(original), here("a.txt"))["sha256"] == digest(blob)
-    before = len(owner.get("/api/files").json())
-    assert kept_back(unwatched, here("a.txt"), into_drive()) == 403
-    assert len(owner.get("/api/files").json()) == before
+    # Her routine reads a place and writes on Lumen's computer; what it puts into Drive is the next test.
+    assert move(clock_run(user, routine), drive(original), here("a.txt"))["sha256"] == digest(blob)
     assert TOOL in {entry["name"] for entry in tool_dispatch.catalogue(clock_run(user, routine))}
     # A subtask and a member of a shared place have it as little as the computer.
     part = running_task(user, watched=False, delegated_by=running_task(user)["id"], delegated_generation=1)

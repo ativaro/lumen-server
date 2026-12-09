@@ -10,7 +10,7 @@
 //! `box/` is the only place a command may write (its working folder, HOME and TMPDIR), `jobs/` beside it
 //! keeps output and exit codes out of its reach.
 use crate::{
-    access::{Database, ToolCall},
+    access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
     coderun::{
         Failure, Outcome, evidence,
@@ -793,25 +793,21 @@ pub(crate) fn receipt(proof: &[u8]) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
-/// Whether this call may reach her computer `computer`: in her own conversation while she watches, and in her own
-/// routines and wakes, never in a subtask or for a member; the device it comes from may name that computer; and it
-/// is hers. Where nobody watches, the run read what is not hers and the call `asks`, her one yes for the run: while
-/// it is missing, the inner error, which the caller returns after committing the recorded request. Otherwise the
-/// conversation of the run.
-pub(crate) async fn admit(
-    call: &mut ToolCall,
-    receipt: Uuid,
-    computer: Uuid,
-    asks: bool,
-) -> Result<Result<Uuid, ApiError>, ApiError> {
-    let task = call.task_id().ok_or_else(invalid)?;
-    let user = call.request.session.id;
+/// Whether the person watches this run, whether the run is hers to act for her with (her own conversation while she
+/// watches, her own routines and wakes otherwise, never a subtask or for a member), and its conversation. The one
+/// rule for what a run does for her without a watcher: her computer (`admit`) and new files and folders in her Drive
+/// (`acts::offered`).
+pub(crate) async fn her_run(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<(bool, bool, Uuid), ApiError> {
+    let user = tx.session.id;
     // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
     // (`task_create::part`). Without a watcher the run is one of a routine or wake that is hers alone, no subtask,
     // no Code or project automation, in a conversation where no program began a turn in her name: a program may
     // have Lumen set a wake, and the token it holds is no word of hers. What she asked while her desktop's
     // confirmation was over looks like that only until she confirms it again (`confirmed_desktops`).
-    let confirmed = crate::task_create::confirmed_desktops(&mut call.request).await?;
+    let confirmed = crate::task_create::confirmed_desktops(tx).await?;
     let sql = format!(
         "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
            ELSE NOT lumen_awaited(t)
@@ -820,12 +816,26 @@ pub(crate) async fn admit(
            END,t.conversation_id FROM tasks t WHERE t.id=$1",
         hers = crate::outflow::hers("r.data_owner"),
     );
-    let (watched, own, conversation): (bool, bool, Uuid) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(task)
         .bind(user)
         .bind(confirmed)
-        .fetch_one(call.request.connection())
-        .await?;
+        .fetch_one(tx.connection())
+        .await?)
+}
+
+/// Whether this call may reach her computer `computer`: a run of hers (`her_run`); the device it comes from may name
+/// that computer; and it is hers. Where nobody watches, the run read what is not hers and the call `asks`, her one yes
+/// for the run: while it is missing, the inner error, which the caller returns after committing the recorded request.
+/// Otherwise the conversation of the run.
+pub(crate) async fn admit(
+    call: &mut ToolCall,
+    receipt: Uuid,
+    computer: Uuid,
+    asks: bool,
+) -> Result<Result<Uuid, ApiError>, ApiError> {
+    let task = call.task_id().ok_or_else(invalid)?;
+    let (watched, own, conversation) = her_run(&mut call.request, task).await?;
     if !own {
         return Err(NOT_HERE);
     }
