@@ -7,7 +7,7 @@ from test_rust_api import auth
 from test_rust_mcp_watch import peer as peer
 from test_rust_service_calls import service
 import native_worker as task_execution
-from test_native_tools import rpc
+from test_native_tools import offered
 from test_run_continuity import folder
 from test_taskexec_tools import call, value
 from database import connection
@@ -215,7 +215,7 @@ def test_service_routine_reads_and_cannot_write(isolated_database, monkeypatch, 
     def run(task, context, check, progress):
         native = task["_native"]
         minutes, change = plan.pop(0)
-        seen.append(sorted(tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"] if "service" in tool["name"]))
+        seen.append(sorted(name for name in offered(native) if "service" in name))
         value(call(native, "lumen_service_read", dict(service_id=service["id"], operation="status"), 2))
         if change:
             # Nobody watches this run: the change is not offered and nothing is stored or sent. Calling it ends the run.
