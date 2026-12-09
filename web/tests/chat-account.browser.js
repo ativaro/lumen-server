@@ -1,8 +1,8 @@
 async page => {
   // Chat messages the server did not take (without a connection they wait and go by themselves, see
   // chat-outbox.test.ts). What waits behind one can be discarded, one really on its way cannot. After a change
-  // of account in the same tab they hold back nothing of the second person, who does not see them, and still wait for the
-  // first one who comes back.
+  // of account in the same tab (the session ended on the server) they hold back nothing of the second person, who
+  // does not see them, and still wait for the first one who comes back. "Abmelden" asks first and then takes them away.
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
@@ -43,14 +43,21 @@ async page => {
   const main=page.locator('#main-content'),field=main.getByRole('textbox',{name:'Nachricht',exact:true});
   const write=async text=>{await field.fill(text);await field.press('Enter');};
   const open=()=>main.getByRole('button',{name:/Küche/}).first().click();
-  const change=async next=>{
-    await page.locator('.account-menu > summary').click();
-    await page.getByRole('button',{name:'Abmelden',exact:true}).click();
+  const signIn=async next=>{
     await page.getByLabel('E-Mail').fill(next.email);
     // Made up: the sign-in of this page test answers any.
     await page.getByLabel('Passwort',{exact:true}).fill('synthetic-test-phrase');
     await page.locator('.auth-form button.primary.wide').click();
     await open();
+  };
+  const change=async next=>{user=null;await signIn(next);};
+  const signOut=async answer=>{
+    let asked='';
+    page.once('dialog',dialog=>{asked=dialog.message();void(answer?dialog.accept():dialog.dismiss());});
+    await page.locator('.account-menu > summary').click();
+    await page.getByRole('button',{name:'Abmelden',exact:true}).click();
+    await page.waitForTimeout(500);
+    return asked;
   };
   const bubble=text=>main.getByRole('article').filter({hasText:text});
   const discard=text=>bubble(text).getByRole('button',{name:'Verwerfen'});
@@ -88,6 +95,18 @@ async page => {
   assert(await discard('Unterwegs').count()===0,'A message really on its way offers no discard');
   release();
   await page.waitForTimeout(500);
+
+  refusing=true;
+  await write('Bleibt nicht');
+  await main.getByRole('button',{name:'Erneut senden'}).waitFor();
+  await field.fill('Nur ein Entwurf');
+  assert((await signOut(false)).includes('wartet noch etwas'),'Signing out with something waiting does not ask');
+  assert(await bubble('Bleibt nicht').count()===1&&await field.inputValue()==='Nur ein Entwurf','Saying no loses something');
+  if(await page.locator('.account-menu[open]').count())await page.locator('.account-menu > summary').click();
+  await signOut(true);
+  await signIn(anna);
+  await page.waitForTimeout(1000);
+  assert(await bubble('Bleibt nicht').count()===0&&await field.inputValue()===''&&!posts.some(([,text])=>text==='Bleibt nicht'),'Something of the signed out account is still here');
   assert(!errors.length,'Page errors: '+errors.join('; '));
-  return {passed:true,waitingDiscardable:true,inFlightNotDiscardable:true,secondAccountNotHeld:true,nothingShownAcrossAccounts:true,firstAccountStillSends:true};
+  return {passed:true,waitingDiscardable:true,inFlightNotDiscardable:true,secondAccountNotHeld:true,nothingShownAcrossAccounts:true,firstAccountStillSends:true,signingOutAsksAndTakesAway:true};
 }

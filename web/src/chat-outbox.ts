@@ -3,6 +3,7 @@
 // back what was written after it, until it is sent again or discarded. Without a connection nothing is refused: the
 // entry waits and goes by itself once there is one. The list outlives the Chat page (another app does not stop a
 // sending) and a change of account in this tab; what has not left is also kept on the device, so a reload forgets none.
+// So is what has not been sent at all (words, what goes with them, a picked file); "Abmelden" takes all of it away.
 export type Outgoing = { key: string; owner: string; chat: string; seq?: number; error?: string; held?: boolean };
 // Nobody waits behind what another account wrote here: that one cannot see it, so could neither send nor discard it.
 const line = (entry: Outgoing) => entry.owner + "/" + entry.chat;
@@ -81,23 +82,50 @@ export function createOutbox<T extends Outgoing>(
   };
 }
 
-/** The device's store for what has not left; IndexedDB also holds files and recordings. Without it (no room, no
- *  storage) the page goes on with what it has in memory. */
-export function deviceStore<T extends Outgoing & { created: string }>(name = "lumen-chat-unsent"): Kept<T> {
-  const page = String(Math.random());
-  // Held for as long as this page lives, so that other pages leave what it keeps alone.
-  void globalThis.navigator?.locks?.request(name + page, () => new Promise<never>(() => undefined));
+/** Accounts that signed out on this device: nothing more of theirs is written until they are back.
+ *  a page that never noticed the sign-out keeps nothing of theirs until it is loaded again. */
+const away = new Set<string>();
+export const back = (owner: string) => { away.delete(owner); };
+
+// What is typed and picked, in the browser's storage under the account and the chat: the words as they are ("draft"),
+// the rest as JSON.
+const at = (kind: string, owner: string, chat: string) => `lumen:chat-${kind}:${owner}:${chat}`;
+export function read<T = string>(kind: string, owner: string, chat = ""): T | null {
+  try {
+    const found = localStorage.getItem(at(kind, owner, chat));
+    return found === null ? null : (kind === "draft" ? found : JSON.parse(found)) as T;
+  } catch { return null; }
+}
+/** Keeps a value, or with nothing (null, no words) takes it away. */
+export function write(kind: string, owner: string, chat: string, value: unknown) {
+  if (away.has(owner)) return;
+  try {
+    if (value === null || value === "") localStorage.removeItem(at(kind, owner, chat));
+    else localStorage.setItem(at(kind, owner, chat), kind === "draft" ? String(value) : JSON.stringify(value));
+  } catch { /* A full store keeps the older value. */ }
+}
+/** Everything of this account in the browser's storage goes, and nothing of it is written from here on. */
+export function leave(owner: string) {
+  away.add(owner);
+  for (let index = localStorage.length - 1; index >= 0; index--) {
+    const key = localStorage.key(index)!;
+    if (key.startsWith("lumen:chat-") && key.split(":")[2] === owner) localStorage.removeItem(key);
+  }
+}
+
+/** One store of one database of this device; one operation after the other, so that a later state is never
+ *  overtaken by an earlier one. */
+function database(name: string, kept: string, options?: IDBObjectStoreParameters) {
   let before: Promise<unknown> = Promise.resolve();
-  // One after the other: a later state is never overtaken by an earlier one.
-  function run<R>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<R>): Promise<R> {
+  return function run<R = unknown>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<R> {
     const done = before.then(() => new Promise<R>((ok, fail) => {
       const opening = indexedDB.open(name, 1);
-      opening.onupgradeneeded = () => opening.result.createObjectStore("unsent", { keyPath: "entry.key" });
+      opening.onupgradeneeded = () => opening.result.createObjectStore(kept, options);
       opening.onerror = () => fail(opening.error);
       opening.onsuccess = () => {
         const db = opening.result;
         try {
-          const transaction = db.transaction("unsent", mode), request = work(transaction.objectStore("unsent"));
+          const transaction = db.transaction(kept, mode), request = work(transaction.objectStore(kept));
           transaction.oncomplete = () => { db.close(); ok(request.result); };
           transaction.onabort = () => { db.close(); fail(transaction.error); };
         } catch (error) { db.close(); fail(error); }
@@ -105,12 +133,37 @@ export function deviceStore<T extends Outgoing & { created: string }>(name = "lu
     }));
     before = done.catch(() => undefined);
     return done;
-  }
-  const put = (entry: T) => run("readwrite", store => store.put({ page, entry })).catch(() => undefined);
+  };
+}
+
+/** The file or recording picked for a chat and not sent yet: the browser's storage cannot hold one. */
+export function pickedStore<T>(name = "lumen-chat-picked") {
+  const run = database(name, "picked");
+  return {
+    get: (owner: string, chat: string) => run<T | undefined>("readonly", store => store.get(owner + "/" + chat)).catch(() => undefined),
+    put(owner: string, chat: string, value: T | null) {
+      if (away.has(owner)) return Promise.resolve();
+      return run("readwrite", store => value ? store.put(value, owner + "/" + chat) : store.delete(owner + "/" + chat)).catch(() => undefined);
+    },
+    forget: (owner: string) => run("readwrite", store => store.delete(IDBKeyRange.bound(owner + "/", owner + "/\uffff"))).catch(() => undefined),
+  };
+}
+
+/** The device's store for what has not left; IndexedDB also holds files and recordings. Without it (no room, no
+ *  storage) the page goes on with what it has in memory. */
+export function deviceStore<T extends Outgoing & { created: string }>(name = "lumen-chat-unsent") {
+  const page = String(Math.random());
+  // Held for as long as this page lives, so that other pages leave what it keeps alone.
+  void globalThis.navigator?.locks?.request(name + page, () => new Promise<never>(() => undefined));
+  const run = database(name, "unsent", { keyPath: "entry.key" });
+  const put = (entry: T) => away.has(entry.owner) ? Promise.resolve() : run("readwrite", store => store.put({ page, entry })).catch(() => undefined);
+  const remove = (key: string) => run("readwrite", store => store.delete(key)).catch(() => undefined);
+  const rows = () => run<{ page: string; entry: T }[]>("readonly", store => store.getAll()).catch(() => []);
+  const of = async (owner: string) => (await rows()).filter(row => row.entry.owner === owner);
   async function take(owner: string) {
-    const rows = await run<{ page: string; entry: T }[]>("readonly", store => store.getAll()).catch(() => []);
+    const kept = await of(owner);
     const alive = new Set((await navigator.locks?.query())?.held?.map(lock => lock.name));
-    const found = rows.filter(row => row.entry.owner === owner && row.page !== page && !alive.has(name + row.page))
+    const found = kept.filter(row => row.page !== page && !alive.has(name + row.page))
       .map(row => row.entry).sort((a, b) => a.created.localeCompare(b.created));
     // This page's now: no other one takes them too.
     for (const entry of found) await put(entry);
@@ -118,7 +171,10 @@ export function deviceStore<T extends Outgoing & { created: string }>(name = "lu
   }
   return {
     put,
-    delete: key => run("readwrite", store => store.delete(key)).catch(() => undefined),
-    left: owner => navigator.locks ? navigator.locks.request(name, () => take(owner)) : take(owner),
+    delete: remove,
+    left: (owner: string): Promise<T[]> => navigator.locks ? navigator.locks.request(name, () => take(owner)) : take(owner),
+    /** The keys of what of this account has not left, whichever page kept it. */
+    waiting: async (owner: string) => (await of(owner)).map(row => row.entry.key),
+    forget: async (owner: string) => { for (const row of await of(owner)) await remove(row.entry.key); },
   };
 }

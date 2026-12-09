@@ -612,6 +612,7 @@ export function Documents({
             </div>
             <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>
             {kind === "note" && <InChat closed kind="note" id={doc.id} title={doc.title}/>}
+            {kind === "memory" && <InChat closed share={false} kind="memory" id={doc.id} title={doc.title}/>}
             <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
               readOnly={readOnly || busy}

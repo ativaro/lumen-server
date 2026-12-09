@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Play, Star } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
+import { InChat } from "./chat-links";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { editBody, Guide, isRoutine, type Entry, type Project } from "./code-library";
 import {FlowEditor,FlowSummary,flowPrompt,type Flow} from "./code-flow-editor";
@@ -37,6 +38,7 @@ export function CodeEntry({editRoutine,editTool,entry,projects,onSaved,onDirty,b
     {draft.kind==="tool"&&!draft.archived&&editTool&&<button className="primary" disabled={busy} onClick={()=>{if(canLeave())editTool();}}>{tr("Bearbeiten")}</button>}
     {draft.kind==="automation"&&!blocks&&draft.definition.flow&&!draft.archived&&editRoutine&&<div className="lc-actions"><button disabled={embedded} onClick={()=>{if(canLeave())editRoutine("routine");}}>{tr("Routine bearbeiten")}</button><button disabled={embedded} onClick={()=>{if(canLeave())editRoutine("clock");}}>{tr("Zeitplan bearbeiten")}</button></div>}
     <Guide kind={isRoutine(draft)?"routine":draft.kind}/>
+    {!saved.archived&&<InChat closed kind="code" id={saved.id} title={saved.title}/>}
     {error&&<p className="error" role="alert">{error} <button disabled={busy} onClick={()=>void action(async()=>{if(canLeave())accepted(await api<Entry>("/code-library/"+saved.id));})}>{tr("Neu laden")}</button></p>}
     <p role="status" className="muted">{busy?tr("Wird verarbeitet …"):notice||tr(dirty?"Ungespeicherte Änderungen.":draft.archived?"Archiviert":"Gespeichert.")}</p>
     <div className="lc-detail-layout"><section><form onSubmit={e=>{e.preventDefault();void action(async()=>{await save();setNotice(tr("Gespeichert."));});}}><fieldset disabled={busy}>

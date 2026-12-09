@@ -317,7 +317,7 @@ pub(crate) async fn create(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, mut value, slot) = crate::notes::document_input(&db, request).await?;
-    // "Daraus anlegen" in Chat & Meet: the message whose words the note takes, recorded with it.
+    // "Daraus anlegen" in Chat & Meet: the message whose words the note or memory takes, recorded with it.
     let from = value
         .as_object_mut()
         .and_then(|fields| fields.remove("from_message"));
@@ -328,7 +328,7 @@ pub(crate) async fn create(
         .as_str()
         .ok_or_else(invalid)?
         .to_owned();
-    if from.is_some() && kind != "note" {
+    if from.is_some() && !matches!(kind.as_str(), "note" | "memory") {
         return Err(invalid());
     }
     let area = crate::documents::area(&kind)?;
@@ -339,7 +339,7 @@ pub(crate) async fn create(
     let (row, _) = create_in(&mut tx, body).await?;
     if let Some(message) = from {
         let id = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
-        crate::chat_links::record(&mut tx, message, "note", id).await?;
+        crate::chat_links::record(&mut tx, message, &kind, id).await?;
     }
     tx.commit().await?;
     response(&db, &headers, &Method::POST, area, row, slot).await

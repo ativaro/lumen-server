@@ -1,6 +1,6 @@
 // node --experimental-strip-types tests/chat-outbox.test.ts
 import assert from "node:assert/strict";
-import { createOutbox, type Outgoing } from "../src/chat-outbox.ts";
+import { back, createOutbox, leave, pickedStore, read, write as keep, type Outgoing } from "../src/chat-outbox.ts";
 
 const calls: string[] = [];
 let answer: (seq: number | Error) => void = () => undefined;
@@ -98,4 +98,31 @@ await offline.restore("ich");
 await settle();
 assert.deepEqual(sent.slice(2), ["von früher"], "what a gone page left goes, what this one has already does not");
 assert.deepEqual([...device], []);
-console.log("Chat outbox: order, failure, sending again, discarding, a second account, no connection and a reload passed.");
+
+// What is typed and picked stays under its account and chat; "Abmelden" takes all of one account and no other's, and
+// nothing of it is written afterwards, until that account is back.
+const stored = new Map<string, string>([["lumen:andere", "bleibt"]]);
+globalThis.localStorage = {
+  get length() { return stored.size; }, key: (index: number) => [...stored.keys()][index] ?? null,
+  getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); },
+  removeItem: (key: string) => { stored.delete(key); },
+} as Storage;
+keep("draft", "ich", "1", "Bis morgen");
+keep("with", "ich", "1", { links: [{ kind: "note", id: "n" }] });
+keep("alone", "ich", "", { "1": true });
+keep("draft", "du", "1", "{kein JSON");
+assert.equal(read("draft", "ich", "1"), "Bis morgen");
+assert.deepEqual(read("with", "ich", "1"), { links: [{ kind: "note", id: "n" }] });
+assert.equal(read("draft", "du", "1"), "{kein JSON", "words are kept as they are");
+keep("draft", "ich", "1", "");
+assert.equal(read("draft", "ich", "1"), null, "no words, nothing kept");
+keep("draft", "ich", "1", "Doch noch");
+leave("ich");
+assert.deepEqual([...stored.keys()].sort(), ["lumen:andere", "lumen:chat-draft:du:1"]);
+keep("draft", "ich", "1", "zu spät");
+await pickedStore().put("ich", "1", { name: "zu spät" });
+assert.equal(read("draft", "ich", "1"), null, "a page still open writes nothing back");
+back("ich");
+keep("draft", "ich", "1", "wieder da");
+assert.equal(read("draft", "ich", "1"), "wieder da");
+console.log("Chat outbox: order, failure, sending again, discarding, a second account, no connection, a reload and signing out passed.");

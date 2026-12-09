@@ -22,8 +22,8 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// What a chat can link to (the column of migration 284 holds the same).
-const KINDS: [&str; 7] = [
+/// What a chat can link to (the column of migration 305 holds the same).
+const KINDS: [&str; 16] = [
     "note",
     "file",
     "folder",
@@ -31,6 +31,16 @@ const KINDS: [&str; 7] = [
     "project_task",
     "inbox_task",
     "event",
+    "mail",
+    "conversation",
+    "recording",
+    "code",
+    "system",
+    "incident",
+    "bookmark",
+    "household",
+    // Made from a message and linked back, but not offered by "Aus Lumen": nobody else could read it.
+    "memory",
 ];
 /// References of one message (the column of migration 284 holds the same), and hits of one kind in the search.
 const MOST: usize = 10;
@@ -68,10 +78,19 @@ async fn cards(tx: &mut RequestTransaction, keys: &[Key]) -> Result<HashMap<Key,
                 "calendar",
                 "calendar_id",
                 "project_id",
+                "sender",
+                "url",
+                "location",
+                "type",
             ] {
                 if let Some(found) = value.get(field).filter(|found| !found.is_null()) {
                     card.insert(field.to_owned(), found.clone());
                 }
+            }
+            // A conversation is linked as a whole; its card also names the newest turn, which opens it.
+            if key.0 == "conversation" {
+                card.insert("task".to_owned(), card["id"].clone());
+                card.insert("id".to_owned(), json!(key.1));
             }
             (key, Value::Object(card))
         })
@@ -244,7 +263,7 @@ pub(crate) async fn things(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
     let mut keys: Vec<Key> = Vec::new();
-    for kind in KINDS {
+    for kind in KINDS.into_iter().filter(|kind| *kind != "memory") {
         let found = project_sources::lookup(&mut tx, kind, search.query.trim(), 0, "all").await?;
         keys.extend(
             found["items"]
@@ -288,10 +307,11 @@ pub(crate) async fn linked(
     let key = chosen(&mut tx, vec![thing]).await?.remove(0);
     // A file keeps its places when it gets a new version.
     let ids = versions(&mut tx, &key.0, key.1).await?;
-    // The second half are files a message carries from the sender's device. Row security keeps both to the
-    // caller's chats and to what was written since they joined.
-    // that half reads every message the caller may see; keep a column to index once chats grow large.
-    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3)) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+    // The second part are files a message carries from the sender's device, the third the chats the caller asked
+    // @Lumen from in this conversation. Row security keeps the first two to the caller's chats and to what was
+    // written since they joined; her runs stay hers after she left a chat, so the third asks whether she is in it.
+    // the second part reads every message the caller may see; keep a column to index once chats grow large.
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)
         .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())

@@ -638,7 +638,7 @@ pub(crate) async fn own_read(
           AND (SELECT count(*) FROM files f WHERE f.id=ANY($2) AND f.author_id=lumen_uid() AND {file} AND f.purpose='user' AND f.saved_from IS NULL
                  AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text))
                  AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls m WHERE m.id IN (f.id,f.family) AND m.name='lumen_files_transfer' AND coalesce(m.arguments->'from'->>'computer','')=''))=cardinality($2::uuid[])
-          AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry})=cardinality($3::uuid[])
+          AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry} AND NOT lumen_chat_taken(h.id))=cardinality($3::uuid[])
           AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND p.owner_id=lumen_uid()
                  AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid()))=cardinality($4::uuid[])
           AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])

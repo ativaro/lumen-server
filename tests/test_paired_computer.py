@@ -448,6 +448,12 @@ def test_what_she_made_from_anothers_chat_message_is_not_hers_there(rust_server)
                        "VALUES(%s,%s,'shared','note',%s,%s)", (chat, theirs, attached, ben.id))
         made(theirs, "note", attached)
         runs(*read(attached))
+        # An entry of Geräte & Verträge holds their words the same way.
+        entry = str(uuid4())
+        ok(owner.put(f"/api/household/{entry}", json={"id": entry, "title": "echo liste"}))
+        runs("lumen_household_list", {})
+        made(theirs, "household", entry)
+        asks("lumen_household_list", {})
         # Having left the chat she no longer reads the record, and it still holds.
         ok(owner.delete(f"{CHATS}/{chat}/members/{anna.id}"))
         asks(*read(copy))

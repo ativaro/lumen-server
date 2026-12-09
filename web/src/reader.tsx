@@ -7,6 +7,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { InChat } from "./chat-links";
 import { Empty } from "./ui";
 import { viewKind, TEXT_LIMIT, type ViewFile } from "./file-view";
 import "./reader.css";
@@ -78,6 +79,7 @@ export default function Reader({ canCreate, initialId, back, backLabel, fixed=fa
     <div className="lr-toolbar"><label>{tr("Datei")}<select aria-label={tr("Datei im Reader")} value={selected} onChange={e => setSelected(e.target.value)}><option value="">{tr("Datei auswählen")}</option>{options.map(f => <option key={f.id} value={f.id}>{f.name} · {tr("Version")} {f.version}</option>)}</select></label>{kind === "image" && <div className="lr-zoom"><button aria-label={tr("Verkleinern")} disabled={zoom <= 0.5} onClick={() => setZoom(z => z - 0.25)}><ZoomOut size={18}/></button><span>{Math.round(zoom * 100)}%</span><button aria-label={tr("Vergrößern")} disabled={zoom >= 3} onClick={() => setZoom(z => z + 0.25)}><ZoomIn size={18}/></button></div>}</div>
     {chosen?.inbox_source&&<p className="lr-toolbar"><a href={"/?app=inbox&mail="+chosen.inbox_source}>{tr("Originalmail in Lumen Inbox öffnen")}</a></p>}
     {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={canCreate}/></div>}
+    {chosen && (!chosen.purpose || chosen.purpose === "user") && <InChat closed kind="file" id={chosen.id} title={chosen.name}/>}
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}
     {!selected && <Empty icon={BookOpen} title={tr("Deine Dateien in Ruhe ansehen")} text={tr("PDF, Word, Excel, PowerPoint, OpenDocument, Bilder, Text, Markdown, Audio und Video aus Lumen Drive öffnen.")}/>}
     {chosen && !loading && !error && <ContextTranslation key={chosen.id} canCreate={canCreate} source={chosen.name}>

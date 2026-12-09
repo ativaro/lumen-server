@@ -8,11 +8,15 @@ import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { locale, tr } from "./i18n";
 import "./chat-links.css";
 
-export type Kind = "note" | "file" | "folder" | "project" | "project_task" | "inbox_task" | "event";
+export type Kind = "note" | "file" | "folder" | "project" | "project_task" | "inbox_task" | "event"
+  | "mail" | "conversation" | "recording" | "code" | "system" | "incident" | "bookmark" | "household" | "memory";
 /** A thing as the server lets this person see it; of one they may not see there is only `locked`. */
 export type Card = {
   locked?: boolean; kind?: Kind; id?: string; title?: string; size?: number; done?: boolean; due?: string;
   start?: string; calendar?: string; calendar_id?: string; project_id?: string;
+  sender?: string; url?: string; location?: string; type?: string;
+  /** Of a conversation: its newest turn, which opens it. */
+  task?: string;
 };
 
 const apps = [
@@ -20,8 +24,18 @@ const apps = [
   { name: "Notes", icon: "wissen", kinds: ["note"] },
   { name: "Kalender", icon: "inbox", kinds: ["event"] },
   { name: "Projekte", icon: "workbench", kinds: ["project", "project_task"] },
-  { name: "Inbox", icon: "inbox", kinds: ["inbox_task"] },
+  { name: "Inbox", icon: "inbox", kinds: ["inbox_task", "mail"] },
+  { name: "Gespräche", icon: "search", kinds: ["conversation"] },
+  { name: "Audio Studio", icon: "meetings", kinds: ["recording"] },
+  { name: "Code & Automation", icon: "code", kinds: ["code"] },
+  { name: "Infrastruktur", icon: "server", kinds: ["system", "incident"] },
+  { name: "Bookmarks", icon: "bookmarks", kinds: ["bookmark"] },
+  { name: "Geräte & Verträge", icon: "household", kinds: ["household"] },
+  { name: "Gedächtnis", icon: "wissen", kinds: ["memory"] },
 ] as const;
+// The words these two apps use for the kinds of their own entries.
+const codeTypes: Record<string, string> = { app: "App", tool: "Werkzeug", automation: "Automation", code: "Code-Projekt" };
+const householdTypes: Record<string, string> = { contract: "Vertrag", device: "Gerät", event: "Ereignis" };
 const appOf = (kind: Kind) => apps.find(app => (app.kinds as readonly string[]).includes(kind))!;
 
 export const bytes = (size: number) => size < 1e6 ? `${Math.max(1, Math.round(size / 1000))} kB` : `${(size / 1e6).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
@@ -40,6 +54,15 @@ function about(card: Card) {
     case "project": return tr("Projekt");
     case "project_task": case "inbox_task": return task();
     case "event": return [card.start && when(card.start), card.calendar].filter(Boolean).join(", ");
+    case "mail": return [tr("E-Mail"), card.sender].filter(Boolean).join(", ");
+    case "conversation": return tr("Gespräch");
+    case "recording": return tr("Aufnahme");
+    case "code": return tr(codeTypes[card.type!] ?? "Code-Projekt");
+    case "system": return card.location || tr("System");
+    case "incident": return [tr("Störfall"), tr(card.done ? "geschlossen" : "noch offen")].join(", ");
+    case "bookmark": return card.url?.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? "";
+    case "household": return [tr(householdTypes[card.type!] ?? "Vertrag"), card.due && when(card.due)].filter(Boolean).join(", ");
+    case "memory": return tr("Erinnerung");
   }
 }
 export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : card.title ?? "";
@@ -60,6 +83,15 @@ export function openThing(card: Card) {
     case "project_task": return openPage("projects", { kind: "project", id: card.project_id!, task: id });
     case "inbox_task": return openPage("inbox", { kind: "inbox_task", id });
     case "event": return openPage("inbox", { kind: "calendar_event", id: card.calendar_id!, task: id });
+    case "mail": return openPage("inbox", { kind: "inbox_message", id });
+    case "conversation": return openPage("conversations", { kind: "conversation", id: card.task ?? id });
+    case "recording": return openPage("media", { kind: "record", id });
+    case "code": return openPage("code", { kind: "code", id });
+    case "system": return openPage("infrastructure", { kind: "system", id });
+    case "incident": return openPage("infrastructure", { kind: "incident", id });
+    case "bookmark": return openPage("bookmarks", { kind: "bookmark", id });
+    case "household": return openPage("household", { kind: "household", id });
+    case "memory": return openPage("memory", { kind: "memory", id });
   }
 }
 
@@ -112,16 +144,17 @@ export function FromLumen({ add }: { add: (card: Card) => void }) {
   </>;
 }
 
-type Place = { chat: string; how: "shared" | "made" | "group"; message: string | null; sender: string | null; text: string | null; created: string };
+type Place = { chat: string; how: "shared" | "made" | "group" | "asked"; message: string | null; sender: string | null; text: string | null; created: string };
 type Places = { places: Place[]; chats: { id: string; kind: "direct" | "group"; name: string; peer: string | null }[]; names: Record<string, string> };
-const hows = { shared: "dort geteilt", made: "daraus entstanden", group: "Gruppe ist mit diesem Projekt verknüpft" };
+const hows = { shared: "dort geteilt", made: "daraus entstanden", group: "Gruppe ist mit diesem Projekt verknüpft", asked: "dort gefragt" };
 
 /** What was chosen with "In Chat teilen"; the chat takes it over when it opens. */
 export const offered: { chat?: string; card?: Card } = {};
 
 /** "In Chat & Meet" next to a thing in its own app; `closed` where it sits above the content itself, so that it
- * takes one line there. Chat is a page of the browser, so apps shown inside Lumen Desktop or the phone leave it out. */
-export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; title: string; closed?: boolean }) {
+ * takes one line there. With `share` off the thing is not offered to a chat, and without a place there is no block.
+ * Chat is a page of the browser, so apps shown inside Lumen Desktop or the phone leave it out. */
+export function InChat({ kind, id, title, closed, share: offer = true }: { kind: Kind; id: string; title: string; closed?: boolean; share?: boolean }) {
   const [data, setData] = useState<Places | null>(null), [picking, setPicking] = useState(false), [error, setError] = useState("");
   const away = isDesktopPresentation() || isMobilePresentation();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -130,14 +163,15 @@ export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; ti
     if (away) return;
     const controller = new AbortController();
     api<Places>("/chats/linked?" + new URLSearchParams({ kind, id }), undefined, undefined, controller.signal)
-      .then(found => { if (!controller.signal.aborted) setData(found); })
+      // A block that only adds a way to Chat never takes its page down: an answer without places shows nothing.
+      .then(found => { if (!controller.signal.aborted && Array.isArray(found?.places) && Array.isArray(found.chats)) setData(found); })
       // Nothing to link to (not saved yet, in a trash): no block.
       .catch(e => { if (!controller.signal.aborted && (e as { status?: number }).status !== 404) setError((e as Error).message); });
     return () => controller.abort();
   }, [kind, id, away]);
   useEffect(() => { if (picking) dialog.current?.showModal(); }, [picking]);
   if (error) return <p className="error" role="alert">{error}</p>;
-  if (!data) return null;
+  if (!data || !offer && !data.places.length) return null;
   // A direct chat carries no name of its own; it is called after the other person.
   const nameOf = (chat: string) => {
     const row = data.chats.find(row => row.id === chat);
@@ -152,13 +186,13 @@ export function InChat({ kind, id, title, closed }: { kind: Kind; id: string; ti
     <details open={!closed}>
       <summary>{tr("In Chat & Meet")}{data.places.length > 0 && ` · ${data.places.length}`}</summary>
       <div>
-        {data.places.map(place => <button type="button" className="lk-card" key={place.chat + place.how + place.message}
+        {data.places.map(place => <button type="button" className="lk-card" key={place.chat + place.how + place.message + place.created}
           onClick={() => openPage("chat", { kind: "chat", id: place.chat, task: place.message ?? undefined })}>
           <AppIcon name="chat" size={26} />
           <span><b>{nameOf(place.chat)}</b><small>{[tr(hows[place.how]), when(place.created), place.text].filter(Boolean).join(" · ")}</small></span>
         </button>)}
         {!data.places.length && <small>{tr("Noch in keinem Chat, den du siehst.")}</small>}
-        <button type="button" className="secondary" onClick={() => setPicking(true)}>{tr("In Chat teilen")}</button>
+        {offer && <button type="button" className="secondary" onClick={() => setPicking(true)}>{tr("In Chat teilen")}</button>}
       </div>
     </details>
     {picking && <dialog ref={dialog} className="lk-dialog" aria-label={tr("In welchen Chat?")} onClose={() => setPicking(false)}>
@@ -178,6 +212,11 @@ const elsewhere: Partial<Record<Kind, string>> = {
   note: "Notes kann man heute nicht einzeln teilen.", inbox_task: "Inbox kann man heute nicht einzeln teilen.",
   project: "Freigeben geht in Projekte, für das ganze Projekt.", project_task: "Freigeben geht in Projekte, für das ganze Projekt.",
   event: "Freigeben geht in Kalender, für den ganzen Kalender.",
+  mail: "Inbox kann man heute nicht einzeln teilen.", conversation: "Gespräche kann man heute nicht einzeln teilen.",
+  recording: "Aufnahmen kann man heute nicht einzeln teilen.", code: "Code & Automation kann man heute nicht einzeln teilen.",
+  system: "Infrastruktur kann man heute nicht einzeln teilen.", incident: "Infrastruktur kann man heute nicht einzeln teilen.",
+  bookmark: "Bookmarks kann man heute nicht einzeln teilen.", household: "Geräte & Verträge kann man heute nicht einzeln teilen.",
+  memory: "Das Gedächtnis kann man heute nicht teilen.",
 };
 
 /** The lines under one message; from three blocked references on they wait behind one that says for whom. */
