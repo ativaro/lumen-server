@@ -14,6 +14,8 @@ Die drei Teile ergänzen sich:
 | **Lumen Mobile** | Unterwegs auf freigegebene Inhalte zugreifen, Gedanken festhalten und Gespräche fortsetzen. |
 | **Lumen Desktop** | Deinen Linux-Computer einbinden: lokale Dateien, Programme und Systemfunktionen mit Lumen verbinden. |
 
+**Lizenzen:** Lumen Server (dieses Repository) steht unter [AGPL-3.0-only](LICENSE). Lumen Desktop steht unter GPL-3.0-only und liegt öffentlich unter [github.com/ativaro/lumen](https://github.com/ativaro/lumen). Lumen Mobile ist eine eigene App unter der Lumen-EULA und nicht Teil dieses Repositorys.
+
 Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst Lumen nach einer Zusammenfassung und hältst die nächsten Schritte als Aufgaben fest. Später kannst du auf dem Handy weitersehen. Welche Inhalte und Aktionen dort verfügbar sind, bestimmen die Freigaben und der Funktionsumfang der jeweiligen App.
 
 > **Aktueller Stand:** Der Quellcode von Lumen Server ist öffentlich und steht unter [AGPL-3.0-only](LICENSE). Für alle offen steht der Weg, den Server selbst zu bauen und zu starten: `./lumen install --build` (siehe [Installation](#installation)). Vorgebaute Containerpakete und eine zugehörige Image-Registry gibt es nur über einen privaten Zugang; dieses Angebot wird noch nicht öffentlich bereitgestellt. Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys; sie wird noch nicht öffentlich angeboten. Preise und künftige Angebote sind nicht festgelegt.
