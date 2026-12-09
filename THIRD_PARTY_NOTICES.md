@@ -478,6 +478,7 @@ OpenCode's existing SDK patch is retained with context rebased for 1.32.0;
 its functional added and removed lines are unchanged. No custom MCP transport
 or service adapter is added. `deploy/engine/` contains pinned source, Bun and
 model-catalogue digests plus the complete source delta and build recipe.
+`lumen-backend` compiles the same catalogue snapshot in.
 The runtime image retains the upstream source archive, source patch, catalogue
 snapshot, MIT notices and measured build receipt in
 `/app/licenses/opencode/build/`. Only Linux x64 has been qualified;

@@ -7,9 +7,11 @@ use rustix::{
     fs::{AtFlags, Mode, OFlags, mkdirat, open, openat, symlinkat, unlinkat},
     io::Errno,
 };
-use serde_json::{Value, json};
+use serde_json::{Value, json, value::RawValue};
 use std::{
+    collections::HashMap,
     fs::File,
+    io::Read,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, LazyLock},
@@ -32,6 +34,30 @@ pub(crate) fn widen(places: usize) {
 pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
 /// In the profile of a run's own engine: Lumen's system text (`Engine::instruct`).
 const INSTRUCTIONS: &str = "config/lumen-system.md";
+/// The model list the engine of the images is built with (`deploy/engine/build-engine.py`).
+const MODELS: &[u8] = include_bytes!("../../deploy/engine/models.dev-api.json.gz");
+
+/// The model list for the engine of a run: the entry of its provider, byte for byte as the whole list has it.
+/// Before its first answer the engine builds every provider of its list (0.35 s, measured 08.12.2026), and a run
+/// uses one. `None` leaves the engine its own list and the refresh of it: for a model or a provider that appeared
+/// after the build, say.
+fn models(cfg: &Value) -> Option<String> {
+    let text = |key: &str| cfg[key].as_str().unwrap_or("");
+    let (provider, model) = (text("provider"), text("model"));
+    let mut list = String::new();
+    flate2::read::GzDecoder::new(MODELS)
+        .read_to_string(&mut list)
+        .ok()?;
+    let list: HashMap<&str, &RawValue> = serde_json::from_str(&list).ok()?;
+    let Some(entry) = list.get(provider) else {
+        // A provider of one's own: its address and its models are the configuration's.
+        return (!provider.is_empty() && !text("base_url").is_empty()).then(|| "{}".into());
+    };
+    let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
+    serde_json::from_str::<Value>(entry.get()).ok()?["models"]
+        .get(id)
+        .map(|_| format!("{{{}:{}}}", json!(provider), entry.get()))
+}
 
 fn private_dir(path: &Path) -> Result<(), ApiError> {
     use std::os::unix::fs::DirBuilderExt;
@@ -538,6 +564,17 @@ impl Engine {
             .map(|_| File::create_new(path.join(INSTRUCTIONS)))
             .transpose()
             .map_err(|_| FAILED)?;
+        // A run's engine gets the one provider it needs. Without a run (setup, connection check) the engine's own
+        // list stays: that is where a model is chosen.
+        let mut listed = vec![];
+        if let Some(list) = runtime.and_then(|_| models(cfg)) {
+            let file = path.join("config/lumen-models.json");
+            std::fs::write(&file, list).map_err(|_| FAILED)?;
+            listed = vec![
+                ("OPENCODE_MODELS_PATH", file.into_os_string()),
+                ("OPENCODE_DISABLE_MODELS_FETCH", "true".into()),
+            ];
+        }
         // The engine starts behind the kernel boundary of `isolate`; tests name another launcher.
         let launcher = match std::env::var_os("LUMEN_ENGINE_SANDBOX") {
             Some(program) => PathBuf::from(program),
@@ -581,6 +618,7 @@ impl Engine {
             .env("OPENCODE_SERVER_PASSWORD", &password)
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
             .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
+            .envs(listed)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -640,6 +678,9 @@ impl Engine {
 
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
         let deadline = Instant::now() + Duration::from_secs(15);
+        // The engine opens its port before it serves, and a question that falls in between is never answered.
+        // So the questions are impatient; only one that hung makes the next wait longer (a busy machine).
+        let mut patience = Duration::from_millis(100);
         loop {
             if let Some(status) = self
                 .child
@@ -657,13 +698,17 @@ impl Engine {
                     FAILED
                 });
             }
-            if self.client.health(Duration::from_secs(1)).await {
+            let asked = Instant::now();
+            if self.client.health(patience).await {
                 return Ok(());
+            }
+            if asked.elapsed() >= patience {
+                patience = (patience * 2).min(Duration::from_secs(1));
             }
             if Instant::now() >= deadline {
                 return Err(FAILED);
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
@@ -842,6 +887,192 @@ mod tests {
             sdk.join("node_modules")
         );
         assert!(!profile.join("config").is_symlink() && !folder.is_symlink());
+    }
+
+    /// The whole list as the engine of the images carries it.
+    fn whole_list() -> Value {
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(MODELS)
+            .read_to_string(&mut text)
+            .unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// The provider forms of a connection: `(provider, model, own address)` and the small list a run gets, by the
+    /// provider whose entry it holds (`Some("")`: an empty one), or `None` for the engine's own list.
+    fn forms(whole: &Value) -> Vec<(Value, Option<&'static str>)> {
+        // A model the list has, with a slash in its id where the provider has such (`openrouter`).
+        let known = |provider: &str| {
+            let models = whole[provider]["models"].as_object().unwrap();
+            let id = models.keys().find(|id| id.contains('/'));
+            format!("{provider}/{}", id.or(models.keys().next()).unwrap())
+        };
+        let form = |provider: &str, model: String, address: &str, key: &str| json!({"provider":provider,"model":model,"base_url":address,"api_key":key});
+        let (key, own) = ("synthetic-only-key", "http://127.0.0.1:9/v1");
+        let mut out: Vec<(Value, Option<&str>)> =
+            ["opencode", "anthropic", "openai", "openrouter", "google"]
+                .map(|provider| (form(provider, known(provider), "", key), Some(provider)))
+                .into();
+        out.extend([
+            (
+                form("opencode", known("opencode"), "", "public"),
+                Some("opencode"),
+            ),
+            (form("openai", known("openai"), own, key), Some("openai")),
+            // Providers of one's own, as the settings offer them.
+            (form("ollama", "ollama/one".into(), own, key), Some("")),
+            (
+                form("custom", "custom/org/one:8b".into(), own, ""),
+                Some(""),
+            ),
+            // Unknown without an address, a model without an entry, no model, no provider.
+            (form("custom", "custom/one".into(), "", key), None),
+            (
+                form("anthropic", "anthropic/not-in-the-list".into(), "", key),
+                None,
+            ),
+            (
+                form("openai", "openai/not-in-the-list".into(), own, key),
+                None,
+            ),
+            (form("anthropic", String::new(), "", key), None),
+            (form("", "custom/one".into(), own, key), None),
+        ]);
+        out
+    }
+
+    #[test]
+    fn a_run_gets_exactly_its_provider_of_the_model_list_or_the_whole_list() {
+        let whole = whole_list();
+        for (cfg, expected) in forms(&whole) {
+            let list = models(&cfg).map(|list| serde_json::from_str::<Value>(&list).unwrap());
+            let expected = expected.map(|provider| match provider {
+                "" => json!({}),
+                provider => json!({provider: whole[provider]}),
+            });
+            assert_eq!(list, expected, "{cfg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_engine_of_a_run_reads_the_small_model_list() {
+        let Some(root) = child(
+            "engine_process::tests::only_the_engine_of_a_run_reads_the_small_model_list",
+            RECORDING,
+        ) else {
+            return;
+        };
+        let cfg =
+            json!({"provider":"custom","model":"custom/one","base_url":"https://own.invalid/v1"});
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        for run in [true, false] {
+            let engine = if run {
+                Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+            } else {
+                Engine::spawn(uuid::Uuid::new_v4(), &cfg)
+            }
+            .unwrap_or_else(|e| panic!("{}", e.1));
+            let (profile, environment, _) = recorded(&root).await;
+            let file = profile.join("config/lumen-models.json");
+            assert_eq!(
+                environment.get("OPENCODE_MODELS_PATH").map(String::as_str),
+                file.to_str().filter(|_| run)
+            );
+            assert_eq!(
+                environment.contains_key("OPENCODE_DISABLE_MODELS_FETCH"),
+                run
+            );
+            assert_eq!(std::fs::read_to_string(file).ok(), run.then(|| "{}".into()));
+            engine.close().await;
+        }
+    }
+
+    /// Against the real engine: a run's engine (small list) knows the providers exactly as a setup engine (whole
+    /// list) does. Run it without a network, so that the whole list is the built-in one, with the environment of
+    /// `a_real_engine_keeps_the_system_text…` in `engine_response.rs`:
+    /// `cargo test a_real_engine -- --ignored`.
+    #[tokio::test]
+    #[ignore = "needs the pinned OpenCode binary and its packages, and no network"]
+    async fn a_real_engine_knows_a_provider_from_the_small_list_as_from_the_whole_one() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        for (cfg, small) in forms(&whole_list()) {
+            let mut answers = vec![];
+            for run in [false, true] {
+                let mut engine = if run {
+                    Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+                } else {
+                    Engine::spawn(uuid::Uuid::new_v4(), &cfg)
+                }
+                .unwrap_or_else(|e| panic!("{}", e.1));
+                engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
+                let answer = engine.config_providers().await.unwrap().json().unwrap();
+                answers.push(answer);
+                engine.close().await;
+            }
+            assert_eq!(answers[0], answers[1], "{cfg}");
+            let models = answers[1]["providers"][0]["models"]
+                .as_object()
+                .map_or(0, |models| models.len());
+            // Where a small list was used, the provider and its models are there.
+            assert!(small.is_none() || models > 0, "{cfg}: {}", answers[1]);
+            println!("{cfg}: small list {small:?}, {models} models, same answer");
+        }
+    }
+
+    /// An engine that accepts the first `hang` health questions and never answers them, and answers every later
+    /// one `after` a while.
+    async fn answering(hang: usize, after: Duration) -> Engine {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut asked, mut held) = (0, vec![]);
+            while let Ok((mut stream, _)) = listener.accept().await {
+                asked += 1;
+                if asked <= hang {
+                    held.push(stream);
+                    continue;
+                }
+                tokio::spawn(async move {
+                    let _ = stream.read(&mut [0; 1024]).await;
+                    tokio::time::sleep(after).await;
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+        let mut engine = Engine::test_client(&url);
+        let process = Command::new("sleep").arg("30").kill_on_drop(true).spawn();
+        engine.child = Some(process.unwrap());
+        engine
+    }
+
+    #[tokio::test]
+    async fn a_question_never_answered_costs_a_moment_and_a_slow_engine_is_still_found() {
+        for (hang, after, limit) in [(1, 0, 500), (0, 300, 2000)] {
+            let mut engine = answering(hang, Duration::from_millis(after)).await;
+            let started = Instant::now();
+            engine
+                .ready()
+                .await
+                .unwrap_or_else(|e| panic!("{hang} {after}: {}", e.1));
+            let took = started.elapsed();
+            assert!(
+                took < Duration::from_millis(limit),
+                "{hang} {after}: {took:?}"
+            );
+            engine.close().await;
+        }
     }
 
     #[test]
