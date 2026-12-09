@@ -1608,7 +1608,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
 }
 
 /// Debug builds only: one operation of a running task's own tool dispatcher, as its engine reaches
-/// it during a run (`catalogue`, `history`, `call` with replay rules, `execute` of one new call).
+/// it during a run (`catalogue`, `reachable`, `history`, `calls`, `call` with replay rules, `execute` of one new call).
 /// Tests drive dispatcher scenarios with this instead of a scripted model per call; release builds
 /// do not contain it.
 #[cfg(debug_assertions)]
@@ -1676,6 +1676,19 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         .map_err(|_| ApiError(StatusCode::CONFLICT, "Der Auftrag ist nicht mehr aktiv."))?;
     match request["operation"].as_str().unwrap_or("") {
         "catalogue" => tools.catalogue().await,
+        // Every tool the run may use with its whole definition, listed or loaded on demand (`tool_lazy`).
+        "reachable" => tools
+            .offered()
+            .await
+            .map(|all| json!({"tools": all.into_iter().map(|(_, tool)| tool).collect::<Vec<_>>()})),
+        // The engine's calls one after the other, each as the listener answers it.
+        "calls" => {
+            let mut answers = vec![];
+            for data in request["data"].as_array().ok_or(BAD)? {
+                answers.push(tools.dispatch("call", data.clone()).await?);
+            }
+            Ok(Value::from(answers))
+        }
         "history" => tools.history().await.map(Value::from),
         // What a continuation does with an engine session (`taskexec_resume::settle`): `resume` gives
         // the parts the engine is to store, for the tool steps that a restart left open; `unshown` what

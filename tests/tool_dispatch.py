@@ -39,7 +39,13 @@ def _dispatch(task, operation, *, whole=False, **fields):
 
 
 def catalogue(task, **fields):
-    """The tools this run's engine is offered: name, description and input schema."""
+    """Every tool this run may use, listed or loaded on demand: name, description and input schema."""
+    return _dispatch(task, "reachable", **fields)["tools"]
+
+
+def listed(task, **fields):
+    """What this run's engine is listed: the direct tools with their definitions, and the two tools that load the
+    others (`rust/src/tool_lazy.rs`)."""
     return _dispatch(task, "catalogue", **fields)["tools"]
 
 
@@ -78,6 +84,12 @@ def execute(task, name, arguments, call_id=None, *_, whole=False):
 def invoke(task, name, arguments, call_id=None):
     """The tool body's whole answer, as the former direct call returned it; `execute` is what the model reads."""
     return execute(task, name, arguments, call_id, whole=True)
+
+
+def calls(task, requests, **fields):
+    """Several of the engine's calls in one process, one after the other: `requests` are `(request_id, name, arguments)`."""
+    data = [{"id": request_id, "name": name, "arguments": arguments} for request_id, name, arguments in requests]
+    return _dispatch(task, "calls", data=data, **fields)
 
 
 def call(task, name, arguments, request_id, **fields):

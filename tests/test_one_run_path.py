@@ -242,6 +242,41 @@ def test_a_subtask_is_no_kind_of_run():
     assert sum(1 for path in RUST.rglob("*.rs") if "subtask::tick(" in production(str(path.relative_to(RUST)))) == 1, HINT
 
 
+# Die Werkzeuge, die jeder Lauf mit ihrer Definition gelistet bekommt (`direct` im Vertrag). Ein Skill oder ein fester Text nennt sie beim
+# Namen, oder ein Lauf hat kein anderes Werkzeug. Die Liste darf nur kürzer werden.
+DIRECT = {
+    "lumen_about", "lumen_app_diagnose", "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_process_start",
+    "lumen_code_process_status", "lumen_code_process_stop", "lumen_code_result", "lumen_computer_run", "lumen_computer_status",
+    "lumen_computer_stop", "lumen_conversation_read", "lumen_devices_list", "lumen_files_read", "lumen_files_search", "lumen_memory_propose",
+    "lumen_notes_read", "lumen_notes_search", "lumen_notification_send", "lumen_output_submit", "lumen_subtask", "lumen_tasks_list",
+    "lumen_tool_read", "lumen_vault_mcp_propose", "lumen_vault_mcp_status", "lumen_wait", "lumen_wake", "lumen_web_read", "lumen_web_search",
+}
+
+
+def test_tools_are_loaded_on_demand_by_one_property_of_the_tool_for_every_run():
+    """Werkzeuge nach Bedarf (`tool_lazy.rs`): Welches Werkzeug mit seiner Definition gelistet wird und welches nur mit dem Namen, steht als
+    Eigenschaft `direct` am Werkzeug im Vertrag, wird an einer Stelle gelesen und gilt für jeden Lauf gleich. Keine Werkzeugliste im Quelltext, nichts
+    davon in den Rechten, und der Aufruf über `lumen_tool_call` läuft durch denselben Weg wie ein direkter (entpackt am Anfang von `call`)."""
+    contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    runs = {name: spec for name, spec in contract.items() if not spec.get("device_only")}
+    assert all(isinstance(spec["direct"], bool) for spec in runs.values()), HINT
+    assert {name for name, spec in runs.items() if spec["direct"]} <= DIRECT, HINT
+    assert not {"lumen_tool_call", "lumen_tool_describe"} & set(contract), HINT  # die beiden Werkzeuge des Verfahrens haben keine Wirkung, also keinen Vertrag
+    code = lambda path: path.read_text().split("#[cfg(test)]")[0]  # noqa: E731
+    reading = {path.name: len(re.findall(r'\["direct"\]', code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in reading.items() if count} == {"tool_contract.rs": 1}, HINT
+    calls = {path.name: len(re.findall(r"tool_contract::direct\(", code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in calls.items() if count} == {"tool_dispatch.rs": 1}, HINT
+    # Das Verfahren kennt keine Werkzeugnamen außer seinen beiden, und die Rechte kennen es nicht.
+    assert re.findall(r'"lumen_\w+"', code(RUST / "tool_lazy.rs")) == ['"lumen_tool_describe"', '"lumen_tool_call"'], HINT
+    assert not re.search(r'"lumen_tool_(?:call|describe)"', production("tool_dispatch.rs")), HINT
+    assert not re.search(r'direct\(|"direct"|tool_lazy', permitted_source()), HINT
+    # Entpackt wird einmal, vor allem anderen: die Quittung nennt das echte Werkzeug.
+    dispatch = production("tool_dispatch.rs")
+    assert len(re.findall(r"tool_lazy::unpack\(", dispatch)) == 1 and len(re.findall(r"tool_lazy::inner\(", dispatch)) == 0, HINT
+    assert len(re.findall(r"tool_lazy::inner\(", production("taskexec_resume.rs"))) == 1, HINT
+
+
 def permitted_source():
     return block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
 

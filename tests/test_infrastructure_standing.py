@@ -18,7 +18,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (administrator, call, enter_ssh, guide, proposal, rpc, run, sectioned, settled, start,
+from test_infrastructure import (administrator, call, enter_ssh, guide, offered, proposal, rpc, run, sectioned, settled, start,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import notices
 from test_rust_api import rust_server as rust_server  # noqa: F401
@@ -107,7 +107,7 @@ def proposing(monkeypatch, plan_of, seen):
     `seen["results"]` has the answers; `seen["result"]` is the first."""
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         plans = plan_of(task)
         plans = plans if isinstance(plans, list) else [plans]
         seen["results"] = [call(native, "lumen_infrastructure_propose", dict(system_id=sid, reason="Wartung im Fenster.", steps=steps), 30 + number)
@@ -196,7 +196,7 @@ def test_a_dauerfreigabe_is_given_only_by_the_person_after_reading(monkeypatch, 
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         check()
         tried = rpc(native, "tools/call", {"name": "lumen_infrastructure_standing", "arguments": dict(guide="Wartung", systems=[eins["id"]])}, 20)
         seen["tried"] = (tried.status_code, tried.text[:600])

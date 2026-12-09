@@ -153,6 +153,14 @@ fn restricted_to_parent(spec: &Value) -> bool {
     spec["parent_only"] == true
 }
 
+/// Whether a run that may use the tool lists it with its whole definition (`direct`), or only by name behind
+/// `lumen_tool_call` (`tool_lazy`). A property of the tool, every tool states it, the same for every run; this is the
+/// one place that reads it. A tool stays direct where fixed texts or skills tell the model to call it by name, and
+/// where a run has no other tool.
+pub(crate) fn direct(spec: &Value) -> bool {
+    spec["direct"] == true
+}
+
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
     if policy.is_empty() {
         return Ok(true);
@@ -201,6 +209,33 @@ mod policy_tests {
                 spec["writes"].is_boolean() && spec["external"].is_boolean(),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn every_tool_states_whether_it_is_listed_with_its_definition() {
+        // One property of the tool, read in one place; a tool a skill or a fixed text names stays direct.
+        let mut direct = 0;
+        for (name, spec) in super::all() {
+            assert!(spec["direct"].is_boolean(), "{name}");
+            direct += usize::from(super::direct(spec));
+        }
+        assert!((20..=40).contains(&direct), "{direct}");
+        for name in [
+            "lumen_wait",
+            "lumen_wake",
+            "lumen_subtask",
+            "lumen_notes_search",
+            "lumen_computer_run",
+            "lumen_output_submit",
+            "lumen_code_git",
+            "lumen_code_process_start",
+            "lumen_vault_mcp_propose",
+        ] {
+            assert!(super::direct(&super::all()[name]), "{name}");
+        }
+        for name in ["lumen_notes_create", "lumen_inbox_draft", "lumen_act"] {
+            assert!(!super::direct(&super::all()[name]), "{name}");
         }
     }
 

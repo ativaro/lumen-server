@@ -14,7 +14,7 @@ from database import connection
 from test_auth import account
 from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, guide,  # noqa: F401
                                  order, propose_in_task, refusal, run, sectioned, settled, shown_plan, start, target as target, value)
-from test_native_tools import rpc
+from test_native_tools import offered, rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -382,7 +382,7 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_of
 
     def look(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         read = lambda number, **arguments: call(native, "lumen_conversation_read", arguments, number)  # noqa: E731
         seen["search"] = refusal(read(20, view="search", query="Zitronenfalter"))
         seen["other"] = refusal(read(21, view="turns", conversation=str(private["conversation_id"])))

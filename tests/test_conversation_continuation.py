@@ -41,8 +41,8 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
     assert foreign.get('/api/tasks/'+child['id']+'/history').status_code==404
     contexts,offered=[],[]
     def actual_context(task,context,check,progress):
-        from test_native_tools import rpc
-        offered.extend(tool['name'] for tool in rpc(task['_native'],'tools/list').json()['result']['tools'])
+        from test_native_tools import offered as reachable
+        offered.extend(reachable(task['_native']))
         check();contexts.append(context);return 'A fresh answer'
     monkeypatch.setattr(native_worker,'run',actual_context)
     monkeypatch.setattr(task_execution,'respond',actual_context)

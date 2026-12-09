@@ -47,6 +47,19 @@ of the contract states it as a boolean; `tool_contract::parent_only` is the one 
 (Remote-MCP, also to a program on the person's computer, and Vault-MCP) do not pass through the contract: in an unwatched run only calls declared
 reading go through (`mcp_tasks`), which holds for a subtask like for any such run.
 
+**Loaded on demand (`direct`).** The engine is listed a tool with its whole definition only when the contract says
+`direct: true` (30 tools: the ones a skill or a fixed text names, the Code tools, the one that submits a result, the
+computer, searching and reading notes, files and the web, waiting and waking). Every other tool this run may use stands
+once by name in the list of `lumen_tool_call`; `lumen_tool_describe` answers up to eight definitions, the very ones a
+direct listing shows, and `lumen_tool_call` carries the call (`rust/src/tool_lazy.rs`). One rule for every run: `direct`
+is a property of the tool, read in one place (`tool_contract::direct`), and the rights are untouched. The call is unpacked
+at the start of `Tools::call`, so the receipt names the real tool and its arguments, and permission, schema check, „Einmal
+erlauben“, write limit and replay protection are those of a direct call; a name the run may not use is told to the
+model, which had no list that would have stopped it, and ends nothing. After a restart `taskexec_resume::key` reads the
+tool inside `lumen_tool_call` the same way. `lumen_computer_run` carries her desktops (id and name) in its description so
+that the computer argument costs no step. The bytes of the first listing are fenced by
+`tests/test_tool_loading.py` and `tool_dispatch::tests` (the number only goes down).
+
 The exact current catalogue is `GET /api/assistant/tools`.
 Builtin capabilities, effect flags, descriptions and input schemas are declared
 once in `server/tool_contract.json`. Both runtimes use this contract; Python still

@@ -154,7 +154,7 @@ def test_live_source_portions_remain_readable_after_prior_reads(isolated_databas
 @pytest.mark.parametrize('question',['Welche Quellen sind verfügbar?','What is the measured value?','¿Qué información puedes usar?'])
 def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isolated_database,monkeypatch,question):
     import native_worker as task_execution
-    from test_native_tools import rpc
+    from test_native_tools import offered, rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')
     monkeypatch.setattr(task_execution,'respond',forbidden)
@@ -162,7 +162,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
         check();calls.append(context)
         assert 'Only this project' in context
         native = task['_native']
-        names = {row['name'] for row in rpc(native,'tools/list').json()['result']['tools']}
+        names = offered(native)
         assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read'}
         for name,args in [('lumen_project_read',dict(project_id=p['id'])),('lumen_project_source_read',dict(id=note['id'],kind='note',revision=1))]:
             result=rpc(native,'tools/call',dict(name=name,arguments=args),identity=name).json()['result']

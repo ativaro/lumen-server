@@ -19,7 +19,7 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_calendar import dav_server as dav_server  # noqa: F401  (fixture: a synthetic CalDAV server)
-from test_native_tools import rpc
+from test_native_tools import offered, rpc
 from test_rust_api import auth
 from test_rust_calendar_remote import calendar_account as calendar_account  # noqa: F401  (fixture)
 from test_rust_memory_support import bundle
@@ -59,7 +59,7 @@ def test_tools_are_listed_called_recorded_and_replayed(monkeypatch, isolated_dat
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         found = value(call(native, "lumen_notes_search", {"query": "Plan"}, 2))
         seen["read"] = value(call(native, "lumen_notes_read", {"id": source["id"]}, 3))
         # A retried request returns its recorded result without a second receipt.
@@ -688,7 +688,7 @@ def test_a_phones_task_sees_only_its_granted_tools_and_ends_when_grants_change(m
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         seen["found"] = value(call(native, "lumen_notes_search", {}, 2))
         # The run began under these grants; any change ends it, also a wider one.
         grants(owner, phone, ["tasks", "notes", "inbox"])
@@ -723,7 +723,7 @@ def test_file_pages_are_described_by_the_image_expert_and_reread(monkeypatch, is
             check()
             return "  A synthetic chart.  "
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         seen["described"] = call(native, "lumen_files_describe",
                                  {"id": seen["file"], "revision": 1, "question": "What does the chart show?"}, 2)
         return "Synthetic answer"
@@ -760,7 +760,7 @@ def test_project_conversation_keeps_its_boundary_and_records_what_it_read(monkey
         check()
         seen["contexts"].append(context)
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         value(call(native, "lumen_project_read", {"project_id": project["id"]}, 2))
         seen["read"] = value(call(native, "lumen_project_source_read", {"id": source["id"], "kind": "note", "revision": 1}, 3))
         seen["outside"] = call(native, "lumen_notes_search", {}, 4)
@@ -869,7 +869,7 @@ def test_a_project_conversation_stays_inside_its_project(monkeypatch, isolated_d
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         seen["own"] = value(call(native, "lumen_project_read", {"project_id": project["id"]}, 2))
         seen["other"] = call(native, "lumen_project_read", {"project_id": other["id"]}, 3)
         seen["outside"] = call(native, "lumen_project_source_read", {"id": outside["id"], "kind": "note", "revision": 1}, 4)

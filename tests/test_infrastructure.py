@@ -23,7 +23,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_native_tools import refused as outflow, rpc
+from test_native_tools import offered, refused as outflow, rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_taskexec import submit
@@ -176,7 +176,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     def respond(task, context, check, progress):
         native = task["_native"]
         seen["context"] = context
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         # Only the entered system is offered, not the user's other connections.
         (alias, entry), = native["remote_mcp"].items()
         seen["alias"] = alias
@@ -330,7 +330,7 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
         (_, entry), = native["remote_mcp"].items()
         session = open_session(entry)
         seen["later"] = remote(entry, "tools/call", dict(name="write_state", arguments={}), 2, session)
-        seen["later_names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["later_names"] = offered(native)
         check()
         return "Nichts geändert."
 
@@ -380,7 +380,7 @@ def test_the_connection_of_an_entered_system_only_reads_in_an_ordinary_conversat
     def respond(task, context, check, progress):
         native = task["_native"]
         seen["context"] = context
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         entry, other = (native["remote_mcp"]["m_" + row["id"].replace("-", "")[:12]] for row in (service, unrelated))
         session = open_session(entry)
         # Read-only belongs to the connection, not to the kind of run: nothing before the service listed its
@@ -640,7 +640,7 @@ def test_only_reading_commands_of_approved_unchanged_guides_reach_an_ssh_system(
         seen["draft"] = refusal(run_("uname -s"))
         seen["state"] = value(call(native, "lumen_infrastructure_read", {}, next(number)))
         # Lumen has no tool that approves; only the owner does, in the app.
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         assert approve().status_code == 200
         seen["approved"] = value(run_("echo <wort>", wort="hallo-1.intern"))
         # A placeholder takes a short name and nothing a shell would read as more.
@@ -1727,7 +1727,7 @@ def propose_in_task(monkeypatch, client, system, lines, kind="ask"):
 
     def respond(task, context, check, progress):
         native = task["_native"]
-        seen["names"] = {tool["name"] for tool in rpc(native, "tools/list").json()["result"]["tools"]}
+        seen["names"] = offered(native)
         line = lambda command, values: dict(command=command, **({"values": values} if values else {}))  # noqa: E731
         seen["results"] = [call(native, "lumen_infrastructure_propose", dict(
             system_id=system["id"], reason="Synthetic reason of the model.",
