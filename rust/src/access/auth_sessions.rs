@@ -101,23 +101,29 @@ fn account_key(peer: &str, subject: &str) -> String {
 
 /// Shared brute-force budget with the Python security routes: 100 per peer, 10 per peer+subject.
 /// Every attempt is counted before its check, so concurrent tries cannot pass the budget; a complete
-/// sign-in then takes its own count back (`forgive`), so only failed sign-ins add up. Answers the end
-/// of the peer's window that counted this attempt.
-pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<String, ApiError> {
+/// sign-in then takes its own count back (`forgive`), and so do an accepted invitation and a paired phone
+/// (`give_back`), so only failures add up. Answers the ends of the two windows that counted this attempt:
+/// the peer's and the subject's.
+pub(super) async fn limit(
+    db: &Database,
+    peer: &str,
+    subject: &str,
+) -> Result<[String; 2], ApiError> {
     let mut tx = db.transaction().await?;
     sqlx::query("DELETE FROM login_limits WHERE until<now()-interval '1 day'")
         .execute(&mut *tx)
         .await?;
     let mut exceeded = false;
-    let mut windows = Vec::new();
-    for (value, budget) in [
+    let mut windows = [String::new(), String::new()];
+    let budgets = [
         (format!("ip:{peer}"), 100),
         (account_key(peer, subject), 10),
-    ] {
+    ];
+    for ((value, budget), window) in budgets.into_iter().zip(&mut windows) {
         let (attempts, until): (i32, String) = sqlx::query_as("INSERT INTO login_limits VALUES ($1,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END, until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts,until::text")
             .bind(digest(&value)).fetch_one(&mut *tx).await?;
         exceeded |= attempts > budget;
-        windows.push(until);
+        *window = until;
     }
     tx.commit().await?;
     if exceeded {
@@ -126,7 +132,28 @@ pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<St
             "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen.",
         ));
     }
-    Ok(windows.swap_remove(0))
+    Ok(windows)
+}
+
+/// A success that is no sign-in takes only its own attempt back: from the peer, and with `shared` from
+/// the counter that everybody behind that address uses for this subject. Nothing is cleared, so what
+/// others failed with stays counted. Only within the windows that counted it.
+/// attempts still being checked count against the shared ten, so more than ten successes at
+/// the very same moment from one address are refused; a budget of its own for them if that ever happens.
+pub(super) async fn give_back(
+    db: &Database,
+    peer: &str,
+    shared: Option<&str>,
+    [address, subject]: &[String; 2],
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE login_limits SET attempts=attempts-1 WHERE (key=$1 AND until=$2::text::timestamptz) OR (key=$3 AND until=$4::text::timestamptz)")
+        .bind(digest(&format!("ip:{peer}")))
+        .bind(address)
+        .bind(shared.map(|shared| digest(&account_key(peer, shared))))
+        .bind(subject)
+        .execute(&db.pool)
+        .await?;
+    Ok(())
 }
 
 /// A complete sign-in (password and second factor) clears the failed attempts of this peer and account,
@@ -470,7 +497,7 @@ pub(super) async fn sign_in(
 ) -> Result<(Uuid, String, String), ApiError> {
     let peer = anonymous(db, &request)?;
     let body = credentials(&object(request, false).await?)?;
-    let window = limit(db, &peer, &body.email).await?;
+    let [window, _] = limit(db, &peer, &body.email).await?;
     // Waited for before the account is read: the check meets the password as it stands then.
     let turn = crate::passwords::turn().await?;
     let user = sqlx::query(
@@ -601,7 +628,7 @@ pub(crate) async fn accept(
 ) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request)?;
     let body = registration(&object(request, false).await?)?;
-    limit(&db, &peer, "invite").await?;
+    let windows = limit(&db, &peer, "invite").await?;
     let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     let invitation = digest(&body.token);
@@ -631,6 +658,8 @@ pub(crate) async fn accept(
         .await?;
     let (token, csrf) = new_session(&mut tx, id).await?;
     tx.commit().await?;
+    // An invitation works once: the accepted one costs the address nothing.
+    give_back(&db, &peer, Some("invite"), &windows).await?;
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),

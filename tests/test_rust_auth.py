@@ -184,6 +184,68 @@ def test_many_people_sign_in_at_once_from_one_address_and_only_failures_use_it_u
     assert sign_in(people[1]).status_code == 429
 
 
+def address_attempts(address):
+    with connection() as db:
+        row = db.execute("SELECT attempts FROM login_limits WHERE key=%s", (digest("ip:" + address),)).fetchone()
+    return row["attempts"] if row else 0
+
+
+def test_many_invitations_are_accepted_from_one_address_and_only_refused_ones_use_it_up(rust_server):
+    migrate()
+    admin = create_user(uuid.uuid4().hex + "@test.invalid", "Admin", PHRASE)
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (admin["id"],))
+        headers = browser(rust_server, *new_session(db, admin["id"]))
+    office = "127.39.0.%d" % (uuid.uuid4().int % 100 + 2)
+    with peer(rust_server, office) as client:
+        def invitations(count):
+            return [rust_server.post("/api/people/invitations", headers=headers).json()["token"] for _ in range(count)]
+
+        def accept(token):
+            person = {"token": token, "email": uuid.uuid4().hex + "@test.invalid", "name": "New", "password": PHRASE}
+            return client.post("/api/auth/accept", json=person, headers=ORIGIN).status_code
+
+        # Twelve people accept their invitation from the same address: nothing of it is used up.
+        assert [accept(token) for token in invitations(12)] == [200] * 12
+        assert address_attempts(office) == 0 and attempts(office, "invite") == 0
+        # Refused ones are counted as before, and one that succeeds between them clears none of them.
+        spare = invitations(2)
+        assert [accept("nobody") for _ in range(9)] == [400] * 9
+        assert accept(spare[0]) == 200 and attempts(office, "invite") == 9 and address_attempts(office) == 9
+        assert accept("nobody") == 400 and accept(spare[1]) == 429
+
+
+def test_many_phones_pair_from_one_address_and_only_failed_or_repeated_scans_use_it_up(rust_server):
+    migrate()
+    people = [create_user(uuid.uuid4().hex + "@test.invalid", "Colleague", PHRASE) for _ in range(2)]
+    with connection() as db:
+        sessions = [browser(rust_server, *new_session(db, person["id"])) for person in people]
+    office = "127.39.0.%d" % (uuid.uuid4().int % 100 + 110)
+    with peer(rust_server, office) as client:
+        def code(headers):
+            made = client.post("/api/auth/mobile", json={}, headers=headers)
+            assert made.status_code == 200, made.text
+            return {"token": made.json()["token"], "verifier": uuid.uuid4().hex * 2}
+
+        def scan(body):
+            return client.post("/api/auth/mobile/claim", json=body, headers=ORIGIN).status_code
+
+        # Twelve phones, six codes for each of two people: neither making nor scanning uses anything up.
+        for headers in sessions:
+            for _ in range(6):
+                phone = code(headers)
+                assert scan(phone) == 200
+        assert address_attempts(office) == 0 and attempts(office, "mobile-claim") == 0
+        # A person's own codes stay counted: ten in ten minutes.
+        assert attempts(office, "mobile:" + str(people[0]["id"])) == 6
+        # The same code asked again, with the same or another proof, and unknown codes count as before.
+        assert scan(phone) == 200 and attempts(office, "mobile-claim") == 1
+        assert scan({**phone, "verifier": "0" * 64}) == 409 and attempts(office, "mobile-claim") == 2
+        assert [scan({**phone, "token": "A" * 43}) for _ in range(8)] == [410] * 8
+        assert attempts(office, "mobile-claim") == 10 and address_attempts(office) == 10
+        assert scan(code(sessions[1])) == 429
+
+
 def test_paired_sessions_keep_their_route_grants(rust_server):
     from test_mobile_scopes import paired_mobile
 

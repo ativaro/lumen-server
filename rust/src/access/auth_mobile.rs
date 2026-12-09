@@ -1,7 +1,7 @@
 //! Browser-approved Mobile sign-in, receipt revocation and lost-acknowledgement-safe renewal.
 use super::auth_sessions::{
-    Mobile, anonymous, cookie, hash, limit, mobile_device, new_session, object, path_id, pattern,
-    reply, sign_in, text, token, urlsafe, user, uuid,
+    Mobile, anonymous, cookie, give_back, hash, limit, mobile_device, new_session, object, path_id,
+    pattern, reply, sign_in, text, token, urlsafe, user, uuid,
 };
 use super::{AREAS, Database, session_hash};
 use crate::api::{ApiError, invalid};
@@ -267,7 +267,7 @@ pub(crate) async fn create(
     let parent = session_hash(request.headers())?;
     let target = uuid(&object(request, true).await?, "target_device_id")?;
     let owner = tx.session.id;
-    limit(&db, &peer, &format!("mobile:{owner}")).await?;
+    let windows = limit(&db, &peer, &format!("mobile:{owner}")).await?;
     let (identity, ticket) = (Uuid::new_v4(), token(32)?);
     let mut revision = None;
     if let Some(target) = target {
@@ -286,6 +286,8 @@ pub(crate) async fn create(
         .bind(identity).bind(owner).bind(&parent).bind(hash(&ticket)).bind(check_code()?).bind(target).bind(revision)
         .fetch_one(tx.connection()).await?;
     tx.commit().await?;
+    // The person's own ten codes per ten minutes stay; a code made costs the shared address nothing.
+    give_back(&db, &peer, None, &windows).await?;
     Ok(reply(
         StatusCode::OK,
         json!({"id":identity,"token":ticket,"expires":expires}),
@@ -321,12 +323,13 @@ pub(crate) async fn claim(
 ) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request)?;
     let body = claim_body(&object(request, false).await?)?;
-    limit(&db, &peer, "mobile-claim").await?;
+    let windows = limit(&db, &peer, "mobile-claim").await?;
     let mut tx = db.transaction().await?;
     let row = pending(&mut tx, &hash(&body.token)).await?;
     let verifier = hash(&body.verifier);
-    if let Some(saved) = row.try_get::<Option<String>, _>("verifier_hash")?
-        && !equal(&saved, &verifier)
+    let saved = row.try_get::<Option<String>, _>("verifier_hash")?;
+    if let Some(saved) = &saved
+        && !equal(saved, &verifier)
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -339,6 +342,10 @@ pub(crate) async fn claim(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    // Only the scan that takes the code is free; the same phone may ask again with it, counted as before.
+    if saved.is_none() {
+        give_back(&db, &peer, Some("mobile-claim"), &windows).await?;
+    }
     Ok(reply(
         StatusCode::OK,
         json!({"check_code":row.try_get::<String, _>("check_code")?}),
