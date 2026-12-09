@@ -3,7 +3,7 @@ import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, states } from "./api";
 import { Answer } from "./answer";
 import { tr } from "./i18n";
-import { eventOutcomes, isEvent, startLabel, type Action, type Routine } from "./routines";
+import { eventOutcomes, isEvent, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
 type Run = { id: string; state: string; error: string | null; created: string; artifact_id: string | null; result: string; result_cut: boolean };
@@ -53,7 +53,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
           <p role="status"><span className="routine-status" data-on={routine.enabled && !waiting}>
             {tr(waiting ? "Nicht verbunden: ohne Schlüssel kommt kein Ereignis an" : !routine.enabled ? (event ? "Pausiert · Ereignisse werden abgelehnt" : "Pausiert")
               : event ? "Aktiv · wartet auf das nächste Ereignis" : "Aktiv")}</span>
-            {!event && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString() : ""}</p>
+            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString() : ""}</p>
           {routine.project_error && <p role="status">{tr(routine.project_error)}</p>}
         </div>
         <div className="routine-detail-actions">

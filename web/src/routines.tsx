@@ -44,6 +44,8 @@ export const eventOutcomes: Record<string, string> = {
 /** The start of the Herzschlag template: every hour from 8 to 21. */
 export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
+/** A start on something new (a note, a file, a mail): it has no time of its own, its next_run only paces the look. */
+export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received"].includes(routine.trigger);
 
 export function startLabel(routine: Routine): [string, string] {
   const [kind, text] = begins(routine);
@@ -124,7 +126,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
         <PageTitle eyebrow={tr("CODE & AUTOMATION · ROUTINEN")} title={tr("Routinen")}>
           <button className="primary" disabled={!canCreate} onClick={() => setPage({ kind: "edit" })}><Plus size={17} />{tr("Neue Routine")}</button>
         </PageTitle>
-        <p className="muted">{tr("Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.")}</p>
+        <p className="muted">{tr("Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung, bei neuer Mail oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.")}</p>
         {own.length === 0 && additional.length === 0
           ? <section className="panel"><Empty icon={Clock} title={tr("Dein Rhythmus. Deine Regeln.")} text={tr("Lege deine erste Routine an. Du entscheidest, wann sie startet und was sie darf.")} /></section>
           : (
@@ -143,7 +145,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
                           <small>{event ? new Date(event.at).toLocaleString() : r.last_run ? new Date(r.last_run.created).toLocaleString()
-                            : ""}{!isEvent(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
+                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
                         </td>
                         <td><span className="routine-status" data-on={r.enabled && !waiting && !r.schedule_invalid}>{tr(waiting ? "Nicht verbunden" : r.enabled && r.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
                         <td>

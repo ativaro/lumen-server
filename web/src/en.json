@@ -5861,7 +5861,7 @@
   "Ereignisse": "Events",
   "ROUTINEN": "ROUTINES",
   "CODE & AUTOMATION · ROUTINEN": "CODE & AUTOMATION · ROUTINES",
-  "Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.": "A routine carries out an agreed task for you. It starts on a schedule, on a change or when your home reports something. Here you see what happened last.",
+  "Eine Routine erledigt eine vereinbarte Aufgabe für dich. Sie startet nach Zeitplan, bei einer Änderung, bei neuer Mail oder wenn dein Haus etwas meldet. Hier siehst du, was zuletzt passiert ist.": "A routine carries out an agreed task for you. It starts on a schedule, on a change, on new mail or when your home reports something. Here you see what happened last.",
   "Lege deine erste Routine an. Du entscheidest, wann sie startet und was sie darf.": "Create your first routine. You decide when it starts and what it may do.",
   "Zuletzt": "Last",
   "Noch kein Ereignis": "No event yet",
