@@ -153,6 +153,37 @@ def test_only_failed_sign_ins_count_and_a_lock_lasts_its_window(rust_server):
         assert attempts(other, email) is None
 
 
+def test_many_people_sign_in_at_once_from_one_address_and_only_failures_use_it_up(rust_server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    migrate()
+    people = [create_user(uuid.uuid4().hex + "@test.invalid", "Colleague", PHRASE)["email"] for _ in range(20)]
+    address = "127.38.0.%d" % (uuid.uuid4().int % 200 + 2)
+
+    def sign_in(email, password=PHRASE):
+        with peer(rust_server, address) as client:
+            client.timeout = 40  # A turn can take a while: two checks run at once.
+            return client.post("/api/auth/login", json={"email": email, "password": password}, headers=ORIGIN)
+
+    def used():
+        with connection() as db:
+            return db.execute("SELECT attempts FROM login_limits WHERE key=%s", (digest("ip:" + address),)).fetchone()["attempts"]
+
+    # All at the same moment: they wait their turn, and none of them uses up anything of the shared address.
+    with ThreadPoolExecutor(len(people)) as pool:
+        answers = list(pool.map(sign_in, people))
+    assert [answer.status_code for answer in answers] == [200] * 20, [answer.text for answer in answers if answer.status_code != 200]
+    assert used() == 0
+    # Failures are counted as before, also with sign-ins that succeed between them.
+    assert [sign_in(people[0], "wrong").status_code for _ in range(3)] == [401] * 3
+    assert sign_in(people[1]).status_code == 200 and used() == 3
+    # And the address is closed after its hundred, whoever comes then.
+    with connection() as db:
+        db.execute("UPDATE login_limits SET attempts=99 WHERE key=%s", (digest("ip:" + address),))
+    assert sign_in(people[2], "wrong").status_code == 401 and used() == 100
+    assert sign_in(people[1]).status_code == 429
+
+
 def test_paired_sessions_keep_their_route_grants(rust_server):
     from test_mobile_scopes import paired_mobile
 

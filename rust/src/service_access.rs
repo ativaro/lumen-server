@@ -436,6 +436,7 @@ pub(crate) async fn unlock(
         ));
     }
     if !crate::passwords::verify(
+        crate::passwords::turn().await?,
         encoded.ok_or(ApiError(
             StatusCode::FORBIDDEN,
             "Passphrase nicht bestätigt.",

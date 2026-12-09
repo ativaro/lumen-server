@@ -5,8 +5,11 @@ use argon2::{
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
 use axum::http::StatusCode;
-use std::sync::{Arc, OnceLock};
-use tokio::sync::Semaphore;
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
 
 fn slots() -> &'static Arc<Semaphore> {
@@ -14,15 +17,30 @@ fn slots() -> &'static Arc<Semaphore> {
     VALUE.get_or_init(|| Arc::new(Semaphore::new(2)))
 }
 
-pub(crate) async fn verify(encoded: String, password: Zeroizing<String>) -> Result<bool, ApiError> {
-    let permit = slots().clone().try_acquire_owned().map_err(|_| {
-        ApiError(
+/// One of the two password checks that run at once, each with 64 MiB.
+pub(crate) struct Turn(OwnedSemaphorePermit);
+
+/// Who finds both taken waits in line, so that many people signing in at the same moment all get in. Taken before a
+/// transaction begins: whoever waits keeps no connection of the pool.
+// a line of 100 and 30 s, sized for 70 people on one server; more than two at once costs 64 MiB each.
+pub(crate) async fn turn() -> Result<Turn, ApiError> {
+    static LINE: Semaphore = Semaphore::const_new(100);
+    crate::waiting::turn(slots(), &LINE, Duration::from_secs(30))
+        .await
+        .map(Turn)
+        .ok_or(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "Passwortverarbeitung ausgelastet. Bitte kurz erneut versuchen.",
-        )
-    })?;
+        ))
+}
+
+pub(crate) async fn verify(
+    turn: Turn,
+    encoded: String,
+    password: Zeroizing<String>,
+) -> Result<bool, ApiError> {
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        let _permit = turn.0;
         if encoded.len() > 1024 || password.chars().count() > 512 {
             return false;
         }
@@ -49,13 +67,7 @@ pub(crate) async fn verify(encoded: String, password: Zeroizing<String>) -> Resu
 }
 
 /// New PHC hashes use the argon2-cffi defaults existing accounts were created with.
-pub(crate) async fn hash(password: Zeroizing<String>) -> Result<String, ApiError> {
-    let permit = slots().clone().try_acquire_owned().map_err(|_| {
-        ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Passwortverarbeitung ausgelastet. Bitte kurz erneut versuchen.",
-        )
-    })?;
+pub(crate) async fn hash(turn: Turn, password: Zeroizing<String>) -> Result<String, ApiError> {
     let unavailable = || {
         ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -66,7 +78,7 @@ pub(crate) async fn hash(password: Zeroizing<String>) -> Result<String, ApiError
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut salt)
         .map_err(|_| unavailable())?;
     tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        let _permit = turn.0;
         let params = Params::new(65536, 3, 4, Some(32)).ok()?;
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_with_salt(password.as_bytes(), &salt)
@@ -85,23 +97,22 @@ mod tests {
     /// Both tests use the process-wide slots; one of them holds both on purpose, so they never overlap.
     static SLOTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    async fn free() -> Turn {
+        turn().await.unwrap_or_else(|_| panic!("turn"))
+    }
+
     #[tokio::test]
-    async fn busy_work_fails_before_spawning_or_retaining_password() {
+    async fn a_third_check_waits_for_its_turn() {
         let _serial = SLOTS.lock().await;
-        let first = slots().clone().acquire_owned().await.unwrap();
-        let second = slots().clone().acquire_owned().await.unwrap();
-        let result = verify(
-            "not a hash".into(),
-            Zeroizing::new("not a credential".into()),
-        )
-        .await;
-        assert!(matches!(
-            result,
-            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
-        ));
-        drop((first, second));
+        let both = (free().await, free().await);
+        let third = tokio::spawn(free());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!third.is_finished());
+        drop(both);
+        let third = third.await.unwrap();
         assert!(matches!(
             verify(
+                third,
                 "not a hash".into(),
                 Zeroizing::new("not a credential".into())
             )
@@ -113,12 +124,16 @@ mod tests {
     #[tokio::test]
     async fn new_hashes_keep_the_existing_phc_parameters() {
         let _serial = SLOTS.lock().await;
-        let encoded = hash(Zeroizing::new("a sufficiently long test phrase".into()))
-            .await
-            .unwrap_or_else(|_| panic!("hash"));
+        let encoded = hash(
+            free().await,
+            Zeroizing::new("a sufficiently long test phrase".into()),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("hash"));
         assert!(encoded.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
         assert!(
             verify(
+                free().await,
                 encoded.clone(),
                 Zeroizing::new("a sufficiently long test phrase".into())
             )
@@ -126,7 +141,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("hash"))
         );
         assert!(
-            !verify(encoded, Zeroizing::new("wrong".into()))
+            !verify(free().await, encoded, Zeroizing::new("wrong".into()))
                 .await
                 .unwrap_or(true)
         );
