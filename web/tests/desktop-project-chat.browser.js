@@ -67,6 +67,7 @@ async page=>{
  assert(await page.getByRole('dialog').count()===0,'Project question opened source picker');
  assert(await page.getByRole('button',{name:'Neues Gespräch',exact:true}).count()===0,'Project chat exposed generic task creation');
  assert(await page.getByRole('button',{name:'Als Werkzeug speichern',exact:true}).count()===0,'Project chat exposed another app');
+ assert(await page.getByRole('button',{name:'Diktieren',exact:true}).count()===0,'An app session is offered dictation, which the server refuses');
  const followup=page.getByRole('textbox',{name:'Frage zum Projekt',exact:true});await followup.fill('Was folgt als Nächstes?');await followup.press('Enter');
  await page.getByRole('cell',{name:'Gartenangebot.pdf',exact:true}).waitFor();assert(latest.id===second,'Follow-up did not select next turn');
  assert(await page.getByText('Projektgespräch: Lumen Gartenplanung',{exact:true}).isVisible(),'Visible project context missing');

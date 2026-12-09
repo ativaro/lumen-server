@@ -14,8 +14,11 @@ async page => {
   const checks=[];
   for(const theme of ['glass','graphite','atelier','midnight'])for(const width of [390,1440]){
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await page.setViewportSize({width,height:1000});
-    const gap=await page.locator('.knowledge-note-list .doc-row.active').evaluate(node=>{const parent=node.closest('.knowledge-notes').getBoundingClientRect(),row=node.getBoundingClientRect();return{left:row.left-parent.left,right:parent.right-row.right};});
-    if(gap.right<8||Math.abs(gap.left-gap.right)>2)throw Error('Unequal Notes inset '+JSON.stringify({theme,width,gap}));
+    const layout=width<=760?'stacked':'wide';
+    await page.locator('[data-note-layout='+layout+']').waitFor();
+    // Rows and search field share both edges; a visible scrollbar of the stacked list sits inside the right one.
+    const gap=await page.locator('.knowledge-note-list .doc-row.active').evaluate(node=>{const list=node.parentElement,search=list.parentElement.querySelector('.knowledge-search').getBoundingClientRect(),row=node.getBoundingClientRect();return{left:row.left-search.left,right:search.right-row.right,scrollbar:list.offsetWidth-list.clientWidth};});
+    if(Math.abs(gap.left)>2||(layout==='stacked'?Math.abs(gap.right-gap.scrollbar)>2:Math.abs(gap.right)>8))throw Error('Notes rows are not flush with the search field '+JSON.stringify({theme,width,gap}));
     const path='output/playwright/notes-inset/'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});checks.push({theme,width,gap,path});
   }
   return {passed:true,apiMocked:true,checks};

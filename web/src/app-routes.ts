@@ -74,6 +74,11 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
   const restoring = useRef(false);
   const position = useRef(Number.isInteger(history.state?.position) ? history.state.position : 0);
   const undo = useRef(false);
+  // A modal dialog stays modal inside a hidden page and blocks the whole window. It closes with its page;
+  // its component learns that from the dialog's `close` event.
+  useEffect(() => {
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>("[hidden] dialog[open]")) dialog.close();
+  }, [route.page]);
   useEffect(() => {
     if (!enabled) return;
     const serialized = JSON.stringify(route);

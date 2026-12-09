@@ -250,7 +250,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       cancel={() => setTrash(null)} submit={() => void action(archiveProject)}/>
     <dialog ref={folderDialog} className="lp-editor" aria-label={tr("Verknüpfter Drive-Ordner")} onCancel={()=>setFolder(null)}>
       <form onSubmit={event=>event.preventDefault()}>
-      <h2>{folder?.title}</h2><p>{tr("Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.")}</p>
+      <h2>{folder?.title}</h2><p>{tr("Der Ordner bleibt verknüpft, neue Dateien darin kommen als Quellen von selbst dazu. Lumen liest sie mit, außer du hast gezielt einzelne Quellen ausgewählt.")}</p>
       {error&&<p className="error" role="alert">{error}</p>}
       {folderFiles.map(file=><button type="button" className="lp-resource" key={file.id} onClick={()=>void action(()=>openResource("file",file.id))}><span>{file.title}<small>{tr(file.reason||"Als Quelle verfügbar")}</small></span></button>)}
       {folderNext!==null&&<button type="button" disabled={busy} onClick={()=>void action(moreFolderFiles)}>{tr("Weitere Inhalte")}</button>}

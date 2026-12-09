@@ -41,6 +41,7 @@ async page => {
  await kind(/^Drive-Ordner/);await page.locator('.lpn-add-found').getByRole('button',{name:/Dauerhaft verknüpfte Unterlagen/}).click();
  await page.locator('.lpn-source-open',{hasText:'Dauerhaft verknüpfte Unterlagen'}).click();
  const folderDialog=page.getByRole('dialog',{name:'Verknüpfter Drive-Ordner',exact:true});await folderDialog.getByRole('button',{name:/Angebot.pptx/}).waitFor();
+ await folderDialog.getByText('Der Ordner bleibt verknüpft, neue Dateien darin kommen als Quellen von selbst dazu. Lumen liest sie mit, außer du hast gezielt einzelne Quellen ausgewählt.',{exact:true}).waitFor();
  assert(!writes.some(w=>w.p.startsWith('/api/context/')),'folder metadata read contents');await page.screenshot({path:'output/playwright/project-parity/sources-folder-graphite-de-1440.png',fullPage:true});
  await folderDialog.getByRole('button',{name:'Schließen',exact:true}).click();
  await kind(/^Weblink/);await page.getByRole('textbox',{name:'Adresse der Webseite',exact:true}).fill('https://sources.test.invalid/reference');

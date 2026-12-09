@@ -13,12 +13,15 @@ export function Dictation({
   disabled,
   onText,
   onBusy,
+  textOnly = false,
 }: {
   attachments: Attachment[];
   parent?: string;
   disabled: boolean;
   onText: (text: string) => void;
   onBusy: (busy: boolean) => void;
+  /** Only dictation into the draft: no spoken conversation, which sends turns of its own. */
+  textOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false),
     [phase, setPhase] = useState("idle"),
@@ -389,7 +392,7 @@ export function Dictation({
               <X size={18} />
             </button>
           </div>
-          <div className="segmented" aria-label={tr("Sprachmodus")}>
+          {!textOnly && <div className="segmented" aria-label={tr("Sprachmodus")}>
             <button
               type="button"
               aria-pressed={!conversation}
@@ -406,7 +409,7 @@ export function Dictation({
             >
               {tr("Gespräch")}
             </button>
-          </div>
+          </div>}
           <p className="muted">
             {tr(
               conversation

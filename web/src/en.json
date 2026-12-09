@@ -3755,7 +3755,7 @@
   "Drive-Ordner": "Drive folder",
   "Weblink · Inhalt nicht automatisch gelesen": "Web link · content not read automatically",
   "Verknüpfter Drive-Ordner": "Linked Drive folder",
-  "Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.": "The folder stays linked. New files appear the next time you select sources; choose the files explicitly for each question.",
+  "Der Ordner bleibt verknüpft, neue Dateien darin kommen als Quellen von selbst dazu. Lumen liest sie mit, außer du hast gezielt einzelne Quellen ausgewählt.": "The folder stays linked, and new files in it become sources automatically. Lumen reads them too, unless you have selected individual sources only.",
   "Frühere KI-Analyse, kein unabhängiger Originalbeleg": "Earlier AI analysis, not independent original evidence",
   "Dieser Dateityp ist nicht als Textquelle unterstützt.": "This file type is not supported as a text source.",
   "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format.",
@@ -7682,5 +7682,6 @@
   "auf deine Bitte": "at your request",
   "auf Bitte von {0}": "at the request of {0}",
   "Chats lesen": "Read chats",
-  "Chatnachricht vorbereiten": "Prepare a chat message"
+  "Chatnachricht vorbereiten": "Prepare a chat message",
+  "Diese Ansicht konnte nicht angezeigt werden.": "This view could not be shown."
 }

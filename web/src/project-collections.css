@@ -10,6 +10,10 @@
 .lpj-composer button { display:flex;margin-left:auto;font-size:11px;margin-top:9px; }
 .lpj-composer-actions { display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:9px; }
 .lpj-composer .lpj-composer-actions button { margin:0; }
+/* Dictation sits at the left; its panel keeps inside the composer on narrow windows. */
+.lpj-composer { position:relative; }
+.lpj-composer .dictation { position:static;margin-right:auto; }
+.lpj-composer .dictation-panel { left:0;right:auto;bottom:calc(100% + 8px);width:min(360px,100%); }
 .lpj-composer .sr-only { position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0; }
 /* The same card geometry is used by the native ProjectOverview. */
 .lpc-page { padding:0; }

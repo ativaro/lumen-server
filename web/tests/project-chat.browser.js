@@ -13,6 +13,8 @@ async page => {
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'project-chat@test.invalid',csrf:'fixture',admin:true},can_create:true};
   if(path==='/api/health')data={worker:true};
+  if(path==='/api/speech/status')data={ready:true};
+  if(path==='/api/voice/status')data={ready:false,resources:false};
   if(path==='/api/chats/linked')data={places:[],chats:[],names:{}};
   if(path==='/api/project-collections/'+id+'/question-sources')data={project,items:[],next_offset:null};
   if(path==='/api/project-collections/'+id+'/conversations')data={items:linked?[{kind:'conversation',resource_id:first,available:true,source:true,resource:latest}]:[],next_offset:null};
@@ -60,7 +62,19 @@ async page => {
  status=0;await question.press('Enter');await startedRequest;
  assert(await question.isDisabled()&&await content.getByRole('button',{name:'Wird gesendet …',exact:true}).isDisabled(),'Loading state permits duplicate send');await release();
  await page.getByText('Projektgespräch: Gartenplanung',{exact:true}).waitFor();
- assert(await page.getByRole('button',{name:'Kontext anhängen',exact:true}).count()===0,'Bound chat offers global source picker');const dictation=await page.getByRole('button',{name:'Diktieren',exact:true}).isVisible();
+ assert(await page.getByRole('button',{name:'Kontext anhängen',exact:true}).count()===0,'Bound chat offers global source picker');
+ // docs/project-conversations.md: plain text dictation stays in a project conversation.
+ await page.setViewportSize({width:390,height:960});
+ await page.getByRole('button',{name:'Diktieren',exact:true}).click();
+ const dictation=page.getByRole('region',{name:'Diktieren',exact:true});
+ await dictation.getByRole('button',{name:'Diktat starten',exact:true}).waitFor();
+ assert(await dictation.getByRole('button',{name:'Gespräch',exact:true}).count()===0,'Project dictation offers a spoken conversation');
+ const box=await dictation.boundingBox();assert(box.x>=0&&box.x+box.width<=390,'Dictation panel leaves the narrow window: '+JSON.stringify(box));
+ for(const theme of ['graphite','atelier'])for(const width of [390,1440]){
+  await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);await page.setViewportSize({width,height:960});
+  await page.screenshot({path:`output/playwright/project-chat/dictation-${theme}-${width}.png`,animations:'disabled'});
+ }
+ await dictation.getByRole('button',{name:'Schließen',exact:true}).click();
  const composer=content.getByRole('textbox',{name:'Frage zum Projekt',exact:true});await composer.fill('Erkläre mir die nächsten Schritte.');await composer.press('Enter');
  await page.locator('.conversation-transcript p').filter({hasText:/^Die Folgefrage bleibt im Projekt\.$/}).waitFor();assert(await page.getByText('Projektgespräch: Gartenplanung',{exact:true}).isVisible(),'Follow-up lost visible project binding');
  assert(!reads.includes('/api/search'),'Project conversation searched global account material');
@@ -77,7 +91,5 @@ async page => {
   const path=`output/playwright/project-chat/conversation-${theme}-${lang}-${width}.png`;await page.screenshot({path,fullPage:true,animations:'disabled'});after.push(path);
  }
  assert(writes.filter(w=>w.path.endsWith('/questions')).length===3,'Duplicate project submission');assert(!errors.length,errors.join('\n'));
- // docs/project-conversations.md: plain text dictation stays in a project conversation.
- assert(dictation,'Project chat lost text dictation');
  return {passed:true,composer_images:before,conversation_images:after,question_requests:3,followups:1,reopened:true,global_search:false,source_picker:false};
 }

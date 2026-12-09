@@ -45,5 +45,9 @@ async tab=>{
  await page.getByRole('region',{name:'Inbox-Einstellungen'}).getByText('Einstellungen vorübergehend nicht erreichbar.',{exact:true}).waitFor({state:'visible'});
  await button('Aktuelle Einstellungen laden').click();await page.getByRole('switch',{name:'Bilder automatisch laden',exact:true}).waitFor({state:'visible'});
  if(await unavailable.count())throw Error('The load error stays visible after the successful retry');
+ const preferred=page.getByRole('combobox',{name:'Standardkonto für neue Mails',exact:true});
+ assert((await preferred.locator('option:checked').textContent()).startsWith('Privat'),'The accounts are missing after one failed preferences load');
+ await button('Post').click();
+ assert(await page.getByRole('combobox',{name:'Mailkonto'}).inputValue()!=='','No mail account is selected after one failed preferences load');
  return {keyboard:true,section_draft_preservation:true,hidden_validation:true,shared_fields_preserved:true,discard:true,explicit_lumen_help:true,conflict_reload:true,failed_load_retry:true};
 }
