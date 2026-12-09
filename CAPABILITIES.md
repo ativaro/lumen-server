@@ -2,20 +2,19 @@
 
 Stand der Dokumentation: 24.10.2026. Diese Übersicht beschreibt den veröffentlichten
 Quellstand und seine Grenzen. Sie ist keine Behauptung, dass jede Installation
-bereits dieselbe Version verwendet. Frühere Test- und Auslieferungsstände stehen
-in [PUBLICATION.md](PUBLICATION.md).
+bereits dieselbe Version verwendet.
 
 Lumen Server ist die gemeinsame Grundlage für persönliche Inhalte, Gespräche und
 Aufgaben. Er funktioniert im Browser auch ohne Desktop. Lumen Mobile und Desktop
-können mit ausdrücklich vergebenen Rechten hinzukommen. Server und Mobile bleiben
-im privaten Testbetrieb; ein öffentlicher Dienst wird hieraus nicht abgeleitet.
+können mit ausdrücklich vergebenen Rechten hinzukommen. Lumen Mobile ist eine eigene
+App und nicht Teil dieses Repositorys; ein öffentlicher Dienst wird hieraus nicht abgeleitet.
 Lumen Server steht unter [AGPL-3.0-only](LICENSE).
 
 | Bereich | Heute verfügbar | Grenze / maßgebliche Anleitung |
 | --- | --- | --- |
-| Installation | Privater geprüfter Download, feste Container-Images, geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Docker/Compose vorhanden; kein automatischer Linux-/DNS-Installer. [Installation](docs/private-install.md) |
+| Installation | Selbst bauen mit `./lumen install --build`; ein privater geprüfter Download mit festen Container-Images setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist; geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Docker/Compose vorhanden; kein automatischer Linux-/DNS-Installer. [Installation](README.md#installation), [privater Weg](docs/private-install.md) |
 | Konten | Persönliche Konten, Einladungen, Passphrase, optional TOTP und Recovery-Codes | Kein allgemeiner Passkey-Login oder SSO. [Sicherheit](SECURITY.md) |
-| Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. [Standard](docs/lumen-panorama/standard.md) |
+| Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. |
 | Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung; im Browser weiterschreiben, während Lumen arbeitet (gelesen vor dem nächsten Schritt) | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |
 | Projekte | Materialien, Gespräche und Aufgaben mit eigenen Freigaben und Entwürfen | Kein globaler Arbeitsraum. Originalressourcen behalten ihre Rechte. [Projekte](docs/projects.md) |
 | Notes | Richtext, Sammlungen, Tags, revisionsgeschützte Änderungen und KI-Freigaben | Aktueller Desktop öffnet die Server-App; älterer Notizabgleich hat einen eigenen Vertrag. [Notes](docs/wissen.md), [älterer Abgleich](docs/note-sync.md) |
@@ -45,7 +44,7 @@ KI-Freigaben sind eigenständige Grenzen.
 Ein nativer Rust-Dienst und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
 führt ein getrennter nativer Worker aus. OpenCode ist eine gepinnte,
 abgeschirmte Engine. Optionale Speicherziele dürfen Chat und Einstellungen nicht
-blockieren. [Architekturgrundlagen](SPEC-foundation.md), [Sicherheit](SECURITY.md).
+blockieren. [Sicherheit](SECURITY.md).
 
 Für Installation, Alltag, Entwicklung und historische Nachweise gibt es einen
 [gemeinsamen Dokumentationseinstieg](docs/README.md).

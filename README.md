@@ -16,7 +16,7 @@ Die drei Teile ergänzen sich:
 
 Zum Beispiel: Du sammelst Unterlagen für einen Umbau in einem Projekt, fragst Lumen nach einer Zusammenfassung und hältst die nächsten Schritte als Aufgaben fest. Später kannst du auf dem Handy weitersehen. Welche Inhalte und Aktionen dort verfügbar sind, bestimmen die Freigaben und der Funktionsumfang der jeweiligen App.
 
-> **Aktueller Stand:** Lumen Server und Lumen Mobile werden privat erprobt und noch nicht öffentlich angeboten. Dieses Repository beschreibt den vorhandenen Entwicklungsstand. Es gibt derzeit keinen öffentlichen Server-Download oder allgemein verfügbaren Mobile-Store-Release. Preise und künftige Angebote sind nicht festgelegt. Der aktuelle Quellcode liegt im [privaten Forgejo-Repository](https://git.example.com/ativaro/lumen-server).
+> **Aktueller Stand:** Der Quellcode von Lumen Server ist öffentlich und steht unter [AGPL-3.0-only](LICENSE). Für alle offen steht der Weg, den Server selbst zu bauen und zu starten: `./lumen install --build` (siehe [Installation](#installation)). Vorgebaute Containerpakete und eine zugehörige Image-Registry gibt es nur über einen privaten Zugang; dieses Angebot wird noch nicht öffentlich bereitgestellt. Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys; sie wird noch nicht öffentlich angeboten. Preise und künftige Angebote sind nicht festgelegt.
 
 ## Installation
 
@@ -47,7 +47,9 @@ Für einen vorhandenen Kubernetes-Cluster gibt es denselben Einstieg mit
 `--kubernetes`; Details und weitere Betriebsbefehle stehen in der
 [Installationsanleitung](deploy/container/README.md).
 
-### Der einfache Weg: das Containerpaket
+### Vorgebautes Containerpaket (noch nicht öffentlich angeboten)
+
+Dieser Weg setzt ein privates Paketangebot voraus (Konto, Lesetoken und Container-Registry), das noch nicht öffentlich ist. Für alle anderen gilt der Weg oben: `./lumen install --build`. Die folgenden Schritte beschreiben den Betreiberweg für alle, die einen privaten Zugang bereits haben.
 
 Das vorbereitete Paket enthält feste, geprüfte Container-Images. Du musst weder Python noch Node installieren und keinen Quellcode bauen.
 
@@ -56,7 +58,7 @@ Du brauchst:
 - Einen **Linux-Server mit x86_64-Prozessor und mindestens zwei Kernen**, Docker Engine und Docker Compose sowie Zugriff auf den lokalen Docker-Dienst.
 - Einen passenden Kernel für die KI-Abschirmung (**Landlock ABI 6 oder neuer**) und **AVX2** für die enthaltene lokale Bedeutungssuche. Der Installer prüft diese Fähigkeiten.
 - Einen dauerhaft verfügbaren lokalen Datenordner und ausreichend Platz für Docker, Updates und eigene Inhalte. Allein das API-Image belegt entpackt ungefähr **5,7 GiB**. Die Bedeutungssuche verwendet gemeinsam für alle Konten ungefähr **500 MiB RAM**; weitere Dienste und Aufgaben brauchen zusätzlichen Speicher.
-- Das privat bereitgestellte Containerpaket und Zugang zur zugehörigen Image-Registry. ARM und Rootless Docker sind für dieses Paket noch nicht freigegeben.
+- Das privat bereitgestellte Containerpaket und Zugang zur zugehörigen Image-Registry (beides wird noch nicht öffentlich angeboten). ARM und Rootless Docker sind für dieses Paket noch nicht freigegeben.
 
 **1. Einmaligen privaten Zugang vorbereiten.** Für eine eigene Serverinstallation benötigst du ein persönliches Forgejo-Konto mit Leserechten auf Repository und Containerpakete sowie einen Lesetoken. Wer einen bestehenden Lumen Server verwendet, braucht nur dessen Adresse und eine Einladung.
 
@@ -76,10 +78,10 @@ Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adres
 
 Die vollständige Anleitung einschließlich interner HTTPS-Adressen, Betreiberkonfiguration und Fehlersuche steht unter [Containerpaket installieren und betreiben](deploy/container/README.md).
 
-### Externe Tester und Kubernetes
+### Kubernetes
 
-Externe Tester können die drei Lumen-Images direkt aus diesem Repository bauen,
-ohne Zugang zur internen Lumen-Registry. Das
+Die Lumen-Images lassen sich direkt aus diesem Repository bauen,
+ohne Zugang zu einer Lumen-Registry. Das
 [Helm-Chart mit Bau-, Secret-, Ingress- und Installationsanleitung](deploy/charts/lumen-server/README.md)
 paketiert API, Worker, Web, Code, PostgreSQL und Backups für eine eigene neue
 Kubernetes-Installation. Die Standardwerte passen zu den selbst gebauten Images;
@@ -89,7 +91,7 @@ Bestehende Serverdaten werden dabei nicht automatisch übernommen.
 
 ### Geräte verbinden
 
-**Lumen Mobile:** Verwende die privat bereitgestellte App und die mobile Geräteanmeldung deines Servers. Bestätige die Zuordnung und prüfe die freigegebenen Bereiche. Die App bekommt nur ihre eigenen Geräteberechtigungen; eine Verbindung schaltet nicht sämtliche Serverfunktionen frei. [Mobile-Freigaben](docs/mobile-access.md).
+**Lumen Mobile:** Verwende die App Lumen Mobile (eine eigene App, nicht Teil dieses Repositorys; sie wird noch nicht öffentlich angeboten) und die mobile Geräteanmeldung deines Servers. Bestätige die Zuordnung und prüfe die freigegebenen Bereiche. Die App bekommt nur ihre eigenen Geräteberechtigungen; eine Verbindung schaltet nicht sämtliche Serverfunktionen frei. [Mobile-Freigaben](docs/mobile-access.md).
 
 **Lumen Desktop:** Öffne im Server **Geräte → Gerät hinzufügen**, gib einen Namen ein und wähle **In Lumen Desktop öffnen**. Prüfe Serveradresse, Konto und Rechte im nativen Dialog und bestätige die Verbindung. Die Anfrage gilt fünf Minuten und ist einmalig. Der Verbindungsdienst arbeitet danach auch bei geschlossenem Desktopfenster weiter. [Geräte verbinden, wiederverbinden und trennen](docs/device-disconnection.md).
 
@@ -155,7 +157,7 @@ Die KI-Lesewerkzeuge können PDFs, Scans, moderne Office-/OpenDocument-Dateien u
 
 Die Qualität und unterstützten Sprachen hängen vom gewählten Modell ab. Eine Textübersetzung erhält nicht automatisch das Layout eines ganzen PDF-Dokuments. [Textverarbeitung](docs/apps.md#translate).
 
-Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und Layoutbericht im Quellcode vorhanden. Er benötigt gesonderten Verarbeitungsspeicher und eigene Provider-/Auslieferungsprüfungen; daraus folgt noch keine allgemeine Freigabe für jeden installierten Server. [PDF-Vertrag und Grenzen](server/compose_pdf_core/README.md).
+Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und Layoutbericht im Quellcode vorhanden. Er benötigt gesonderten Verarbeitungsspeicher und eigene Provider-/Auslieferungsprüfungen; daraus folgt noch keine allgemeine Freigabe für jeden installierten Server. [PDF-Vertrag und Grenzen](docs/apps.md#translate).
 
 ### Lumen Inbox und Kalender – Nachrichten und Termine bearbeiten
 
@@ -239,9 +241,9 @@ Die genaue technische Abgrenzung steht in [SECURITY.md](SECURITY.md), dem [Konto
 
 ## Betrieb, Quellcode und weiterführende Informationen
 
-### Bestehende Containerinstallation verwalten
+### Installation mit dem privaten Containerpaket verwalten
 
-Die Befehle verwenden denselben privaten Datenordner wie bei der Installation:
+Für eine Installation mit dem oben beschriebenen privaten Containerpaket verwenden die Befehle denselben privaten Datenordner wie bei der Installation:
 
 ```sh
 ~/.local/share/lumen-server/lumen status
@@ -250,7 +252,7 @@ Die Befehle verwenden denselben privaten Datenordner wie bei der Installation:
 ~/.local/share/lumen-server/lumen start
 ```
 
-Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Der getrennte Rust-Updater prüft private, signierte Releases, sichert Daten und Schlüssel und installiert aus Lumen heraus. Automatische Installation ist standardmäßig ausgeschaltet. [Server-Updates einrichten](docs/server-updates.md) · [Containerbetrieb](deploy/container/README.md).
+Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Der getrennte Rust-Updater prüft signierte Releases, sichert Daten und Schlüssel und installiert aus Lumen heraus. Der voreingestellte Updatekanal gehört zum privaten Paketangebot, das noch nicht öffentlich ist; einen eigenen Kanal stellt der Betreiber ein. Automatische Installation ist standardmäßig ausgeschaltet. [Server-Updates einrichten](docs/server-updates.md) · [Containerbetrieb](deploy/container/README.md).
 
 ### Quellcodeinstallation verwalten
 
@@ -291,8 +293,7 @@ Die Weboberfläche verwendet React/TypeScript, die API einen nativen Rust-Dienst
 
 - [Dokumentation: Installation, Alltag, Betrieb und technische Verträge](docs/README.md)
 - [Funktionsumfang und Grenzen](CAPABILITIES.md)
-- [Herkunft und Auslieferungsbelege](PUBLICATION.md)
-- [Prüfprotokolle](docs/verification.md)
+- [Sicherheitsgrenzen und Meldeweg für Sicherheitslücken](SECURITY.md)
 - [Weitere App-Details](docs/apps.md)
 - [Lizenz: AGPL-3.0-only](LICENSE), [Geltungsbereich](LICENSE-PLAN.md) und [Hinweise zu Drittkomponenten](THIRD_PARTY_NOTICES.md)
 

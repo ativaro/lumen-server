@@ -1,8 +1,8 @@
 # Lumen Server · Dokumentation
 
 Lumen Server verbindet Gespräche, persönliche Inhalte und Aufgaben im Browser.
-Desktop und Mobile können mit gezielten Freigaben hinzukommen. Server und Mobile
-werden derzeit privat durch den Betreiber und eingeladene Tester erprobt.
+Desktop und Mobile können mit gezielten Freigaben hinzukommen. Der Quellcode des
+Servers ist öffentlich; Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys.
 
 Diese Navigation trennt aktuelle Bedienung von Entwicklungsverträgen und alten
 Auslieferungsbelegen. Eine Datumsangabe in einem Testbericht beschreibt den damaligen
@@ -13,7 +13,7 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 | Du möchtest … | Einstieg |
 | --- | --- |
 | wissen, was Lumen kann | [Lumen Server kennenlernen](../README.md), [Funktionsumfang und Grenzen](../CAPABILITIES.md) |
-| eine eigene Instanz installieren | [Privater Einzeiler und Webeinrichtung](private-install.md) |
+| eine eigene Instanz installieren | [Selbst bauen mit `./lumen install --build`](../README.md#selbst-bauen-und-mit-einem-befehl-starten); [privater Einzeiler](private-install.md) (setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist) |
 | einen vorhandenen Server nutzen | Serveradresse und persönliche Einladung vom Betreiber erhalten |
 | eine Instanz betreiben | [Containerbetrieb](../deploy/container/README.md), [Quellcodeweg und Betrieb](../deploy/README.md) |
 | ein Gerät verbinden | [Mobile](mobile-access.md), [Geräte und Datenfreigaben](device-data-access.md) |
@@ -21,7 +21,7 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 
 ## Mit Lumen arbeiten
 
-- [Gespräche](conversations.md), [Assistentenwerkzeuge](assistant-tools.md), [Personas](personas.md)
+- [Assistentenwerkzeuge](assistant-tools.md), [Personas](personas.md)
 - [Projekte und Aufgaben](projects.md), [Projektmaterial und Gespräche](project-conversations.md), [Projektjournal](project-journal.md)
 - [Notes](wissen.md), [Notizen bearbeiten](notes-rich-web.md), [Gedächtnis und Lernen](memory/README.md)
 - [Dateien](files.md), [Dateiquellen](files-sources.md), [Drive und Ordnerabgleich](drive-sync.md), [Fotos](pictus-integration/bibliothek.md)
@@ -41,12 +41,11 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 
 ## Betrieb und Entwicklung
 
-- [Architekturgrundlagen](../SPEC-foundation.md), [Zugriffsmatrix](access-matrix.md), [Engine-Isolation](engine-isolation.md)
+- [Zugriffsmatrix](access-matrix.md), [Engine-Isolation](engine-isolation.md)
 - [KI- und Suchmodell-Abhängigkeiten](dependencies.md), [Suchmodell einrichten](memory/installation.md)
 - [MCP](remote-mcp.md), [delegierte Dienste](service-access.md), [Dienstprüfungen](service-checks.md), [Infrastruktur](infrastructure.md)
 - [Server-Updates und private Releases](server-updates.md), [Host-Befehle](host-console.md), [Server-Recovery älterer Installationen](server-recovery.md)
 - [Staging-Desktop-Simulator](staging-desktop-simulator.md), [App-Diagnose](app-diagnostics.md)
-- [Veröffentlichung auf Forgejo](../FORGEJO.md), [Datierte Auslieferungshistorie](../PUBLICATION.md)
 
 `deploy/recovery.py` bedient den Export/Restore älterer Quellcodeinstallationen.
 Aktuelle Containerinstallationen verwenden den getrennten Rust-Updater.
@@ -55,11 +54,8 @@ Dokumentationskorrektur migriert oder zurückgesetzt.
 
 ## Ältere Pläne und Prüfberichte
 
-Entwurfs- und Abnahmeunterlagen bleiben für Herkunft, Entscheidungen und
-Migrationsgrenzen erhalten. Ihr Status steht auf der jeweiligen Seite. Beispiele:
-[frühere Prüfungen](verification.md), [Desktop-Paritätsabnahme](code-desktop-parity-acceptance.md),
-[frühere Projektanbindung](projects-connection-rollout.md),
-[Photos-Integrationsplan](pictus-integration/plan.md).
+Entwurfs- und Abnahmeunterlagen, soweit sie hier liegen, bleiben für Herkunft,
+Entscheidungen und Migrationsgrenzen erhalten. Ihr Status steht auf der jeweiligen Seite.
 
 Ein dokumentierter Plan oder ein grüner Einzeltest bedeutet weder eine abgeschlossene
 Gesamtumsetzung noch eine aktuelle Produktionsinstallation. Für Bedienung zuerst

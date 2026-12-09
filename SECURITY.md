@@ -1,6 +1,6 @@
 # Security boundaries
 
-Lumen Server is currently intended for private self-hosted use by the operator and invited testers. It is not yet a public multi-tenant SaaS release. Do not advertise it as security-audited or universally production-ready.
+Lumen Server is self-hosted software: the operator runs it themselves. Its source code is public (AGPL-3.0-only), but it is not a public multi-tenant SaaS release. Do not advertise it as security-audited or universally production-ready.
 
 Documentation reconciled with the published source on 24 October 2026. This is an implementation-boundary description, not evidence of a new external security audit, complete runtime retest, or installation on any particular server.
 
@@ -55,9 +55,9 @@ not claim authority over Helm or GitOps installations.
 - Account-wide server access does not authorize copying every accessible resource to a device. Sync capabilities, selected resource targets, revision/conflict handling and AI consent remain separate contracts. Removing global selection does not silently retarget old transfer queues or widen synchronization; see the [memory sync contract](docs/memory/sync.md).
 - Network failure cannot retract data already sent to an explicitly configured model provider. Key changes do not undo earlier provider processing.
 
-## Private installer and server operation
+## Container package installer and server operation
 
-The [private installer](docs/private-install.md) checks a fixed bootstrap hash and
+Building from source with `./lumen install --build` needs no account (see the README). The [private installer](docs/private-install.md) is the separate way to install a prebuilt container package; it needs a private package offer that is not public yet. It checks a fixed bootstrap hash and
 a fixed package hash before execution, then pulls images by immutable digest.
 Forgejo repository access and private package access are separate permissions.
 Its temporary registry configuration is removed on exit; an operator-supplied
@@ -70,4 +70,4 @@ see [operation](deploy/README.md) before choosing a recovery path.
 
 ## Reporting and operations
 
-Report privately to the maintainer; do not place credentials, personal notes, `.env`, recovery codes or raw provider payloads in public issues. Logs intentionally retain error types and request/task identifiers rather than secrets/content. Keep PostgreSQL, uploads, encrypted backup volumes, the `service-keys` volume, CA material and `.env` in the administrator's own encrypted disaster-recovery plan. Losing the service key makes the corresponding delegated credentials unreadable. Include externally stored data through its own recovery plan. Test restores.
+Report a suspected vulnerability privately through GitHub: open the Security tab of this repository and choose "Report a vulnerability" (a private security advisory). Do not open a public issue for it, and do not place credentials, personal notes, `.env`, recovery codes or raw provider payloads in any issue. Logs intentionally retain error types and request/task identifiers rather than secrets/content. Keep PostgreSQL, uploads, encrypted backup volumes, the `service-keys` volume, CA material and `.env` in the administrator's own encrypted disaster-recovery plan. Losing the service key makes the corresponding delegated credentials unreadable. Include externally stored data through its own recovery plan. Test restores.
