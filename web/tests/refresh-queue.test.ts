@@ -61,3 +61,30 @@ test("disposal cancels scheduled and in-flight followups for a departed view", a
     assert.equal(calls, 1);
   }
 });
+
+test("a request that ends something is read at once, not after the pause", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const completions: (() => void)[] = [];
+  let calls = 0;
+  const queue = refreshQueue(() => {
+    calls++;
+    return new Promise<void>(resolve => completions.push(resolve));
+  });
+  queue.request();
+  completions.shift()!();
+  await Promise.resolve();
+  queue.request();
+  assert.equal(calls, 1, "an ordinary request waits out the pause");
+  queue.request(true);
+  assert.equal(calls, 2, "an urgent one cuts the pause short");
+  queue.request(true);
+  assert.equal(calls, 2, "slow requests must never overlap");
+  completions.shift()!();
+  await Promise.resolve();
+  assert.equal(calls, 3, "the read in flight is followed at once, without a pause");
+  completions.shift()!();
+  await Promise.resolve();
+  t.mock.timers.tick(4000);
+  assert.equal(calls, 3, "the queue must become idle");
+  queue.dispose();
+});
