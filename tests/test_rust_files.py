@@ -154,21 +154,11 @@ def publish(user, identity, text="Synthetic published text"):
     return identity
 
 
-@pytest.mark.parametrize(
-    "source_kind,change",
-    [
-        ("note", "unchanged"),
-        ("note", "revision"),
-        ("note", "blocked"),
-        ("file", "unchanged"),
-        ("file", "trashed"),
-        ("context", "unchanged"),
-        ("context", "blocked"),
-        ("conversation", "unchanged"),
-        ("conversation", "revision"),
-    ],
-)
-def test_audio_result_revalidates_source_contract(audio, rust_server, source_kind, change):
+@pytest.mark.parametrize("source_kind", ["note", "file", "context", "conversation"])
+def test_the_result_file_of_an_audio_script_is_the_owners_and_not_the_windows(audio, rust_server, source_kind):
+    """A script of the Audio Studio is an ordinary task: its sources are read by the model, no revision of them is bound
+    (`audio_desktop_tasks` is gone for scripts). Its result file is the owner's, whatever happens to a source afterwards;
+    the window's own device grant does not read it."""
     if source_kind in ("note", "context"):
         source = audio.owner.post(
             "/api/documents",
@@ -214,23 +204,13 @@ def test_audio_result_revalidates_source_contract(audio, rust_server, source_kin
     compare(rust_server, audio.owner, file)
     compare(rust_server, audio.client, file, 403)
     with connection() as db:
-        if change == "revision":
-            if source_kind == "conversation":
-                db.execute(
-                    "UPDATE tasks SET result='Changed conversation content' WHERE id=%s", (source["id"],)
-                )
-            else:
-                db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s", (source["id"],))
-        elif change == "blocked":
-            db.execute("UPDATE documents SET ai_override=false WHERE id=%s", (source["id"],))
-        elif change == "trashed":
+        if source_kind == "conversation":
+            db.execute("UPDATE tasks SET result='Changed conversation content' WHERE id=%s", (source["id"],))
+        elif source_kind == "file":
             db.execute("UPDATE files SET trashed=true WHERE id=%s", (source["id"],))
-    compare(
-        rust_server,
-        audio.owner,
-        file,
-        {"unchanged": 200, "revision": 409, "blocked": 403, "trashed": 404}[change],
-    )
+        else:
+            db.execute("UPDATE documents SET ai_override=false WHERE id=%s", (source["id"],))
+    compare(rust_server, audio.owner, file)
 
 
 def test_pdf_source_result_contract(ready, rust_server):
