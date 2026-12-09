@@ -247,6 +247,10 @@
   border-bottom: 1px solid var(--line);
   border-radius: 0;
 }
+a.settings-destination {
+  align-items: center;
+  color: inherit;
+}
 .settings-destination:last-child {
   border-bottom: 0;
 }
