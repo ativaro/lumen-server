@@ -1,4 +1,4 @@
-"""A connected desktop counts as the person for 30 days from her last confirmation (zielbild.md, decision 13).
+"""A connected desktop counts as the person for 30 days from her last confirmation (Zielbild, decision 13).
 
 Afterwards nothing is signed out or locked: Lumen answers as before and only proposes, until she confirms with one
 click in her browser. Connections that exist when this arrives start their 30 days then (migration 296).

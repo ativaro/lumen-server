@@ -1,4 +1,4 @@
-//! Lumen's computers (docs/lumen-agent/zielbild.md, point 8). The tools `lumen_computer_*` reach two
+//! Lumen's computers (Zielbild, point 8). The tools `lumen_computer_*` reach two
 //! places: without `computer` the one on the Server, a shell behind the kernel boundary of `isolate` with
 //! one folder per conversation that stays for follow-ups and wakes; with `computer` (a device id) the
 //! person's own paired desktop, her normal session, through `mcp_desktop` (`paired`, below).

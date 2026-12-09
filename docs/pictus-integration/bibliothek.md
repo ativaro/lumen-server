@@ -131,5 +131,5 @@ Installiert als `lumen-server-web-photos-navigation:567dae2`; API/Worker bleiben
 auf `lumen-server-photos-similar:b4c0841`. Live-HTTPS-Klickpfad Demo-Album → Suche
 Bergsee → Bild → Drive → Apps → Fotos bestätigt Album, Suchtext und Bild.
 Manifestbackup unter `lumen-server/.runtime/photos-navigation-backup-20261009-160618/`.
-Screenshot: `~/Documents/work/lumen-fotos-demo-20261008/lumen-fotos-rueckkehr-live.jpg`.
+Screenshot der Abnahme, nicht im Repository.
 Keine Migration, keine DB-Änderung, kein Push.

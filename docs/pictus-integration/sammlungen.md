@@ -2,8 +2,8 @@
 
 Aktuell bietet Photos Alben, persönliche Favoriten, Papierkorb, Orte und die
 unten beschriebenen Aufnahmeserien. Ortsnamen und Mehrfachauswahl sind inzwischen
-vorhanden; siehe [Orte](orte.md), [Ordnung](ordnung.md) und
-[Entdecken](entdecken.md). Die folgende erste Lieferbeschreibung und ihre offenen
+vorhanden; siehe [Orte](orte.md) und [Ordnung](ordnung.md).
+Die folgende erste Lieferbeschreibung und ihre offenen
 Punkte beziehen sich auf **08.–09.10.2026**, nicht auf den heutigen Gesamtumfang.
 
 ## Historische erste Sammlungs-Lieferung

@@ -98,7 +98,7 @@ Was seit einem Zeitpunkt lief, liefert `lumen_news_since` (Abschnitt „In `lume
 ## Drei Zustände, Systemseite und Einstellungen
 
 Seit dem 25.11.2026 nach dem freigegebenen Entwurf „Systemseite mit drei Zuständen“
-(`Documents/work/lumen-cleanup/lumen-infrastruktur-system-entwurf.html`).
+(lokaler Entwurf, nicht im Repository).
 
 **Drei Zustände.** Jedes System und jeder Baustein hat **Stabilität** (läuft es und hält es seine
 Daten: Ausfälle, Fehler, Abstürze, Sicherungen), **Performance** (ist Luft da: Last, Arbeitsspeicher,

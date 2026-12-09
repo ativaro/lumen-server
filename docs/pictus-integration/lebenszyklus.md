@@ -59,7 +59,6 @@ Nach Zusammenführung Web-Build und Lebenszyklustest erneut bestanden.
 Live-HTTPS mit zwei Browser-Tabs: Demo-Bergsee in Drive vorübergehend umbenannt;
 neuer Name erschien im bereits geöffneten Fotos-Raster ohne Reload. Originalname
 anschließend in Drive zurückgesetzt und auch in Fotos automatisch sichtbar.
-Keine Bildbytes geändert. Screenshot:
-`~/Documents/work/lumen-fotos-demo-20261008/lumen-fotos-lifecycle-live.jpg`.
+Keine Bildbytes geändert. Screenshot der Abnahme, nicht im Repository.
 Manifestbackup `.runtime/photos-lifecycle-backup-20261009-164906/`.
 Nur Web neu gestartet, keine Migration/DB-Strukturänderung, kein Push.

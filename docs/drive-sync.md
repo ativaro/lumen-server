@@ -32,8 +32,8 @@ aktuelle Produktoberfläche. Der heutige Drive-Transport bleibt davon getrennt.
 
 ### Damalige Quellen (S-00)
 
-Die damals verwendete Desktop-Quelle war `../lumen-search-qml` (Git-Remote
-ativaro/lumen, geprüfter Ausgangsstand 1a4085b). `install.sh` übernimmt
+Die damals verwendete Desktop-Quelle war ein früherer Prototyp des Desktops
+(nicht im Repository; Git-Remote ativaro/lumen, geprüfter Ausgangsstand 1a4085b). `install.sh` übernimmt
 `files/*.py`, Styles, Übersetzungen und QML. `lumen-distribution` enthält ältere
 Module und ist nicht die Quelle für diesen Ausbau. `wissen_sync.py`,
 `wissen_data.py`, `projects_data.py`, `lumen_connect.py`, `lumen_connect_gui.py`

@@ -60,7 +60,7 @@ das feste Tresor-Testpasswort ist ausdrücklich nicht für persönliche Daten ge
 ## CLI und Einrichtung
 
 Voraussetzungen dieser Entwicklungsinstallation: `/usr/bin/python` mit PySide6,
-das benachbarte Repository `lumen-search-qml/files`, `.runtime/restic` und der
+ein benachbartes Desktop-Repository (früherer Prototyp, Ordner `files`; nicht Teil dieses Repositorys), `.runtime/restic` und der
 installierte Labor-Broker `~/.local/share/lumen/vault-lab/bin/lumen-vault-lab-broker`.
 TLS-Zertifikate werden normal geprüft. Der Staging-Hostname muss vom Host aus
 auflösbar und erreichbar sein. Es werden keine Abhängigkeiten nachinstalliert.

@@ -1,4 +1,4 @@
-//! Tools a run loads when it needs them. One mechanism for every run (docs/lumen-agent/zielbild.md, one run path):
+//! Tools a run loads when it needs them. One mechanism for every run (Zielbild, one run path):
 //! a tool whose contract says `direct: false` is not listed with its definition. Its name stands in the one list of
 //! `lumen_tool_call`, `lumen_tool_describe` answers its definition, and `lumen_tool_call` carries the call to the tool
 //! itself. `tool_dispatch` unpacks the call before anything else, so rights, receipt, consent, write limit and replay

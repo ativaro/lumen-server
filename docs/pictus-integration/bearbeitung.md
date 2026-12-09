@@ -26,7 +26,7 @@ Prüfungen 09.10.2026: 23 Backendtests (Varianten, bestehende Vorschauen, Import
 Task-Control), echte Go-Decoder-/Bearbeitungstests mit Alpha, Drehen, Crop,
 Farbrezept und unzulässigem Profil. Der Browser erzeugte beim synthetischen
 Bergseefoto eine echte Schwarzweiß-Variante; Original und Variante im synchronen
-Vergleich sichtbar. Screenshot lumen-fotos-demo-20261008/lumen-bearbeitung-test.jpg.
+Vergleich sichtbar. Screenshot der Abnahme, nicht im Repository.
 Unabhängige damalige Prüfung: interne Speicherzuordnung im Variantenlink korrigiert. Kein Push.
 
 Nachtrag: zusätzlicher Test für Abbruch und Quellversionwechsel vor Publish bestanden.
@@ -94,5 +94,4 @@ Verarbeitung unverändert. Variantenliste enthält bis zu 100 aktuelle Ergebniss
 Prüfungen: 27 Backendtests mit echten Modellgewichten, Go-Pixel-/PNG-Roundtriptests,
 Node-Decoderprüfung, Web-Build und unabhängige lesende Prüfung bestanden.
 Browser: Entfernen/Wiederherstellen/Rücknehmen, Auftrag speichern, neue Variante
-erscheint beim Ausgangsbild und kann erneut bearbeitet werden. Screenshot:
-`lumen-fotos-demo-20261008/lumen-maskenkorrektur-test.jpg`.
+erscheint beim Ausgangsbild und kann erneut bearbeitet werden. Screenshot der Abnahme, nicht im Repository.

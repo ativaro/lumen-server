@@ -68,8 +68,7 @@ Bearbeitungsmodelle erhalten. Keine Migration oder Berechtigungsänderung.
 Im HTTPS-Browser die vorhandenen sieben Demo-Fotos ausdrücklich vorbereitet;
 alle sieben Aufträge im installierten Worker erledigt. Der Vergleich des
 Bergsees findet seine Schwarzweißvariante und zeigt beide Originale ohne
-Vorauswahl nebeneinander. Kein Foto gelöscht. Screenshot:
-`~/Documents/work/lumen-fotos-demo-20261008/lumen-aehnliche-live.jpg`.
+Vorauswahl nebeneinander. Kein Foto gelöscht. Screenshot der Abnahme, nicht im Repository.
 
 Manifest-/DB-Backup vor Installation:
 `lumen-server/.runtime/photos-similar-backup-20261009-143925/`.

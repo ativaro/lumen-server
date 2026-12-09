@@ -1,4 +1,4 @@
-"""Lumen hat einen Lauf-Weg: Auftragstext plus Rechte der Person (docs/lumen-agent/zielbild.md).
+"""Lumen hat einen Lauf-Weg: Auftragstext plus Rechte der Person (Zielbild).
 
 Diese Prüfung hält die Sonderwege fest, die es am 30.11.2026 noch gibt, gelesen aus dem Quelltext.
 Jede Liste darf nur kürzer werden: Entfernt eine Stufe einen Sonderweg, verschwindet er hier.

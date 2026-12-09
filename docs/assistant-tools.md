@@ -164,7 +164,7 @@ the last one before the moment (`lumen_changed` says whether a plan of Lumen ran
 meanwhile: the existing data show no other author) and what comes up in 60 days. Personal conversations and routines only. The moment defaults to
 24 hours ago, at most 31 days back.
 
-There are no prepared routines (decision of 01.12.2026, `docs/lumen-agent/zielbild.md`): a routine is
+There are no prepared routines (decision of 01.12.2026): a routine is
 its text and its start, and its run goes the one way of every routine. An overview of the day is
 such a routine whose text asks for it; the skill `lumen-overview` is an ordinary skill the model
 loads when it fits.

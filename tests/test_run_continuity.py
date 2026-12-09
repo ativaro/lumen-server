@@ -1,4 +1,4 @@
-"""Stage 1b of the one run path (docs/lumen-agent/zielbild.md, point 4): a run lives in a folder of its
+"""Stage 1b of the one run path (Zielbild, point 4): a run lives in a folder of its
 own, waits for a Yes and continues in the same engine session.
 
 The model is scripted through the debug engine seam, which has no engine and no session. What the seam

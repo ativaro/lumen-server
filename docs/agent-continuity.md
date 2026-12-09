@@ -75,7 +75,7 @@ Selected Notes and memory context carries its source kind, revision and matching
 
 ## A run waits for a Yes and continues in its session
 
-Stage 1b of the one run path (`docs/lumen-agent/zielbild.md`, point 4). The same rules
+Stage 1b of the one run path (Zielbild, point 4). The same rules
 hold for every run with tools; no kind of run has a path of its own.
 
 - A run with tools works in a run folder (`docs/engine-isolation.md`) that holds its engine

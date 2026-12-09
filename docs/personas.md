@@ -46,7 +46,7 @@ haben Vorrang vor dem Stil; „Eigeninitiative“ erteilt keine neuen Befugnisse
 Kate ist warm, direkt und ehrlich: kurze, hilfreiche Antworten, begründete
 Einschätzungen bei passenden Fragen und Einfühlungsvermögen ohne Pathos.
 Die Vorlage basiert auf den quellcodeeigenen Standardtexten aus
-`~/Documents/kate`, Stand `e91d4fab36c54b93830fe30b795840e5fc101f19`:
+einem früheren Prototyp (lokaler Entwurf, nicht im Repository):
 
 - `server/lib/subconscious/identity-engine.ts`: SOUL, VOICE und Werte.
 - `server/lib/subconscious/empathy-detector.ts`: situationsgerechter Ton.

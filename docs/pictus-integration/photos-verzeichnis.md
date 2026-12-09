@@ -78,5 +78,4 @@ vorher gesichert unter
 `lumen-server/.runtime/photos-directory-backup-20261009-192327/`.
 Die HTTPS-Einstellungen zeigen die aktivierbare Bibliothek und vorhandenen
 Drive-Ordner. Die reale Ordnerwahl bleibt beim Nutzer; es wurden keine echten
-Dateien umsortiert. Browsernachweis:
-`lumen-fotos-demo-20261008/photos-verzeichnis-live.png`. Kein Push.
+Dateien umsortiert. Browsernachweis: Screenshot der Abnahme, nicht im Repository. Kein Push.

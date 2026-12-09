@@ -2,7 +2,7 @@
 
 Entscheidung vom 08.10.2026 nach ausdrücklicher Freigabe zur Modellauswahl:
 **dlib ResNet v1**, kombiniert mit dlibs HOG-Gesichtserkennung und dem
-**5-Punkte-Landmark-Modell**. Die Integration ist inzwischen in [Entdecken](entdecken.md) umgesetzt und mit
+**5-Punkte-Landmark-Modell**. Die Integration ist inzwischen umgesetzt und mit
 synthetischen Bildern über den echten Modell-/Auftragspfad geprüft. Breitere
 Qualitätsmessungen mit verschiedenen Aufnahmen bleiben offen.
 
