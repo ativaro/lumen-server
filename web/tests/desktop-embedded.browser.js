@@ -105,7 +105,8 @@ async page => {
  await page.locator('.panorama-menu').click();await page.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Projekte',exact:true}).click();await page.waitForURL('**/?app=projects');
  await page.goBack();await page.waitForURL('**/?app=note');
  assert(await nav.isVisible(),'Browser navigation/back changed');
- assert(calls.some(c=>c.path==='/api/tasks')&&calls.some(c=>c.path==='/api/events/stream'),'Normal browser no longer uses existing global services');
+ // The task list loads on the Tasks page only (since 8690ae4c); the global event stream is what stays.
+ assert(calls.some(c=>c.path==='/api/events/stream'),'Normal browser no longer uses the existing event stream');
  assert(!errors.length,errors.join('\n'));
  return {passed:true,routeChecks,images,apiMocked:true,normalBrowserBack:true,metadataOnlyShell:true,expiredAndRevokedFailClosed:true,accountChangeBlocks:true,connectionDraftRetained:true,shellWriteRequests:0,existingNotesTagReadViaPost:true,nativeHostTested:false};
 }
