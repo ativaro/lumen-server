@@ -478,8 +478,9 @@ impl Tools {
             }
         }
         // A member who asks in someone's shared Bestand started this run; it works with the owner's
-        // rights. It gets what belongs to both, the tools of the shared context, nothing private of the
-        // owner and no direct change.
+        // rights. It gets what belongs to both, the tools of the shared context and those the contract names
+        // for members (`members`; the notes tools of a draft, held to a system's collection by the guard of the
+        // app), nothing private of the owner and no direct change.
         if self.member
             && !(spec["shared"] == true
                 || spec["needs"] == "infrastructure"

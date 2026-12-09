@@ -137,6 +137,9 @@ const CERTIFICATE: ApiError = refused(
 const NOTES: ApiError = refused(
     "Leitplanke Infrastruktur: In der Infrastruktur-App entwirft und ändert Lumen Notizen nur in der Sammlung eines eingetragenen Systems.",
 );
+const NOTES_READ: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Lauf, den ein Mitglied im geteilten Bestand startet, liest Notizen nur in der Sammlung eines eingetragenen Systems, nichts anderes vom Besitzer.",
+);
 const OUTSIDE: ApiError =
     refused("Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.");
 const READER_CHANGES: ApiError = refused(
@@ -160,7 +163,7 @@ const BODY: ApiError = refused(
 /// The largest JSON body Lumen writes for a changing call of a plan, in bytes as written.
 const BODY_BYTES: usize = 4096;
 const KIND: ApiError = refused(
-    "Leitplanke Infrastruktur: Diese Zeile steht in keiner freigegebenen Aufgabe des Systems. Gib für sie kind an: reads für eine Zeile, die nach der Doku des Herstellers nichts ändert, sonst changes. Nichts wurde vorgeschlagen.",
+    "Leitplanke Infrastruktur: Diese Zeile steht in keiner freigegebenen Aufgabe des Systems. Gib für sie kind an: reads für eine Zeile, die nichts ändert, sonst changes. Nichts wurde vorgeschlagen.",
 );
 const MANY: ApiError = refused(
     "Leitplanke Infrastruktur: Höchstens 200 Aufrufe über den Lesezugang je Auftrag. Nichts wurde ausgeführt.",
@@ -999,8 +1002,8 @@ async fn target(
     Ok((found, ssh, service, way))
 }
 
-/// A line of a plan that stands in no approved task: Lumen wrote it from the vendor's
-/// documentation, and only the owner's yes to the whole plan lets it run. It has exactly the form
+/// A line of a plan that stands in no approved task: Lumen wrote it itself, from a page it read
+/// or not, and only the owner's yes to the whole plan lets it run. It has exactly the form
 /// a line of an approved task could have (`parse`: one line between backticks, at most 500
 /// characters, no control character, over SSH not beginning with „-“ and when reading one plain
 /// command; over a web interface a call whose method fits `reads`, a changing one with at most a
@@ -1809,6 +1812,30 @@ pub(crate) async fn note_scope(
         .fetch_one(tx.connection())
         .await?;
     if inside { Ok(()) } else { Err(NOTES) }
+}
+
+/// A member who asks in someone's shared Bestand works with the owner's rights, but the owner's
+/// notes are not hers to read: such a run reads, like it drafts, only inside the app's collection.
+/// The owner's own run reads as in any run.
+pub(crate) async fn note_read_scope(call: &mut ToolCall, note: Uuid) -> Result<(), ApiError> {
+    let Some(task) = call.task_id() else {
+        return Ok(());
+    };
+    let member: bool =
+        sqlx::query_scalar("SELECT coalesce(initiator_id<>actor_id,false) FROM tasks WHERE id=$1")
+            .bind(task)
+            .fetch_one(call.request.connection())
+            .await?;
+    if member {
+        note_scope(call, None, Some(note)).await.map_err(|error| {
+            if error.1 == NOTES.1 {
+                NOTES_READ
+            } else {
+                error
+            }
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

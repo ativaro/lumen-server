@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import time
+from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
 from uuid import uuid4
@@ -2157,18 +2158,17 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
         native = task["_native"]
         number = iter(range(20, 200))
         propose = lambda body: call(native, "lumen_infrastructure_propose", body, next(number))  # noqa: E731
-        # Only on pages this conversation read, and only once the system itself was read in it.
+        # A page named as a source is one this conversation read, and the plan rests on the system read in it.
         # (Each call differs: the connection ends a writing call repeated word for word.)
-        seen["unsourced"] = refusal(propose(plan("null")))
+        seen["never_read"] = refusal(propose(plan("null")))
         with connection() as db:
             db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,finished)
                 SELECT %s,id,data_owner,actor_id,'lumen_web_read',%s,'completed',now() FROM tasks WHERE id=%s""",
                        (uuid4(), json.dumps({"url": page}), task["id"]))
         seen["unread"] = refusal(propose(plan("halb")))
         value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -a"), next(number)))
-        # What every plan of its own needs: the kind of a line, its source, the check afterwards, the form of a task's line.
+        # What every plan of its own needs: the kind of a line, the check afterwards, the form of a task's line.
         seen["kind"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/x", source=page), dict(command="uname -a")])))
-        seen["source"] = refusal(propose(plan("x", steps=[dict(command=f"touch {place}/x", kind="changes"), dict(command="uname -a")])))
         seen["check"] = refusal(propose(plan("x", steps=[dict(command="uname -a"), dict(command=f"touch {place}/x", kind="changes", source=page)])))
         seen["pipe"] = refusal(propose(plan("x", steps=[dict(command=f"ls {place} | head", kind="reads", source=page),
                                                         dict(command=f"touch {place}/x", kind="changes", source=page), dict(command="uname -a")])))
@@ -2182,8 +2182,8 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
     monkeypatch.setattr(native_worker, "respond", respond)
     step, task = run(start(owner, "ask", prompt="Lege die Datei an.").json()["id"])
     assert task["state"] == "completed", task["error"]
-    assert "lumen_web_read" in seen["unsourced"] and "lumen_infrastructure_run" in seen["unread"]
-    assert "kind" in seen["kind"] and "source" in seen["source"] and "Nachprüfung" in seen["check"]
+    assert "lumen_web_read" in seen["never_read"] and "lumen_infrastructure_run" in seen["unread"]
+    assert "kind" in seen["kind"] and "Nachprüfung" in seen["check"]
     assert "einfacher Befehl" in seen["pipe"] and "Form einer Zeile" in seen["tick"] and "unsichtbares" in seen["hidden"]
     one, two, three, four = (row["id"] for row in seen["plans"])
     assert all(row["status"] == "proposed" and row["executed"] is False for row in seen["plans"])
@@ -2237,6 +2237,84 @@ def test_a_plan_of_lines_from_no_approved_task_runs_exactly_after_one_yes(monkey
         db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (task["id"],))
 
 
+def test_a_plan_may_rest_on_no_page_and_says_so(monkeypatch, target, rust_server, tmp_path):
+    """09.12.2026: a line of Lumen's own needs no vendor page. The plan shows „ohne Quelle“ there, the yes per plan and every
+    other guard hold, and nothing in the code, the tool, the skill or the page asks for such a page any more."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, _ = account()
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    system, _ = ssh_system(owner, target)
+    owner.post(f"/api/infrastructure/systems/{system['id']}/level", json={"level": "confirm"}).raise_for_status()
+    place = tmp_path / "ohne"
+    place.mkdir()
+    page = "https://vendor.example/doku/ohne"
+    other = "https://vendor.example/doku/anders"
+
+    def plan(name, steps=None, **fields):
+        return dict(system_id=system["id"], reason="Synthetic reason.", risk="low", rollback=f"rm {place}/{name}", steps=steps or [
+            dict(command=f"test -d {place}", kind="reads"), dict(command=f"touch {place}/{name}", kind="changes"), dict(command=f"test -f {place}/{name}", kind="reads")],
+            **fields)
+
+    seen = {}
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        number = iter(range(20, 200))
+        propose = lambda body: call(native, "lumen_infrastructure_propose", body, next(number))  # noqa: E731
+        value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command="uname -a"), next(number)))
+        # No page at all: proposed, and nothing was sent.
+        seen["none"] = value(propose(plan("keine")))
+        # Risk and way back stay a duty of a plan with lines of its own.
+        seen["no_risk"] = refusal(propose({**plan("risiko"), "risk": ""}))
+        seen["no_rollback"] = refusal(propose({**plan("rueck"), "rollback": " "}))
+        # A line that names a page the plan does not hold among its sources stands without one; a page nobody read is no source.
+        seen["unlisted"] = value(propose(plan("fremd", steps=[dict(command=f"touch {place}/fremd", kind="changes", source=other), dict(command="uname -a")])))
+        seen["never_read"] = refusal(propose(plan("seite", sources=[dict(title="Doku", url=page)])))
+        with connection() as db:
+            db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,finished)
+                SELECT %s,id,data_owner,actor_id,'lumen_web_read',%s,'completed',now() FROM tasks WHERE id=%s""", (uuid4(), json.dumps({"url": page}), task["id"]))
+        # One line with its page and one without, a restore point and a way back too.
+        seen["mixed"] = value(propose(plan("gemischt", sources=[dict(title="Doku", url=page)], steps=[
+            dict(command=f"touch {place}/punkt", kind="changes", role="before"), dict(command=f"touch {place}/gemischt", kind="changes", source=page),
+            dict(command=f"test -f {place}/gemischt", kind="reads"), dict(command=f"rm {place}/gemischt", kind="changes", role="back")])))
+        check()
+        return "Vorgeschlagen."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    step, task = run(start(owner, "ask", prompt="Lege die Datei an.").json()["id"])
+    assert task["state"] == "completed", task["error"]
+    # An empty risk never reaches the guard: the tool's own schema names the allowed values. An empty way back is the guard's.
+    assert "risk" in seen["no_risk"] and "rollback" in seen["no_rollback"] and "Nichts wurde vorgeschlagen" in seen["no_rollback"]
+    assert "lumen_web_read" in seen["never_read"]
+    assert all(row["status"] == "proposed" and row["executed"] is False for row in (seen["none"], seen["unlisted"], seen["mixed"]))
+    assert not list(place.iterdir())
+    none, unlisted, mixed = (proposal(owner, seen[name]["id"]) for name in ("none", "unlisted", "mixed"))
+    assert none["sources"] == [] and [(row["free"], row["source"]) for row in none["steps"]] == [(True, "")] * 3
+    assert unlisted["sources"] == [] and [row["source"] for row in unlisted["steps"] if row["free"]] == [""]
+    assert [(row["free"], row["source"]) for row in mixed["steps"]] == [(True, ""), (True, page), (True, ""), (True, "")]
+    assert [row["url"] for row in mixed["sources"]] == [page]
+    # The yes is the same: one yes to exactly this plan, and it runs.
+    assert approve(owner, none["id"], plan="0" * 64).status_code == 409 and not list(place.iterdir())
+    assert approve(owner, none["id"]).status_code == 200
+    done = settled(owner, none["id"])
+    assert done["state"] == "completed" and [row["state"] for row in done["steps"]] == ["completed"] * 3 and [path.name for path in place.iterdir()] == ["keine"]
+
+
+def test_nothing_asks_for_a_vendor_page_before_a_line_of_its_own():
+    """The recurrence guard of the decision of 09.12.2026: the words of the old duty stand nowhere any more."""
+    root = Path(__file__).resolve().parents[1]
+    texts = {
+        "rust/src/infrastructure_changes.rs": ("UNSOURCED", "Seiten der Herstellerdoku"),
+        "server/tool_contract.json": ("address of the vendor's page it comes from", "as sources the vendor's pages read with lumen_web_read"),
+        "server/skills/lumen-infrastructure/SKILL.md": ("a line of your own comes from the vendor's page", "or not found the vendor's documentation for the change"),
+        "docs/infrastructure.md": ("jede Zeile aus keiner Aufgabe nennt eine davon", "ändert nichts an der Pflicht zu Herstellerseiten"),
+        "web/src/infrastructure.tsx": ("findet Lumen in der Doku des Herstellers; der Plan nennt für jede die Quelle",),
+        "web/src/en.json": ("nennt risk, rollback und als sources die Seiten der Herstellerdoku",),
+    }
+    assert [(name, words) for name, banned in texts.items() for words in banned if words in (root / name).read_text()] == []
+
+
 def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, device, rust_server):
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     admin, _ = administrator()
@@ -2259,7 +2337,7 @@ def test_a_changing_call_is_sent_once_with_the_body_of_the_guide(monkeypatch, de
         ('POST /api/v1/update/install {"version":"1.10.0","reboot":true}', None), ("POST /api/v1/update/install", None),
         ("DELETE /api/v1/volumes/<name>", {"name": "daten-02"}), (install, {"version": '1","reboot":true,"x":"'}), ("GET /api/v1/status", None)])
     first, second, failing = (value(result)["id"] for result in seen["results"][:3])
-    # A body, a path or a method of the model's own is a line of no approved task: only a plan with sources may hold it.
+    # A body, a path or a method of the model's own is a line of no approved task: only a plan holds it.
     for result in seen["results"][3:6]:
         assert "keiner freigegebenen Aufgabe" in refusal(result)
     assert "Platzhalterwert" in refusal(seen["results"][6]) and "als lesend" in refusal(seen["results"][7])

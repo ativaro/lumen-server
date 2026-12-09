@@ -281,7 +281,8 @@ selbst ruft diesen Zugang nicht auf (ihre Synchronisierung, Aufträge und Aktion
 lokale Engine mit dem Eintrag `lumen-server` und jedes Programm, dem `mcp-config` die Datei `opencode-mcp.json` gab.
 `tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
 Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:
-Werkzeuge des geteilten Bestands (`needs: infrastructure`, `members`) und `shared`, nichts Persönliches des
+Werkzeuge des geteilten Bestands (`needs: infrastructure`, `members`: auch die Notes-Werkzeuge, die dort nur
+in der Sammlung der Infrastruktur-App arbeiten) und `shared`, nichts Persönliches des
 Besitzers und keine direkten Änderungen (`Tools.member`, `permitted`). Das ist der einzige Weg, auf dem eine
 Person im Namen eines anderen einen Lauf auslöst (`infrastructure_shares::enter`); Projektgespräche und
 -läufe gehören dem Mitglied selbst und stehen unter der Regel „andere lesen mit“ (`project_chat::shared`).

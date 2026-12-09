@@ -213,12 +213,19 @@ def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(is
     asked = infrastructure_task(user, initiator_id=who["id"])
     assert asked["actor_id"] == user["id"] and asked["initiator_id"] == who["id"] and asked["watched"] is True
     offered = names(asked)
-    assert not PRIVATE & offered and not set(CHANGING) & offered
-    assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan", "lumen_wait"} <= offered
+    # Of the owner's notes a member's run has the three tools the app's drafts need (09.12.2026), each held to the
+    # collection of a registered system; everything else personal is out of reach.
+    drafting = {"lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"}
+    assert not (PRIVATE - drafting) & offered and not set(CHANGING) & offered - drafting
+    assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan", "lumen_wait"} | drafting <= offered
     # Not offered is not callable either, and nothing ran.
-    for name in ("lumen_inbox_search", "lumen_notes_read", "lumen_files_read", "lumen_drive_edit", "lumen_inbox_organize"):
+    for name in ("lumen_inbox_search", "lumen_notes_search", "lumen_files_read", "lumen_drive_edit", "lumen_inbox_organize"):
         status, text = refused(asked, name, {})
         assert status == 403 and "Besitzer" in text, (name, status, text)
+    # A note of hers outside a system's collection stays closed to the member's run.
+    note = owner.post("/api/documents", json=dict(kind="note", title="Privat", body="Gehört nicht zur Infrastruktur", ai_allowed=True)).json()
+    status, text = refused(asked, "lumen_notes_read", {"id": note["id"]})
+    assert status == 403 and "liest Notizen nur in der Sammlung" in text, (status, text)
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM assistant_tool_calls WHERE task_id=%s AND state='completed'", (asked["id"],)).fetchone()["n"] == 0
     # The owner's own question keeps the owner's catalogue.

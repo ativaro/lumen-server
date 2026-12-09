@@ -1,8 +1,8 @@
 //! Infrastructure, changing a system. Lumen can only propose: a plan of up to twelve lines in the
 //! order they run, reading ones for the checks before and after, at least one changing. A line
 //! that stands in an approved guide of the system is taken as the guide marks it; any other line is
-//! the plan's own (`free`), found in the vendor's documentation, of the kind Lumen gives and with
-//! its source. Nothing runs until a person says yes in the browser, and that one yes is the
+//! the plan's own (`free`), of the kind Lumen gives; it names the page it read for it, or stands
+//! „ohne Quelle“. Nothing runs until a person says yes in the browser, and that one yes is the
 //! execution of exactly this plan: bound to the system and its lines in their order (`plan_hash`),
 //! for a line of a guide also to the guide's approved content, once, before it expires (after
 //! seven days, like every run that waits for the person; a newer plan may replace it). Every
@@ -99,8 +99,8 @@ const SHOWN: ApiError = ApiError(
 const UNREAD: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, ruht auf dem Stand des Systems, den du in diesem Gespräch gelesen hast. Lies das System zuerst mit lumen_infrastructure_run. Nichts wurde vorgeschlagen.",
 );
-const UNSOURCED: ApiError = refused(
-    "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, nennt risk, rollback und als sources die Seiten der Herstellerdoku, die du in diesem Gespräch mit lumen_web_read gelesen hast; jede solche Zeile nennt in source die Adresse ihrer Seite. Nichts wurde vorgeschlagen.",
+const UNSAID: ApiError = refused(
+    "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, nennt risk (low, medium oder high) und rollback, den Rückweg in Worten. Nichts wurde vorgeschlagen.",
 );
 const UNCHECKED: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Plan mit Zeilen, die in keiner freigegebenen Aufgabe stehen, endet mit mindestens einer lesenden Zeile nach der letzten ändernden: der Nachprüfung. Nichts wurde vorgeschlagen.",
@@ -122,8 +122,8 @@ struct Line {
     command: String,
     #[serde(default)]
     values: Map<String, Value>,
-    /// For a line that stands in no approved task: `reads` or `changes`, by the vendor's
-    /// documentation, and the address of the page among `sources` it comes from.
+    /// For a line that stands in no approved task: `reads` or `changes`, and, if Lumen read a page
+    /// for it, the address of that page among `sources`; without one the plan shows „ohne Quelle“.
     #[serde(default)]
     kind: Option<String>,
     #[serde(default)]
@@ -162,9 +162,9 @@ struct Propose {
     /// The finding of this system the proposal fixes; the app offers it right at the finding.
     #[serde(default)]
     finding: Option<Uuid>,
-    /// The risk (`low`, `medium`, `high`) and the way back, in words for the user, and the pages
-    /// of the vendor's documentation read in this conversation that the lines rest on. Needed for
-    /// a plan with a line that stands in no approved task.
+    /// The risk (`low`, `medium`, `high`) and the way back, in words for the user; both needed for
+    /// a plan with a line that stands in no approved task. `sources`: pages read in this
+    /// conversation that lines rest on, none needed.
     #[serde(default)]
     risk: String,
     #[serde(default)]
@@ -1231,7 +1231,13 @@ async fn steps_at(
             "line":resolved.line,"guide":resolved.guide,"note_id":resolved.note,"hash":resolved.hash,"state":"waiting"});
         if free {
             step["free"] = json!(true);
-            step["source"] = json!(line.source.as_deref().unwrap_or_default());
+            // A page counts only if the plan names it among its sources; any other line stands „ohne Quelle“.
+            step["source"] = json!(
+                line.source
+                    .as_deref()
+                    .filter(|source| urls.iter().any(|url| url == source))
+                    .unwrap_or_default()
+            );
         }
         match line.role.as_str() {
             "before" => step["role"] = json!("before"),
@@ -1269,20 +1275,12 @@ async fn steps_at(
         return Err(ORDER);
     }
     // A plan with lines of its own rests on what Lumen read: the state of this system in this
-    // conversation (and its subtasks) and the vendor's pages it names; it says its risk and its way back and ends
-    // with the check afterwards.
+    // conversation (and its subtasks); it says its risk and its way back and ends with the check
+    // afterwards. A vendor's page is no condition: the owner sees every line and, where no page
+    // was read for it, „ohne Quelle“ (decision of 09.12.2026).
     if steps.iter().any(|step| step["free"] == true) {
-        if risk.is_empty()
-            || rollback.trim().is_empty()
-            || urls.is_empty()
-            || steps.iter().any(|step| {
-                step["free"] == true
-                    && !step["source"]
-                        .as_str()
-                        .is_some_and(|source| urls.iter().any(|url| url == source))
-            })
-        {
-            return Err(UNSOURCED);
+        if risk.is_empty() || rollback.trim().is_empty() {
+            return Err(UNSAID);
         }
         if !last.is_some_and(|last| steps[last + 1..].iter().any(|step| step["kind"] == "reads")) {
             return Err(UNCHECKED);

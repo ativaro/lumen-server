@@ -33,7 +33,8 @@ async (page, screenshot) => {
     sources: [page1], state, decided: null, finished: null, result: null, action: "", object_id: null, part: null, series: "", queued: false, finding_id: null, unasked: false,
     allowance_id: null, allowable: null, steps: steps.map(row => ({...row})), ...more});
   // The first one has waited three days: its row and its dialog say when Lumen made it.
-  const open = proposal(1, "pending", {created: new Date(Date.now() - 3 * 86400e3).toISOString()}), other = proposal(2, "pending", {line: "touch /tmp/lumen-zwei", steps: [step("changes", "touch /tmp/lumen-zwei"), step("reads", "test -f /tmp/lumen-zwei")]});
+  const open = proposal(1, "pending", {created: new Date(Date.now() - 3 * 86400e3).toISOString()}), other = proposal(2, "pending", {line: "touch /tmp/lumen-zwei", sources: [],
+    steps: [step("changes", "touch /tmp/lumen-zwei.alt", {source: null, role: "before"}), step("changes", "touch /tmp/lumen-zwei", {source: null}), step("reads", "test -f /tmp/lumen-zwei", {source: null})]});
   const ran = proposal(3, "completed", {decided_name: "Infra QA", decided: earlier, finished: earlier, detail: "alle 4 Schritte ausgeführt", result: {ended: 0, output: "", truncated: false, logged: true},
     steps: steps.map(row => ({...row, state: "completed"}))});
   // A run over two systems: the one yes releases every line of both plans, so both stand in full before it.
@@ -129,6 +130,14 @@ async (page, screenshot) => {
   // „Ablehnen“ declines and changes nothing else.
   await needs.locator("li").filter({hasText: "touch /tmp/lumen-zwei"}).getByRole("button").click();
   await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
+  // A plan that rests on no page Lumen read says so on every line of its own (09.12.2026); the yes stays what it was.
+  const unsourced = await dialog.locator(".infra-plan > li").locator(".infra-free").allInnerTexts();
+  assert(unsourced.length === 2 && unsourced.every(text => text === "aus keiner freigegebenen Aufgabe · ohne Quelle"), "Each own line says „ohne Quelle“: " + JSON.stringify(unsourced));
+  assert(await dialog.locator(".infra-plan a").count() === 0 && !(await dialog.innerText()).includes("Quellen:"), "No page is named where none was read");
+  // The restore point is a line of Lumen's own too: it says so as well.
+  const point = await dialog.locator(".infra-plan > li").first().locator("small").innerText();
+  assert(point === "Sicherungspunkt vorher · ohne Quelle", "The restore point stands „ohne Quelle“: " + point);
+  await shot("ohne-quelle");
   const declined = calls.length;
   await dialog.getByRole("button", {name: "Ablehnen"}).click();
   await page.waitForFunction(() => document.querySelector("dialog.infra-dialog h2")?.textContent === "Änderung");
