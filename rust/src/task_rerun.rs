@@ -331,6 +331,7 @@ pub(crate) async fn rerun(
     let mut history = crate::task_api::history_values(&mut tx, id, db.origin()).await?;
     history.pop();
     let carries = !history.is_empty() || old["checkpoint"].as_str().is_some_and(|v| !v.is_empty());
+    let confirmed = crate::task_create::confirmed_since(&mut tx, id).await?;
     let fresh = crate::task_create::repeat(
         &mut tx,
         &selected,
@@ -339,10 +340,11 @@ pub(crate) async fn rerun(
         db.origin(),
         // The same kind of start as the original: what Lumen began on its own is repeated as its own, whoever
         // presses „Wiederholen“, and a routine's run is no conversation either way. What nobody watched stays
-        // unwatched: a repeat does not turn the text a program wrote into something the person typed.
+        // unwatched: a repeat does not turn the text a program wrote into something the person typed. What she typed
+        // while her desktop's confirmation was over counts as typed once she has confirmed it (`confirmed_since`).
         if old["asked"] != true || routine.is_some() {
             crate::task_create::Start::Clock
-        } else if old["watched"] == true {
+        } else if old["watched"] == true || confirmed {
             crate::task_create::Start::Person
         } else {
             crate::task_create::Start::Unwatched

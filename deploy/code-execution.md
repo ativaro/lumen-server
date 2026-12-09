@@ -88,7 +88,9 @@ länger als der Lauf, wartet ein Wecken darauf (`lumen_wake` mit `computer.back`
 **Wer:** das eigene Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht „Geräte
 steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilte Gespräche, Mitglieder,
 Code- und Projekt-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
-in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen).
+in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen). Was am Desktop
+gefragt wurde, während dessen Bestätigung abgelaufen war, sperrt ebenso, aber nur bis die Person das
+Gerät wieder bestätigt ([Bestätigung](../docs/acts.md)).
 
 **Ohne Zuschauer nach Fremdem** fragt der erste `lumen_computer_run` oder `lumen_files_transfer` dort die
 Person (`tool_approval`):

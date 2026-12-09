@@ -809,18 +809,21 @@ pub(crate) async fn admit(
     // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
     // (`task_create::part`). Without a watcher the run is one of a routine or wake that is hers alone, no subtask,
     // no Code or project automation, in a conversation where no program began a turn in her name: a program may
-    // have Lumen set a wake, and the token it holds is no word of hers.
+    // have Lumen set a wake, and the token it holds is no word of hers. What she asked while her desktop's
+    // confirmation was over looks like that only until she confirms it again (`confirmed_desktops`).
+    let confirmed = crate::task_create::confirmed_desktops(&mut call.request).await?;
     let sql = format!(
         "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
            ELSE NOT lumen_awaited(t)
              AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND r.project_item_id IS NULL AND r.code_plan='{{}}'::jsonb AND {hers})
-             AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched)
+             AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched AND NOT coalesce(u.device_confirmation_expired AND u.tool_device_id=ANY($3),false))
            END,t.conversation_id FROM tasks t WHERE t.id=$1",
         hers = crate::outflow::hers("r.data_owner"),
     );
     let (watched, own, conversation): (bool, bool, Uuid) = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(task)
         .bind(user)
+        .bind(confirmed)
         .fetch_one(call.request.connection())
         .await?;
     if !own {

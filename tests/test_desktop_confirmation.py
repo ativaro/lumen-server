@@ -12,10 +12,12 @@ import pytest
 
 import database
 import native_worker
+from accounts import no_quiet
 from database import connection
 from test_auth import account
 from test_desktop_app_session import RENEW
 from test_desktop_seat import app_session, asked, bearer, listed, pair, send, task
+from test_paired_computer import pc, refused as barred, run, woken_by
 from test_project_collections import create
 from test_tool_rights import refused
 
@@ -38,8 +40,8 @@ def thirty_days(left):
     return timedelta(days=30, minutes=-5) < left <= timedelta(days=30)
 
 
-def sent(credential):
-    answered = send(bearer(credential))
+def sent(credential, **extra):
+    answered = send(bearer(credential), **extra)
     assert answered.status_code == 200, answered.text
     return task(answered.json()["id"])
 
@@ -129,6 +131,83 @@ def test_a_refused_changing_tool_names_the_lapsed_confirmation_and_the_click(iso
     for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "ohne Rückfrage", "trennen muss sie nichts"):
         assert part in text, (part, text)
     assert "Verbindung wiederherstellen" not in text
+
+
+def running(credential, **extra):
+    """A question over this credential of the desktop, as the worker takes it up."""
+    with connection() as db:
+        return db.execute("""UPDATE tasks SET state='running',tools_enabled=true,lease_until=now()+interval '10 minutes'
+            WHERE id=%s RETURNING *""", (sent(credential, **extra)["id"],)).fetchone()
+
+
+def finish(identity):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s", (identity,))
+
+
+def confirm(owner, device):
+    assert owner.post(f"/api/devices/{device}/confirm", json={}).status_code == 200
+
+
+def test_after_she_confirmed_again_a_wake_of_that_conversation_reaches_her_computer(isolated_database, rust_server, monkeypatch):
+    """Her click reaches back (decision of 09.12.2026), also to a wake set while it was over; a program's turn does not."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, _ = account()
+    no_quiet(owner)
+    desktop = pair(owner)
+    device = desktop["device_id"]
+    pair(owner)  # another desktop of hers that counts says nothing about this one
+    lapse(device)
+    then = running(desktop["seat_token"])
+    assert then["asked"] and not then["watched"] and then["device_confirmation_expired"]
+    woken = woken_by(then)
+    # The same, and then a program began a turn in that conversation and had the wake set.
+    first = running(desktop["seat_token"])
+    finish(first["id"])
+    program = running(desktop["token"], parent_id=str(first["id"]))
+    assert program["conversation_id"] == first["conversation_id"] and not program["device_confirmation_expired"]
+    theirs = woken_by(program)
+    with pc(rust_server, desktop) as host:
+        barred(woken, device, "Programm")
+        confirm(owner, device)
+        assert run(woken, device)["exit_code"] == 0
+        barred(theirs, device, "Programm")
+        # Only while the desktop counts as her: over again, or without her key, the question counts no more.
+        lapse(device)
+        barred(woken, device, "Programm")
+        confirm(owner, device)
+        with connection() as db:
+            db.execute("UPDATE devices SET seat_hash=NULL WHERE id=%s", (device,))
+        barred(woken, device, "Programm")
+        assert len(host.requests) == 1
+
+
+def test_a_repeat_of_what_she_asked_while_it_was_over_is_watched_once_she_confirmed(isolated_database, rust_server):
+    owner, user = account()
+    desktop = pair(owner)
+    device = desktop["device_id"]
+    project = create(owner, "Projekt")
+    window, _ = app_session(bearer(desktop["seat_token"]), user, desktop)
+
+    def repeated(row):
+        finish(row["id"])
+        current = owner.get(f"/api/tasks/{row['id']}").json()
+        made = owner.post(f"/api/tasks/{row['id']}/rerun", json=dict(revision=current["revision"], request_id=str(uuid4())))
+        assert made.status_code == 200, made.text
+        finish(made.json()["id"])
+        return task(made.json()["id"])
+
+    lapse(device)
+    typed = sent(desktop["seat_token"])
+    in_project = asked(owner, window, project)  # a question in a project, from a window of the desktop
+    program = sent(desktop["token"])
+    for row in (typed, in_project):
+        assert row["device_confirmation_expired"] is True and repeated(row)["watched"] is False
+    confirm(owner, device)
+    for row in (typed, in_project):
+        again = repeated(row)
+        assert again["watched"] is True and again["asked"] is True and again["initiator_id"] == user["id"]
+    assert repeated(program)["watched"] is False
 
 
 @pytest.fixture
