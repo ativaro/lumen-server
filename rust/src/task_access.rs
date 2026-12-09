@@ -171,7 +171,7 @@ pub(crate) async fn bound(
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;
         }
         "audio" => {
-            let task:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT tools_enabled AND target='server'")
+            let task:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND (kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT tools_enabled OR jsonb_exists(engine_trace,'audio')) AND target='server'")
                 .bind(id).fetch_optional(tx.connection()).await?;
             let task = task.ok_or(ApiError(
                 StatusCode::NOT_FOUND,

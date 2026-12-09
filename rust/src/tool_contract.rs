@@ -330,7 +330,6 @@ mod policy_tests {
                 "lumen_infrastructure_propose",
                 "lumen_infrastructure_record",
                 "lumen_infrastructure_wish",
-                "lumen_media_script",
                 "lumen_media_speak",
                 "lumen_media_transcribe",
                 "lumen_memory_forget",

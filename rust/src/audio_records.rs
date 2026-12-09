@@ -239,7 +239,7 @@ async fn save(
             }
         }
         Device::Mobile(_) => {
-            let task = json!({"kind":"radio_script","context_ids":[],"attachments":body.attachments,"media_file":body.recording});
+            let task = json!({"kind":"speech","context_ids":[],"attachments":body.attachments,"media_file":body.recording});
             if !crate::mobile_events::task_sources(tx, &task).await? {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,

@@ -7,7 +7,9 @@ import {ToolActivity} from './tool-activity';
 import {MemorySources} from './memory-sources';
 import {TaskChanges} from './proposals';
 
-export function CodeTaskDetails({task,changed,close,children}:{task:Task;changed:(task:Task)=>void;close:()=>void;children?:ReactNode}) {
+export function CodeTaskDetails({task,changed,close,children,changes=true}:{task:Task;changed:(task:Task)=>void;close:()=>void;children?:ReactNode;
+  /** false in an app window that may not read a run's changes. */
+  changes?:boolean}) {
   const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),opener=useRef(document.activeElement);
   const [events,setEvents]=useState<{id:number;kind:string;created:string;payload:{state?:string}}[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -40,7 +42,7 @@ export function CodeTaskDetails({task,changed,close,children}:{task:Task;changed
     </details>
     {children}
     {task.result&&<section><h3>{tr(active?'Bisheriges Ergebnis':'Ergebnis')}</h3><Answer text={task.result}/></section>}
-    {task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true} navigation={false}/>}
+    {changes&&task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true} navigation={false}/>}
     <details><summary>{tr('Verlauf dieses Durchlaufs')}</summary><ol className="lc-task-events">
       {[...events].reverse().map(event=><li key={event.id}><time dateTime={event.created}>{new Date(event.created).toLocaleString(locale())}</time>
         <span>{tr(event.payload.state?states[event.payload.state]||event.payload.state:event.kind==='task.created'?'Auftrag angelegt':'Status aktualisiert')}</span></li>)}

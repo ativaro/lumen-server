@@ -274,10 +274,8 @@ pub(crate) async fn execute_with(
             | "lumen_media_library"
             | "lumen_media_result"
             | "lumen_media_transcribe"
-            | "lumen_media_script"
             | "lumen_media_speak"
             | "lumen_paired_media_transcribe"
-            | "lumen_paired_media_script"
             | "lumen_speak"
     ) {
         return crate::media_tools::execute(database, call, operation, input)

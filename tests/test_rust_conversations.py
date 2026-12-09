@@ -19,6 +19,14 @@ def create(client, **kwargs):
     return response.json()
 
 
+def earlier_script(owner):
+    """A script task of an earlier version (a kind of its own, no tools): nothing creates one now, it stays readable."""
+    job = create(owner)
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='radio_script',tools_enabled=false WHERE id=%s", (job["id"],))
+    return job
+
+
 def same(rust_server, client, path, **params):
     expected = client.get(path, params=params)
     actual = rust_server.get(path, params=params, headers=auth(client))
@@ -87,9 +95,7 @@ def test_native_mobile_task_views_hide_disallowed_audio(rust_server):
 
     owner, user, mobile, device = paired_mobile()
     regular = create(owner)
-    audio = owner.post(
-        "/api/media/script", json=dict(mode="radio", text="Synthetic", idempotency_key=str(uuid4()))
-    ).json()
+    audio = earlier_script(owner)
     for grants in [["tasks"], ["tasks", "media"]]:
         scopes(owner, device, grants)
         same(rust_server, mobile, "/api/tasks")
@@ -228,7 +234,7 @@ def test_native_code_app_reads_exact_plan_binding(rust_server):
     same(rust_server, client, "/api/tasks/" + str(task["id"]))
 
 
-def test_native_audio_app_reads_bound_script(rust_server):
+def test_native_audio_app_reads_its_own_script(rust_server):
     from test_desktop_app_session import paired
     from test_desktop_audio import scopes, connect
 
@@ -271,10 +277,7 @@ def test_native_mobile_keeps_changed_source_conflict(rust_server):
 
     owner, user, mobile, device = paired_mobile()
     source = immutable_file(uuid4(), DataOwner(user["id"]), user, "Source.txt", b"Synthetic source")
-    response = owner.post(
-        "/api/media/script", json=dict(mode="radio", text="Synthetic", idempotency_key=str(uuid4()))
-    )
-    job = response.json()
+    job = earlier_script(owner)
     reference = dict(kind="file", id=str(source["id"]), revision=1, mode="reference")
     with connection() as db:
         db.execute("UPDATE tasks SET attachments=%s WHERE id=%s", (Jsonb([reference]), job["id"]))

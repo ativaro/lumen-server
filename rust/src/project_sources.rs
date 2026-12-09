@@ -235,7 +235,7 @@ pub(crate) async fn resolve(
         (
             "task",
             "tasks",
-            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'state',state,'revision',revision) FROM tasks WHERE id=ANY($1) AND kind!='assistant' AND NOT dismissed",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'state',state,'revision',revision) FROM tasks WHERE id=ANY($1) AND (kind!='assistant' OR jsonb_exists(engine_trace,'audio')) AND NOT dismissed",
         ),
         (
             "url",

@@ -1,4 +1,5 @@
 """Native speech setup and dictation: pinned downloads are verified; a dictation leaves nothing behind."""
+import ctypes
 import hashlib
 import io
 import json
@@ -6,6 +7,7 @@ import os
 import threading
 import time
 import wave
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -172,10 +174,6 @@ def test_dictation_is_recognized_from_a_private_recording_and_leaves_nothing(mon
     # Digital silence never reaches the recognizer.
     assert owner.post(url, content=wav(sample=b"\0\0"), headers=headers).json() == {"text": ""}
     assert owner.post(url, content=b"x" * (16000 * 2 * 90 + 4097), headers=headers).status_code == 413
-    with connection() as db:
-        db.execute("SELECT pg_advisory_xact_lock(86249004)")
-        busy = owner.post(url, content=wav(), headers=headers)
-        assert busy.status_code == 409 and "läuft bereits" in busy.json()["detail"]
     # An account that ends during the recognition gets no text.
     monkeypatch.setenv("LUMEN_WHISPER_BIN", native_worker.script(
         tmp_path / "slow-recognizer", "i=0; while [ $i -lt 4000000 ]; do i=$((i+1)); done\n"
@@ -189,3 +187,72 @@ def test_dictation_is_recognized_from_a_private_recording_and_leaves_nothing(mon
     request.join(timeout=60)
     assert answers and answers[0].status_code == 401 and "Zu spät" not in answers[0].text
     assert not list((tmp_path / "scratch").iterdir())
+
+
+def test_the_recognizer_gets_as_many_threads_as_the_server_may_use_processors(monkeypatch, tmp_path):
+    allowed = sorted(os.sched_getaffinity(0))
+    if len(allowed) < 2:
+        pytest.skip("needs two processors")
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    native_worker.speech_engines(monkeypatch)
+    # The stand-in says how many threads it was given.
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", native_worker.script(
+        tmp_path / "counting", 'while [ $# -gt 1 ]; do [ "$1" = -t ] && threads=$2; shift; done\n'
+        """printf '{"transcription":[{"offsets":{"from":0,"to":900},"text":"%s"}]}' "$threads" > transcript.json"""))
+    owner, _ = account()
+    os.sched_setaffinity(0, allowed[:2])
+    try:
+        # The server starts with this first request and inherits the two processors.
+        spoken = owner.post("/api/speech/dictate", content=wav(), headers={"Content-Type": "audio/wav"})
+    finally:
+        os.sched_setaffinity(0, allowed)
+    assert spoken.status_code == 200 and spoken.json() == {"text": "2"}, spoken.text
+
+
+@contextmanager
+def reads(path):
+    """Asks whether anyone read the file's content since the last question (inotify IN_ACCESS)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    watch = libc.inotify_init1(os.O_NONBLOCK)
+    try:
+        assert libc.inotify_add_watch(watch, os.fsencode(path), 1) >= 0, ctypes.get_errno()
+
+        def happened():
+            seen = False
+            while True:
+                try:
+                    seen = bool(os.read(watch, 4096)) or seen
+                except BlockingIOError:
+                    return seen
+        yield happened
+    finally:
+        os.close(watch)
+
+
+def test_the_speech_model_is_hashed_once_and_again_after_every_change(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    native_worker.speech_engines(monkeypatch)
+    owner, _ = account()
+    model = next((tmp_path / "data/speech-models").iterdir())
+
+    def dictation():
+        return owner.post("/api/speech/dictate", content=wav(), headers={"Content-Type": "audio/wav"}).status_code
+
+    assert dictation() == 200
+    with reads(model) as read:
+        assert dictation() == 200
+        assert not read(), "an unchanged model is not hashed again"
+        old = model.stat()
+        # Overwritten in place with the same size and the old modification time: still found.
+        model.write_bytes(b"other")
+        os.utime(model, ns=(old.st_atime_ns, old.st_mtime_ns))
+        assert dictation() == 422 and read()
+        assert dictation() == 422, "a damaged model is never remembered as good"
+        model.write_bytes(b"model")
+        assert dictation() == 200
+    # Another file under the same name.
+    other = model.with_name("replacement")
+    other.write_bytes(b"other")
+    os.utime(other, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(other, model)
+    assert dictation() == 422

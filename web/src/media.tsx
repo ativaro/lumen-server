@@ -382,7 +382,7 @@ export function Media({
         {!meeting&&<button className="audio-processing-summary" onClick={()=>setSettingsOpen(true)}><span><span className={"audio-dot "+(ready?"ready":"")}/>{tr(ready?"Spracherkennung: lokal auf dem Server":"Spracherkennung einrichten")}</span><span>{tr("Text-KI")}: {model||processing?.generation.model||tr("Kontoeinstellung")}<SlidersHorizontal size={13}/></span></button>}
         {record&&!record.archived&&!embedded&&<InChat closed kind="recording" id={record.id} title={record.title}/>}
         {meeting&&record&&!record.archived&&!embedded&&!!text.trim()&&<AudioLinks key={record.id} record={record} disabled={busy||dirty||!canCreate}
-          summary={selectedTask?.kind==="meeting_summary"&&selectedTask.state==="completed"&&selectedTask.result?selectedTask:undefined}
+          summary={(selectedTask?.engine_trace?.audio==="meeting"||selectedTask?.kind==="meeting_summary")&&selectedTask.state==="completed"&&selectedTask.result?selectedTask:undefined}
           summarize={async()=>{const task=await submit("/media/script",{mode:"meeting",text,attachments,language,minutes,model:model||null}) as Task;await refresh();return task;}}/>}
         {audio&&<AudioPlayer src={audio} seek={seek} onClock={setClock}/>}
         {meeting?<>
@@ -437,7 +437,7 @@ export function Media({
         const saved=await uploadRecording(blob,title+".wav");setRecordingOpen(false);
         void run(async()=>{showFile(saved,await openFile(saved));if(toText)await transcribe(saved);else await refresh();});
       }finally{setRecordSaving(false);}}}/></dialog>}
-    {taskDetails&&selectedTask&&<CodeTaskDetails task={selectedTask} close={()=>setTaskDetails(false)} changed={value=>setSelectedTask(current=>current?.id===value.id&&value.revision>=current.revision?value:current)}>
+    {taskDetails&&selectedTask&&<CodeTaskDetails task={selectedTask} changes={!embedded} close={()=>setTaskDetails(false)} changed={value=>setSelectedTask(current=>current?.id===value.id&&value.revision>=current.revision?value:current)}>
       {selectedTask.kind==="speech"&&selectedTask.state==="completed"&&selectedTask.artifact_id&&<SpokenAudio file={selectedTask.artifact_id} embedded={embedded}/>}</CodeTaskDetails>}
   </div>;
 }

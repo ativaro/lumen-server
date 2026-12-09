@@ -299,13 +299,8 @@ impl Body {
         let sources = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
-        let notes_only = !task["routine_id"].is_null()
-            || matches!(
-                task["kind"].as_str(),
-                Some("radio_script" | "meeting_summary")
-            );
-        if notes_only && sources.iter().any(|row| row["kind"] != "note") {
-            // A routine or an Audio Studio script reads only notes released for Lumen.
+        if !task["routine_id"].is_null() && sources.iter().any(|row| row["kind"] != "note") {
+            // A routine reads only notes released for Lumen.
             return Err(Failure::Other);
         }
         // A task an app, a device or a saved automation owns is judged here by its owner's guard (`guard`),
@@ -1364,8 +1359,6 @@ fn native(task: &Value) -> bool {
         Some(
             "assistant"
                 | "text_transform"
-                | "radio_script"
-                | "meeting_summary"
                 | "transcription"
                 | "speech"
                 | "compose_pdf"

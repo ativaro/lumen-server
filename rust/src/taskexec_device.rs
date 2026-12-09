@@ -78,7 +78,7 @@ pub(crate) async fn sources(
                 required.insert("translate".to_owned());
             }
         }
-        Some("transcription" | "speech" | "radio_script" | "meeting_summary") => {
+        Some("transcription" | "speech") => {
             required.insert("media".to_owned());
         }
         _ => {}

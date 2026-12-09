@@ -36,8 +36,6 @@ class TaskRequest(BaseModel):
         "photo_edit",
         "photo_ocr",
         "speech",
-        "radio_script",
-        "meeting_summary",
     ] = "assistant"
     model: str | None = Field(default=None, max_length=200, pattern=r"^[a-zA-Z0-9_-]{1,80}/[^\s]{1,160}$")
     media_file: UUID | None = None

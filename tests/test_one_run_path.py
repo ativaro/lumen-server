@@ -119,14 +119,21 @@ def test_kinds_of_infrastructure_run():
 
 
 def test_a_button_with_a_text_is_no_kind_of_run():
-    """Der Knopf schickt den Namen eines Textes und Kennungen. Die Datei hält je Name nur den Text; der Server füllt ihn aus,
-    fragt nirgends, welcher es ist, und gibt keinem Text eigene Rechte, Werkzeuge oder Fristen."""
+    """Der Knopf schickt den Namen eines Textes und Kennungen oder Inhalt. Die Datei hält je Name nur den Text; der Server
+    füllt ihn aus, fragt nirgends, welcher es ist, und gibt keinem Text eigene Rechte, Werkzeuge oder Fristen."""
     orders = json.loads((ROOT / "server/infrastructure_orders.json").read_text())
-    assert orders and all(set(entry) == {"text"} for entry in orders.values()), HINT
+    studio = json.loads((ROOT / "server/audio_orders.json").read_text())
+    assert orders and studio and all(set(entry) == {"text"} for entry in [*orders.values(), *studio.values()]), HINT
+    for entry in studio.values():
+        assert set(re.findall(r"{(\w*)}", entry["text"])) <= {"minutes"}, HINT
     for entry in orders.values():
         assert "{systems}" in entry["text"] and set(re.findall(r"{(\w*)}", entry["text"])) <= {"systems", "finding"}, HINT
     everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
     assert not [name for name in orders if name in everything], HINT
+    # Die Namen der Audio-Texte heißen auch die zwei Ansichten des Studios („meeting“, „radio“) und kommen darum im Server
+    # vor. Wer ausfüllt, nennt keinen von beiden, und den am Auftrag mitgeschriebenen Namen liest niemand: nur, ob es ihn gibt.
+    assert not [name for name in studio if f'"{name}"' in production("audio.rs")], HINT
+    assert not re.search(r"""->>?\s*'audio'|trace"?\]\["audio"\]""", everything), HINT
 
 
 def test_a_plan_has_no_time_of_its_own():
@@ -237,3 +244,17 @@ def test_a_subtask_is_no_kind_of_run():
 
 def permitted_source():
     return block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
+
+
+def test_a_summary_or_a_listening_script_is_no_kind_of_run():
+    """Audio Studio: „Zusammenfassen“ und „Hörskript erstellen“ sind gewöhnliche Aufträge. Die früheren Arten nennt nur
+    noch, wer vorhandene Aufträge liest (task_read.rs: nicht erneut ausführbar); ob ein Auftrag aus dem Studio kommt, fragt
+    nur, wer dem Studio seine Aufträge zeigt, nie der Lauf. Beide Listen dürfen nur kürzer werden."""
+    sources = {str(path.relative_to(RUST)): production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs"))}
+    old = [name for name, text in sources.items() if "radio_script" in text or "meeting_summary" in text]
+    assert old == ["audio_media.rs", "audio_note.rs", "media_tools.rs", "mobile_events.rs", "task_access.rs", "task_api.rs", "task_read.rs"], HINT
+    label = [name for name, text in sources.items() if re.search(r"engine_trace(?:,|->>?)'audio'", text)]
+    assert label == ["audio_media.rs", "audio_note.rs", "project_links.rs", "project_sources.rs", "task_access.rs"], HINT
+    assert [name for name, text in sources.items() if "audio_orders" in text] == ["audio.rs"], HINT
+    # Kein Werkzeug legt ein Skript an: Im Lauf schreibt das Modell den Text selbst.
+    assert "media_script" not in "".join(sources.values()) + (ROOT / "server/tool_contract.json").read_text(), HINT

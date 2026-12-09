@@ -33,14 +33,13 @@ Use only the current allowed tool catalogue; loading this skill grants no access
   transcript or proof of speech. A configured text model does not provide speech
   recognition. Report missing components; never install or switch providers
   without a separate authorized action. A readiness check is not a transcription.
-- Use `lumen_media_script` with mode `meeting` for a selected transcript's summary
-  and mode `radio` for a listening script. Explicit ContextRefs carry the actual
-  source ID, kind, revision and reference/copy choice. Preserve source attribution;
+- Write a meeting summary or a listening script yourself: read the selected
+  transcript or sources and answer with the text. Preserve source attribution;
   do not invent decisions, people, deadlines or independent research.
 - Use `lumen_media_speak` only for text the user requested to turn into audio.
   The configured server voice produces a result; it does not start playback,
   access a microphone, broadcast or imitate a person.
-- These tools return queued jobs. Name the returned job and finish this turn.
+- Transcription and speech return queued jobs. Name the returned job and finish this turn.
   Do not wait or repeatedly poll for another model task while holding the worker.
   The result and its state appear in Lumen Audio Studio.
 

@@ -19,9 +19,11 @@ Keine heimliche Mikrofonaufnahme oder automatische Übertragung an Anbieter.
    unbestätigte Aufnahme. Quellenfreigaben werden bei Ausführung erneut geprüft.
 
 Im Gespräch startet `lumen_media_transcribe` einen dauerhaften Auftrag und liefert
-dessen ID. `lumen_media_result` liest später Status und fertiges Transkript oder
-Hörskript mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
+dessen ID. `lumen_media_result` liest später Status und fertiges Transkript
+mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
 Aufträge liefern keinen fertigen Text; lange Ergebnisse haben `next_offset`.
+Zusammenfassung und Hörskript schreibt Lumen im Gespräch selbst; die Knöpfe im
+Audio Studio legen dafür gewöhnliche Aufträge an (`docs/audio-desktop-boundary.md`).
 Das LLM kann so das Ergebnis selbst verwenden, ohne erneute Transkription oder
 manuelles Kopieren. Es wartet dafür nicht innerhalb derselben Modellrunde auf
 einen nachgelagerten Auftrag. Private Ergebnisse bleiben privat.
@@ -62,7 +64,11 @@ ohne Stimme; höchstens 90 Sekunden). Umgebungspegel bleibt einstellbar. Das Erg
 wird an den vorhandenen Entwurf angehängt, niemals automatisch an das LLM gesendet.
 
 `POST /api/speech/dictate` akzeptiert begrenztes Mono-PCM/WAV mit 16 kHz.
-Es verwendet dieselbe Offline-Erkennung und globale CPU-Begrenzung wie Meeting.
+Es verwendet dieselbe Offline-Erkennung wie das Audio Studio. Diktate laufen je API
+nacheinander in der Reihenfolge ihres Eingangs; ein Diktat wartet nicht auf eine
+Aufnahme des Workers und wird nicht abgewiesen, weil eine andere Erkennung läuft.
+Der Erkenner nutzt so viele Fäden, wie der Prozess Prozessoren nutzen darf
+(Zuordnung und CPU-Quote des Behälters), höchstens vier.
 Sitzung und Kontostatus werden während und nach der Erkennung erneut
 geprüft. Das Audio liegt nur in einem privaten temporären Verzeichnis (Compose:
 API-tmpfs); kein Dateien-, Aufgaben-, Gedächtnis- oder Ereigniseintrag entsteht.

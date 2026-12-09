@@ -158,3 +158,18 @@ def test_native_project_rerun_keeps_dependencies_and_disabled_automation(rust_se
     replay=restart(rust_server,owner,old,key)
     assert replay.status_code==200,replay.text
     assert replay.json()['id']==result['id'] and 'Changed again' not in replay.json()['prompt']
+
+
+def test_no_client_is_told_to_repeat_a_kind_the_server_no_longer_runs(rust_server):
+    owner,_=account()
+    old=owner.post('/api/tasks',json=body(kind='assistant')).json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='meeting_summary',tools_enabled=false WHERE id=%s",(old['id'],))
+    # While it is open the person can still stop it; ended or paused there is nothing to control (the phone offers
+    # "Erneut ausführen" by this flag alone).
+    assert owner.get('/api/tasks/'+old['id']).json()['can_control'] is True
+    for state in ('paused','completed','failed','cancelled','interrupted'):
+        with connection() as db:
+            db.execute('UPDATE tasks SET state=%s WHERE id=%s',(state,old['id']))
+        assert owner.get('/api/tasks/'+old['id']).json()['can_control'] is False,state
+        assert [row['can_control'] for row in owner.get('/api/tasks').json() if row['id']==old['id']]==[False],state

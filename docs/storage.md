@@ -248,7 +248,8 @@ gestartet hat, samt seinen Teilaufträgen, danach, was Lumen von sich aus beginn
 (Routinen, Wecken, Lernen), je nach Eingang. Solange Personen ständig fragen, wartet
 Lumens eigene Arbeit. Aufträge
 desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
-einzeln. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
+einzeln; ein Diktat läuft in der API und kann neben der Spracherkennung eines Auftrags
+rechnen. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
 an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
 Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
 eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,

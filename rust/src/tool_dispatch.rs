@@ -231,7 +231,6 @@ fn mode(name: &str) -> (&'static str, u64) {
         "lumen_inbox_task_create" => ("tool", 100),
         // One command on a system: the runtime cuts it off after 30 seconds.
         "lumen_infrastructure_run" => ("tool", 50),
-        "lumen_media_script" => ("tool", 45),
         // One request to a service: it answers within 15 seconds, the call is proven again around it.
         "lumen_service_read" => ("tool", 45),
         // These wait for a computer and end that wait themselves, below this time.

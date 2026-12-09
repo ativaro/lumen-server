@@ -13,6 +13,8 @@ async page => {
   for(let i=0;i<48000;i++)wav.writeInt16LE(Math.round(Math.sin(i/17)*12000),44+i*2);
   let records=[],saves=0,archives=0,recordings=[],jobs=[],uploads=0,transcriptions=0,scripts=0,details=0,heldContent=null,holdContent=false;
   let task={id:taskId,title:'Lumen Besprechung',kind:'transcription',prompt:'Aufnahme zu Text machen',state:'queued',revision:1,can_write:true,actor_id:user,created:'2026-10-21T10:00:00Z',error:null,result:null,attachments:[]};
+  // A script is an ordinary task the Studio asked for; its window may not read the changes of a run.
+  const ordered=()=>({...task,kind:'assistant',engine_trace:{audio:'meeting'}});
   const calls=[],blocked=[],errors=[];
   page.setDefaultTimeout(15000);page.on('pageerror',error=>errors.push(error.message));
   await page.unroute('**/api/**');
@@ -51,8 +53,8 @@ async page => {
       return route.fulfill({contentType:'audio/wav',body:wav});
     }
     if(path==='/api/media/transcribe'){transcriptions++;assert(request.postDataJSON().file_id===fileId,'Recognition did not get the recording itself');task={...task,media_file:fileId};jobs=[task];return send(task);}
-    if(path==='/api/media/script'){scripts++;scriptPayload=request.postDataJSON();return send({...task,kind:'meeting_summary'});}
-    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}if(holdTask)return send(task);task={...task,state:'completed',revision:2,result:nextResult};jobs=[task];return send(task);}
+    if(path==='/api/media/script'){scripts++;scriptPayload=request.postDataJSON();return send(ordered());}
+    if(path==='/api/tasks/'+taskId){details++;if(taskFetchFailure){taskFetchFailure=false;return route.fulfill({status:503,json:{detail:'Lumen Test · vorübergehend nicht erreichbar'}});}if(holdTask)return send(task);task={...task,state:'completed',revision:2,result:nextResult};jobs=[task];return send(scripts?ordered():task);}
     if(path==='/api/tasks/'+taskId+'/events')return send([{id:1,kind:'task.created',created:task.created,payload:{}}]);
     if(path==='/api/tasks/'+taskId+'/tools')return send([]);
     if(path==='/api/tasks/'+taskId+'/sources')return send({items:[],unavailable:0});

@@ -939,7 +939,6 @@
   "Bitte eine WAV-Aufnahme mit höchstens 32 MB aus diesem Projekt wählen.": "Choose a WAV recording of at most 32 MB from this project.",
   "Die lokale Spracherkennung ist noch nicht eingerichtet.": "Local speech recognition is not set up yet.",
   "Das Sprachmodell ist beschädigt. Bitte erneut einrichten.": "The speech model is damaged. Please set it up again.",
-  "Eine Spracherkennung läuft bereits. Bitte danach erneut starten.": "Speech recognition is already running. Please try again afterwards.",
   "Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten.": "Speech recognition requires mono WAV, 16 kHz, 16 bit and at most 15 minutes.",
   "Die Audioaufnahme ist unvollständig.": "The audio recording is incomplete.",
   "Sprache wird auf deinem Server erkannt …": "Recognizing speech on your server …",

@@ -98,12 +98,15 @@ export type Said = { key: string; text: string; read?: boolean };
 export type Task = {
   said?: Said[];
   engine_trace?: {
+    /** A script the Audio Studio asked for. */
+    audio?: "meeting" | "radio";
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
   inbox_context?: {title:string;url:string};
   project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research";format?:string|null;length?:"short"|"standard"|"detailed"}|null;
   actor_id?: string;
   can_write?: boolean;
+  can_control?: boolean;
   updated?: string;
   dismissed?: boolean;
   rerun_of?: string | null;

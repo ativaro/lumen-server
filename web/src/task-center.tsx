@@ -228,6 +228,7 @@ export function TaskCenter({
     selected &&
     selected.kind !== "compose_pdf" &&
     writable &&
+    selected.can_control !== false &&
     !selected.lumens_text &&
     (selected.actor_id === userId || !!selected.project_item_id) &&
     (terminal.has(selected.state) ||

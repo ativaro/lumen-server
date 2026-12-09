@@ -22,6 +22,7 @@ COPY server/code_capabilities.json ./server/code_capabilities.json
 COPY server/engine_contract.json ./server/engine_contract.json
 COPY server/lumen_about.json ./server/lumen_about.json
 COPY server/infrastructure_orders.json ./server/infrastructure_orders.json
+COPY server/audio_orders.json ./server/audio_orders.json
 COPY server/migrations ./server/migrations
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \

@@ -1,4 +1,4 @@
-//! Audio Studio tools of the assistant: the recording library, job results and the three
+//! Audio Studio tools of the assistant: the recording library, job results and the two
 //! producers. Sources keep their account, audience and device grants; nothing here plays,
 //! records or sends audio anywhere.
 use crate::{
@@ -25,10 +25,7 @@ struct Result_ {
 fn paired(name: &str) -> bool {
     matches!(
         name,
-        "lumen_media_library"
-            | "lumen_paired_media_transcribe"
-            | "lumen_paired_media_script"
-            | "lumen_speak"
+        "lumen_media_library" | "lumen_paired_media_transcribe" | "lumen_speak"
     )
 }
 
@@ -205,7 +202,6 @@ pub(crate) async fn execute(
             return Ok(value);
         }
         "lumen_media_transcribe" | "lumen_paired_media_transcribe" => "transcribe",
-        "lumen_media_script" | "lumen_paired_media_script" => "script",
         "lumen_media_speak" | "lumen_speak" => "speak",
         _ => return Err(invalid()),
     };

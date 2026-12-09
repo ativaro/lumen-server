@@ -263,3 +263,23 @@ def test_mobile_audio_records_keep_media_and_tasks_path_grants():
     scopes(owner, device, ['media'])
     assert mobile.get('/api/media/records').status_code == 403
     assert mobile.post('/api/media/records', json=body).status_code == 403
+
+
+def test_a_script_of_the_phone_is_an_ordinary_run_and_a_job_of_its_audio_studio(monkeypatch):
+    owner, _, phone, identity = paired_mobile()
+    scopes(owner, identity, ['media', 'tasks', 'notes'])
+    note = owner.post('/api/documents', json=dict(kind='note', title='Chosen', body='Chosen note', ai_allowed=True)).json()
+    reference = dict(kind='note', id=note['id'], revision=note['revision'], mode='reference')
+    # The request of the installed app (build 52): mode, text, language, minutes, key.
+    queued = phone.post('/api/media/script', json=dict(mode='meeting', text='[00:00] Wort.', language='de', minutes=5,
+                                                       attachments=[reference], idempotency_key=str(uuid4())))
+    assert queued.status_code == 200, queued.text
+    job = queued.json()
+    assert job['kind'] == 'assistant' and job['tool_device_id'] == identity
+    prompts = []
+    monkeypatch.setattr(task_execution, 'respond', lambda row, context, *args: prompts.append(row['prompt']) or '## Zusammenfassung')
+    task_execution.execute(job['id'])
+    done = phone.get('/api/tasks/' + job['id']).json()
+    assert done['state'] == 'completed' and done['result'] == '## Zusammenfassung', done
+    assert prompts[0].startswith('Fasse die Aufnahme zusammen.') and 'Sprache: de' in prompts[0]
+    assert [row['id'] for row in phone.get('/api/media/tasks').json()] == [job['id']]
