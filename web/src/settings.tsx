@@ -18,6 +18,7 @@ import {
   ArrowUpRight,
   Monitor,
   CalendarClock,
+  Info,
 } from "lucide-react";
 import { type Profile } from "./api";
 import { tr, LanguageSwitch } from "./i18n";
@@ -72,6 +73,7 @@ const icons: Record<string, typeof Settings> = {
   "storage": HardDrive,
   "search-model": Search,
   "administration": Settings,
+  "about": Info,
 };
 const sections = about.settings.sections.map(item => ({ ...item, scope: item.scope as Scope, icon: icons[item.id] }));
 type Section = (typeof sections)[number];
@@ -357,6 +359,22 @@ export function SettingsPage(props: Props) {
         return <ServerUpdates active={current.id === "updates"} />;
       case "diagnostics":
         return <DiagnosticsSettings />;
+      case "about":
+        return (
+          <section className="panel form-panel">
+            <div className="settings-row">
+              <span><strong>{tr("Lizenz")}</strong></span>
+              <span className="settings-tag">{about.license}</span>
+            </div>
+            <a className="settings-destination" href="/notices/SOURCE.txt" target="_blank" rel="noopener noreferrer">
+              <span>
+                <strong>{tr("Quellcode")}</strong>
+                <small>{tr("Wo der Quellcode dieser Version liegt und wie du ihn bekommst.")}</small>
+              </span>
+              <ArrowUpRight size={19} />
+            </a>
+          </section>
+        );
       case "search-model":
         return <MemorySearchStatus />;
       case "administration":

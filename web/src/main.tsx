@@ -271,6 +271,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
         <footer>
           <ShieldCheck size={16} />
           {tr("Dein Bereich ist nur für dich sichtbar.")}
+          <a href="/notices/SOURCE.txt" target="_blank" rel="noopener noreferrer">{tr("Quellcode")}</a>
         </footer>
       </section>
     </main>

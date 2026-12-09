@@ -749,6 +749,13 @@ code {
   color: var(--muted);
   font-size: 11px;
 }
+.auth-form footer a {
+  margin-inline-start: auto;
+  padding-block: 16px;
+  margin-block: -16px;
+  color: inherit;
+  text-decoration: underline;
+}
 .loading {
   display: flex;
   align-items: center;

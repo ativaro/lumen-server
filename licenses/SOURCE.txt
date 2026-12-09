@@ -1,0 +1,17 @@
+Lumen Server: source code
+
+License:   GNU Affero General Public License, version 3 only (AGPL-3.0-only).
+           The full text is the file LICENSE of the source code.
+
+Lumen Server is free software. Everyone who uses it over the network may get the
+complete source code of the version that is running here, free of charge:
+
+Source:    ADDRESS-NOT-SET
+
+Which version runs here: the administrators of this server see its revision under
+Settings > Updates. Take the source code of that revision. If this server runs a
+changed version, its operator offers the source code of that version in the same
+way (AGPL section 13); ask the operator if you cannot find it.
+
+Other components keep their own licenses: see THIRD_PARTY_NOTICES.md in the source
+code and the notices of this server under /notices/.
