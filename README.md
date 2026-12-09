@@ -183,6 +183,10 @@ Lumen Server is licensed under [AGPL-3.0-only](LICENSE). [`LICENSE-PLAN.md`](LIC
 
 A running server shows its license and where its source code is: under **Settings → About**, on the sign-in page and at `/notices/SOURCE.txt`, which is the file [`licenses/SOURCE.txt`](licenses/SOURCE.txt) (AGPL section 13). If you run a modified version, offer its source code in the same way. The `Source:` line in that file is where the address goes.
 
+## Contributing
+
+Bug reports are welcome as issues. Pull requests are welcome after you have accepted the [Contributor Agreement](CONTRIBUTOR-AGREEMENT.md). [`CONTRIBUTING.md`](CONTRIBUTING.md) explains how.
+
 ## Known limits
 
 - There are no prebuilt packages and no one-command installer yet. Today you build from source.
