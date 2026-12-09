@@ -64,7 +64,7 @@ async page => {
  // The same holds for every page that stays mounted behind another one: Drive behind the Reader.
  await page.unrouteAll({behavior:'wait'});
  const fileId='30000000-0000-4000-8000-000000000009';
- const file={id:fileId,family:fileId,name:'Zettel.txt',mime:'text/plain',size:4,version:1,revision:1,current:true,trashed:false,folder_id:null,can_write:true,created:'2026-12-09T08:00:00Z',updated:'2026-12-09T08:00:00Z'};
+ const file={id:fileId,family:fileId,name:'Zettel.md',mime:'text/markdown',size:4,version:1,revision:1,current:true,trashed:false,folder_id:null,can_write:true,created:'2026-12-09T08:00:00Z',updated:'2026-12-09T08:00:00Z'};
  await page.route('**/api/**',route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});

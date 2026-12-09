@@ -91,7 +91,8 @@ async page => {
  }
  scope='notes';await page.goto(origin+'/?app=note&presentation=desktop');
  await page.getByRole('heading',{name:'Lumen Notes',exact:true}).waitFor();
- scope='projects';await page.getByRole('alert').filter({hasText:'Anmeldung erforderlich.'}).waitFor();
+ // The open window's session now belongs to another app: the refresh keeps the profile, the shell refuses the app.
+ scope='projects';await page.getByRole('alert').filter({hasText:/Anmeldung erforderlich\.|Diese App ist nicht verfügbar\./}).waitFor();
  assert(await page.locator('.knowledge-layout').count()===0,'Changed app binding retained Notes');
  scope='compose';
  await page.goto(origin+'/?app=translate&presentation=desktop&task='+id+'&document='+id);
