@@ -993,8 +993,8 @@ pub(crate) async fn tool(
         _ => return Err(invalid()),
     };
     let mut body = call.arguments.clone();
-    // The rule of every free line to the outside: not once a run nobody watches holds private and
-    // foreign content (`acts::exposed`). The command still runs, without any network.
+    // No network once a run nobody watches holds private and foreign content (`acts::exposed`):
+    // the command still runs.
     let offline = operation == "run"
         && !call.watched()
         && crate::acts::exposed(&mut call.request, task).await?;

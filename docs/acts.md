@@ -309,12 +309,12 @@ Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperr
 - **Fremdes und Privates gelesen:** Hat der Lauf Privates der Person gelesen (ein abgeschlossener Beleg eines
   Werkzeugs mit `reads_private`, eine mitgegebene Quelle, auch die Erinnerungen, die jeder Lauf zu seinem Auftrag
   bekommt) **und** Fremdes (`acts::exposed`), ruft er keinen
-  Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug; am Lesezugang
-  nimmt `lumen_infrastructure_run` nur Zeilen, die wörtlich in einer freigegebenen Aufgabe stehen;
-  `lumen_infrastructure_measure` richtet keinen Messwert mehr ein (Schwellen bleiben Vorschläge); die drei
-  Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten. Die Antwort sagt warum. Wo ein
-  Lauf nichts Privates gelesen und nichts davon mitbekommen hat (eine Routine mit ihrem Dienst oder eine
-  Systemprüfung, zu deren Auftrag keine Erinnerung passt), bleibt alles wie bisher.
+  Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug; die drei
+  Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten, und Lumens eigener Rechner läuft
+  ohne Netz. Die Antwort sagt warum. Wo ein Lauf nichts Privates gelesen und nichts davon mitbekommen hat
+  (etwa eine Routine mit ihrem Dienst), bleibt alles wie bisher. Das freie Lesen über einen Lesezugang
+  (`lumen_infrastructure_run`) und das Einrichten von Messwerten (`lumen_infrastructure_measure`) gehören
+  seit der Entscheidung der Person vom 09.12.2026 nicht dazu: Sie gehen in jedem Lauf gleich.
 - **Automatische Übernahme von Notizvorschlägen** am Ende des Laufs (`proposal_decision::finish`, Regel
   `edit_notes` der Sammlung) folgt derselben Regel wie ein Schritt: ohne Zuschauer nur bei „ohne Rückfrage“
   im Bereich Notizen, Schalter an und nichts Fremdes gelesen; sonst bleibt es ein Vorschlag.
