@@ -8,6 +8,7 @@ import { AppIcon } from "./app-icon";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Folder, FolderPlus, FolderUp, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
+import { gone, lastRead } from "./read-requests";
 import { tr, locale } from "./i18n";
 import { InChat } from "./chat-links";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
@@ -141,16 +142,28 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const rows = !loaded || missingFolder ? [] : scope === "trash" ? trash : files;
   const title = currentFolder?.name ?? tr(({ all: "Meine Dateien", shared: "Mit mir geteilt", recent: "Zuletzt geändert", favorites: "Favoriten", trash: "Papierkorb", sources: "Server-Verzeichnisse" } as Record<string, string>)[scope] || "Meine Dateien");
 
-  async function load(signal?: AbortSignal) {
-    const sequence=++loadSequence.current;
+  type Stored = typeof usage;
+  type Photos = {libraries: PhotoLibrary[]; supported_mimes: string[]};
+  const noPhotos = (profile: Profile) => !!profile.user.capabilities && !profile.user.capabilities.includes("photos");
+  function browsePath() {
     const params=new URLSearchParams({scope:folderRequested||scope==="sources"?"recent":scope,query,sort,filter,offset:String(offset)});
     if(folderRequested)params.set("folder",scope);
+    return "/drive/browse?"+params;
+  }
+  function publish(profile: Profile, page: Inventory, stored: Stored, library: Photos) {
+    setTrashCount(page.trash_count);
+    setPhotoLibraries(library.libraries); setPhotoMimes(library.supported_mimes); setAccount(profile);
+    setFiles(page.items.filter(f=>!f.trashed)); setTrash(page.items.filter(f=>f.trashed)); setFolders(page.folders);
+    setNextOffset(page.next_offset);setHits(page.matches);setUsage(stored);setLoaded(true);
+  }
+  async function load(signal?: AbortSignal) {
+    const sequence=++loadSequence.current;
     const profileRequest = api<Profile>("/me", undefined, undefined, signal);
     const requests = [
       profileRequest,
-      api<Inventory>("/drive/browse?"+params,undefined,undefined,signal),
-      api<{used: number; limit: number; files: number; application: number}>("/files-storage", undefined, undefined, signal),
-      profileRequest.then(profile => !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]; supported_mimes: string[]}>("/photos/settings", undefined, undefined, signal) : {libraries: [], supported_mimes: []}),
+      api<Inventory>(browsePath(),undefined,undefined,signal),
+      api<Stored>("/files-storage", undefined, undefined, signal),
+      profileRequest.then(profile => noPhotos(profile) ? {libraries: [], supported_mimes: []} : api<Photos>("/photos/settings", undefined, undefined, signal)),
     ] as const;
     const [profile, page, stored, library] = await Promise.all(requests).finally(() => Promise.allSettled(requests));
     const focus=selectedRef.current;
@@ -160,16 +173,17 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       catch(e){if(![403,404].includes((e as {status?:number}).status??0))throw e;}
     }
     if (signal?.aborted || sequence!==loadSequence.current) return;
-    setTrashCount(page.trash_count);
-    setPhotoLibraries(library.libraries); setPhotoMimes(library.supported_mimes); setAccount(profile);
-    setFiles(page.items.filter(f=>!f.trashed)); setTrash(page.items.filter(f=>f.trashed)); setFolders(page.folders);
-    setNextOffset(page.next_offset);setHits(page.matches);setUsage(stored);setLoaded(true);
+    publish(profile, page, stored, library);
     setSelected(old=>old?.id===focus?.id?focused:old);
   }
   useEffect(() => {
     const c = new AbortController();
     setLoaded(false);setChecked([]);setLinkedFiles([]);
-    load(c.signal).catch(e => { if (!c.signal.aborted) setError(e.message); });
+    // What was last read for this view shows at once; the read behind it replaces it.
+    const profile = lastRead<Profile>("/me"), page = lastRead<Inventory>(browsePath()), stored = lastRead<Stored>("/files-storage");
+    const library = profile && noPhotos(profile) ? {libraries: [], supported_mimes: []} : lastRead<Photos>("/photos/settings");
+    if (profile && page && stored && library) publish(profile, page, stored, library);
+    load(c.signal).catch(e => { if (!c.signal.aborted) { if (gone(e)) setLoaded(false); setError(e.message); } });
     return () => c.abort();
   }, [scope,sort,filter,query,offset]);
   useEffect(() => {

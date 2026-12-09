@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, typ
 import { Bookmark, MoreHorizontal, Plus } from "lucide-react";
 import { api, type Task } from "./api";
 import { openPage } from "./chat-links";
+import { gone, lastRead } from "./read-requests";
 import { locale, tr, useLanguage } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { Empty, PageTitle } from "./ui";
@@ -73,8 +74,9 @@ const shut = (element: Element) => element.closest("dialog")?.close();
 
 export function Bookmarks() {
   useLanguage();
-  const [tiles, setTiles] = useState<Tile[] | null>(null);
-  const [trash, setTrash] = useState<Tile[]>([]);
+  const [known] = useState(() => lastRead<{ tiles: Tile[]; trash: Tile[] }>("/bookmarks"));
+  const [tiles, setTiles] = useState<Tile[] | null>(known?.tiles ?? null);
+  const [trash, setTrash] = useState<Tile[]>(known?.trash ?? []);
   const [open, setOpen] = useState<{ edit: boolean; id: string } | null>(null);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
@@ -98,7 +100,7 @@ export function Bookmarks() {
       setChecking(true);
       const now = await api<{ tiles: Tile[] }>("/bookmarks/check", {});
       setTiles(shown => shown && shown.map(tile => now.tiles.find(row => row.id === tile.id && row.url === tile.url) ?? tile));
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { if (gone(e)) { setTiles(null); setTrash([]); } setError((e as Error).message); }
     finally { setChecking(false); }
   }, [measure]);
 

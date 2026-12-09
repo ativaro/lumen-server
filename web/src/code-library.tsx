@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Boxes, Clock3, Code2, Info, Plus, Star, Upload, RefreshCw, Wrench, Workflow, X } from "lucide-react";
 import { api, states, type Task } from "./api";
+import { gone, lastRead } from "./read-requests";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import help from "./code-library-help.json";
@@ -64,10 +65,12 @@ export function CodeLibrary({initialId,initialRun,onSelect,onDirty,openTask,go,u
   })();return()=>controller.abort();},[]);
   useEffect(()=>{
     preview.current?.close();
-    const controller=new AbortController();request.current=controller;setLoading(true);setRows([]);setNext(null);
+    const controller=new AbortController();request.current=controller;
+    const known=lastRead<{items:Entry[];next:number|null}>("/code-library?"+filters);
+    setLoading(!known);setRows(known?.items??[]);setNext(known?.next??null);
     const timer=setTimeout(()=>{void api<{items:Entry[];next:number|null}>("/code-library?"+filters,undefined,undefined,controller.signal).then(result=>{
       if(!controller.signal.aborted){setRows(result.items);setNext(result.next);}
-    }).catch(e=>{if(!controller.signal.aborted)setError(e.message);}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});},120);
+    }).catch(e=>{if(!controller.signal.aborted){if(gone(e)){setRows([]);setNext(null);}setError(e.message);}}).finally(()=>{if(!controller.signal.aborted)setLoading(false);});},120);
     return()=>{clearTimeout(timer);controller.abort();};
   },[filters,refresh]);
   useEffect(()=>{
