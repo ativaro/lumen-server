@@ -1,6 +1,7 @@
 //! Durable account cursors; each batch rechecks the current session and RLS.
 //! PostgreSQL says when to read (migration 287): one listener per process, every open stream waits on it. A
 //! notification is only a hint; a stream that hears nothing still looks by itself, so a lost one only costs time.
+//! It also says whom a commit can concern (migration 306): only their streams look at once.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -20,7 +21,7 @@ use std::{
     collections::{HashMap, VecDeque},
     convert::Infallible,
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -30,8 +31,8 @@ use tokio::sync::Notify;
 /// The longest an open stream waits without looking.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(15);
 /// The shortest time between two looks of one stream.
-// every commit with events wakes every open stream, each then reads at most 20 times a second.
-// Telling them apart by owner (shared Drive items cross owners) is the next step if a busy server shows it.
+// a commit wakes the streams of those it can concern, each then reads at most 20 times a second. Project
+// events and shared Drive items name nobody and still wake all; name their readers too if a busy server shows it.
 const PACE: Duration = Duration::from_millis(50);
 /// Events of one read, and sent ids a stream remembers.
 const PAGE: usize = 200;
@@ -59,6 +60,8 @@ impl Default for Heard {
 struct Ear {
     heard: Mutex<Heard>,
     ring: Notify,
+    /// Whose stream this is; while unknown, everything rings.
+    who: OnceLock<String>,
 }
 
 #[derive(Default)]
@@ -70,8 +73,8 @@ struct Room {
 
 impl Room {
     /// `low` is the lowest event id of a commit, `i64::MAX` for a change of access and `i64::MIN` when something
-    /// may have gone unheard.
-    fn tell(&mut self, low: i64) {
+    /// may have gone unheard. `whom` lists the accounts a commit can concern; empty, it may concern anybody.
+    fn tell(&mut self, low: i64, whom: &str) {
         if low < i64::MAX {
             self.newest = self.newest.max(low);
         }
@@ -85,7 +88,10 @@ impl Room {
                 i64::MIN => (heard.low, heard.again) = (low, true),
                 _ => (heard.low, heard.high) = (heard.low.min(low), heard.high.max(low)),
             }
-            ear.ring.notify_one();
+            // Everybody keeps what was announced, so their next look covers it; only the concerned look now.
+            if whom.is_empty() || ear.who.get().is_none_or(|who| whom.contains(who.as_str())) {
+                ear.ring.notify_one();
+            }
             true
         });
     }
@@ -106,18 +112,20 @@ impl Live {
             listening: listening.clone(),
         };
         tokio::spawn(async move {
-            let tell = |low| room.lock().expect("event room").tell(low);
+            let tell = |low, whom: &str| room.lock().expect("event room").tell(low, whom);
             loop {
                 if let Ok((pool, mut listener)) = db.push_listener().await {
                     listener.eager_reconnect(false);
                     if listener.listen("lumen_events").await.is_ok() {
                         listening.store(true, Ordering::Relaxed);
-                        tell(i64::MIN);
+                        tell(i64::MIN, "");
                         while let Ok(Some(hint)) = listener.try_recv().await {
-                            tell(hint.payload().parse().unwrap_or(i64::MAX));
+                            let said = hint.payload();
+                            let (low, whom) = said.split_once(' ').unwrap_or((said, ""));
+                            tell(low.parse().unwrap_or(i64::MAX), whom);
                         }
                         listening.store(false, Ordering::Relaxed);
-                        tell(i64::MIN);
+                        tell(i64::MIN, "");
                     }
                     drop(listener);
                     pool.close().await;
@@ -169,6 +177,11 @@ impl Follow {
             floor: 0,
             sent: VecDeque::new(),
         }
+    }
+
+    /// This is that account's stream: a commit that cannot concern it does not wake it.
+    pub(crate) fn of(&self, account: uuid::Uuid) {
+        let _ = self.ear.who.set(account.to_string());
     }
 
     /// The stream starts, or starts over, after this id.
@@ -367,6 +380,7 @@ pub(crate) async fn stream(
             .fetch_one(tx.connection())
             .await?;
     }
+    follow.of(tx.session.id);
     tx.commit().await?;
     follow.begin(after);
     let state = Stream {
@@ -450,7 +464,7 @@ mod tests {
             room: Default::default(),
             listening: Arc::new(AtomicBool::new(true)),
         };
-        let tell = |id| live.room.lock().unwrap().tell(id);
+        let tell = |id| live.room.lock().unwrap().tell(id, "");
         tell(20); // before the stream listens
         let mut follow = Follow::new(&live);
         follow.begin(10);
@@ -470,5 +484,37 @@ mod tests {
         assert_eq!(look(&[i64::MIN]), 10); // something went unheard
         live.listening.store(false, Ordering::Relaxed);
         assert_eq!(look(&[]), 10); // deaf: from the stream's place, as before
+    }
+
+    #[test]
+    fn a_commit_wakes_only_whom_it_can_concern_and_the_others_still_read_it_later() {
+        use futures_util::FutureExt;
+        let live = Live {
+            room: Default::default(),
+            listening: Arc::new(AtomicBool::new(true)),
+        };
+        let (anna, ben) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mut follows = [Follow::new(&live), Follow::new(&live), Follow::new(&live)];
+        follows[0].of(anna);
+        follows[1].of(ben); // the third has no account yet
+        let tell = |id, whom: &str| live.room.lock().unwrap().tell(id, whom);
+        let rang = |follows: &[Follow; 3]| {
+            follows
+                .each_ref()
+                .map(|follow| follow.ear.ring.notified().now_or_never().is_some())
+        };
+        tell(20, &anna.to_string());
+        assert_eq!(rang(&follows), [true, false, true]);
+        tell(21, &format!("{} {anna}", uuid::Uuid::new_v4()));
+        assert_eq!(rang(&follows), [true, false, true]);
+        tell(22, ""); // a project or shared Drive event
+        assert_eq!(rang(&follows), [true, true, true]);
+        tell(i64::MAX, ""); // access changed
+        assert_eq!(rang(&follows), [true, true, true]);
+        tell(30, &anna.to_string());
+        follows[1].begin(10);
+        follows[1].look(10);
+        follows[1].settled();
+        assert_eq!(follows[1].look(10).0, 30); // not woken, yet it knows how far its look went
     }
 }

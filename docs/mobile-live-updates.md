@@ -26,6 +26,10 @@ connection per server process, and at least every 15 seconds. Authorization is
 rechecked in a short transaction with each of these reads; no database connection
 is retained while a stream sleeps. A lost notification only delays: without the
 listener a stream looks every second.
+A notification of new events also names the accounts they can concern
+(migration 306), where nobody else may read them: personal events other than
+files and folders. Only those accounts' streams read at once; the others take
+them in at their next look. Project and Drive events name nobody and wake all.
 Event ids are taken before commit, so a notification names the lowest new id and
 a stream that already sent a higher one reads back to it, sending nothing twice;
 the SSE ID never moves backwards. Publication locks prevent skipping an earlier

@@ -203,7 +203,7 @@ def test_native_stream_is_told_at_once_and_loses_nothing(rust_server):
 
 def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_server):
     """Somebody else's events are examined once. An own event that commits late, with a lower id than theirs, still
-    arrives, and so does the next one."""
+    arrives, and so does the next one. Theirs are file events, which wake every stream (migration 306)."""
     import json
     import time
 
@@ -212,8 +212,8 @@ def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_
 
     def insert(db, who):
         return db.execute(
-            "INSERT INTO events(data_owner,kind,payload) VALUES(%s,'test.late',%s) RETURNING id",
-            (DataOwner(who["id"]), Jsonb({"id": str(uuid4())})),
+            "INSERT INTO events(data_owner,kind,payload) VALUES(%s,%s,%s) RETURNING id",
+            (DataOwner(who["id"]), "test.late" if who is user else "file.late", Jsonb({"id": str(uuid4())})),
         ).fetchone()["id"]
 
     def arrives(lines):
@@ -237,6 +237,41 @@ def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_
         with connection(user["id"]) as db:
             own = insert(db, user)
         assert arrives(lines) == own
+
+
+def test_a_commit_names_whom_it_can_concern():
+    """Migration 306: personal events name their accounts, so that only their streams look at once. Anything another
+    account may read as well names nobody, which wakes every stream."""
+    import os
+
+    import psycopg
+
+    (_, ann), (_, ben) = account(), account()
+
+    def told(*rows):
+        with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], autocommit=True) as ear:
+            ear.execute("LISTEN lumen_events")
+            with connection() as db:
+                ids = [db.execute(
+                    "INSERT INTO events(data_owner,kind,payload) VALUES(%s,%s,'{}') RETURNING id",
+                    (DataOwner(who["id"]), kind),
+                ).fetchone()["id"] for who, kind in rows[:1]]
+                if rows[1:]:
+                    db.execute(
+                        "INSERT INTO events(data_owner,kind,payload) SELECT ROW(who,NULL)::lumen_data_owner,kind,'{}' "
+                        "FROM unnest(%s::uuid[],%s::text[]) AS t(who,kind)",
+                        ([who["id"] for who, _ in rows[1:]], [kind for _, kind in rows[1:]]),
+                    )
+            heard = [note.payload for note in ear.notifies(timeout=2, stop_after=2 if rows[1:] else 1)]
+        assert heard[0].split(" ")[0] == str(ids[0])
+        return [sorted(payload.split(" ")[1:]) for payload in heard]
+
+    assert told((ann, "chat.changed")) == [[str(ann["id"])]]
+    assert told((ann, "chat.changed"), (ann, "chat.changed"), (ben, "task.changed"))[1] == sorted(
+        [str(ann["id"]), str(ben["id"])])
+    for shared in ("file.updated", "folder.changed"):
+        assert told((ann, shared)) == [[]]
+        assert told((ann, "chat.changed"), (ann, "chat.changed"), (ann, shared))[1] == []
 
 
 @pytest.mark.parametrize("how", ["shared", "moved", "folder-moved", "restored"])
