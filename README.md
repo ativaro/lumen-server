@@ -75,8 +75,8 @@ You need:
 
 - A server with **Ubuntu Server 26.04 LTS** (x86_64, at least 2 processor cores). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
 - **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu Server 26.04 LTS has a new enough kernel. In a virtual machine, set the processor type to "host".
-- Room for Docker, updates and your own content. The API image alone takes about 5.7 GiB unpacked. The meaning search keeps about 500 MiB of memory, shared by all accounts. Other services and jobs need more.
-- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built.
+- Room for Docker, updates and your own content. The five images together are 5.17 GB. On a fresh Ubuntu Server, the installation uses about 7.4 GiB of disk space in total, an increase of about 5.7 GiB. The meaning search keeps about 500 MiB of memory, shared by all accounts. Other services and jobs need more.
+- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.7 GB, 121 MiB of it Ubuntu packages for Docker. On a fast connection the command takes about 3 minutes (2 min 50 s measured); slower connections take longer.
 
 Run this on the server:
 
@@ -272,3 +272,4 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 - [Install and operate](deploy/container/README.md)
 - [Running from a development checkout](deploy/README.md)
 - [Security](SECURITY.md)
+- Open-source credits: [CREDITS.md](CREDITS.md) thanks the most important projects Lumen Server builds on; the complete inventory with versions and license texts is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
