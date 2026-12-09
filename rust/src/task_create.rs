@@ -372,6 +372,37 @@ fn classify(
     }
 }
 
+/// Her desktops that count as her right now: her own key of it and a confirmation that still runs. What she asked
+/// while the confirmation of one of them was over (`tasks.device_confirmation_expired`) counts as hers again as long as
+/// this holds: her click reaches back to it (decision of 09.12.2026). A program's turn shows no key, so it never
+/// carries that column and never counts again.
+pub(crate) async fn confirmed_desktops(tx: &mut RequestTransaction) -> Result<Vec<Uuid>, ApiError> {
+    let user = tx.session.id;
+    // Device rows are server-owned.
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let desktops = sqlx::query_scalar("SELECT id FROM devices WHERE user_id=$1 AND NOT revoked AND seat_hash IS NOT NULL AND confirmed_until>clock_timestamp()")
+        .bind(user)
+        .fetch_all(tx.connection())
+        .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    Ok(desktops)
+}
+
+/// Whether the task `id` is such a question, so that „Wiederholen“ takes it as one she typed.
+pub(crate) async fn confirmed_since(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<bool, ApiError> {
+    let desktops = confirmed_desktops(tx).await?;
+    Ok(sqlx::query_scalar("SELECT coalesce(device_confirmation_expired AND tool_device_id=ANY($2),false) FROM tasks WHERE id=$1")
+        .bind(id)
+        .bind(desktops)
+        .fetch_one(tx.connection())
+        .await?)
+}
+
 /// Writes who began the task (`asked`: the person, or Lumen on its own), who started it and whether she watches
 /// it (`classify`), once, where it is created. The one writer of these columns: a place that creates a task
 /// and begins it for Lumen, not for the person, calls it with the clock start.

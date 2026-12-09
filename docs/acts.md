@@ -124,6 +124,10 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Lauf ohne Zuschauer der Stufe seines Bereichs, „ohne Rückfrage“ eingeschlossen), und ein „Ja“ über den Desktop wird
   abgelehnt. Geprüft wird bei jeder Anfrage, auch in einer schon ausgestellten App-Sitzung. Die Geräteliste nennt
   `confirmed_until` und `confirmation_expired`.
+  **Der Klick wirkt zurück** (Entscheidung vom 09.12.2026): Solange das Gerät wieder bestätigt ist, zählt, was während
+  des Ablaufs dort gefragt wurde, wieder als ihres (`task_create::confirmed_desktops`): Wecker dieser Gespräche kommen
+  an ihren Rechner, auch solche, die in der abgelaufenen Zeit gestellt wurden, und „Wiederholen“ auf eine solche Frage
+  ist ein Auftrag, dem sie zuschaut, wenn sie ihn selbst anstößt. Was ein Programm begonnen hat, zählt nie so.
 - **Ticket und Sichtbarkeit (Review 01.12.2026, Fund 5):** Das Ticket beweist den Aufrufer ein zweites Mal in der
   Transaktion, die es schreibt (`auth_desktop::ticket`, `prove`): Ein Neukoppeln dazwischen kann kein Ticket mit der
   Marke eines ungültigen Schlüssels ergeben (sein `permissions_revision` ist ohnehin überholt). Die Geräteliste
