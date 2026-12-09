@@ -1646,7 +1646,9 @@ in ihr Budget; ihr Stil für Lumens Antworten (samt Anrede) steht auch in einem 
 unbeobachteter Lauf nennt dem Modell außerdem ihre Aktionsstufen; jede Rolle, auch „lesen“, liest
 jeden Lauf des Bestands, dessen Kennung sie kennt; eine beobachtete Frage kann Messwerte einrichten,
 die nur „verwalten“ wieder entfernt; das eigene Gespräch mit Lumen und die eigenen Routinen reichen
-nicht in einen geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
+nicht in einen geteilten Bestand. Ein solcher Lauf hat keine Werkzeuge für Notes: „Aufgabe entwerfen“
+startet bei einer Mitbetreuerin, legt aber keinen Entwurf an, und an Systemnotizen schlägt ihr Lauf
+nichts vor. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
 mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
 Weckruf ist noch keine Rolle. Wird das Konto einer Person gesperrt, die den Bestand mit „verwalten“
