@@ -163,7 +163,8 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
     if (away) return;
     const controller = new AbortController();
     api<Places>("/chats/linked?" + new URLSearchParams({ kind, id }), undefined, undefined, controller.signal)
-      .then(found => { if (!controller.signal.aborted) setData(found); })
+      // A block that only adds a way to Chat never takes its page down: an answer without places shows nothing.
+      .then(found => { if (!controller.signal.aborted && Array.isArray(found?.places) && Array.isArray(found.chats)) setData(found); })
       // Nothing to link to (not saved yet, in a trash): no block.
       .catch(e => { if (!controller.signal.aborted && (e as { status?: number }).status !== 404) setError((e as Error).message); });
     return () => controller.abort();
