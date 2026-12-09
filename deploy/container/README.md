@@ -164,7 +164,8 @@ auch hier nicht automatisch übernommen.
 ## Vorbereitetes privates Releasepaket
 
 Der [private Installationsstart](../../docs/private-install.md) bleibt für ein
-geprüftes Paket mit festgelegten Registry-Images verfügbar. Der Launcher darin
+geprüftes Paket mit festgelegten Registry-Images verfügbar; er setzt ein privates
+Paketangebot voraus, das noch nicht öffentlich ist. Der Launcher darin
 verwendet die enthaltenen Image-Digests und lädt sie aus der freigegebenen
 Registry. `--build` ist ausschließlich im Quellrepository verfügbar.
 

@@ -1,7 +1,8 @@
-# CI image for the server gate scripts/test-server.sh (.forgejo/workflows/server-gate.yml). Built from the
-# repository root; the toolchains are the pinned ones of the release images.
+# CI image of the maintainers' own gate chain for scripts/test-server.sh; not needed to build or run Lumen Server. The image
+# names below belong to a private registry that is not public yet. Built from the repository root; the toolchains are
+# the pinned ones of the release images.
 #   docker build -f deploy/ci/Dockerfile -t git.example.com/lumen/server-ci:<date> .
-#   docker push git.example.com/lumen/server-ci:<date>      # then pin the digest in .forgejo/workflows
+#   docker push git.example.com/lumen/server-ci:<date>      # then pin the digest in the gate workflow
 FROM rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS rust
 # cargo-audit: the RustSec check of the lock files (the advisory database is fetched at run time).
 RUN rustup component add rustfmt clippy \

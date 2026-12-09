@@ -1,5 +1,7 @@
 # Server-Updates
 
+> Die voreingestellten Updatekanäle und Registry-Adressen gehören zu einem privaten Paketangebot, das noch nicht öffentlich ist. Wer selbst baut (`./lumen install --build`, siehe README des Repositorys), aktualisiert durch erneutes Bauen aus dem gewählten Quellstand; einen eigenen Kanal und eine eigene Registry gibt der Betreiber mit `--channel` und `--registry` an.
+
 ## Ziel und Vertrag
 
 Ein Administrator kann unter **Einstellungen → Server → Updates** eine signierte

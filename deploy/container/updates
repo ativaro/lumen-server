@@ -10,6 +10,8 @@ if [ -f "$package/../../deploy/Dockerfile.updater" ]; then
  source_root=$(CDPATH= cd -- "$package/../.." && pwd -P)
  directory="${XDG_DATA_HOME:-$HOME/.local/share}/lumen-server/instance"
 fi
+# The default channel and registry belong to a private package offer that is not public yet. Anyone else passes an own
+# channel and registry with --channel and --registry (see docs/server-updates.md).
 channel=https://git.example.com/api/packages/lumen/generic/lumen-server/stable/release.json
 registry=git.example.com/lumen
 key=

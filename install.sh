@@ -1,4 +1,7 @@
 #!/bin/bash
+# Installer for the private container package (docs/private-install.md). It needs an account with read access to a private
+# package offer that is not public yet; package_url below does not point to a public download. Everyone else builds from
+# this repository: ./lumen install --build (see README.md).
 set +x
 set +v
 set -euo pipefail

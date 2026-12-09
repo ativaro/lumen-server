@@ -1,3 +1,4 @@
+# The image names below belong to the maintainers' private registry, which is not public yet; use your own registry name.
 # The backup service: upstream restic/rest-server v0.14.0 (commit ad130de0), rebuilt with a current Go toolchain and
 # Alpine base. Only change to the source: golang.org/x/crypto v0.38.0 -> v0.55.0 (11 HIGH CVEs); upstream's go test ./...
 # passes with it as non-root (one test needs a non-root user). Same layout as the official image (Dockerfile.goreleaser

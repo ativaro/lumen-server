@@ -1,5 +1,7 @@
 # Lumen Server privat installieren
 
+> Dieser Weg setzt ein privates Paketangebot voraus (Konto, Lesetoken und Container-Registry), das noch nicht öffentlich ist. Für alle anderen gilt `./lumen install --build` ([Installation im README](../README.md#selbst-bauen-und-mit-einem-befehl-starten)).
+
 Dieser Download ist für den Betreiber und eingeladene Tester mit einer eigenen
 Serverinstallation. Wer nur einen bestehenden Lumen Server verwendet, braucht
 lediglich dessen Webadresse und eine Einladung für ein Lumen-Konto.
@@ -15,7 +17,7 @@ ist ein eigener Schritt. Die alte Prüfsumme nicht auf ein neues Paket anwenden.
 
 Der Zielhost benötigt Linux x86_64, eine laufende Docker Engine mit Compose,
 Bash, curl und die üblichen GNU-Kommandozeilenwerkzeuge. Kernel/AVX2 und Speicher:
-[Voraussetzungen](../README.md#der-einfache-weg-das-containerpaket).
+[Voraussetzungen](../README.md#vorgebautes-containerpaket-noch-nicht-öffentlich-angeboten).
 Docker wird in diesem Schritt noch nicht automatisch installiert.
 
 Der Betreiber gibt dem **persönlichen Forgejo-Konto** Leserechte auf
@@ -50,7 +52,7 @@ Docker-Anmeldung bleibt unverändert.
 Nach dem Start den ausgegebenen **privaten Einrichtungslink** öffnen: Administratorkonto
 anlegen, KI und Speicher einrichten und weitere Geräte oder Nutzer verbinden.
 Bei lokalem HTTPS zuerst das öffentliche Zertifikat exportieren und vertrauen;
-[Zertifikate und Webadresse](../deploy/container/README.md#browser-einrichten).
+[Zertifikate und Webadresse](../deploy/container/README.md#von-anderen-geräten-erreichbar-machen).
 Für einen entfernten Server muss die gewählte Webadresse auf diesen zeigen und
 über den gewünschten HTTPS-Port erreichbar sein. `localhost` ist nur lokal erreichbar.
 
@@ -72,7 +74,7 @@ Der ausgegebene Starter kennt den gewählten Datenordner:
 Dieselbe Einzeile kann nach einem abgebrochenen Versuch erneut gestartet werden.
 Sie ersetzt keine Daten und lehnt veränderte vorhandene Paketdateien ab. Dieser
 feste Download installiert dieselbe Version; er ist kein Updatebefehl. Vorhandene
-Quellcodeinstallationen werden nicht automatisch migriert. [Quellcodeweg](../README.md#aus-dem-quellcode-starten).
+Quellcodeinstallationen werden nicht automatisch migriert. [Selbst bauen](../README.md#selbst-bauen-und-mit-einem-befehl-starten).
 
 Für automatisierte Tests akzeptiert `install.sh --auth-file /privater/pfad`
 eine eigene Datei (Modus 600 oder 400) mit genau zwei Zeilen: Benutzer und Token.
@@ -87,5 +89,5 @@ Weitere Optionen: `--origin`, `--directory`, `--bind`, `--name`, `--email`.
 - Paket-SHA-256: `75601ecc51d3e8562288a937127e9cf732442dc56e99c55858f08267d6074826`
 - Anwendung aus geprüftem Containerstand: `cf2ee4f56ecb2c14d7313654047dd0eb30e850df`
 
-Die Freigabe des privaten Installers veröffentlicht weder Repository noch Images.
-Server und Mobile bleiben im privaten Testbetrieb.
+Der Quellcode des Servers ist öffentlich. Die hier genannten Containerpakete und die zugehörige
+Registry sind es nicht.

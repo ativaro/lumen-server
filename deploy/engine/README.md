@@ -1,7 +1,7 @@
 # Pinned OpenCode engine build
 
 This is a developer build recipe, not the server installation entry point.
-For a server installation use the [private container installer](../../docs/private-install.md).
+For a server installation run `./lumen install --build` from the repository root. The [private container installer](../../docs/private-install.md) needs a private package offer that is not public yet.
 
 Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff`, `opencode-permission-metadata.diff` and
 `models.dev-api.json.gz` together into the builder. Python3.12+, git and a

@@ -1,5 +1,7 @@
 # Lumen Server für externe Tester
 
+> Der Weg „mit den fertigen Abbildern aus der Registry“ setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist. Für alle anderen gilt „selbst bauen“ (Abschnitte 1 und 2 unten).
+
 Server-Updates bleiben bei Helm beziehungsweise dem vorhandenen GitOps-Verwalter.
 Die Lumen-Verwaltung zeigt diesen Betriebsmodus an; das Chart installiert keinen
 Docker-Updater und vergibt keine zusätzlichen Clusterrechte. Die private
