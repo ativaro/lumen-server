@@ -67,7 +67,7 @@ async fn exposed_in(tx: &mut RequestTransaction, task: Option<Uuid>) -> Result<b
 }
 
 /// What a closed channel answers the model.
-pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, ruft Lumen darum keinen Dienst auf und fragt keine Zugangsdaten an. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
+pub(crate) const CLOSED: &str = "Dieser Lauf hat Privates von dir gelesen und fremden Inhalt (Mail, Webseite, Datei, Dienstantwort). Solange niemand zuschaut, ist von hier darum kein Dienstaufruf und keine Anfrage nach Zugangsdaten mehr möglich. Nichts wurde gesendet oder eingerichtet. Schlage es der Person in deiner Meldung vor.";
 /// The tools that exist only in a run nobody watches.
 pub(crate) const TOOLS: [&str; 2] = ["lumen_act", "lumen_house_read"];
 /// The areas with a level, in the order the page shows them.
