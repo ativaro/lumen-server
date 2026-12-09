@@ -15,10 +15,12 @@ async page => {
   for (let i = 0; i < 8; i++) folders.push(folder('deep-'+i,'Weitere Unterlagen '+(i+1), i ? 'deep-'+(i-1) : 'section-0'));
   const now = '2026-10-23T08:00:00Z';
   const files = [{id:'plan',family:'plan',name:'Raumplan.pdf',mime:'application/pdf',size:400,version:1,revision:1,current:true,trashed:false,can_write:true,folder_id:'site',created:now,updated:now}];
+  const chatReads = [];
   await page.route('**/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     if (!['GET','HEAD'].includes(request.method())) { writes.push(path); return route.fulfill({status:500,json:{detail:'No fixture writes'}}); }
     if (path === '/api/me') return route.fulfill({json:{user:{id:'folder-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'fixture',admin:true},can_create:true}});
+    if (path === '/api/chats/linked') { chatReads.push(new URL(request.url()).search); return route.fulfill({json:{places:[],chats:[],names:{}}}); }
     if (path === '/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
     if (path === '/api/files-storage') return route.fulfill({json:{used:400,limit:100000,files:400,application:0}});
     if (path === '/api/photos/settings') return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[],can_create:true}});
@@ -54,6 +56,8 @@ async page => {
   await select('Haus').click();
   await select('Planung und Unterlagen').waitFor();
   assert(await select('Haus').getAttribute('aria-current') === 'page', 'folder selection remains distinct from expansion');
+  await drive.getByRole('region',{name:'In Chat & Meet',exact:true}).waitFor();
+  assert(chatReads.includes('?kind=folder&id=house'), 'the open folder is asked where Chat & Meet names it');
   await drive.locator('.lf-folders').getByRole('button',{name:/Planung und Unterlagen/}).click();
   assert(await select('Planung und Unterlagen').getAttribute('aria-current') === 'page', 'content navigation reveals active branch');
   await select('Allgemeine Unterlagen 1').click();

@@ -20,6 +20,7 @@ async page => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname, method = request.method();
     const body = method === 'POST' ? request.postDataJSON() : null;
     if (path === '/api/me') return route.fulfill({json:{user:{id:'folder-upload-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'fixture',admin:true},can_create:true}});
+    if (path === '/api/chats/linked') return route.fulfill({json:{places:[],chats:[],names:{}}});
     if (path === '/api/drive/browse') return route.fulfill({json:{items:files.filter(f => f.folder_id === url.searchParams.get('folder')),folders,next_offset:null,trash_count:0,matches:[]}});
     if (path === '/api/files' && method === 'GET') return route.fulfill({json:files.filter(f => f.name === url.searchParams.get('name') && f.folder_id === url.searchParams.get('folder'))});
     if (path === '/api/file-folders' && method === 'POST') {
