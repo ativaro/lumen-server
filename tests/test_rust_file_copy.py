@@ -168,3 +168,24 @@ def test_copy_stale_source_foreign_folder_and_name_collision(ready,request):
     assert rust.post(path,headers=auth(owner),json={**body,'folder_id':private['id']}).status_code == 404
     assert rust.post(path,headers=auth(owner),json={**body,'name':file['name']}).status_code == 409
     assert owner.get('/api/files/'+str(file['id'])+'/content').content == ready['raw']
+
+
+def test_copy_into_a_folder_asks_only_that_folder_for_the_name(ready,request):
+    owner = ready['owner']
+    file = source(ready)
+    folder = owner.post('/api/file-folders',json={'name':'Tax'}).json()
+    path = '/api/files/'+str(file['id'])+'/copy'
+    # The name is taken at the top, by the original itself, and free in the folder.
+    body = {'operation_id':str(uuid4()),'name':file['name'],'revision':1,'folder_id':folder['id']}
+    rust = request.getfixturevalue('rust_server')
+    response = rust.post(path,headers=auth(owner),json=body)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['folder_id'] == folder['id'] and saved['name'] == file['name']
+    assert rust.post(path,headers=auth(owner),json=body).json() == saved
+    # Now it is taken there: nothing is added and nothing replaced.
+    again = rust.post(path,headers=auth(owner),json={**body,'operation_id':str(uuid4())})
+    assert again.status_code == 409 and 'existiert bereits' in again.json()['detail'], again.text
+    named = [f['id'] for f in owner.get('/api/files').json() if f['name'] == file['name']]
+    assert sorted(named) == sorted([str(file['id']),saved['id']])
+    assert owner.get('/api/files/'+saved['id']+'/content').content == ready['raw']

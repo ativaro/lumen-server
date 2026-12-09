@@ -385,33 +385,26 @@ pub(crate) async fn publish_copy(
     database
         .write_upload(&target, identity, pinned.into_std().await, source.is_some())
         .await?;
-    // Keep the existing immutable-file insert contract; the folder is set in the same transaction.
-    let saved = insert(tx, identity, name, original, &target)
-        .await
-        .map_err(copy_conflict)?;
-    sqlx::query("UPDATE files SET folder_id=$1 WHERE id=$2")
-        .bind(folder)
-        .bind(identity)
-        .execute(tx.connection())
+    // Into its folder at once: a name is taken per folder, so the file never passes through another one.
+    let saved = insert(tx, identity, name, folder, original, &target)
         .await
         .map_err(copy_conflict)?;
     crate::drive_edit::event(tx, &owner, "file.created", json!({"id":identity})).await?;
     tx.complete_upload(&target, identity).await?;
-    let mut saved = saved;
-    saved["folder_id"] = json!(folder);
     Ok(file_upload::public(saved))
 }
 pub(crate) async fn insert(
     tx: &mut RequestTransaction,
     identity: Uuid,
     name: &str,
+    folder: Option<Uuid>,
     original: &Value,
     target: &str,
 ) -> Result<Value, sqlx::Error> {
     let user = tx.session.id;
     let owner = file_upload::Owner(user, None);
-    Ok(sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,'user',$9::text::uuid) RETURNING to_jsonb(files)")
-        .bind(identity).bind(owner.sql()).bind(user).bind(name).bind(original["mime"].as_str()).bind(original["size"].as_i64()).bind(original["sha256"].as_str()).bind(target).bind(original["id"].as_str()).fetch_one(tx.connection()).await?.0)
+    Ok(sqlx::query_scalar::<_,SqlJson<Value>>("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from,folder_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$1,$8,'user',$9::text::uuid,$10) RETURNING to_jsonb(files)")
+        .bind(identity).bind(owner.sql()).bind(user).bind(name).bind(original["mime"].as_str()).bind(original["size"].as_i64()).bind(original["sha256"].as_str()).bind(target).bind(original["id"].as_str()).bind(folder).fetch_one(tx.connection()).await?.0)
 }
 fn copy_conflict(error: sqlx::Error) -> ApiError {
     if error

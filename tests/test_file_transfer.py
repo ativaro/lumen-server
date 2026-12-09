@@ -197,6 +197,7 @@ def test_her_routine_adds_to_her_drive_without_a_yes_and_replaces_nothing(vault_
     routine = routine_of(owner)
     folder = owner.post("/api/file-folders", json={"name": "Steuer"}).json()["id"]
     own = upload(owner, "liste.txt", b"meine Liste\n", "text/plain")
+    top = upload(owner, "rechnung.pdf", b"eine andere\n", "application/pdf")  # taken at the top, not in the folder
     # "Invoices from the mail into the tax folder": it has read a foreign mail, nobody watches, no yes.
     task = after_mail(user, routine)
     assert {TOOL, "lumen_drive_copy", "lumen_drive_create_folder", "lumen_drive_pdf_export"} <= {
@@ -215,6 +216,7 @@ def test_her_routine_adds_to_her_drive_without_a_yes_and_replaces_nothing(vault_
     turned_away(clock_run(user, routine), "lumen_drive_create_folder", {"name": "2026", "parent_id": folder}, 409)
     turned_away(clock_run(user, routine), "lumen_drive_edit", {"id": own, "revision": 1, "action": "trash"})
     assert stored(owner) == before and download(owner, saved["file_id"]) == invoice
+    assert download(owner, top) == b"eine andere\n"
     # A wake of hers is such a run as well.
     woken = woken_by(running_task(user, tools_enabled=True))
     assert move(woken, mail, into_drive(name="vom Wecken.pdf"))["sha256"] == digest(invoice)
