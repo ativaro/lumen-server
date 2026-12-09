@@ -51,7 +51,7 @@ async page => {
  await page.getByRole('heading',{name:'Lumen Notes',exact:true}).waitFor();
  assert(await page.getByRole('heading',{name:'Lumen Einladung',exact:true}).count()===0,'Embedded mode mounted global invitation flow');isolated();
  const images=[];
- for(const [app,title] of [['note','Lumen Notes'],['projects','Lumen Projekte'],['code','Meine Sammlung'],['translate','Lumen Compose']]){
+ for(const [app,title] of [['note','Lumen Notes'],['projects','Lumen Projekte'],['code','Automationen'],['translate','Lumen Compose']]){
   scope={note:'notes',projects:'projects',code:'code',translate:'compose'}[app];calls.length=0;
   const endpoint={note:'/api/documents',projects:'/api/project-collections',code:'/api/code-library'}[app];
   const loaded=endpoint?page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='GET'):Promise.resolve();
