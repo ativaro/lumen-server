@@ -5,6 +5,7 @@ import { calendarDay } from "./calendar-layout";
 import { Answer } from "./answer";
 import { ProviderNote } from "./conversations";
 import { locale, tr } from "./i18n";
+import { InChat } from "./chat-links";
 import { connectionPlace } from "./remote-mcp";
 import { LumenHalo } from "./lumen-halo";
 import { ToolActivity, toolLabel } from "./tool-activity";
@@ -636,6 +637,7 @@ function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, r
         : writing ? "Lumen schreibt den Abschlussbericht aus der Zeitleiste …" : "Lumen hat keinen Abschlussbericht abgelegt.")}</p>
         <div className="infra-tools">{row.note_id && <button data-need="owner" className="secondary" onClick={() => openNote(row.note_id!)}>{tr("Abschlussbericht öffnen")}</button>}
           {row.state === "open" && <button data-need="change" className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/incidents/${id}/close`, {}); await load(); await reload(); })}>{tr("Störfall schließen")}</button>}</div></div>
+      <InChat closed kind="incident" id={id} title={row.title}/>
       {error && <p className="error" role="alert">{error}</p>}
     </article>;
 }
@@ -660,7 +662,7 @@ function SystemIncidents({ system, rows, input, busy, run, reload, open }: { sys
     </details></section>;
 }
 
-export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; openNote: (id: string) => void }) {
+export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boolean; openNote: (id: string) => void; jump?: { kind: string; id: string } }) {
   const [state, setState] = useState<State | null>(null), [tab, setTab] = useState<Tab>("today"), [error, setError] = useState(""),
     [task, setTask] = useState<Task | null>(null), [asked, setAsked] = useState(""), [prompt, setPrompt] = useState(""), [busy, setBusy] = useState(false),
     [selected, setSelected] = useState(""), [adding, setAdding] = useState(false), [side, setSide] = useState(false),
@@ -705,6 +707,14 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
     }, 1500);
     return () => { controller.abort(); clearInterval(timer); };
   }, [task?.id, active]);
+  // A card in Chat & Meet leads to its system or Störfall, once the Bestand is there.
+  const jumped = useRef("");
+  useEffect(() => {
+    if (!state || !jump || jumped.current === jump.id) return;
+    jumped.current = jump.id;
+    if (jump.kind === "system") openSystem(jump.id);
+    else if (jump.kind === "incident") openIncident(jump.id);
+  }, [jump, state]);
   // A short word on what was just saved goes away by itself.
   useEffect(() => { if (!said) return; const timer = setTimeout(() => setSaid(""), 5000); return () => clearTimeout(timer); }, [said]);
   // What a finished run recorded becomes visible.
@@ -985,6 +995,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
               {mine.map(action => <button data-need="change" key={action} className="secondary" onClick={() => setActing({ things: [itself], action })}>{tr(actionWords[action])}</button>)}
               <button data-need="change" className="secondary" disabled={busy || checking || shown.locked || shown.old || !canCreate} onClick={() => void start("check", "", shown)}>{tr("Jetzt prüfen")}</button>
               <button data-need="manage" className="secondary" onClick={() => setPane("access")}>{tr("Einstellungen")}</button></div></div></div>
+        <InChat closed key={shown.id} kind="system" id={shown.id} title={shown.name}/>
         {shown.old ? <div className="infra-notice"><span>{tr("Erfasst, bevor es die Sammlung „Infrastruktur“ gab: ohne Notiz und Aufgaben dort, und Lumen führt hier nichts aus. „Neu einrichten“ behält Zugang und Befunde und legt die Notiz neu an.")}</span>
           <button data-need="manage" className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/systems/${shown.id}/renew`, {}); await load(); })}>{tr("Neu einrichten")}</button></div>
           : stopped && <div className="infra-notice"><span>{shown.locked ? `${tr("Zugang gesperrt. Lumen erreicht")} ${shown.name} ${tr("nicht; die Werte unten sind der Stand der letzten Prüfung.")}` : stopped}</span>

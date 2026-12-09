@@ -12,6 +12,7 @@ import { AudioPlayer } from "./audio-player";
 import { AudioProcessing, type Processing } from "./media-processing";
 import { Answer } from "./answer";
 import { AudioLinks } from "./audio-links";
+import { InChat } from "./chat-links";
 import { AudioVoices } from "./audio-voices";
 import "./media.css";
 
@@ -379,6 +380,7 @@ export function Media({
             <button className="secondary" disabled={immutable||!recordTitle.trim()||!dirty} onClick={()=>void run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button></div>
           {meeting&&<small>{meta}</small>}</div>}
         {!meeting&&<button className="audio-processing-summary" onClick={()=>setSettingsOpen(true)}><span><span className={"audio-dot "+(ready?"ready":"")}/>{tr(ready?"Spracherkennung: lokal auf dem Server":"Spracherkennung einrichten")}</span><span>{tr("Text-KI")}: {model||processing?.generation.model||tr("Kontoeinstellung")}<SlidersHorizontal size={13}/></span></button>}
+        {record&&!record.archived&&!embedded&&<InChat closed kind="recording" id={record.id} title={record.title}/>}
         {meeting&&record&&!record.archived&&!embedded&&!!text.trim()&&<AudioLinks key={record.id} record={record} disabled={busy||dirty||!canCreate}
           summary={selectedTask?.kind==="meeting_summary"&&selectedTask.state==="completed"&&selectedTask.result?selectedTask:undefined}
           summarize={async()=>{const task=await submit("/media/script",{mode:"meeting",text,attachments,language,minutes,model:model||null}) as Task;await refresh();return task;}}/>}

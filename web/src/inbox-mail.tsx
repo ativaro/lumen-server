@@ -4,6 +4,7 @@ import { Archive, ArrowLeft, Clock, Download, FolderInput, ListFilter, Mail, Mai
 import { LumenHalo } from "./lumen-halo";
 import { api } from "./api";
 import { tr,locale } from "./i18n";
+import { InChat } from "./chat-links";
 import type { InboxAccount } from "./inbox-accounts";
 import { MailComposer, type ComposeIntent, type MailDraft, type MailComposerHandle } from "./inbox-composer";
 import type { InboxPreferencesValue } from "./inbox-preferences";
@@ -326,6 +327,7 @@ export function InboxMail({ userId,mailCache,images,account, box, embedded, canC
           </details></span></div>
           {links.filter(link=>link.kind==="rule").map(link=><p className="li-mail-auto" key={link.run}><Repeat2 size={16}/><span>{tr("Regel")} „{link.title}“ {tr(link.state==="completed"?"hat diese Mail bearbeitet.":link.state==="failed"?"konnte diese Mail nicht bearbeiten.":"bearbeitet diese Mail.")}</span><a className="button" href={"?app=code&entry="+link.id}>{tr("Verlauf")}</a></p>)}
           {links.some(link=>link.kind!=="rule")&&<p className="li-mail-links"><span>{tr("Verknüpft")}</span>{links.filter(link=>link.kind!=="rule").map((link,index)=><a className="button" key={link.kind+link.id+index} href={link.kind==="task"?"?app=inbox&inbox_task="+link.id:link.kind==="event"?"?app=inbox&calendar="+link.calendar+"&event="+link.id:link.url}>{tr(linkNames[link.kind])}{link.title?": "+link.title:""}</a>)}</p>}
+          <InChat closed kind="mail" id={selected.reference_id} title={selected.subject}/>
           {!!selected.labels?.length&&<div className="li-mail-labels">{selected.labels.map(name=><span key={name}>{name}<button disabled={busy||locked||!canCreate} aria-label={tr('Label entfernen')+': '+name} onClick={()=>void act(()=>labelMessage(selected.labels!.filter(value=>value!==name)))}>×</button></span>)}</div>}
         {tagging&&<form className="li-label-add" onSubmit={e=>{e.preventDefault();if(!canCreate||locked||busy)return;if(newLabel.trim())void act(()=>labelMessage([...(selected.labels||[]),newLabel.trim()]));}}><label>{tr('Label hinzufügen')}<input autoFocus list="inbox-known-labels" maxLength={100} value={newLabel} onChange={e=>setNewLabel(e.target.value)}/></label><datalist id="inbox-known-labels">{labelRows.map(label=><option key={label.name} value={label.name}/>)}</datalist><button disabled={busy||locked||!canCreate||!newLabel.trim()}>{tr('Hinzufügen')}</button></form>}
         {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {

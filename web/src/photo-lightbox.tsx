@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, ChevronLeft, ChevronRight, Info, RotateCcw, RotateCw, X } from "lucide-react";
 import { tr } from "./i18n";
+import { InChat } from "./chat-links";
 import type { Photo } from "./photos";
 import PhotoPlayback from "./photo-playback";
 
@@ -134,7 +135,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
         <button className="photo-lightbox-next" disabled={index < 0 || (index === list.length - 1 && (!hasMore || loading))} onClick={() => step(1)} aria-label={tr("Nächstes Foto")}><ChevronRight/></button>
         {!photo.mime.startsWith("video/") && <div className="photo-lightbox-rotate"><button onClick={() => setRot(r => (r + 270) % 360)} aria-label={tr("Ansicht nach links drehen")}><RotateCcw size={18}/></button><button onClick={() => setRot(r => (r + 90) % 360)} aria-label={tr("Ansicht nach rechts drehen")}><RotateCw size={18}/></button></div>}
       </div>
-      {info && <aside className="photo-lightbox-info">{details}</aside>}
+      {info && <aside className="photo-lightbox-info">{details}<InChat closed kind="file" id={photo.id} title={photo.name}/></aside>}
     </div>
     <footer className="photo-lightbox-actions">{actions}</footer>
   </dialog>;

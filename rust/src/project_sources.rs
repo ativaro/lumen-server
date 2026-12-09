@@ -53,7 +53,12 @@ pub(crate) async fn lookup(
 ) -> Result<Value, ApiError> {
     let required = match kind {
         "project" => "projects",
-        "inbox_task" | "event" => "inbox",
+        "inbox_task" | "event" | "mail" => "inbox",
+        "recording" => "audio",
+        "code" => "code",
+        "system" | "incident" => "infrastructure",
+        "bookmark" => "bookmarks",
+        "household" => "household",
         _ => area(kind)?,
     };
     if !(0..=5000).contains(&after) {
@@ -93,6 +98,17 @@ pub(crate) async fn lookup(
         "event" => {
             "SELECT id,payload->>'title' AS title,updated FROM inbox_calendar_events WHERE payload->>'_trashed' IS DISTINCT FROM 'true'"
         }
+        "mail" => {
+            "SELECT m.id,coalesce(m.metadata->>'subject','') AS title,m.created AS updated FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked"
+        }
+        "recording" => "SELECT id,title,updated FROM audio_records WHERE NOT archived",
+        "code" => "SELECT id,title,updated FROM code_library WHERE NOT archived",
+        "system" => "SELECT id,name AS title,created AS updated FROM infrastructure_systems",
+        "incident" => "SELECT id,title,opened AS updated FROM infrastructure_incidents",
+        "bookmark" => {
+            "SELECT id,name AS title,created AS updated FROM bookmarks WHERE deleted IS NULL"
+        }
+        "household" => "SELECT id,title,updated FROM household WHERE NOT archived",
         "task" => {
             concat!(
                 "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed AND ",
@@ -250,6 +266,46 @@ pub(crate) async fn resolve(
             "event",
             "inbox",
             "SELECT e.id,jsonb_build_object('id',e.id,'title',e.payload->>'title','start',e.payload->'start','calendar_id',e.calendar_id,'calendar',c.title) FROM inbox_calendar_events e JOIN inbox_calendars c ON c.id=e.calendar_id WHERE e.id=ANY($1) AND e.payload->>'_trashed' IS DISTINCT FROM 'true'",
+        ),
+        (
+            "mail",
+            "inbox",
+            "SELECT m.id,jsonb_build_object('id',m.id,'title',coalesce(m.metadata->>'subject',''),'sender',m.metadata->>'sender') FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked WHERE m.id=ANY($1)",
+        ),
+        (
+            "recording",
+            "audio",
+            "SELECT id,jsonb_build_object('id',id,'title',title) FROM audio_records WHERE id=ANY($1) AND NOT archived",
+        ),
+        (
+            "code",
+            "code",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'type',kind) FROM code_library WHERE id=ANY($1) AND NOT archived",
+        ),
+        (
+            "system",
+            "infrastructure",
+            "SELECT id,jsonb_build_object('id',id,'title',name,'location',location) FROM infrastructure_systems WHERE id=ANY($1)",
+        ),
+        (
+            "incident",
+            "infrastructure",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'done',state='closed') FROM infrastructure_incidents WHERE id=ANY($1)",
+        ),
+        (
+            "bookmark",
+            "bookmarks",
+            "SELECT id,jsonb_build_object('id',id,'title',name,'url',url) FROM bookmarks WHERE id=ANY($1) AND deleted IS NULL",
+        ),
+        (
+            "household",
+            "household",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'type',kind,'due',due) FROM household WHERE id=ANY($1) AND NOT archived",
+        ),
+        (
+            "memory",
+            "memory",
+            "SELECT id,jsonb_build_object('id',id,'title',title) FROM documents WHERE id=ANY($1) AND kind='memory' AND NOT deleted",
         ),
     ] {
         let ids = references

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Bookmark, MoreHorizontal, Plus } from "lucide-react";
 import { api, type Task } from "./api";
-import { openPage } from "./chat-links";
+import { InChat, openPage } from "./chat-links";
 import { locale, tr, useLanguage } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { Empty, PageTitle } from "./ui";
@@ -71,7 +71,7 @@ function Modal({ close, children }: { close: () => void; children: ReactNode }) 
 }
 const shut = (element: Element) => element.closest("dialog")?.close();
 
-export function Bookmarks() {
+export function Bookmarks({ jump }: { jump?: string }) {
   useLanguage();
   const [tiles, setTiles] = useState<Tile[] | null>(null);
   const [trash, setTrash] = useState<Tile[]>([]);
@@ -171,6 +171,11 @@ export function Bookmarks() {
     if (await save(change, "Gespeichert.")) shut(form);
   }
   const show = (edit: boolean, id = "") => { setError(""); setOpen({ edit, id }); if (edit) void measure(); };
+  // A card in Chat & Meet leads to its tile: its details open once the tiles are there.
+  const jumped = useRef("");
+  useEffect(() => {
+    if (jump && jumped.current !== jump && tiles?.some(tile => tile.id === jump)) { jumped.current = jump; show(false, jump); }
+  }, [jump, tiles]);
 
   return <div className="bm-page">
     <PageTitle eyebrow={tr("Deine Startseite")} title="Bookmarks">
@@ -258,6 +263,7 @@ export function Bookmarks() {
         </Fragment>)}
         {current.note && <><dt>{say("Satz von Lumen, {0}", when(current.noted!))}</dt><dd>{current.note}</dd></>}
       </dl>
+      <InChat closed key={current.id} kind="bookmark" id={current.id} title={current.name} />
       {error && <p className="error" role="alert">{error}</p>}
       <div className="bm-actions">
         {current.state === "silent"

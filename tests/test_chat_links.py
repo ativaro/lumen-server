@@ -1,4 +1,4 @@
-"""Chat & Meet 1b: references to things of other apps (`rust/src/chat_links.rs`, migration 284).
+"""Chat & Meet 1b: references to things of other apps (`rust/src/chat_links.rs`, migrations 284 and 305).
 
 A reference gives nobody a right: every reader sees the thing with their own, and without one the server answers
 neither its title nor its kind. Two and three accounts, always over the API.
@@ -8,9 +8,11 @@ import uuid
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from database import connection
 from test_chat import CHATS, attach, drive, edit, group, last, listed, ok, people, send, show, withdraw  # noqa: F401 (fixture)
+from test_inbox import allowed_target
 from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 
 EVENT = dict(start="2026-12-15T18:00:00+01:00", end="2026-12-15T19:00:00+01:00", description="", location="")
@@ -54,6 +56,52 @@ def event(who, title, calendar="Haus"):
     saved = ok(who.client.post(f"/api/calendar/local/{made['id']}/events",
                                json=dict(EVENT, id=str(uuid.uuid4()), title=title)))
     return dict(saved, calendar_id=made["id"])
+
+
+def stored(sql, *values):
+    """What has no short way over the API here: stored as its app would leave it."""
+    identity = str(uuid.uuid4())
+    with connection() as db:
+        db.execute(sql, (identity, *values))
+    return dict(id=identity)
+
+
+def mail(who, subject):
+    targets = [allowed_target(dict(host=uuid.uuid4().hex + ".mail.test", port=port, protocol=protocol)).json()["id"]
+               for protocol, port in (("imap", 993), ("smtp", 465))]
+    post_box = stored("INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target) "
+                      "VALUES(%s,%s,ROW(%s::uuid,NULL::uuid)::lumen_data_owner,'Post','anna@example.test','',%s,%s)",
+                      who.id, who.id, *targets)
+    return stored("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata) "
+                  "VALUES(%s,%s,%s,'INBOX',1,1,%s)", who.id, post_box["id"],
+                  Jsonb(dict(subject=subject, sender="amt@example.test")))
+
+
+def recording(who, title):
+    payload = drive(who, "payload.json", b"{}")
+    return stored("INSERT INTO audio_records(id,user_id,title,mode,payload_revision,payload_id,creation_hash) "
+                  "VALUES(%s,%s,%s,'meeting',1,%s,%s)", who.id, title, payload["id"], "0" * 64)
+
+
+def system(who, name):
+    return stored("INSERT INTO infrastructure_systems(id,user_id,ssh,name,kind) VALUES(%s,%s,%s,%s,'server')",
+                  who.id, Jsonb(dict(hostname="haus")), name)
+
+
+def incident(who, title, on):
+    return stored("INSERT INTO infrastructure_incidents(id,user_id,title,systems,urgency) "
+                  "VALUES(%s,%s,%s,ARRAY[%s::uuid],'notice')", who.id, title, on["id"])
+
+
+def bookmark(who, name):
+    ok(who.client.post("/api/bookmarks", json=dict(tiles=[dict(url="https://amt.example/dach", name=name)])))
+    return next(row for row in ok(who.client.get("/api/bookmarks"))["tiles"] if row["name"] == name)
+
+
+def household(who, title):
+    identity = str(uuid.uuid4())
+    ok(who.client.put(f"/api/household/{identity}", json=dict(id=identity, kind="contract", title=title)))
+    return dict(id=identity)
 
 
 def ref(kind, thing):
@@ -109,7 +157,7 @@ def test_a_card_for_who_may_see_it_and_nothing_but_a_lock_for_the_rest(people):
     # Only what the sender sees, only known kinds, at most ten, and never an empty message.
     assert post(ben, chat, ref("note", private)).status_code == 404
     assert post(anna, chat, dict(kind="file", id=str(uuid.uuid4()))).status_code == 404
-    assert post(anna, chat, dict(kind="mail", id=offer["id"])).status_code == 422
+    assert post(anna, chat, dict(kind="vault", id=offer["id"])).status_code == 422
     many = [ref("note", note(anna, f"Zettel {n}")) for n in range(11)]
     assert post(anna, chat, *many).status_code == 422 and post(anna, chat).status_code == 422
     assert len(show(anna, chat)["messages"]) == 3, "nothing of the refused ones is stored"
@@ -157,7 +205,8 @@ def test_every_kind_is_found_attached_and_shown(inbox_target, people):
     assert "Gartenhaus " not in json.dumps(show(ben, chat))
 
     # A project does not take as material what only Chat links to.
-    for kind in ("project", "inbox_task", "event"):
+    for kind in ("project", "inbox_task", "event", "mail", "recording", "code", "system", "incident", "bookmark",
+                 "household", "memory"):
         response = anna.client.get("/api/project-collections/resources/search", params=dict(kind=kind))
         assert response.status_code == 422, response.text
 
@@ -202,7 +251,7 @@ def test_the_way_back_leads_to_the_message_and_only_for_who_sees_both(inbox_targ
     # Someone who joins later learns nothing of the places from before.
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
     assert places(cleo, "file", plan) == []
-    assert anna.client.get(f"{CHATS}/linked", params=dict(kind="mail", id=plan["id"])).status_code == 422
+    assert anna.client.get(f"{CHATS}/linked", params=dict(kind="vault", id=plan["id"])).status_code == 422
 
 
 def test_only_the_sender_learns_who_cannot_see_it_and_may_let_them_read_a_file(people):
@@ -413,3 +462,84 @@ def test_taking_back_leaves_what_tells_that_something_was_made_from_these_words(
     assert marked(late) == [True]
     ok(ben.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
     assert marked(taken, hung, late) == [True, False, True]
+
+
+def test_the_other_apps_attach_show_and_lead_back(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    server = system(anna, "Gartenhaus Server")
+    things = [("mail", mail(anna, "Gartenhaus Angebot")),
+              ("recording", recording(anna, "Gartenhaus Aufnahme")),
+              ("code", ok(anna.client.post("/api/code-library", json=dict(kind="code", title="Gartenhaus App")))),
+              ("system", server),
+              ("incident", incident(anna, "Gartenhaus Ausfall", server)),
+              ("bookmark", bookmark(anna, "Gartenhaus Amt")),
+              ("household", household(anna, "Gartenhaus Vertrag"))]
+    titles = {(kind, "Gartenhaus " + title) for kind, title in [
+        ("mail", "Angebot"), ("recording", "Aufnahme"), ("code", "App"), ("system", "Server"),
+        ("incident", "Ausfall"), ("bookmark", "Amt"), ("household", "Vertrag")]}
+    assert find(anna, "gartenhaus") == titles and find(ben, "gartenhaus") == set()
+
+    ok(post(anna, chat, *[ref(kind, thing) for kind, thing in things]))
+    message = last(ben, chat)["id"]
+    cards = {row["kind"]: row for row in links(anna, chat)}
+    assert {(kind, row["title"]) for kind, row in cards.items()} == titles
+    assert cards["mail"]["sender"] == "amt@example.test" and cards["code"]["type"] == "code"
+    assert cards["household"]["type"] == "contract" and cards["incident"]["done"] is False
+    assert cards["bookmark"]["url"] == "https://amt.example/dach"
+    assert links(ben, chat) == [dict(locked=True, message=message, how="shared")] * len(things)
+    everything = json.dumps([show(ben, chat), ok(ben.client.get(CHATS)), ok(ben.client.get("/api/notifications"))])
+    assert "Gartenhaus" not in everything and "amt@example" not in everything and "amt.example" not in everything
+    for kind, thing in things:
+        assert places(anna, kind, thing) == [(chat, message, "shared")], kind
+        assert places(ben, kind, thing) is None, kind
+        assert post(ben, chat, ref(kind, thing)).status_code == 404, kind
+
+
+def test_a_conversation_with_lumen_leads_back_to_the_chat_it_was_asked_from(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="@Lumen wann kommt der Dachdecker?", reply_to=None, key=str(uuid.uuid4()), lumen="Wann kommt er?")))
+    question = last(ben, chat)["id"]
+    with connection() as db:
+        talk = dict(id=str(db.execute("SELECT t.conversation_id FROM tasks t JOIN chat_runs r ON r.task_id=t.id "
+                                      "WHERE r.user_id=%s", (anna.id,)).fetchone()["conversation_id"]))
+    assert places(anna, "conversation", talk) == [(chat, question, "asked")]
+    assert places(ben, "conversation", talk) is None
+
+    ok(post(anna, chat, ref("conversation", talk), text="Siehe"))
+    sent = last(ben, chat)["id"]
+    card = links(anna, chat)[0]
+    assert (card["kind"], card["id"], card["task"]) == ("conversation", talk["id"], talk["id"])
+    assert links(ben, chat) == [dict(locked=True, message=sent, how="shared")]
+    assert places(anna, "conversation", talk) == [(chat, sent, "shared"), (chat, question, "asked")]
+    # Asked "Nur ich", nothing stands in the chat, and her conversation still names where it came from.
+    ok(anna.client.post(f"{CHATS}/{chat}/lumen", json=dict(key=str(uuid.uuid4()), prompt="Nur für mich")))
+    with connection() as db:
+        alone = dict(id=str(db.execute("SELECT t.conversation_id FROM tasks t JOIN chat_runs r ON r.task_id=t.id "
+                                       "WHERE r.user_id=%s AND r.message_id IS NULL", (anna.id,)).fetchone()["conversation_id"]))
+    if alone != talk:
+        assert places(anna, "conversation", alone) == [(chat, None, "asked")]
+
+
+def test_a_memory_or_entry_made_from_anothers_message_leads_back_and_stays_theirs(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Der Wartungsvertrag läuft im Mai aus"))
+    message = last(anna, chat)["id"]
+    memory = ok(anna.client.post("/api/documents", json=dict(
+        kind="memory", title="Wartung", body="Mai", confirmed=False, memory_kind="fact",
+        operation_id=str(uuid.uuid4()), from_message=message)))
+    entry = household(anna, "Wartungsvertrag")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages/{message}/made", json=ref("household", entry)))
+    for kind, thing in (("memory", memory), ("household", entry)):
+        assert places(anna, kind, thing) == [(chat, message, "made")], kind
+        assert places(ben, kind, thing) is None, kind
+        with connection(anna.id) as db:
+            assert db.execute("SELECT lumen_chat_taken(%s) AS taken", (thing["id"],)).fetchone()["taken"], kind
+    # "Aus Lumen" offers no memory: nobody else could read it.
+    assert not {kind for kind, _ in find(anna, "wartung")} & {"memory"}
+    # A project made this way would hold nothing of the message: only the note and the memory take it along.
+    assert anna.client.post("/api/documents", json=dict(
+        kind="project", title="x", body="x", operation_id=str(uuid.uuid4()), from_message=message)).status_code == 422

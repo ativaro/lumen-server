@@ -739,6 +739,16 @@ function App() {
       setError((e as Error).message);
     }
   };
+  // "Abmelden". Chat & Meet keeps what is unsent on this device: it goes too, said first where something still waits.
+  const signOut = async (owner: string) => {
+    const chat = desktop || mobile ? null : await import("./chat");
+    if (chat && await chat.unsentCount(owner) && !confirm(tr("In Chat & Meet wartet noch etwas auf das Senden. Beim Abmelden wird es verworfen. Trotzdem abmelden?"))) return;
+    await api("/auth/logout", {});
+    await chat?.signedOut(owner);
+    clearCodeDrafts(owner);
+    setCsrf("");
+    setProfile(null);
+  };
   const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id]);
   const discussNotification = async (draft:NoticeDraft,carriedDraft=false) => {
             if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
@@ -790,7 +800,7 @@ function App() {
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
     <p>{tr("Du bist bereits angemeldet. Zum Erstellen eines weiteren Kontos zuerst abmelden oder den Einladungslink in einem privaten Browserfenster öffnen.")}</p>
     {error && <p role="alert">{error}</p>}
-    <button onClick={() => action(async () => { await api("/auth/logout", {}); clearCodeDrafts(profile.user.id); setCsrf(""); setProfile(null); })}>{tr("Abmelden und Einladung öffnen")}</button>
+    <button onClick={() => action(() => signOut(profile.user.id))}>{tr("Abmelden und Einladung öffnen")}</button>
     <button className="secondary" onClick={() => setPendingInvitation("")}>{tr("Bei meinem Konto bleiben")}</button>
   </section></main>;
   const canCreate = profile.can_create;
@@ -866,11 +876,7 @@ function App() {
               <button
                 className="text-button"
                 onClick={() =>
-                  action(async () => {
-                    await api("/auth/logout", {}); clearCodeDrafts(profile.user.id);
-                    setCsrf("");
-                    setProfile(null);
-                  })
+                  action(() => signOut(profile.user.id))
                 }
               >
                 <LogOut size={16} />
@@ -1175,6 +1181,7 @@ function App() {
               canCreate={canCreate}
               canReadFiles={!profile.user.device_kind || profile.user.capabilities?.includes("drive") === true}
               onDirty={setUnsaved}
+              jump={jump?.kind === "household" ? jump.id : undefined}
             />
           )}
           {["conversations", "reader", "translate"].includes(page) && <div key={"translation:" + profile.user.id} hidden={page !== "translate"}>
@@ -1218,7 +1225,7 @@ function App() {
           </>}
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
-          {page === "bookmarks" && <Bookmarks key={profile.user.id} />}
+          {page === "bookmarks" && <Bookmarks key={profile.user.id} jump={jump?.kind === "bookmark" ? jump.id : undefined} />}
           {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} />}
           {page === "vault" && (
             <VaultPage
@@ -1245,7 +1252,7 @@ function App() {
               action={action}
             />
           )}
-          {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }}/>}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }} jump={jump?.kind === "system" || jump?.kind === "incident" ? jump : undefined}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

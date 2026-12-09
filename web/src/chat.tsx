@@ -6,7 +6,7 @@ import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
-import { createOutbox, deviceStore, type Outgoing } from "./chat-outbox";
+import { back, createOutbox, deviceStore, leave, pickedStore, read, write as keepOn, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { active, asksLumen, LumenRun, lumenPrompt, settled, type Run } from "./chat-lumen";
 import { uploadDrive } from "./drive-upload";
@@ -112,6 +112,11 @@ type Sending = Outgoing & {
 };
 /** Words being changed in the input: of a message in the chat, or of one that did not go. `bare`: it may have none. */
 type Editing = { text: string; bare: boolean; message?: Message; entry?: Sending };
+/** A change of a sent message that is on its way (`said` empty) or did not save. */
+type Unsaved = { key: string; chat: string; attempt: Editing; said: string };
+const device = deviceStore<Sending>(), pickedFiles = pickedStore<Waiting>();
+// The changes this page has on their way; one on the device that is not among them was cut off by a reload.
+const flying = new Set<string>();
 const sending = createOutbox<Sending>(
   async entry => {
     // Only under the sign-in it was written in: after a change nothing goes out by itself.
@@ -143,12 +148,31 @@ const sending = createOutbox<Sending>(
       addEventListener("online", go);
     }),
   },
-  deviceStore<Sending>(),
+  device,
 );
 /** Sends what this person wrote in a page that is gone and that did not leave it. */
-export const resume = (owner: string) => sending.restore(owner);
-/** The words being written in a chat stay on this device until they are sent or emptied, also over a reload. */
-const draftKey = (me: string, chat: string) => `lumen:chat-draft:${me}:${chat}`;
+export const resume = (owner: string) => { back(owner); return sending.restore(owner); };
+// "Abmelden": nothing of the account stays on this device, in this page and in every other one that is open.
+const stops = new Set<(owner: string) => void>();
+function discard(owner: string) {
+  leave(owner);
+  sending.drop(entry => entry.owner === owner);
+  seen.delete(owner);
+  for (const stop of stops) stop(owner);
+}
+const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("lumen-chat-signed-out");
+if (channel) channel.onmessage = event => discard(String(event.data));
+/** How many messages and changes of this account wait on this device to be sent. */
+export const unsentCount = async (owner: string) => new Set([
+  ...sending.all().filter(entry => entry.owner === owner && entry.seq === undefined).map(entry => entry.key),
+  ...await device.waiting(owner),
+  ...(read<Unsaved[]>("unsaved", owner) ?? []).map(row => row.key),
+]).size;
+export async function signedOut(owner: string) {
+  discard(owner);
+  channel?.postMessage(owner);
+  await Promise.all([device.forget(owner), pickedFiles.forget(owner)]);
+}
 /** What this page has read, per account: a chat opened before shows at once, also without a connection.
  *  the tab's memory only; a copy on the device is worth it once Lumen itself starts without a network. */
 const seen = new Map<string, { chats: Row[] | null; names: Record<string, string>; rooms: Map<string, Room> }>();
@@ -229,12 +253,18 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [withdrawing, setWithdrawing] = useState<Message | null>(null);
-  // Changes that did not save, until the input of their chat is free to take them back.
-  const [unsaved, setUnsaved] = useState<{ chat: string; attempt: Editing; said: string }[]>([]);
+  // Changes that did not save, until the input of their chat is free to take them back; on the device too.
+  const lost = () => (read<Unsaved[]>("unsaved", me) ?? []).map(row => row.said || flying.has(row.key) ? row : { ...row, said: tr("Nicht gespeichert.") });
+  const [unsaved, setUnsaved] = useState<Unsaved[]>(lost);
+  const keepUnsaved = (change: (old: Unsaved[]) => Unsaved[]) => {
+    const next = change(lost());
+    keepOn("unsaved", me, "", next.length ? next : null);
+    setUnsaved(next);
+  };
   // For "@": where the cursor is, whether the input has it, the marked person and the "@" that was waved off.
   const [caret, setCaret] = useState(0), [typing, setTyping] = useState(false), [choice, setChoice] = useState(0), [shut, setShut] = useState(-1);
   // "@Lumen": in which chats she asks only for herself, and what she asked so that has not been read back yet.
-  const [alone, setAlone] = useState<Record<string, boolean>>({});
+  const [alone, setAlone] = useState<Record<string, boolean>>(() => read<Record<string, boolean>>("alone", me) ?? {});
   const [asking, setAsking] = useState<{ chat: string; key: string; created: string; question: string }[]>([]);
   const [menu, setMenu] = useState("");
   const [busy, setBusy] = useState(false);
@@ -243,14 +273,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [waiting, setWaiting] = useState<Waiting | null>(null);
   const queued = useSyncExternalStore(sending.subscribe, sending.all);
   const [recording, setRecording] = useState<number | null>(null);
-  const take = useRef<{ stop: AbortController; then: "" | "send" | "drop" } | null>(null);
+  const take = useRef<{ chat: string; stop: AbortController; then: "" | "send" | "keep" | "drop" } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const current = useRef("");
   const shown = useRef<Room | null>(null);
-  // The references and the file picked for a chat wait there, like its words.
-  const picked = useRef(new Map<string, Card[]>());
+  // The file or recording picked for a chat waits there like its words, also over a reload (`pick`). `looked` is the
+  // chat whose file has been read back from the device; `restored` that what had not left has been.
   const files = useRef(new Map<string, Waiting | null>());
-  const edits = useRef(new Map<string, Editing | null>());
+  const [looked, setLooked] = useState(""), [restored, setRestored] = useState(false);
   // "In Chat teilen" without a chat: this thing goes into the one begun next.
   const first = useRef<Card>(undefined);
   const stream = useRef<HTMLDivElement>(null);
@@ -348,38 +378,69 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // Nothing moves then, but reading once more settles that Mitteilung.
   useEffect(reading(!!called), [open, called]);
 
-  /** Ends the running recording: send it, or drop it. */
-  const stopRecording = useCallback((then: "send" | "drop") => {
+  /** Ends the running recording: send it, keep it in its chat, or drop it. */
+  const stopRecording = useCallback((then: "send" | "keep" | "drop") => {
     if (!take.current) return;
     take.current.then = then;
     take.current.stop.abort();
   }, []);
-  useEffect(() => () => stopRecording("drop"), [stopRecording]);
+  useEffect(() => {
+    const signedOff = (owner: string) => { if (owner === me) stopRecording("drop"); };
+    stops.add(signedOff);
+    // Leaving the page keeps what was recorded so far.
+    return () => { stops.delete(signedOff); stopRecording("keep"); };
+  }, [stopRecording]);
+  // A reload cannot keep a recording that is still running: the browser asks first.
+  const records = recording !== null;
+  useEffect(() => {
+    if (!records) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [records]);
 
   // What a closed dialog said does not stay under the chat.
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
   useEffect(() => { kept.chats = chats; kept.names = names; if (room) kept.rooms.set(room.id, room); }, [chats, names, room]);
+  // The words being written and what goes with them stay on this device until sent or emptied, also over a reload.
+  useEffect(() => { if (open) keepOn("draft", me, open, text); }, [open, text]);
   useEffect(() => {
     if (!open) return;
-    try { if (text) localStorage.setItem(draftKey(me, open), text); else localStorage.removeItem(draftKey(me, open)); }
-    catch { /* A full store keeps the older draft. */ }
-  }, [open, text]);
-  /** What is picked and waiting in the open chat stays there until it is sent, like its words. */
-  function keep() {
-    if (open) { picked.current.set(open, pending); files.current.set(open, waiting); edits.current.set(open, editing); }
+    const entry = editing?.entry;
+    keepOn("with", me, open, !pending.length && !reply && !editing ? null
+      // The file of an entry that waits is in the outbox already.
+      : { links: pending, reply, editing: entry ? { ...editing, entry: { ...entry, attached: null } } : editing });
+  }, [open, pending, reply, editing]);
+  useEffect(() => { keepOn("alone", me, "", alone); }, [alone]);
+  /** The file or recording that waits in a chat: shown there, and on the device until it is sent or removed. */
+  function pick(chat: string, value: Waiting | null) {
+    files.current.set(chat, value);
+    void pickedFiles.put(me, chat, value);
+    if (current.current === chat) setWaiting(value);
   }
-  function forget(id: string) { localStorage.removeItem(draftKey(me, id)); kept.rooms.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); setUnsaved(old => old.filter(row => row.chat !== id)); }
+  function forget(id: string) {
+    if (take.current?.chat === id) stopRecording("drop");
+    keepOn("draft", me, id, ""); keepOn("with", me, id, null); pick(id, null); kept.rooms.delete(id);
+    sending.drop(entry => entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
+  }
   function choose(id: string) {
-    stopRecording("drop"); keep();
-    setText(localStorage.getItem(draftKey(me, id)) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
-    setEditing(edits.current.get(id) ?? null); setCaret(0); setShut(-1);
+    stopRecording("keep");
+    const more = read<{ links?: Card[]; reply?: Message | null; editing?: Editing | null }>("with", me, id);
+    setText(read("draft", me, id) ?? ""); setPending(more?.links ?? []); setEditing(more?.editing ?? null); setCaret(0); setShut(-1);
     const known = kept.rooms.get(id) ?? null;
     current.current = id; shown.current = known; place.current = "end";
-    setOpen(id); setRoom(known); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
+    setOpen(id); setRoom(known); setReply(more?.reply ?? null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
+    const cached = files.current.get(id);
+    setWaiting(cached ?? null); setLooked(cached === undefined ? "" : id);
+    if (cached === undefined) void pickedFiles.get(me, id).then(found => {
+      // Picked meanwhile: that one counts.
+      if (!files.current.has(id)) files.current.set(id, found ?? null);
+      if (current.current === id) { setWaiting(files.current.get(id) ?? null); setLooked(id); }
+    });
     void loadRoom();
     // Another tab may have been closed since with something still waiting.
-    void sending.restore(me);
+    void sending.restore(me).finally(() => setRestored(true));
   }
   async function older() {
     const element = stream.current, first = room?.messages[0]?.seq;
@@ -429,14 +490,15 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   /** Words, a file, references or several of these: they leave the input at once and show in the chat as on their way. */
   function post(id: string, value: string, attached: Waiting | null, things: Card[] = [], ask?: string) {
     // A recording goes on its own and leaves the words being written where they are.
-    if (!attached?.voice) { localStorage.removeItem(draftKey(me, id)); picked.current.delete(id); }
-    if (attached) files.current.delete(id);
+    if (!attached?.voice) keepOn("draft", me, id, "");
     if (current.current === id) {
       if (!attached?.voice) { setText(""); setPending([]); }
       setWaiting(null); setReply(null); place.current = "end";
     }
     setError(""); setMadeSaid("");
     sending.add({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf, created: new Date().toISOString(), text: value, reply, links: things, attached, ask });
+    // Only once the outbox has it.
+    if (attached) pick(id, null);
     field.current?.focus();
   }
   function send(event?: FormEvent) {
@@ -453,7 +515,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   /** „Nur ich“: nothing goes into the chat. Question and answer show here, to her alone. */
   async function askAlone(chat: string, words: string) {
     const key = crypto.randomUUID(), question = lumenPrompt(words.trim(), titleOf(head!), chat, true, reply?.seq);
-    localStorage.removeItem(draftKey(me, chat));
+    keepOn("draft", me, chat, "");
     setText(""); setReply(null); setError(""); place.current = "end";
     setAsking(old => [...old, { chat, key, question, created: new Date().toISOString() }]);
     field.current?.focus();
@@ -463,7 +525,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     } catch (e) {
       setAsking(old => old.filter(row => row.key !== key));
       // The words come back, unless new ones are there by now.
-      if (current.current !== chat) { if (!localStorage.getItem(draftKey(me, chat))) localStorage.setItem(draftKey(me, chat), words); return; }
+      if (current.current !== chat) { if (!read("draft", me, chat)) keepOn("draft", me, chat, words); return; }
       setText(old => old || words); failed(e);
     }
   }
@@ -501,16 +563,20 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   async function rewrite(chat: string, message: Message, attempt: Editing) {
     const put = (next: Message) => setRoom(old => old?.id === chat ? { ...old, messages: old.messages.map(row => row.seq === next.seq ? next : row) } : old);
     put({ ...message, text: attempt.text.trim(), edited: true });
-    // A newer try of the same message stands for the older one.
-    setUnsaved(old => old.filter(row => row.attempt.message!.id !== message.id));
+    // On the device from the start, so that a reload on the way keeps the new words. A newer try of the same message
+    // stands for the older one.
+    const key = crypto.randomUUID();
+    flying.add(key);
+    keepUnsaved(old => [...old.filter(row => row.attempt.message!.id !== message.id), { key, chat, attempt, said: "" }]);
     try {
       await api(`/chats/${chat}/messages/${message.id}`, { text: attempt.text }, "PATCH");
+      keepUnsaved(old => old.filter(row => row.key !== key));
     } catch (e) {
       put(message);
       const said = say("Nicht gespeichert. {0}", (e as Error).message);
-      setUnsaved(old => [...old, { chat, attempt, said }]);
+      keepUnsaved(old => old.map(row => row.key === key ? { ...row, said } : row));
       if (current.current === chat) setError(said);
-    }
+    } finally { flying.delete(key); }
     queue.current?.request();
   }
   // On a phone the side view covers the chat: after picking something it makes way.
@@ -520,16 +586,16 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     aside();
   }
   async function record() {
-    const chat = open, mine = { stop: new AbortController(), then: "" as "" | "send" | "drop" };
+    const chat = open, mine = { chat, stop: new AbortController(), then: "" as "" | "send" | "keep" | "drop" };
     take.current = mine; setRecording(0); setError("");
     let seconds = 0;
     try {
       const { blob } = await recordAudio(mine.stop.signal, (_, at) => { seconds = at; setRecording(Math.floor(at)); }, false, 0, longest);
-      if (mine.then === "drop" || current.current !== chat || seconds < 0.5) return;
+      if (mine.then === "drop" || seconds < 0.5) return;
       const taken = { file: new File([blob], `${tr("Sprachnachricht")} ${moment()}.wav`, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
-      if (mine.then === "send") post(chat, "", taken);
-      // Ended by the limit or the browser, not by the person: it waits for them to send it.
-      else if (current.current === chat) setWaiting(taken); else files.current.set(chat, taken);
+      if (mine.then === "send" && current.current === chat) post(chat, "", taken);
+      // Ended by the limit, the browser or a change of chat: it waits there for them to send it.
+      else pick(chat, taken);
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError(tr("Das Mikrofon ist nicht verfügbar. Bitte im Browser erlauben."));
     } finally {
@@ -619,11 +685,11 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   }, [refusedKeys]);
   // A reference that is gone: the message comes back into the empty input, to take it out there.
   useEffect(() => {
-    const back = unsent.find(entry => entry.gone);
-    if (!back || text || pending.length || waiting || reply || editing) return;
-    setText(back.text); setPending(back.links); setWaiting(back.attached); setReply(back.reply); setError(back.error!);
-    sending.drop(entry => entry.key === back.key);
-  }, [queued, view?.id]);
+    const gone = unsent.find(entry => entry.gone);
+    if (!gone || looked !== open || text || pending.length || waiting || reply || editing) return;
+    setText(gone.text); setPending(gone.links); pick(open, gone.attached); setReply(gone.reply); setError(gone.error!);
+    sending.drop(entry => entry.key === gone.key);
+  }, [queued, view?.id, looked]);
   const linked = (id: string | null | undefined, how: Link["how"] = "shared") => view?.links.filter(link => link.message === id && link.how === how) ?? [];
   const pins = view?.pins ?? [];
   const pin = (id: string, on: boolean) => void change(`/messages/${id}/pin`, { on });
@@ -638,17 +704,18 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // The one being changed that did not go: it arrived after all, or was discarded.
   useEffect(() => {
     const key = editing?.entry?.key;
-    if (!key || !view || queued.some(entry => entry.key === key)) return;
+    // After a reload the outbox is empty until it has been read back from the device.
+    if (!key || !view || !restored || queued.some(entry => entry.key === key)) return;
     const arrived = view.messages.find(message => message.key === key);
     setEditing(arrived ? { message: arrived, text: editing.text, bare: editing.bare } : null);
-  }, [queued, view, editing]);
+  }, [queued, view, editing, restored]);
   // Never over what the input holds by now: another change, a new message, what goes with it, a recording.
-  const free = !editing && !text.trim() && !pending.length && !waiting && !reply && recording === null;
+  const free = !editing && !text.trim() && !pending.length && !waiting && !reply && recording === null && looked === open;
   useEffect(() => {
-    const back = unsaved.find(row => row.chat === open);
-    if (!back || !free) return;
-    setUnsaved(old => old.filter(row => row !== back));
-    setEditing(back.attempt); setError(back.said);
+    const failedChange = unsaved.find(row => row.chat === open && row.said);
+    if (!failedChange || !free) return;
+    keepUnsaved(old => old.filter(row => row.key !== failedChange.key));
+    setEditing(failedChange.attempt); setError(failedChange.said);
   }, [unsaved, free, open]);
   /** The words of a message with the people they name set off. */
   function spoken(words: string, mentions?: string[]) {
@@ -757,7 +824,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
       {head && <>
         <header className="ch-head">
-          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("drop"); keep(); setWaiting(null); setPending([]); setEditing(null); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
+          <button className="ch-back" aria-label={tr("Zurück zur Chatliste")} onClick={() => { stopRecording("keep"); setWaiting(null); setPending([]); setEditing(null); setOpen(""); setRoom(null); setSide(""); setError(""); }}><ChevronLeft size={20} aria-hidden="true" /></button>
           <button className="ch-who" aria-label={say(group ? "Gruppeninfo öffnen: {0}" : "Info öffnen: {0}", titleOf(head))} onClick={() => setSide("info")}>
             {face(head)}
             <span className="ch-title">
@@ -895,7 +962,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
           </div>}
           {!editing && waiting && <div className="ch-waiting">
             <span>{waiting.voice ? say("Sprachnachricht {0}", mmss(waiting.voice)) : waiting.file.name}</span>
-            <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => setWaiting(null)}><X size={18} aria-hidden="true" /></button>
+            <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => pick(open, null)}><X size={18} aria-hidden="true" /></button>
           </div>}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
@@ -922,7 +989,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             <input ref={picker} type="file" hidden onChange={event => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (file) setWaiting({ file });
+              if (file) pick(open, { file });
               aside();
             }} />
             {!editing && <button type="button" className="ch-round quiet" disabled={!view || busy} aria-label={tr("Anhängen: etwas aus Lumen oder vom Gerät")} title={tr("Anhängen: etwas aus Lumen oder vom Gerät")} onClick={() => setSide("add")}><Plus size={22} aria-hidden="true" /></button>}

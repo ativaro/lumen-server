@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   CalendarClock,
@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { InChat } from "./chat-links";
 import { Empty, PageTitle } from "./ui";
 
 type FileRef = { id: string; name: string; version: number };
@@ -38,10 +39,12 @@ export function Household({
   canCreate,
   canReadFiles,
   onDirty,
+  jump,
 }: {
   canCreate: boolean;
   canReadFiles: boolean;
   onDirty: (dirty: boolean) => void;
+  jump?: string;
 }) {
   const [rows, setRows] = useState<Entry[]>([]),
     [files, setFiles] = useState<FileRef[]>([]);
@@ -94,6 +97,15 @@ export function Household({
       await load();
     });
   }, [archived]);
+  // A card in Chat & Meet leads to its entry. found among the loaded ones (500 a page), no read of its own.
+  const jumped = useRef("");
+  useEffect(() => {
+    const found = rows.find((row) => row.id === jump);
+    if (found && jumped.current !== jump) {
+      jumped.current = found.id;
+      choose(found);
+    }
+  }, [jump, rows]);
   useEffect(() => {
     const controller = new AbortController();
     setFiles([]);
@@ -249,6 +261,7 @@ export function Household({
         </section>
         <section className="panel household-detail">
           {entry ? (
+            <>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -410,6 +423,10 @@ export function Household({
                 ))}
               </div>
             </form>
+            {entry.revision > 0 && !entry.archived && (
+              <InChat closed key={entry.id} kind="household" id={entry.id} title={entry.title} />
+            )}
+            </>
           ) : (
             <Empty
               icon={House}

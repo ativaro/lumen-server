@@ -646,7 +646,7 @@ pub(crate) async fn own_read(
         document = her_document(),
         piece = from_mail("s.id", "concat(i.notes,w.url)"),
         file = hers("f.data_owner"),
-        entry = hers("h.data_owner"),
+        entry = format!("{} AND NOT lumen_chat_taken(h.id)", hers("h.data_owner")),
         task = hers("t.data_owner"),
     );
     let all: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
