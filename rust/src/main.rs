@@ -191,6 +191,8 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         database.clone(),
         push_stopped,
     ));
+    let (hints_stop, hints_stopped) = oneshot::channel();
+    let hints = tokio::spawn(lumen_backend::hints::run(database.clone(), hints_stopped));
     // auth: the login budget keys on the TCP peer, or on the trusted gateway's client entry.
     lumen_backend::access::trust_forwarding_proxy();
     let serving = axum::serve(
@@ -212,9 +214,11 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     lumen_backend::close_programs();
     let _ = stop.send(());
     let _ = push_stop.send(());
+    let _ = hints_stop.send(());
     tokio::time::timeout(Duration::from_secs(10), async {
         (&mut serving).await?;
         push.await.map_err(std::io::Error::other)?;
+        hints.await.map_err(std::io::Error::other)?;
         database.close().await;
         Ok::<(), std::io::Error>(())
     })

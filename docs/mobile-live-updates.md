@@ -30,6 +30,13 @@ A notification of new events also names the accounts they can concern
 (migration 306), where nobody else may read them: personal events other than
 files and folders. Only those accounts' streams read at once; the others take
 them in at their next look. Project and Drive events name nobody and wake all.
+The notification is not sent by the writer's own commit: a commit that notifies holds
+PostgreSQL's one notification lock until its log flush is done, and with seventy people
+the commits with events waited for each other. The triggers leave their hint in an
+unlogged table (migration 307), visible with the commit and not before, and one sender per
+API process (`hints.rs`) notifies what is there every 20 ms in a transaction that writes no
+log, so the commits do not wait for each other. The hint is the notification as it was: the
+same channel and the same text. A hint lost with the sender or a crash only costs time.
 Event ids are taken before commit, so a notification names the lowest new id and
 a stream that already sent a higher one reads back to it, sending nothing twice;
 the SSE ID never moves backwards. Publication locks prevent skipping an earlier

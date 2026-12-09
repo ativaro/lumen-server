@@ -239,9 +239,10 @@ def test_native_stream_keeps_an_event_below_others_it_has_already_examined(rust_
         assert arrives(lines) == own
 
 
-def test_a_commit_names_whom_it_can_concern():
+def test_a_commit_names_whom_it_can_concern(rust_server):
     """Migration 306: personal events name their accounts, so that only their streams look at once. Anything another
-    account may read as well names nobody, which wakes every stream."""
+    account may read as well names nobody, which wakes every stream. Migration 307: the notification comes from the
+    sender, not from the writer's own commit."""
     import os
 
     import psycopg
@@ -252,6 +253,7 @@ def test_a_commit_names_whom_it_can_concern():
         with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], autocommit=True) as ear:
             ear.execute("LISTEN lumen_events")
             with connection() as db:
+                writer = db.info.backend_pid
                 ids = [db.execute(
                     "INSERT INTO events(data_owner,kind,payload) VALUES(%s,%s,'{}') RETURNING id",
                     (DataOwner(who["id"]), kind),
@@ -262,7 +264,10 @@ def test_a_commit_names_whom_it_can_concern():
                         "FROM unnest(%s::uuid[],%s::text[]) AS t(who,kind)",
                         ([who["id"] for who, _ in rows[1:]], [kind for _, kind in rows[1:]]),
                     )
-            heard = [note.payload for note in ear.notifies(timeout=2, stop_after=2 if rows[1:] else 1)]
+            notes = list(ear.notifies(timeout=2, stop_after=2 if rows[1:] else 1))
+        assert writer not in {note.pid for note in notes}, "a commit that notifies holds the notification lock"
+        # The sender notifies what it took in one pass in no set order.
+        heard = sorted((note.payload for note in notes), key=lambda payload: int(payload.split(" ")[0]))
         assert heard[0].split(" ")[0] == str(ids[0])
         return [sorted(payload.split(" ")[1:]) for payload in heard]
 
@@ -272,6 +277,41 @@ def test_a_commit_names_whom_it_can_concern():
     for shared in ("file.updated", "folder.changed"):
         assert told((ann, shared)) == [[]]
         assert told((ann, "chat.changed"), (ann, "chat.changed"), (ann, shared))[1] == []
+
+
+def test_a_hint_is_sent_with_its_commit_and_not_before(rust_server):
+    """Migration 307: what a transaction leaves for the sender is seen by nobody until it commits, and a rolled back
+    transaction leaves nothing; a committed one is notified within a moment, by the sender."""
+    import os
+    import time
+
+    import psycopg
+
+    _, ann = account()
+
+    def write(db):
+        db.execute("INSERT INTO events(data_owner,kind,payload) VALUES(%s,'chat.changed','{}')", (DataOwner(ann["id"]),))
+
+    with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], autocommit=True) as ear:
+        ear.execute("LISTEN lumen_events")
+
+        def heard(seconds):  # other writers of the test database name other accounts
+            return [note.payload for note in ear.notifies(timeout=seconds) if str(ann["id"]) in note.payload]
+
+        with connection() as db:
+            write(db)
+            time.sleep(0.3)  # fifteen passes of the sender
+            assert heard(0.01) == [], "a hint is heard before its commit"
+            db.rollback()
+        time.sleep(0.3)
+        assert heard(0.01) == [], "a rolled back transaction leaves a hint"
+        with connection() as db:
+            write(db)
+            time.sleep(0.3)
+            assert heard(0.01) == []
+        began = time.monotonic()
+        assert [payload.split(" ")[1:] for payload in heard(0.5)] == [[str(ann["id"])]]
+        assert time.monotonic() - began < 1
 
 
 @pytest.mark.parametrize("how", ["shared", "moved", "folder-moved", "restored"])

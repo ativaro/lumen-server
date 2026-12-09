@@ -2,6 +2,8 @@
 //! PostgreSQL says when to read (migration 287): one listener per process, every open stream waits on it. A
 //! notification is only a hint; a stream that hears nothing still looks by itself, so a lost one only costs time.
 //! It also says whom a commit can concern (migration 306): only their streams look at once.
+//! The notification is not sent by the writer's own commit but by the hint sender a few milliseconds after it
+//! (migration 307, `hints.rs`): a commit that notifies holds PostgreSQL's one notification lock until its log flush.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
