@@ -110,7 +110,7 @@ pub(crate) async fn save(
     }
     let location = tx.file_storage(identity).await?;
     tx.commit().await?;
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {

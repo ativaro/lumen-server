@@ -50,6 +50,7 @@
       }
     },
     "networkPolicy": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "jobConcurrency": {"type": "integer", "minimum": 1, "maximum": 16},
     "extraEnv": {"type": "array"},
     "extraVolumes": {"type": "array"},
     "extraVolumeMounts": {"type": "array"},

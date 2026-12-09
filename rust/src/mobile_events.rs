@@ -497,7 +497,9 @@ pub(crate) async fn stream(
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let desktop = uri.path() == "/api/desktop/events/stream";
-    begin(&db, &headers, desktop).await?.0.commit().await?;
+    let tx = begin(&db, &headers, desktop).await?.0;
+    let account = tx.session.id;
+    tx.commit().await?;
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let after = crate::project_collections::integer(
@@ -520,6 +522,7 @@ pub(crate) async fn stream(
             "Ungültiger Ereigniscursor.",
         ))?;
     let mut follow = Follow::new(db.live());
+    follow.of(account);
     follow.begin(after.max(last));
     let state = Stream {
         db,

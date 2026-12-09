@@ -115,7 +115,13 @@ pub(crate) async fn restore(
         .begin(&headers, &Method::POST, Scope::File { inbox_copy: false })
         .await?;
     file_read::authorize(&mut tx, identity, false).await?;
-    let slot = database.upload_slot()?;
+    // Proven before it may stand in line, and again after: no transaction is held while it waits.
+    tx.commit().await?;
+    let slot = database.upload_slot().await?;
+    let mut tx = database
+        .begin(&headers, &Method::POST, Scope::File { inbox_copy: false })
+        .await?;
+    file_read::authorize(&mut tx, identity, false).await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
@@ -233,7 +239,7 @@ pub(crate) async fn copy(
     }) {
         return Err(invalid());
     }
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {

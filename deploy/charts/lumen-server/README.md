@@ -178,6 +178,10 @@ Weitere optionale Änderungen:
   beibehalten. Keine Schlüssel neu erzeugen oder Zugangsdaten austauschen.
 - **Speicher:** `persistence.storageClass`, `appSize`, `databaseSize`, `backupSize`.
   Standardgrößen sind 20, 10 und 100 GiB. Das sind Infrastrukturwerte.
+- **Aufträge gleichzeitig:** `jobConcurrency` (Standard 3, höchstens 16). Jeder Platz
+  braucht rund 0,5 GiB Speicher im Worker (8 Plätze etwa 4,5 GiB, gerechnet) und hält
+  zwei der 100 Datenbankverbindungen. Bei einem Speicherlimit in `resources.worker`
+  dieses mit anheben.
 - **Betrieb:** `resources`, `nodeSelector`, `tolerations`, `affinity` und zusätzliche
   freigegebene API-/Worker-Speicher über `extraEnv`, `extraVolumes`,
   `extraVolumeMounts`. Verwaltete Einstellungen dürfen nicht doppelt in `extraEnv`

@@ -8,6 +8,7 @@ import { Modal } from "./chat-make";
 import { locale, tr } from "./i18n";
 import { liveRefresh } from "./live-refresh";
 import { Loading } from "./loading";
+import { refreshQueue } from "./refresh-queue";
 import "./chat-meetings.css";
 
 type Meeting = { id: string; chat: string; title: string; starts: string | null; by: string; host: boolean; key: string };
@@ -28,8 +29,13 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
 
   const load = useCallback(() => api<{ on: boolean; meetings: Meeting[] }>("/meetings").then(page => { setOn(page.on); setMeetings(page.meetings); }, () => undefined), []);
   useEffect(() => { void load(); }, [load]);
-  // Meetings travel with the events of their chat.
-  useEffect(() => on ? liveRefresh(() => void load(), 60000, kind => kind.startsWith("chat.")) : undefined, [on, load]);
+  // Meetings travel with the events of their chat; those that come together are read once.
+  useEffect(() => {
+    if (!on) return;
+    const updates = refreshQueue(load);
+    const stop = liveRefresh(updates.request, 60000, kind => kind.startsWith("chat."));
+    return () => { stop(); updates.dispose(); };
+  }, [on, load]);
   useEffect(() => { setError(""); setSaid(""); }, [chat]);
   // A meeting covers the whole window: what lies behind it is out of reach of the keyboard too.
   const inside = !!joined;

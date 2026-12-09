@@ -1,10 +1,12 @@
 """Python's shipped crypto decoder is the independent format oracle for Rust writes."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from uuid import uuid4
 
 import pytest
@@ -148,9 +150,19 @@ def test_storage_budget_and_shared_writer_lock(destination, queue_binary, tmp_pa
     with connection() as db:
         assert not db.execute("SELECT 1 FROM storage_objects WHERE target_id=%s AND key=%s", (location["id"], key)).fetchone()
         db.execute("UPDATE storage_targets SET budget_bytes=1073741824 WHERE id=%s", (location["id"],))
+        db.commit()
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("filesystem:" + str(root.stat().st_dev),))
+        # A wait ends before an app gives up (iPhone: 20 s without data): with the answer "busy".
+        started = time.monotonic()
         assert put(queue_binary, tmp_path, location, source, key, True) == 503
-    assert put(queue_binary, tmp_path, location, source, key, True) == 200
+        assert time.monotonic() - started < 10
+        with ThreadPoolExecutor(1) as pool:
+            # A second writer waits for the disk instead of being refused.
+            waiting = pool.submit(put, queue_binary, tmp_path, location, source, key, True)
+            time.sleep(3)
+            assert not waiting.done()
+            db.commit()
+            assert waiting.result() == 200
 
 
 def test_writer_cannot_follow_symlink_or_escape_root(destination, queue_binary, tmp_path):

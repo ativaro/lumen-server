@@ -81,7 +81,11 @@ async fn draft_action(
     {
         return Err(INVALID);
     }
-    let _slot = db.upload_slot()?;
+    shared::begin(&db, &headers, &Method::POST)
+        .await?
+        .commit()
+        .await?;
+    let _slot = db.upload_slot().await?;
     let attachment = Uuid::new_v5(&body.id, b"calendar.ics");
     let binding = json!({"calendar":calendar,"event":event,"revision":body.revision,"method":body.method,"status":body.status,"attachment":attachment});
     let mut tx = shared::begin(&db, &headers, &Method::POST).await?;

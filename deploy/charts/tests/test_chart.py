@@ -113,6 +113,18 @@ class ChartTests(unittest.TestCase):
             env = {e['name']: e for e in app['spec']['template']['spec']['containers'][0]['env']}
             self.assertEqual(env['LUMEN_COOKIE_SECURE']['value'], expected)
 
+    def test_the_worker_works_on_three_runs_at_once_unless_the_installation_says_otherwise(self):
+        def places(**changes):
+            app = next(d for d in self.documents({**VALUES, **changes}) if d['kind'] == 'StatefulSet'
+                       and d['metadata']['name'].endswith('-app'))
+            worker = next(c for c in app['spec']['template']['spec']['containers'] if c['name'] == 'worker')
+            return [e['value'] for e in worker['env'] if e['name'] == 'LUMEN_JOB_CONCURRENCY']
+
+        self.assertEqual(places(), ['3'])
+        self.assertEqual(places(jobConcurrency=8), ['8'])
+        self.assertEqual(places(extraEnv=[{'name': 'LUMEN_JOB_CONCURRENCY', 'value': '2'}]), ['2'])
+        self.assertNotEqual(render({**VALUES, 'jobConcurrency': 17}).returncode, 0)
+
     def test_render_is_deterministic_and_does_not_generate_credentials(self):
         first, second = render(VALUES), render(VALUES)
         self.assertEqual(first.returncode, 0, first.stderr)

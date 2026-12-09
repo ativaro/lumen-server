@@ -374,7 +374,7 @@ async fn into_drive(
     name: Option<String>,
     mut held: Held,
 ) -> Result<Value, ApiError> {
-    let _slot = database.upload_slot()?;
+    let _slot = database.upload_slot().await?;
     // Proven again: the run is still running and still holds what writing here takes.
     let (mut call, _) = crate::tool::authorize(database, proof).await?;
     call.document_area("drive").await?;

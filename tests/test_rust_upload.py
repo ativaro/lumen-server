@@ -1,6 +1,10 @@
 """Real Rust HTTP uploads are consumed by the shipped Python reader and sync APIs."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+import time
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 
 from database import connection
@@ -194,20 +198,53 @@ def test_slow_uploads_leave_read_capacity_and_release_slots(destination, request
             lines = {'Host':address.netloc,'Content-Type':'multipart/form-data; boundary=slow','Content-Length':'4096',**auth(owner)}
             wire='POST /api/files HTTP/1.1\r\n'+''.join(f'{k}: {v}\r\n' for k,v in lines.items())+'\r\n--slow\r\nContent-Disposition: form-data; name="file"; filename="slow.txt"\r\n\r\na'
             sock.sendall(wire.encode())
-        deadline=time.monotonic()+3
-        while rust.post('/api/files',json={},headers=auth(owner)).status_code != 503:
+        deadline=time.monotonic()+5
+        while True:  # Until both places are taken: then a further upload gets no answer, it stands in line.
+            try:
+                assert rust.post('/api/files',json={},headers=auth(owner),timeout=.5).status_code==422
+            except httpx.TimeoutException:
+                break
             assert time.monotonic()<deadline, 'Upload capacity was not bounded'
-            time.sleep(.01)
-        assert rust.get('/api/me',headers=auth(owner),timeout=2).status_code==200
-        assert rust.get('/readyz',timeout=2).status_code==204
+        with ThreadPoolExecutor(1) as pool:
+            started=time.monotonic()
+            third=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
+            assert rust.get('/api/me',headers=auth(owner),timeout=2).status_code==200
+            assert rust.get('/readyz',timeout=2).status_code==204
+            time.sleep(1)
+            assert not third.done(), third.result().text
+            # Standing in line ends before an app gives up (iPhone: 20 s without data): with the answer "busy".
+            refused=third.result()
+            assert refused.status_code==503 and 'ausgelastet' in refused.text, refused.text
+            assert time.monotonic()-started<10
+            # Cancelled uploads give their places back, and the one in line gets its turn.
+            fourth=pool.submit(rust.post,'/api/files',json={},headers=auth(owner),timeout=20)
+            time.sleep(1)
+            assert not fourth.done(), fourth.result().text
+            for sock in sockets:
+                sock.close()
+            assert fourth.result().status_code==422
     finally:
         for sock in sockets:
             sock.close()
-    deadline=time.monotonic()+3
-    while (response:=rust.post('/api/files',json={},headers=auth(owner))).status_code==503:
-        assert time.monotonic()<deadline, 'Cancelled upload held its slot'
-        time.sleep(.01)
-    assert response.status_code==422
+
+
+def test_ten_people_save_a_file_at_the_same_moment(destination, request):
+    owner, _, _ = destination
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    people = [owner] + [account()[0] for _ in range(9)]
+    rust = request.getfixturevalue('rust_server')
+    disk = 'filesystem:' + str(os.stat(os.environ['LUMEN_DATA']).st_dev)
+    with ThreadPoolExecutor(len(people)) as pool:
+        with connection() as busy:
+            # Another writer holds the disk while all ten arrive: two transfers run, eight stand in line.
+            busy.execute('SELECT pg_advisory_lock(hashtextextended(%s,0))', (disk,))
+            sent = [pool.submit(send, rust, person, data=b'x' * 5_000_000) for person in people]
+            time.sleep(3)  # Longer than the two seconds an ordinary request waits for a lock.
+            assert not any(call.done() for call in sent), [call.result().text for call in sent if call.done()]
+            busy.execute('SELECT pg_advisory_unlock(hashtextextended(%s,0))', (disk,))
+        answers = [call.result() for call in sent]
+    assert [answer.status_code for answer in answers] == [200] * 10, [answer.text for answer in answers]
 
 
 @pytest.mark.parametrize('destination',['s3'],indirect=True)

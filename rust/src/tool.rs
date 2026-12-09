@@ -645,7 +645,7 @@ pub(crate) async fn execute_with(
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             let (row, _) = call.file(args.id, database.origin()).await?;
             user_file(&row)?;
-            let _slot = database.upload_slot()?;
+            let _slot = database.upload_slot_now()?;
             crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?
         }
         _ => return Err(invalid()),

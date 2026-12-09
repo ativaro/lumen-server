@@ -43,6 +43,9 @@ ingress:
   # Empty uses the ingress controller's default TLS certificate.
   tlsSecretName: ""
 
+# Runs the worker works on at once (1-16). Each takes about 0.5 GiB of worker memory and two database connections.
+jobConcurrency: 3
+
 # Applied only to API and worker, never to OpenCode or the web container.
 extraEnv: []
 extraVolumes: []

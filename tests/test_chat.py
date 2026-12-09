@@ -372,6 +372,55 @@ def test_arrived_means_a_page_of_the_person_has_loaded_it(people):
     assert changed(anna, after) == []
 
 
+def test_arrived_and_read_tell_only_whom_they_change_something(people):
+    """„angekommen“ and „gelesen“ go to who wrote the message, „gelesen“ also to the reader's own pages. Telling every
+    member made each page read the chat again for each of the others."""
+    anna, ben, cleo = people
+    dora, emil, finn, gina = (person(name) for name in ("Dora", "Emil", "Finn", "Gina"))
+    everyone = [anna, ben, cleo, dora, emil, finn, gina]
+    chat = group(*everyone)
+
+    def told(action, *more):
+        """Whose event stream says that the chat changed, and how often."""
+        before = [(who, cursor(who)) for who in [*everyone, *more]]
+        action()
+        return {who.name: len(found) for who, after in before if (found := changed(who, after))}
+
+    def read(who):
+        return lambda: ok(who.client.post(f"{CHATS}/{chat}/read", json=dict(seq=10**12)))
+
+    def marks(key):
+        return {member["id"]: member[key] for member in show(anna, chat)["members"]}
+
+    # One message to six: seven are told of it, then only Anna that it arrived, then her and the reader that it was read.
+    assert told(lambda: ok(send(anna, chat, "An alle"))) == {who.name: 1 for who in everyone}
+    first = last(anna, chat)["seq"]
+    for who in everyone[1:]:
+        assert told(lambda: listed(who)) == {"Anna": 1}, who.name
+    assert told(read(ben)) == {"Anna": 1, "Ben": 1}
+    assert told(read(cleo)) == {"Anna": 1, "Cleo": 1}
+    # What the pages read then is what they showed before: the ticks, the count of unread ones, the Mitteilung.
+    assert {value for who, value in marks("delivered").items() if who != anna.id} == {first}
+    assert marks("read")[ben.id] == first > marks("read")[dora.id]
+    assert [listed(who)[chat]["unread"] for who in (ben, cleo, dora)] == [0, 0, 1]
+    assert mitteilungen(ben)[0]["resolved"] and not mitteilungen(dora)[0]["resolved"]
+
+    # A mark that passes messages of two people tells both; what was behind it already tells nobody again.
+    ok(send(ben, chat, "Antwort"))
+    assert told(lambda: listed(cleo)) == {"Ben": 1}
+    assert told(read(cleo)) == {"Ben": 1, "Cleo": 1}
+    assert told(read(dora)) == {"Anna": 1, "Ben": 1, "Dora": 1}
+    assert told(read(dora)) == {}
+
+    # Never more than before: who left the chat hears nothing of it, although his message is among the ones read.
+    ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
+    assert told(read(emil)) == {"Anna": 1, "Emil": 1}
+    # A newcomer reads from joining on: nobody's tick moves.
+    hans = person("Hans")
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[hans.id])))
+    assert told(read(hans), hans) == {"Hans": 1}
+
+
 def mute(who, chat, muted=True):
     return who.client.post(f"{CHATS}/{chat}/mute", json=dict(muted=muted))
 

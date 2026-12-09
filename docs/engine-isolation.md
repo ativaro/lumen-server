@@ -71,7 +71,8 @@ OpenCodes Berechtigungen beginnen mit `* = deny`. Normale Aufträge können
 Lumen-Fachwerkzeuge über den serverseitigen Broker nutzen. Im nativen Pfad sind der konkrete Lumen-Skill und der auftragsgebundene
 MCP-Katalog freigegeben. Beliebige Shell-/Dateisystemwerkzeuge bleiben gesperrt;
 Auftrags-, Geräte- und Quellenrechte werden im Server geprüft. Höchstens vier Prozesse
-je API-/Worker-Prozess; beim nächsten Zugriff werden zehn Minuten ungenutzte
+je API-/Worker-Prozess, in einem Worker mit mehr als vier Auftragsplätzen
+(`LUMEN_JOB_CONCURRENCY`) so viele wie Plätze; beim nächsten Zugriff werden zehn Minuten ungenutzte
 Instanzen beendet. Container begrenzen CPU, Speicher und PID-Anzahl.
 
 Start und bestätigter Prozessabbau warten außerhalb der gemeinsamen

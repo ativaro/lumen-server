@@ -53,25 +53,37 @@ impl RequestTransaction {
         chat: Uuid,
         former: Option<Uuid>,
     ) -> Result<(), ApiError> {
-        self.chat_event(chat, former, true).await
-    }
-    /// The same for what changes nothing the caller's own pages show.
-    pub(crate) async fn chat_announce_others(&mut self, chat: Uuid) -> Result<(), ApiError> {
-        self.chat_event(chat, None, false).await
-    }
-    async fn chat_event(
-        &mut self,
-        chat: Uuid,
-        former: Option<Uuid>,
-        caller: bool,
-    ) -> Result<(), ApiError> {
         let payload = self.event_payload(serde_json::json!({"id": chat}));
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(who,NULL)::lumen_data_owner,'chat.changed',$2 FROM (SELECT user_id AS who FROM chat_members WHERE chat_id=$1 UNION SELECT $3::uuid WHERE $3::uuid IS NOT NULL) w WHERE $4 OR who IS DISTINCT FROM lumen_uid()")
+        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(who,NULL)::lumen_data_owner,'chat.changed',$2 FROM (SELECT user_id AS who FROM chat_members WHERE chat_id=$1 UNION SELECT $3::uuid WHERE $3::uuid IS NOT NULL) w")
             .bind(chat)
             .bind(Json(payload))
             .bind(former)
-            .bind(caller)
+            .execute(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+    /// Chat: the caller's „angekommen“ or „gelesen“ mark moved from after `was` up to `now`. That changes a tick
+    /// only for members who wrote one of those messages and, with `own` („gelesen“), the unread count on the
+    /// caller's own pages. Nobody else shows any of it, so nobody else is told: telling all of a chat made one
+    /// message read the chat again N × N times.
+    pub(crate) async fn chat_marked(
+        &mut self,
+        chat: Uuid,
+        (was, now): (i64, i64),
+        own: bool,
+    ) -> Result<(), ApiError> {
+        let payload = self.event_payload(serde_json::json!({"id": chat}));
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(user_id,NULL)::lumen_data_owner,'chat.changed',$2 FROM chat_members WHERE chat_id=$1 AND CASE WHEN user_id=lumen_uid() THEN $5 ELSE user_id IN (SELECT sender_id FROM chat_messages WHERE chat_id=$1 AND seq>$3 AND seq<=$4 AND note IS NULL) END")
+            .bind(chat)
+            .bind(Json(payload))
+            .bind(was)
+            .bind(now)
+            .bind(own)
             .execute(self.connection())
             .await?;
         sqlx::query("SET LOCAL ROLE lumen_app")

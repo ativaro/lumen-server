@@ -126,16 +126,31 @@ pub async fn put(
         ),
         None => format!("s3:{target}"),
     };
-    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
-        .bind(resource)
-        .fetch_one(&mut db)
+    // One writer per disk or bucket. The others wait on their own connection; PostgreSQL grants the lock in the order
+    // asked. Dropping this connection gives it back.
+    sqlx::raw_sql(crate::waiting::wait_for_locks("SET"))
+        .execute(&mut db)
         .await?;
-    if !locked {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Speicher ist beschäftigt. Bitte später erneut versuchen.",
-        ));
-    }
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")
+        .bind(resource)
+        .execute(&mut db)
+        .await
+        .map_err(|error| {
+            let waited_out = error
+                .as_database_error()
+                .is_some_and(|e| e.code().as_deref() == Some("55P03"));
+            if waited_out {
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Speicher ist beschäftigt. Bitte später erneut versuchen.",
+                )
+            } else {
+                error.into()
+            }
+        })?;
+    sqlx::raw_sql("SET statement_timeout='5s'; SET lock_timeout='2s'")
+        .execute(&mut db)
+        .await?;
     crate::telemetry::photo_phase("storage.authorize", &mut phase);
     let mut source = tokio::fs::File::from_std(source);
     if !source.metadata().await.map_err(io_error)?.is_file() {

@@ -699,9 +699,11 @@ function App() {
   const chatting = page === "chat";
   useEffect(() => {
     if (desktop || mobile || !profile || chatting) return;
-    const receive = () => void api("/chats").catch(() => undefined);
-    receive();
-    return liveRefresh(receive, 60000, kind => kind.startsWith("chat."));
+    // One read for what comes together: the first at once, then at most two a second.
+    const receive = refreshQueue(() => api("/chats").then(() => undefined, () => undefined), 500);
+    receive.request();
+    const stop = liveRefresh(receive.request, 60000, kind => kind.startsWith("chat."));
+    return () => { stop(); receive.dispose(); };
   }, [desktop, mobile, profile?.user.id, chatting]);
   function go(next: string, transferringDraft = false) {
     if (

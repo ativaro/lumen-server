@@ -6,6 +6,14 @@ use uuid::Uuid;
 use super::{Database, RequestTransaction};
 use crate::{api::ApiError, file_upload::Owner};
 
+/// How many transfers may wait for one of the two that run (`waiting::WAIT` for a place or a lock).
+// fixed, sized for 70 people on one server. A sender holds its place while it sends.
+static UPLOAD_LINE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(100);
+const UPLOADS_BUSY: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Übertragungen sind ausgelastet. Bitte kurz warten und erneut versuchen.",
+);
+
 impl Database {
     pub(crate) async fn write_inbox_task(
         &self,
@@ -31,14 +39,20 @@ impl Database {
         )
         .await
     }
-    pub(crate) fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+    /// One of the two transfers that run at once; who finds both taken waits in line. Only for a caller that holds no
+    /// transaction: whoever waits must not keep a connection of the pool.
+    pub(crate) async fn upload_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
         // Leave pool capacity for readers and each publisher's separate committed GC marker.
-        self.upload_slots.clone().try_acquire_owned().map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Übertragungen sind ausgelastet. Bitte kurz warten und erneut versuchen.",
-            )
-        })
+        crate::waiting::turn(&self.upload_slots, &UPLOAD_LINE, crate::waiting::WAIT)
+            .await
+            .ok_or(UPLOADS_BUSY)
+    }
+    /// For a caller inside a transaction, which is refused at once instead of waiting with it.
+    pub(crate) fn upload_slot_now(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiError> {
+        self.upload_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| UPLOADS_BUSY)
     }
     pub(crate) async fn register_upload(&self, target: &str, id: Uuid) -> Result<(), ApiError> {
         let mut tx = self.transaction().await?;
@@ -169,16 +183,40 @@ impl RequestTransaction {
         Ok(completed)
     }
 
+    /// An advisory lock a transfer waits for (PostgreSQL grants it in the order asked), instead of failing at once or
+    /// after the two seconds of an ordinary request.
+    pub(crate) async fn transfer_turn(&mut self, key: &str) -> Result<(), ApiError> {
+        sqlx::raw_sql(crate::waiting::wait_for_locks("SET LOCAL"))
+            .execute(self.connection())
+            .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(self.connection())
+            .await
+            .map_err(|error| {
+                let waited_out = error
+                    .as_database_error()
+                    .is_some_and(|e| e.code().as_deref() == Some("55P03"));
+                if waited_out {
+                    UPLOADS_BUSY
+                } else {
+                    error.into()
+                }
+            })?;
+        // Back to the pool's own limits (`access::reset_sql`).
+        sqlx::raw_sql("SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='2s'")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn upload_quota(
         &mut self,
         owner: &Owner,
         size: u64,
         limit: u64,
     ) -> Result<(), ApiError> {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(owner.key())
-            .execute(self.connection())
-            .await?;
+        self.transfer_turn(&owner.key()).await?;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let stored: i64 = sqlx::query_scalar("SELECT coalesce(sum(size),0)::bigint FROM files WHERE data_owner=$1::text::lumen_data_owner")
             .bind(owner.sql()).fetch_one(self.connection()).await?;

@@ -124,7 +124,7 @@ pub(crate) async fn upload(
     let mut initial = db.begin_device(&headers, "notes").await?;
     let owner = upload_owner(&mut initial, &source).await?;
     initial.commit().await?;
-    let slot = db.upload_slot()?;
+    let slot = db.upload_slot().await?;
     let raw = tokio::task::spawn_blocking(tempfile::tempfile)
         .await
         .map_err(|_| storage())?

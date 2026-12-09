@@ -66,7 +66,8 @@ pub(crate) async fn task_changed(
     Ok(())
 }
 
-/// Procrastinate `defer`; `false` when the queueing lock already holds an unfinished job.
+/// Procrastinate `defer`; `false` when the queueing lock already holds an unfinished job. A queue hands out the higher
+/// `priority` first, and among equals the one that came first.
 pub(crate) async fn defer(
     tx: &mut Tx,
     queue: &str,
@@ -74,12 +75,13 @@ pub(crate) async fn defer(
     lock: Option<String>,
     queueing_lock: &str,
     args: Value,
+    priority: i32,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query("SAVEPOINT worker_defer")
         .execute(&mut **tx)
         .await?;
-    let result = sqlx::query("SELECT unnest(procrastinate_defer_jobs_v1(ARRAY[ROW($1,$2,0,$3,$4,$5::jsonb,NULL)::procrastinate_job_to_defer_v1]))")
-        .bind(queue).bind(task).bind(lock).bind(queueing_lock).bind(Json(args))
+    let result = sqlx::query("SELECT unnest(procrastinate_defer_jobs_v1(ARRAY[ROW($1,$2,$6::int,$3,$4,$5::jsonb,NULL)::procrastinate_job_to_defer_v1]))")
+        .bind(queue).bind(task).bind(lock).bind(queueing_lock).bind(Json(args)).bind(priority)
         .execute(&mut **tx).await;
     let deferred = match result {
         Ok(_) => true,
@@ -142,7 +144,7 @@ async fn receipt(
 }
 
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
@@ -169,11 +171,16 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
         _ if spoken => ("lumen.execute", Some("speech-synthesis".to_owned())),
         _ => ("lumen.execute", None),
     };
+    // One rule of the one queue, for every run: what a person began, or started by hand, goes before what Lumen began on
+    // its own (routines, wakes, learning). A part of a run goes as its main run does.
+    // no ageing: while people keep asking, Lumen's own work waits.
+    let priority = i32::from(row.try_get::<bool, _>("awaited_by_person")?);
     let mut queued = receipt(tx, task, generation, queue, name).await?;
     if queued.is_none() {
         // Queue INSERT and outbox ACK commit together; a racing duplicate re-reads the receipt.
         let args = json!({"task_id": task.to_string(), "generation": generation});
-        queued = if defer(tx, queue, name, lock, &format!("{task}:{generation}"), args).await? {
+        let key = format!("{task}:{generation}");
+        queued = if defer(tx, queue, name, lock, &key, args, priority).await? {
             Some(true)
         } else {
             receipt(tx, task, generation, queue, name).await?
@@ -303,7 +310,7 @@ async fn singleton(db: &Database, queue: &str, task: &str, lock: &str) -> Result
     let busy = sqlx::query("SELECT 1 FROM procrastinate_jobs WHERE task_name=$1 AND status IN ('todo','doing') LIMIT 1")
         .bind(task).fetch_optional(&mut *tx).await?.is_some();
     if !busy {
-        defer(&mut tx, queue, task, None, lock, json!({})).await?;
+        defer(&mut tx, queue, task, None, lock, json!({}), 0).await?;
     }
     tx.commit().await?;
     Ok(())

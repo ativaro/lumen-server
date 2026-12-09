@@ -302,9 +302,10 @@ def ended(worker):
         worker.wait(timeout=5)
 
 
-def test_three_tasks_answer_at_once_a_fourth_waits_and_a_cancel_stays_its_own(isolated_database, tmp_path, monkeypatch, request):
+@pytest.mark.parametrize("places", [3, 6])
+def test_as_many_tasks_answer_at_once_as_there_are_places_and_a_cancel_stays_its_own(places, isolated_database, tmp_path, monkeypatch, request):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
-    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "3")
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", str(places))
     a, _ = account()
     asked, release = [], Event()
 
@@ -318,19 +319,52 @@ def test_three_tasks_answer_at_once_a_fourth_waits_and_a_cancel_stays_its_own(is
     request.getfixturevalue("rust_server")
     worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        first, second, third = [ask(a, f"Long task {n}") for n in range(3)]
-        wait_for(lambda: len(asked) == 3)
-        fourth = ask(a, "Fourth task")
+        running = [ask(a, f"Long task {n}") for n in range(places)]
+        wait_for(lambda: len(asked) == places)
+        waiting = ask(a, "One task too many")
         time.sleep(2.5)  # Longer than one tick and one idle wait: it stays visibly waiting.
-        assert state(a, fourth) == "queued" and len(asked) == 3
-        assert a.post(f"/api/tasks/{second}/cancel", json={}).status_code == 200
-        wait_for(lambda: len(asked) == 4)  # The cancelled run's place goes to the one that waited.
-        assert [state(a, task) for task in (first, second, third, fourth)] == ["running", "cancelled", "running", "running"]
+        assert state(a, waiting) == "queued" and len(asked) == places
+        cancelled = running.pop(1)
+        assert a.post(f"/api/tasks/{cancelled}/cancel", json={}).status_code == 200
+        wait_for(lambda: len(asked) == places + 1)  # The cancelled run's place goes to the one that waited.
+        running.append(waiting)
+        assert [state(a, task) for task in running] == ["running"] * places
+        assert state(a, cancelled) == "cancelled"
         release.set()
-        wait_for(lambda: [state(a, task) for task in (first, third, fourth)] == ["completed"] * 3)
-        assert state(a, second) == "cancelled"
+        wait_for(lambda: [state(a, task) for task in running] == ["completed"] * places)
+        assert state(a, cancelled) == "cancelled"
     finally:
         release.set()
+        ended(worker)
+
+
+def test_what_a_person_began_goes_before_what_lumen_began_on_its_own(isolated_database, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "1")
+    a, _ = account()
+    order = []
+    monkeypatch.setattr(native_worker, "respond", lambda task, *_: order.append(str(task["id"])) or "Done.")
+    request.getfixturevalue("rust_server")
+    engine = request.getfixturevalue("scripted_engine")
+    # No worker yet: all four wait together. The routine came first.
+    routine, by_hand, question, part = [ask(a, text) for text in ("Routine", "Started by hand", "Question", "Part")]
+    with connection() as db:
+        db.execute("UPDATE tasks SET asked=false WHERE id IN (%s,%s)", (routine, by_hand))
+        db.execute("UPDATE tasks SET manual_run=true WHERE id=%s", (by_hand,))
+        db.execute("UPDATE tasks SET asked=false,delegated_by=%s,delegated_generation=1 WHERE id=%s", (question, part))
+    assert native_worker.dispatch() == 4
+    with connection() as db:
+        priority = {row["task"]: row["priority"] for row in db.execute("SELECT args->>'task_id' AS task,priority FROM procrastinate_jobs")}
+    # A part of a run goes as its main run does.
+    assert [priority[task] for task in (routine, by_hand, question, part)] == [0, 1, 1, 1]
+    with connection() as db:
+        # Queued as a part; detached again, so that no run waits for another while they are handed out.
+        db.execute("UPDATE tasks SET delegated_by=NULL,delegated_generation=NULL WHERE id=%s", (part,))
+    worker = native_worker.spawn(engine, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        wait_for(lambda: state(a, routine) == "completed")
+        assert [task for task in order if task != part] == [by_hand, question, routine]
+    finally:
         ended(worker)
 
 

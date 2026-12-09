@@ -241,8 +241,12 @@ Docker-Logs: 3 × 10 MB pro Dienst. Speicherobergrenzen API 1 GiB und Worker 4 G
 über `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY` anpassbar; dies sind Limits, kein
 reservierter RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM passen.
 
-**Aufträge zugleich:** Compose führt drei Aufträge zugleich aus
-(`LUMEN_JOB_CONCURRENCY`, 1–4; ohne Vorgabe, etwa im Helm-Chart, einen). Aufträge
+**Aufträge zugleich:** Compose und das Helm-Chart führen drei Aufträge zugleich aus
+(`LUMEN_JOB_CONCURRENCY`, im Chart `jobConcurrency`; 1–16, ohne jede Vorgabe einen).
+Sind alle Plätze belegt, kommt zuerst, was eine Person selbst begonnen oder von Hand
+gestartet hat, samt seinen Teilaufträgen, danach, was Lumen von sich aus beginnt
+(Routinen, Wecken, Lernen), je nach Eingang. Solange Personen ständig fragen, wartet
+Lumens eigene Arbeit. Aufträge
 desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
 einzeln. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
 an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
@@ -250,11 +254,14 @@ Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
 eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,
 und die Lernläufe einer Person folgen nacheinander. Er bindet aber einen Abholer: Unter vier
 Plätzen gibt es dafür einen zusätzlichen, sodass eine Frage erst bei Lernläufen mehrerer
-Personen zugleich warten muss; bei vier gibt es keinen zusätzlichen. Neue Aufträge nimmt
+Personen zugleich warten muss; ab vier gibt es keinen zusätzlichen. Neue Aufträge nimmt
 der Worker auf die Datenbankmeldung hin sofort auf; bleibt sie aus, greift der Takt von
 zwei Sekunden. Gemessen mit drei Aufträgen zugleich und einem Modell-Ersatz: Spitze
-2,1 GiB im Worker, rund 0,5 GiB je laufender Engine (höchstens vier). Mit 2 GiB beendet
-der Kernel Engines und Aufträge scheitern; wer das Limit klein hält, setzt
+2,1 GiB im Worker (mit vier 2,5 GiB), rund 0,5 GiB je laufender Engine; Engines laufen
+höchstens so viele wie Plätze, mindestens vier sind möglich. Acht Plätze brauchen etwa
+4,5 GiB (gerechnet, nicht gemessen), also ein höheres `LUMEN_WORKER_MEMORY` als die
+voreingestellten 4 GiB. Jeder Platz hält außerdem zwei der 100 Datenbankverbindungen
+offen. Mit 2 GiB beendet der Kernel Engines und Aufträge scheitern; wer das Limit klein hält, setzt
 `LUMEN_JOB_CONCURRENCY=1`. Bildanalyse, Spracherkennung und Sprachausgabe brauchen
 ihren Speicher zusätzlich.
 
