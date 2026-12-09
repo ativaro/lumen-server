@@ -85,6 +85,11 @@ mod tests {
         listens: Option<Listens>,
         /// A run of this many tool steps: every message poll shows one more, then the answer.
         steps: usize,
+        /// The event stream stays open, as the engine's does. The reply is there right after the first
+        /// poll, and the stream reports the session idle.
+        lingers: bool,
+        /// When such an engine finished.
+        ended: Mutex<Option<Instant>>,
         polls: AtomicUsize,
         prompts: AtomicUsize,
         streams: AtomicUsize,
@@ -108,6 +113,8 @@ mod tests {
                 compacts: false,
                 listens: None,
                 steps: 0,
+                lingers: false,
+                ended: Mutex::default(),
                 polls: AtomicUsize::new(0),
                 prompts: AtomicUsize::new(0),
                 streams: AtomicUsize::new(0),
@@ -241,6 +248,17 @@ mod tests {
                         send.closed().await;
                         return;
                     }
+                    if state.lingers {
+                        while !state.finished.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        let frame = json!({"type":"session.status","properties":{"sessionID":"turn_1","status":{"type":"idle"}}});
+                        let _ = send
+                            .send(Ok(Bytes::from(format!("data: {frame}\n\n"))))
+                            .await;
+                        send.closed().await;
+                        return;
+                    }
                     if state.compacts || state.listens.is_some() {
                         send.closed().await;
                         return;
@@ -336,6 +354,9 @@ mod tests {
                 } else {
                     "busy"
                 };
+                if state.lingers && !state.finished.swap(true, Ordering::SeqCst) {
+                    *state.ended.lock().unwrap() = Some(Instant::now());
+                }
                 reply(json!({"turn_1":{"type":kind}}))
             }
             ("GET", "/mcp") => reply(state.mcp.clone()),
@@ -943,6 +964,23 @@ mod tests {
         assert_eq!(texts.last().map(String::as_str), Some("Verified final"));
         assert!(worker.traces.load(Ordering::SeqCst) > 0);
         assert_eq!(state.prompts.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_finished_reply_does_not_wait_for_the_next_poll() {
+        // What kept "Send" locked for a second after the answer was there.
+        let (engine, state, server) = peer(Peer {
+            lingers: true,
+            ..Peer::default()
+        })
+        .await;
+        let value = run(&engine, &setup(true), json!({}), 25., &Worker::default())
+            .await
+            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+        let late = state.ended.lock().unwrap().expect("finished").elapsed();
+        assert_eq!(value["parts"][0]["text"], "Verified final");
+        assert!(late < Duration::from_millis(500), "{late:?}");
         server.abort();
     }
 

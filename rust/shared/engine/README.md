@@ -30,7 +30,8 @@ side.
 - `response()`: one prompt (`prompt_async`) and its final assistant message. A `deadline` ends it
   there; without one the `Observer` does, as the server uses it for its runs. Message polls (one
   per second) decide completion and a failed one ends the reply; the event stream only brings text
-  sooner and is reopened when it drops, without repeating the prompt. An `Observer` sees text,
+  sooner and, when it reports the session idle (`session.status`), the next poll at once. It is
+  reopened when it drops, without repeating the prompt. An `Observer` sees text,
   messages and phases and may stop the loop at every step. Provider errors come back as a fixed
   message without the provider's text.
   - A payload that names its `messageID` belongs to a session that continues: only replies to that

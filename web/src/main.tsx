@@ -649,7 +649,8 @@ function App() {
           if (typeof event.kind !== "string") return;
           if (event.kind.startsWith("task.")) {
             updates.request();
-            if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request();
+            // A finished answer unlocks "Send": it is read at once, not after the pause of the last read.
+            if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request(event.kind === "task.completed");
           }
           // A finished answer of a project conversation is listed as a source from then on.
           if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
