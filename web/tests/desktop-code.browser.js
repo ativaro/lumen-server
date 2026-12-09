@@ -35,6 +35,7 @@ async page => {
    runs=[run,...runs];if(body.testing)trigger={...trigger,test_run_id:run.id,revision:trigger.revision+1};return send(run);
   }
   if(!embedded&&path==='/api/project-collections')return send({items:[],next_offset:null});
+  if(!embedded&&path==='/api/chats/linked')return send({places:[],chats:[],names:{}});
   if(!embedded&&['/api/routines','/api/services','/api/devices'].includes(path))return send([]);
   blocked.push({path,method});return route.fulfill({status:403,json:{detail:'Für diese App-Sitzung nicht freigegeben.'}});
  });

@@ -158,6 +158,7 @@ window.fetch=async(url,options={})=>{
   if(revision!==row.revision)return new Response(JSON.stringify({detail:'Kontakt inzwischen geändert.'}),{status:409});
   if(method==='DELETE'||path.endsWith('/restore'))Object.assign(row,{trashed:method==='DELETE',revision:row.revision+1});else Object.assign(row,body,{revision:row.revision+1});return response(row);
  }
+ if(path==='/api/chats/linked')return response({places:[],chats:[],names:{}});
  if(path==='/api/inbox/rules')return response({items:[],next:null});
  if(path==='/api/inbox/task-templates')return response(inboxTemplate(new URL(url,location.origin),'tasks'));
  if(path==='/api/inbox/tasks')return response({items:todos.map(({body,...row})=>row),next:null});
