@@ -13,7 +13,7 @@ Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Versio
 | Du möchtest … | Einstieg |
 | --- | --- |
 | wissen, was Lumen kann | [Lumen Server kennenlernen](../README.md), [Funktionsumfang und Grenzen](../CAPABILITIES.md) |
-| eine eigene Instanz installieren | [Selbst bauen mit `./lumen install --build`](../README.md#build-from-source); [mit einem Befehl, ohne Bauen](../README.md#mit-einem-befehl-installieren) |
+| eine eigene Instanz installieren | [Selbst bauen mit `./lumen install --build`](../README.md#build-from-source); [mit einem Befehl, ohne Bauen](../README.md#install-with-one-command) |
 | einen vorhandenen Server nutzen | Serveradresse und persönliche Einladung vom Betreiber erhalten |
 | eine Instanz betreiben | [Containerbetrieb](../deploy/container/README.md), [Quellcodeweg und Betrieb](../deploy/README.md) |
 | ein Gerät verbinden | [Mobile](mobile-access.md), [Geräte und Datenfreigaben](device-data-access.md) |

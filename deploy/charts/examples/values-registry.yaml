@@ -1,5 +1,6 @@
 # Lumen Server mit den fertigen Abbildern der Registry; nichts selbst bauen.
-# Die Registry gehört zu einem privaten Paketangebot, das noch nicht öffentlich ist. Für alle anderen: die Images selbst bauen
+# Die Registry gehört zu einem privaten Paketangebot (Konto und Zugriffstoken nötig) und steht nicht allgemein offen. Die öffentlichen
+# Abbilder unter ghcr.io/ativaro gehören zum Ein-Befehl-Weg (README im Repository-Stamm) und stehen hier nicht. Für alle anderen: die Images selbst bauen
 # (Chart-README, Abschnitte 1 und 2) oder die Adressen unten durch die Adressen eigener Images ersetzen.
 # Anleitung: ../lumen-server/README.md, "Installation mit den Abbildern aus der Registry".
 # Die Digests sind der Stand vom 07.12.2026. Ein neuerer Stand braucht neue Digests.

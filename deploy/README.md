@@ -3,7 +3,7 @@
 ## Neue Containerinstallation
 
 Selbst bauen: `./lumen install --build` (siehe [README](../README.md#build-from-source)).
-Ohne Bauen: der [Installationsbefehl](../README.md#mit-einem-befehl-installieren) lädt ein festes geprüftes Paket nach
+Ohne Bauen: der [Installationsbefehl](../README.md#install-with-one-command) lädt ein festes geprüftes Paket nach
 `/srv/lumen` und führt in die Webeinrichtung. Das Paket baut keine Quellen auf dem Zielhost.
 
 Das Startskript `lumen` unterstützt `status`, `logs`, `stop`, `start`, `link`, `certificate` und `check`. Bei einer

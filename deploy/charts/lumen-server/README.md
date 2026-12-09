@@ -1,6 +1,6 @@
 # Lumen Server für externe Tester
 
-> Der Weg „mit den fertigen Abbildern aus der Registry“ setzt ein privates Paketangebot voraus, das noch nicht öffentlich ist. Für alle anderen gilt „selbst bauen“ (Abschnitte 1 und 2 unten).
+> Der Weg „mit den fertigen Abbildern aus der Registry“ setzt Zugang zu einer privaten Registry voraus (Konto und Zugriffstoken, siehe unten); sie steht nicht allgemein offen. Die öffentlichen Abbilder unter `ghcr.io/ativaro` gehören zum [Ein-Befehl-Weg für einen einzelnen Server](../../../README.md#install-with-one-command); die Beispielwerte dieses Charts nennen sie nicht. Für alle anderen gilt „selbst bauen“ (Abschnitte 1 und 2 unten).
 
 Server-Updates bleiben bei Helm beziehungsweise dem vorhandenen GitOps-Verwalter.
 Die Lumen-Verwaltung zeigt diesen Betriebsmodus an; das Chart installiert keinen

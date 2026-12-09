@@ -67,18 +67,84 @@ The server runs as a few containers, described in [`deploy/container/compose.yam
 
 ## Installation
 
-### Requirements
+There are two ways, and both end in the same installation: one command on a server, which downloads prebuilt, checked images (the main way), or building the images yourself from this repository.
 
-The installer checks these before it builds anything:
+### Install with one command
 
-- Linux on an x86_64 processor with at least 2 cores and AVX2.
-- Linux kernel 6.12 or newer. Lumen's sandbox needs Landlock ABI 6.
+You need:
+
+- A server with **Ubuntu Server 26.04 LTS** (x86_64, at least 2 processor cores). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
+- **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu Server 26.04 LTS has a new enough kernel. In a virtual machine, set the processor type to "host".
+- Room for Docker, updates and your own content. The API image alone takes about 5.7 GiB unpacked. The meaning search keeps about 500 MiB of memory, shared by all accounts. Other services and jobs need more.
+- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built.
+
+Run this on the server:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
+```
+
+The command downloads the installation package of the [latest release](https://github.com/ativaro/lumen-server/releases/latest) and checks its checksum. Then it checks processor, AVX2 and kernel within seconds and, if one of them does not fit, names the reason in one sentence. It installs Docker and Docker Compose from the Ubuntu package sources if they are missing, sets Lumen up in `/srv/lumen` (the data lives in `/srv/lumen/instance`) with the prebuilt images from `ghcr.io/ativaro`, and switches on the update service. At the end it prints the link: `Lumen is running. Set it up here: https://…/#setup=…`. The address is the IP address of the server. On a cloud server that can be the internal one; then give the right address with `--origin`. The messages follow the system language: German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first of them that is not empty) begins with `de`, otherwise English.
+
+An own domain is optional. Point DNS at the server and make sure the HTTPS port is reachable:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash -s -- --origin https://lumen.example.org --email me@example.org
+```
+
+Running the command again is safe: it replaces neither your data nor your keys.
+
+Then:
+
+1. **Trust the certificate (without an own domain, the normal case).** For an IP address, Lumen issues the certificate itself with its own certificate authority, and the browser warns once. Export its **public** certificate and trust that file on your devices. The phone app and the desktop need it too:
+
+   ```sh
+   sudo /srv/lumen/lumen certificate > lumen-server-ca.crt
+   ```
+
+2. **Set it up in the browser.** Open the setup link. Create your own account with a long passphrase. The link is meant for you only. After the first administrator account exists, the initial setup is closed.
+
+The server runs from `/srv/lumen`; see [Day to day](#day-to-day). The full guide, with internal HTTPS addresses, operator settings and troubleshooting, is [`deploy/container/README.md`](deploy/container/README.md).
+
+#### What you download, and how to check it
+
+- **The package:** the file `lumen-server-<revision>.tar.gz` of the latest release of this repository, with its `SHA256SUMS`. `install.sh` (in this repository) refuses a package whose checksum does not match.
+- **The images:** the services run from images in `ghcr.io/ativaro`. The package names each one by its digest.
+- **The update channel:** the file [`release.json`](release.json) at the root of this repository names the current release and its image digests. It is signed. The package brings the address of the channel and the public key [`release.pub`](release.pub), and the update service accepts only a release whose Ed25519 signature matches that key (see [Server updates](docs/server-updates.md)).
+- **The key:** the SHA-256 fingerprint of the public key (its DER form) is
+
+  ```text
+  5a3d88de57f22d9e6b87af64f93ae61aacf8c0452ddf79a110ac62844e910daa
+  ```
+
+  Compare it, and compare `release.pub` in this repository with the one in the package (`/srv/lumen/release.pub` after the installation):
+
+  ```sh
+  openssl pkey -pubin -in release.pub -outform DER | sha256sum
+  ```
+
+#### Source code of the third-party software
+
+The images contain free-software programs of other projects, for example Debian and Alpine packages, FFmpeg and the Bun runtime that the OpenCode program carries. [`licenses/SOURCE-OFFER.txt`](licenses/SOURCE-OFFER.txt) names what the source set holds. The set is offered free of charge as the image `ghcr.io/ativaro/lumen-sources` (one tag per release, named after its revision, and `latest`). You need Docker and no account:
+
+```sh
+docker create --name lumen-sources ghcr.io/ativaro/lumen-sources:latest x
+docker cp lumen-sources:/SHA256SUMS .
+for folder in $(awk '{split($2, part, "/"); print part[1]}' SHA256SUMS | sort -u); do docker cp "lumen-sources:/$folder" .; done
+sha256sum -c SHA256SUMS
+docker rm lumen-sources
+```
+
+The image holds only these files and is never started; `x` is a placeholder for the command that `docker create` asks for. Copy the folders one by one, as above: `docker cp lumen-sources:/ .` also brings files and folders that Docker adds to every container. The set has the folders `debian`, `alpine` and `extra` and one folder per image with its `packages.txt`. It takes several GB.
+
+### Build from source
+
+Instead of the one command you can build the images yourself. This needs, besides the processor and kernel above:
+
 - Docker Engine running as a system service, with Docker Compose and Docker Buildx, and your user allowed to use it. On Ubuntu the packages are `docker.io`, `docker-compose-v2` and `docker-buildx`.
 - Internet access for the public build dependencies. Python and Node are not needed on the host.
 
 The images are large and take several GiB. ARM, rootless Docker and a Docker engine on another machine are not supported.
-
-### Build from source
 
 In a clone of this repository:
 
@@ -106,9 +172,9 @@ Data lives in `~/.local/share/lumen-server/instance` (more exactly `${XDG_DATA_H
 | `--name NAME` | The name of the installation (default `lumen-server`). |
 | `--no-open` | Do not open a browser. |
 
-### Use it from other devices
+#### Use it from other devices
 
-`localhost` reaches only the server itself. For browsers and phones on other devices, give the web address on the first install, for example the IP address of the server:
+With the one command the web address is the IP address of the server from the start (see above). When you build from source, `localhost` reaches only the server itself. For browsers and phones on other devices, give the web address on the first install, for example the IP address of the server:
 
 ```sh
 ./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
@@ -144,11 +210,11 @@ With an existing cluster, `kubectl` and Helm, `./lumen install --build --kuberne
 ./lumen --help
 ```
 
-Add `--directory PATH` if you chose another data folder. Starting and stopping never delete data and never build images.
+A server installed with the one command lives in `/srv/lumen`: run `lumen` from there with `sudo`, for example `sudo /srv/lumen/lumen status`. For a source build, add `--directory PATH` if you chose another data folder. Starting and stopping never delete data and never build images.
 
-To update, check out the revision you want and run `./lumen install --build` again. This builds that revision and restarts your installation with its existing keys and data. The previous image references stay in `images.previous.env`. That is not a database backup and not an automatic rollback, so back up first.
+A source build is updated by checking out the revision you want and running `./lumen install --build` again. This builds that revision and restarts your installation with its existing keys and data. The previous image references stay in `images.previous.env`. That is not a database backup and not an automatic rollback, so back up first.
 
-The in-app update service (Settings → Server → Updates, `./lumen updates configure|status|check`) installs signed releases from a channel and registry that the operator provides with `--channel` and `--registry`. There is no public channel yet. See [Server updates](docs/server-updates.md).
+A server installed with the one command updates from inside Lumen. The update service is switched on by the command and reads the signed channel [`release.json`](release.json) of this repository. Under Settings → Server → Updates you check, download and install a release (automatic installation is off by default), and Lumen backs up data and keys first. `./lumen updates` offers the same on the command line (`status`, `check`, `download`, `install`). A source build has no channel of its own: its operator provides one with `./lumen updates configure --channel … --registry … --public-key …`. See [Server updates](docs/server-updates.md).
 
 ### Back up the server
 
@@ -189,7 +255,7 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 
 ## Known limits
 
-- There are no prebuilt packages and no one-command installer yet. Today you build from source.
+- The one-command installer is made for Ubuntu Server 26.04 LTS and installs Docker only through `apt`. On another system, install Docker and Docker Compose first, or build from source.
 - One host with Docker Compose is the main way to run it. Kubernetes uses a Helm chart, and the Docker-based update service is not installed there.
 - Linux x86_64 only, with kernel 6.12 or newer. ARM and rootless Docker are not supported.
 - The web address is fixed at the first install.
