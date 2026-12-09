@@ -31,6 +31,7 @@ import {
   Pencil,
 } from "lucide-react";
 import { api } from "./api";
+import { gone, lastRead } from "./read-requests";
 import { Empty, PageTitle } from "./ui";
 import { MemorySearchStatus } from "./memory-search";
 import { KnowledgePermissions } from "./knowledge-permissions";
@@ -124,7 +125,15 @@ export function Documents({
   const load = async () => setRefresh((n) => n + 1);
   useEffect(() => {
     let active = true;
-    // The previous list stays in place until the new one has arrived.
+    // The previous list stays in place until the new one has arrived; one last read for this selection shows at once.
+    const known = lastRead<Doc[]>("/documents?" + query), folders = lastRead<Collection[]>("/note-collections"),
+      profile = lastRead<{can_create: boolean}>("/me");
+    // The entry opened from it gives way to what the server says now, unless it was edited meanwhile.
+    let opened: Doc | undefined;
+    if (known && folders && profile) {
+      setAccount(profile); setDocs(known); setCollections(folders); setMore(known.length === 100);
+      if (!selectedNote.current && selectFirstNote.current && !initial) { opened = known[0]; setDoc(opened ?? null); }
+    }
     setLoading(true);
     action(async () => {
       try {
@@ -136,13 +145,17 @@ export function Documents({
         if (active) {
           setAccount(profile);
           setDocs(items);
-          setDoc((current) => current ?? (selectFirstNote.current ? items[0] : null) ?? null);
+          setDoc((current) => current && current === opened ? items.find(item => item.id === current.id) ?? items[0] ?? null
+            : current ?? (selectFirstNote.current ? items[0] : null) ?? null);
           setCollections(folders);
           setMore(items.length === 100);
           const selection = kind + "\n" + collection + "\n" + q;
           if (shown.current !== selection) list.current?.scrollTo({ top: 0 });
           shown.current = selection;
         }
+      } catch (error) {
+        if (active && gone(error)) { setDocs([]); setDoc(null); setCollections([]); }
+        throw error;
       } finally {
         if (active) setLoading(false);
       }

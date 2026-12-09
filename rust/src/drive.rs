@@ -488,15 +488,35 @@ pub(crate) async fn search(
     if query.chars().count() > 200 || !(0..=5000).contains(&offset) {
         return Err(invalid());
     }
-    let result = search_files(&mut request, query, offset, None, None).await?;
+    let result = search_files(&mut request, query, Page::at(offset), None, None).await?;
     request.commit().await?;
     Ok(Json(result))
+}
+
+/// Which part of the found files: how many from `offset` on, and from when to when they were last changed.
+pub(crate) struct Page {
+    pub offset: i32,
+    pub most: i64,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+impl Page {
+    /// A page of Drive's own search, at any time.
+    pub(crate) fn at(offset: i32) -> Self {
+        Self {
+            offset,
+            most: 50,
+            from: None,
+            to: None,
+        }
+    }
 }
 
 pub(crate) async fn search_files(
     request: &mut RequestTransaction,
     query: &str,
-    offset: i32,
+    page: Page,
     owners: Option<Vec<String>>,
     folder: Option<Uuid>,
 ) -> Result<Value, ApiError> {
@@ -514,7 +534,8 @@ pub(crate) async fn search_files(
         AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
         AND (NOT $5 OR NOT lumen_photo_contains(data_owner,folder_id))
         AND ($6::uuid IS NULL OR folder_id=$6)
-        ORDER BY updated DESC,id LIMIT 50 OFFSET $3) page"#).bind(pattern).bind(query).bind(offset).bind(owners).bind(hidden).bind(folder).fetch_all(request.connection()).await?;
+        AND ($8::timestamptz IS NULL OR updated>=$8::timestamptz) AND ($9::timestamptz IS NULL OR updated<$9::timestamptz)
+        ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"#).bind(pattern).bind(query).bind(page.offset).bind(owners).bind(hidden).bind(folder).bind(page.most).bind(page.from).bind(page.to).fetch_all(request.connection()).await?;
     let mut items: Vec<Value> = rows.into_iter().map(public_row).collect();
     let ids: Vec<Uuid> = items
         .iter()

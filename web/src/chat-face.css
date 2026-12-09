@@ -1,0 +1,8 @@
+:root { --p1: #9ad1ff; --p2: #ffc59a; --p3: #d6b8ff; --p4: #bde79a; }
+:root[data-theme=atelier] { --p1: #1d5a86; --p2: #8a4210; --p3: #5b3a8c; --p4: #3d6216; }
+:is(.ch-page, .ch-dialog, .sx-dialog) .p1 { --who: var(--p1); }
+:is(.ch-page, .ch-dialog, .sx-dialog) .p2 { --who: var(--p2); }
+:is(.ch-page, .ch-dialog, .sx-dialog) .p3 { --who: var(--p3); }
+:is(.ch-page, .ch-dialog, .sx-dialog) .p4 { --who: var(--p4); }
+.ch-face { display: inline-grid; place-items: center; width: 44px; height: 44px; flex-shrink: 0; border: 1px solid var(--who, color-mix(in srgb, var(--accent) 60%, var(--line))); border-radius: 50%; background: color-mix(in srgb, var(--who, var(--accent)) 16%, var(--window)); color: var(--who, var(--text)); font-size: 16px; font-weight: 600; }
+.ch-face.large { width: 72px; height: 72px; align-self: center; font-size: 26px; }

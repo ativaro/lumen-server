@@ -4,6 +4,7 @@ import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, FileText, 
 import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
+import { ago, clock, Face, mmss, stamp, tint } from "./chat-face";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
 import { createOutbox, deviceStore, type Outgoing } from "./chat-outbox";
@@ -11,6 +12,7 @@ import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, of
 import { active, asksLumen, LumenRun, lumenPrompt, settled, type Run } from "./chat-lumen";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
+import { openSearch } from "./search";
 import { liveConnected, liveRefresh } from "./live-refresh";
 import { LumenHalo } from "./lumen-halo";
 import { refreshQueue } from "./refresh-queue";
@@ -41,6 +43,8 @@ type Row = { id: string; kind: "direct" | "group"; name: string; icon: string; m
 type Room = {
   id: string; kind: "direct" | "group"; name: string; icon: string; admin: boolean; muted: boolean; members: Member[]; messages: Message[];
   reactions: { message: string; sign: string; who: string[] }[]; links: Link[]; project?: Card | null; older?: boolean; more?: boolean; names: Record<string, string>;
+  /** Set by the page: it shows a stretch from the middle of the history, and newer messages wait below. */
+  detached?: boolean;
   /** Among those the page has already: changed or taken back, or quoting such a one. */
   changed?: Message[];
   /** What this person asked Lumen from here, the last few, oldest first; others are not told. */
@@ -58,30 +62,23 @@ const longest = 300;
 
 const pictures = [["house", "Haus"], ["mountain", "Berg"], ["leaf", "Pflanze"], ["ball", "Ball"]] as const;
 const say = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g, (_, at) => values[Number(at)] ?? "");
-const clock = (value: string) => new Date(value).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
-// Whole days between a time and today, by the calendar of this device.
-const ago = (value: string) => Math.round((new Date().setHours(0, 0, 0, 0) - new Date(value).setHours(0, 0, 0, 0)) / 86400000);
 function day(value: string) {
   const days = ago(value);
   if (days === 0) return tr("Heute");
   if (days === 1) return tr("Gestern");
   return new Date(value).toLocaleDateString(locale(), { weekday: "short", day: "numeric", month: "long", ...(days > 300 ? { year: "numeric" } : {}) });
 }
-function stamp(value: string) {
-  const days = ago(value);
-  if (days === 0) return clock(value);
-  if (days === 1) return tr("Gestern");
-  return new Date(value).toLocaleDateString(locale(), days < 7 ? { weekday: "short" } : { day: "2-digit", month: "2-digit", year: "2-digit" });
-}
-const mmss = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 // What a message says in one line: its words, else what it carries or points at.
 const snippet = (message: Carried & { text: string; withdrawn?: boolean }, link?: Card) =>
   message.withdrawn ? tr("Nachricht zurückgenommen") : message.text || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
 // The time of day as part of a file name, so that two sendings never collide in the Drive.
 const moment = () => new Date().toLocaleString("sv-SE").replaceAll(":", ".");
-// The same colour for the same person on every device.
-const tint = (id: string) => 1 + [...id].reduce((sum, char) => sum + char.charCodeAt(0), 0) % 4;
-const initial = (name: string) => [...name.trim()][0]?.toLocaleUpperCase() ?? "?";
+/** What a read of newer messages brings to what the page holds. */
+function merged(old: Room, next: Room): Room {
+  const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
+  const changed = new Map(next.changed?.map(message => [message.seq, message]));
+  return { ...old, ...next, older: old.older, messages: [...old.messages.map(message => changed.get(message.seq) ?? message), ...added] };
+}
 const literal = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Puts a file into the sender's own Drive and answers its id. */
@@ -193,11 +190,6 @@ function Attached({ src, file }: { src: string; file: NonNullable<Carried["file"
   </a>;
   return <a className="ch-file" href={src} download={file.name}><FileText size={22} aria-hidden="true" /><span><b>{file.name}</b><small>{bytes(file.size)}</small></span></a>;
 }
-function Face({ group, icon, person, name, large }: { group: boolean; icon?: string; person?: string; name: string; large?: boolean }) {
-  return <span className={"ch-face" + (large ? " large" : "") + (group ? "" : " p" + tint(person ?? ""))} aria-hidden="true">
-    {group ? <AppIcon name={"group-" + icon} size={large ? 52 : 30} /> : initial(name)}
-  </span>;
-}
 function Pictures({ value, pick }: { value: string; pick: (icon: string) => void }) {
   return <div className="ch-pictures" role="group" aria-label={tr("Bildzeichen")}>
     {pictures.map(([id, label]) => <button type="button" key={id} aria-pressed={value === id} aria-label={tr(label)} title={tr(label)} onClick={() => pick(id)}>
@@ -258,6 +250,9 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const queue = useRef<ReturnType<typeof refreshQueue> | null>(null);
   // Where the reader is, so that newer or older messages never move what they are reading.
   const place = useRef<"end" | { height: number; top: number } | null>("end");
+  // Going to another place of the history: reads that started before it count no more, and none starts meanwhile.
+  const turn = useRef(0);
+  const seeking = useRef(false);
   current.current = open;
   shown.current = room;
 
@@ -273,31 +268,27 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     named(page.names); setChats(page.chats);
   }, [named]);
 
-  // The open chat: all of its latest page at first, afterwards only what came after the newest one shown.
+  // The open chat: all of its latest page at first, afterwards only what came after the newest one shown. A stretch from
+  // the middle of the history stays as it is, only what changed in it arrives.
   const loadRoom = useCallback(async () => {
-    const id = current.current;
-    if (!id) return;
+    const id = current.current, at = turn.current;
+    if (!id || seeking.current) return;
     const have = shown.current?.id === id ? shown.current : null;
     const last = have?.messages.at(-1)?.seq;
     try {
-      const next = await api<Room>("/chats/" + id + (last ? `?after=${last}&from=${have!.messages[0].seq}` : ""));
-      if (current.current !== id) return;
+      const next = await api<Room>("/chats/" + id + (last ? `?after=${last}&from=${have!.messages[0].seq}${have!.detached ? `&to=${last}` : ""}` : ""));
+      if (current.current !== id || turn.current !== at) return;
       // Removed and added again meanwhile: what the page still holds from before the new joining goes.
       if (have && have.messages[0]?.seq <= (next.members.find(member => member.id === me)?.since ?? 0)) {
         kept.rooms.delete(id); shown.current = null; setRoom(null); queue.current?.request();
         return;
       }
       const element = stream.current;
-      if (!have || element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
+      if (!have || !have.detached && element && element.scrollHeight - element.scrollTop - element.clientHeight < 80) place.current = "end";
       named(next.names);
-      setRoom(old => {
-        if (!last || old?.id !== id) return next;
-        const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
-        const changed = new Map(next.changed?.map(message => [message.seq, message]));
-        return { ...old, ...next, older: old.older, messages: [...old.messages.map(message => changed.get(message.seq) ?? message), ...added] };
-      });
+      setRoom(old => !last || old?.id !== id ? next : { ...merged(old, next), detached: old.detached && next.more });
       setError(old => old === unread.current ? "" : old);
-      if (next.more) queue.current?.request();
+      if (next.more && !have?.detached) queue.current?.request();
     } catch (e) {
       if (current.current !== id) return;
       // Removed from the chat: nothing of it stays on the screen.
@@ -359,7 +350,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // What a closed dialog said does not stay under the chat.
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
-  useEffect(() => { kept.chats = chats; kept.names = names; if (room) kept.rooms.set(room.id, room); }, [chats, names, room]);
+  useEffect(() => { kept.chats = chats; kept.names = names; if (room && !room.detached) kept.rooms.set(room.id, room); }, [chats, names, room]);
   useEffect(() => {
     if (!open) return;
     try { if (text) localStorage.setItem(draftKey(me, open), text); else localStorage.removeItem(draftKey(me, open)); }
@@ -370,28 +361,62 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (open) { picked.current.set(open, pending); files.current.set(open, waiting); edits.current.set(open, editing); }
   }
   function forget(id: string) { localStorage.removeItem(draftKey(me, id)); kept.rooms.delete(id); picked.current.delete(id); files.current.delete(id); edits.current.delete(id); sending.drop(entry => entry.chat === id); setUnsaved(old => old.filter(row => row.chat !== id)); }
-  function choose(id: string) {
+  /** `at`: the message this chat is opened at, wherever it stands. */
+  function choose(id: string, at?: string) {
     stopRecording("drop"); keep();
     setText(localStorage.getItem(draftKey(me, id)) ?? ""); setPending(picked.current.get(id) ?? []); setWaiting(files.current.get(id) ?? null);
     setEditing(edits.current.get(id) ?? null); setCaret(0); setShut(-1);
-    const known = kept.rooms.get(id) ?? null;
+    const known = at ? null : kept.rooms.get(id) ?? null;
     current.current = id; shown.current = known; place.current = "end";
+    turn.current++; seeking.current = false;
     setOpen(id); setRoom(known); setReply(null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
-    void loadRoom();
+    if (at) void seek(id, at); else void loadRoom();
     // Another tab may have been closed since with something still waiting.
     void sending.restore(me);
   }
+  /** Shows the stretch around one message, or without one the newest again. */
+  async function seek(chat: string, message?: string) {
+    const at = ++turn.current;
+    seeking.current = true;
+    try {
+      const next = await api<Room>("/chats/" + chat + (message ? "?around=" + message : ""));
+      if (current.current !== chat || turn.current !== at) return;
+      const stretch = { ...next, detached: next.more };
+      named(next.names);
+      place.current = message ? null : "end";
+      shown.current = stretch; setRoom(stretch);
+      if (message && !next.messages.some(row => row.id === message)) setWanted("");
+    } catch (e) {
+      if (current.current !== chat || turn.current !== at) return;
+      setWanted(""); failed(e);
+    } finally {
+      // Whatever came of it: from here on the usual reads again.
+      if (turn.current === at) { seeking.current = false; queue.current?.request(); }
+    }
+  }
   async function older() {
-    const element = stream.current, first = room?.messages[0]?.seq;
+    const element = stream.current, first = room?.messages[0]?.seq, at = turn.current;
     if (!room || !first) return;
     try {
-      const page = await api<Room>(`/chats/${room.id}?before=${first}`);
-      if (current.current !== page.id) return;
+      const page = await api<Room>(`/chats/${room.id}?before=${first}${room.detached ? `&to=${room.messages.at(-1)!.seq}` : ""}`);
+      if (current.current !== page.id || turn.current !== at) return;
       if (element) place.current = { height: element.scrollHeight, top: element.scrollTop };
       named(page.names);
-      // The way back to a message may ask for the same page again while it is on its way: nothing comes twice.
+      // Asked twice while the page is on its way: nothing comes twice.
       setRoom(old => old?.id === page.id ? { ...old, older: page.older, reactions: page.reactions, links: page.links,
         messages: [...page.messages.filter(message => !(message.seq >= old.messages[0]?.seq)), ...old.messages] } : old);
+    } catch (e) { readFailed(e); }
+  }
+  /** The next page below a stretch from the middle of the history. */
+  async function newer() {
+    const have = shown.current;
+    if (!have?.messages.length || seeking.current) return;
+    const at = ++turn.current;
+    try {
+      const next = await api<Room>(`/chats/${have.id}?after=${have.messages.at(-1)!.seq}&from=${have.messages[0].seq}`);
+      if (current.current !== have.id || turn.current !== at) return;
+      named(next.names);
+      setRoom(old => old?.id === have.id ? { ...merged(old, next), detached: next.more } : old);
     } catch (e) { readFailed(e); }
   }
   /** One change of the open chat: send it, then read what the server holds now. */
@@ -407,7 +432,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // A Mitteilung opens its chat; the way back from another app opens it at a message or with a thing to send.
   useEffect(() => {
     if (!jump) return;
-    if (jump.id !== current.current) choose(jump.id);
+    if (jump.id !== current.current) choose(jump.id, jump.task);
     setWanted(jump.task ?? "");
     if (offered.chat === jump.id && offered.card) {
       if (jump.id) addThing(offered.card);
@@ -418,12 +443,11 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // Who manages a group picks its project in the info.
   const picks = side === "info" && room?.id === open && room.kind === "group" && room.admin;
   useEffect(() => { if (picks) void loadProjects(); }, [picks]);
-  // pages back until the message is there; read around it once chats get long.
+  // The way to a message: it is on the page already, or the stretch around it is fetched.
   useEffect(() => {
     if (!wanted || room?.id !== open) return;
     if (room.messages.some(message => message.id === wanted)) { setWanted(""); jumpTo(wanted); }
-    else if (room.older) void older();
-    else setWanted("");
+    else if (!seeking.current) void seek(open, wanted);
   }, [wanted, room]);
 
   /** Words, a file, references or several of these: they leave the input at once and show in the chat as on their way. */
@@ -436,6 +460,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       setWaiting(null); setReply(null); place.current = "end";
     }
     setError(""); setMadeSaid("");
+    // What she says now stands at the end: the page goes there.
+    if (shown.current?.id === id && shown.current.detached) void seek(id);
     sending.add({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf, created: new Date().toISOString(), text: value, reply, links: things, attached, ask });
     field.current?.focus();
   }
@@ -455,6 +481,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     const key = crypto.randomUUID(), question = lumenPrompt(words.trim(), titleOf(head!), chat, true, reply?.seq);
     localStorage.removeItem(draftKey(me, chat));
     setText(""); setReply(null); setError(""); place.current = "end";
+    if (shown.current?.detached) void seek(chat);
     setAsking(old => [...old, { chat, key, question, created: new Date().toISOString() }]);
     field.current?.focus();
     try {
@@ -703,6 +730,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   ];
   const spots = new Map<number, Run[]>();
   for (const run of boxes) {
+    // In the middle of the history only what hangs on a message there.
+    if (view?.detached && !run.message) continue;
     const at = run.message ? messages.findIndex(message => message.id === run.message)
       : run.task ? messages.reduce((last, message, index) => Date.parse(message.created) <= Date.parse(run.created) ? index : last, -1)
       : messages.length - 1;
@@ -723,6 +752,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       <div className="ch-filters" role="group" aria-label={tr("Anzeigen")}>
         <button aria-pressed={filter === "all"} onClick={() => setFilter("all")}>{tr("Alle")}</button>
         <button aria-pressed={filter === "groups"} onClick={() => setFilter("groups")}>{tr("Gruppen")}</button>
+        <button className="ch-search" aria-haspopup="dialog" onClick={() => openSearch({ app: "chat" })}>{tr("Suchen")}</button>
       </div>
       <p className="ch-status" role="status">{status}</p>
       {error && !open && !dialog && <p className="error ch-status" role="alert">{error}</p>}
@@ -766,6 +796,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             </span>
           </button>
           {meet.head}
+          <button className="secondary ch-panel" aria-haspopup="dialog" aria-label={tr("In diesem Chat suchen")} title={tr("In diesem Chat suchen")}
+            onClick={() => openSearch({ chat: { id: open, name: titleOf(head) } })}><AppIcon name="search" size={20} /></button>
           <button className="secondary ch-panel" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
         </header>
         {meet.bars}
@@ -778,7 +810,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
           </summary>
           <ul>
             {pins.map(row => <li key={row.id}>
-              {/* The way to the message: older pages are loaded until it is there. */}
+              {/* The way to the message, however old it is. */}
               <button className="ch-pin" onClick={event => { event.currentTarget.closest("details")!.open = false; setWanted(row.id); }}>
                 <b>{author(row)}</b><span>{snippet(row, row.link)}</span>
               </button>
@@ -812,7 +844,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                         : !own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
                       {message.withdrawn && <p className="ch-withdrawn">{tr("Nachricht zurückgenommen")}</p>}
                       {message.reply && (message.quote
-                        ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => jumpTo(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, linked(message.reply)[0])}</span></button>
+                        ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => setWanted(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, linked(message.reply)[0])}</span></button>
                         : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
                       {message.text && <p>{spoken(message.text, message.mentions)}</p>}
                       {message.file && (message.voice ? <Voice src={src} seconds={message.voice} /> : <Attached src={src} file={message.file} />)}
@@ -845,7 +877,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
               {lumenAt(index)}
             </Fragment>;
           })}
-          {unsent.map((entry, index) => {
+          {view?.detached && <button className="secondary ch-older" onClick={() => void newer()}>{tr("Neuere Nachrichten laden")}</button>}
+          {!view?.detached && unsent.map((entry, index) => {
             const previous = index ? { created: unsent[index - 1].created, own: true } : messages.length ? { created: messages.at(-1)!.created, own: messages.at(-1)!.sender === me && !messages.at(-1)!.note } : null;
             const first = !previous || day(previous.created) !== day(entry.created);
             return <Fragment key={entry.key}>
@@ -880,6 +913,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             </Fragment>;
           })}
         </div>
+        {view?.detached && <button className="secondary ch-latest" onClick={() => void seek(open)}>{tr("Zu den neuesten")}</button>}
         <form className="ch-composer" onSubmit={send}>
           {/* Pressing here leaves the cursor in the input (and a phone its keyboard). */}
           {markedId && <ul className="ch-mentions" id="ch-mentions" role="listbox" aria-label={tr("Person erwähnen")} onMouseDown={event => event.preventDefault()}>

@@ -1064,10 +1064,7 @@ pub fn router(database: Database) -> Router {
             "/api/memory/search",
             get(crate::memory_retrieval::search).head(not_allowed),
         )
-        .route(
-            "/api/search",
-            get(crate::memory_retrieval::general).head(not_allowed),
-        )
+        .route("/api/search", get(crate::search::search).head(not_allowed))
         .route(
             "/api/knowledge-permissions",
             get(crate::knowledge_permissions::listing)

@@ -29,7 +29,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Messages of one page, and how many newer ones one read returns.
+/// Messages of one page (opened at one message: half before it, half after), and how many newer ones one read returns.
 const PAGE: i64 = 50;
 const NEWER: i64 = 200;
 /// The longest message and group name (the columns of migration 282 hold the same).
@@ -326,11 +326,37 @@ pub(crate) struct Span {
     after: Option<i64>,
     /// The oldest message the page shows: reactions may change on any of them.
     from: Option<i64>,
+    /// A message to open the chat at, in the middle of its history.
+    around: Option<Uuid>,
+    /// The newest message the page shows while newer ones are not on it: nothing newer is answered.
+    to: Option<i64>,
 }
 
-/// One chat: its people, its pinned messages and either the latest messages, the ones before `before`, or the ones
-/// after `after`, with the reactions of every message from `from` (or the first one answered) on. With `after` also
-/// `changed`: those from `from` up to `after` that were changed or taken back, and those that quote such a one.
+/// Up to `most` messages of the chat on one side of `edge`, and whether there are further ones there.
+async fn span_of(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    side: &str,
+    edge: i64,
+    most: i64,
+) -> Result<(Vec<SqlJson<Value>>, bool), ApiError> {
+    let query = format!("{MESSAGE} AND {side} LIMIT $3");
+    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
+        .bind(chat)
+        .bind(edge)
+        .bind(most + 1)
+        .fetch_all(tx.connection())
+        .await?;
+    let further = rows.len() as i64 > most;
+    rows.truncate(most as usize);
+    Ok((rows, further))
+}
+
+/// One chat: its people, its pinned messages and either the latest messages, the ones before `before`, the ones
+/// after `after` or those around one message (`around`), with the reactions of every message from `from` (or the
+/// first one answered) on. With `after` also `changed`: those from `from` up to `after` that were changed or taken
+/// back, and those that quote such a one. `older` and `more` say that there are further ones before and after;
+/// while there are newer ones that the page does not show (`to`), reactions and references stop there too.
 pub(crate) async fn show(
     State(db): State<Database>,
     Path(chat): Path<Uuid>,
@@ -355,33 +381,56 @@ pub(crate) async fn show(
         .bind(chat)
         .fetch_all(tx.connection())
         .await?;
-    let (query, edge, most) = match span.after {
-        Some(after) => (
-            format!("{MESSAGE} AND m.seq>$2 ORDER BY m.seq LIMIT $3"),
-            after,
-            NEWER,
-        ),
-        None => (
-            format!("{MESSAGE} AND m.seq<$2 ORDER BY m.seq DESC LIMIT $3"),
-            span.before.unwrap_or(i64::MAX),
-            PAGE,
-        ),
+    const UP: &str = "m.seq>$2 ORDER BY m.seq";
+    const DOWN: &str = "m.seq<$2 ORDER BY m.seq DESC";
+    let (mut older, mut more) = (None, None);
+    let messages = if let Some(message) = span.around {
+        // Row security answers only what the caller can read.
+        let at: i64 =
+            sqlx::query_scalar("SELECT seq FROM chat_messages WHERE id=$1 AND chat_id=$2")
+                .bind(message)
+                .bind(chat)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or(NO_MESSAGE)?;
+        let (mut rows, before) = span_of(&mut tx, chat, DOWN, at + 1, PAGE / 2).await?;
+        rows.reverse();
+        let (newer, after) = span_of(&mut tx, chat, UP, at, PAGE / 2).await?;
+        rows.extend(newer);
+        (older, more) = (Some(before), Some(after));
+        rows
+    } else if let Some(after) = span.after {
+        let (rows, further) = match span.to {
+            None => span_of(&mut tx, chat, UP, after, NEWER).await?,
+            Some(to) => {
+                let newer = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE chat_id=$1 AND seq>$2)",
+                )
+                .bind(chat)
+                .bind(to)
+                .fetch_one(tx.connection())
+                .await?;
+                (Vec::new(), newer)
+            }
+        };
+        more = Some(further);
+        rows
+    } else {
+        let before = span.before.unwrap_or(i64::MAX);
+        let (mut rows, further) = span_of(&mut tx, chat, DOWN, before, PAGE).await?;
+        rows.reverse();
+        older = Some(further);
+        rows
     };
-    let mut messages: Vec<SqlJson<Value>> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
-        .bind(chat)
-        .bind(edge)
-        .bind(most + 1)
-        .fetch_all(tx.connection())
-        .await?;
-    let further = messages.len() as i64 > most;
-    messages.truncate(most as usize);
-    if span.after.is_none() {
-        messages.reverse();
-    }
     let from = span
         .from
         .or_else(|| messages.first().and_then(|row| row.0["seq"].as_i64()))
         .unwrap_or(i64::MAX);
+    // The newest message the page shows after this read, when it is not the newest one of the chat.
+    let upto = span.to.unwrap_or_else(|| {
+        let last = messages.last().and_then(|row| row.0["seq"].as_i64());
+        last.filter(|_| more == Some(true)).unwrap_or(i64::MAX)
+    });
     // every read repeats the changed ones of the loaded span, like the reactions; give changes their own
     // counter once long histories are edited a lot.
     let changed: Vec<SqlJson<Value>> = match span.after {
@@ -393,9 +442,10 @@ pub(crate) async fn show(
             .fetch_all(tx.connection())
             .await?,
     };
-    let reactions: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('message',r.message_id,'sign',r.sign,'who',jsonb_agg(r.user_id ORDER BY r.created,r.user_id)) FROM chat_reactions r JOIN chat_messages m ON m.id=r.message_id WHERE m.chat_id=$1 AND m.seq>=$2 GROUP BY r.message_id,r.sign ORDER BY min(r.created),r.sign")
+    let reactions: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('message',r.message_id,'sign',r.sign,'who',jsonb_agg(r.user_id ORDER BY r.created,r.user_id)) FROM chat_reactions r JOIN chat_messages m ON m.id=r.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 GROUP BY r.message_id,r.sign ORDER BY min(r.created),r.sign")
         .bind(chat)
         .bind(from)
+        .bind(upto)
         .fetch_all(tx.connection())
         .await?;
     // All of them, however old, the one pinned last first; row security leaves out what is from before one joined.
@@ -415,7 +465,7 @@ pub(crate) async fn show(
         .fetch_all(tx.connection())
         .await?;
     let known = names(&mut tx).await?;
-    let links = chat_links::shown(&mut tx, chat, from, &known).await?;
+    let links = chat_links::shown(&mut tx, chat, (from, upto), &known).await?;
     let project = chat_links::project(&mut tx, chat).await?;
     tx.commit().await?;
     let named = only(
@@ -446,11 +496,11 @@ pub(crate) async fn show(
     value["members"] = members.into_iter().map(|row| row.0).collect();
     value["messages"] = messages.into_iter().map(|row| row.0).collect();
     value["changed"] = changed.into_iter().map(|row| row.0).collect();
-    value[if span.after.is_none() {
-        "older"
-    } else {
-        "more"
-    }] = json!(further);
+    for (key, further) in [("older", older), ("more", more)] {
+        if let Some(further) = further {
+            value[key] = json!(further);
+        }
+    }
     value["names"] = named.into();
     Ok(Json(value))
 }

@@ -163,17 +163,18 @@ async fn blind(
     Ok(out)
 }
 
-/// The references of every message from `from` on, as the caller sees them. On their own they also learn who
+/// The references of every message from `from` up to `upto`, as the caller sees them. On their own they also learn who
 /// does not (`blind`) and whether they can change that here (`share`).
 pub(crate) async fn shown(
     tx: &mut RequestTransaction,
     chat: Uuid,
-    from: i64,
+    (from, upto): (i64, i64),
     known: &HashMap<Uuid, String>,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")
+    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")
         .bind(chat)
         .bind(from)
+        .bind(upto)
         .fetch_all(tx.connection())
         .await?;
     let keys: Vec<Key> = rows.iter().map(|row| (row.2.clone(), row.3)).collect();

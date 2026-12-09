@@ -18,6 +18,7 @@ import { TaskCenter } from "./task-center";
 import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
+import { openSearch, Search } from "./search";
 import { tr, useLanguage, LanguageSwitch, textsReady } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Translate } from "./translate";
@@ -27,8 +28,8 @@ import { Dashboard, AppCatalog } from "./dashboard";
 import { Empty, PageTitle } from "./ui";
 import type { PhotoNavigation } from "./photos";
 
-import React, { useEffect, useRef, useState } from "react";
-import { Answer, RecentConversations } from "./conversations";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Answer, historyPath, RecentConversations } from "./conversations";
 import { createRoot } from "react-dom/client";
 import {
   Sparkles,
@@ -42,7 +43,6 @@ import {
   X,
   ChevronRight,
   Layers,
-  Search,
   Grid2X2,
   ArrowUp,
   Square,
@@ -57,22 +57,40 @@ import "./style.css";
 import "./panorama.css";
 import "./mobile-shell.css";
 import "./appearance";
-const Photos = React.lazy(() => import("./photos"));
+function Unavailable() {
+  return <div className="error notice" role="alert">{tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung.")}
+    <button onClick={() => location.reload()}>{tr("Neu laden")}</button></div>;
+}
+// An app whose code can be fetched ahead. Code that is already here renders at once: React.lazy alone shows its
+// placeholder first even then.
+function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  let ready: T | undefined;
+  const preload = () => load().then(module => { ready = module.default; return module; });
+  // The browser remembers a file it could not fetch until the page is loaded again, whether that happened ahead or on
+  // the click: say so instead of leaving an empty page.
+  const Late = React.lazy<React.ComponentType<any>>(() => preload().catch(() => ({ default: Unavailable })));
+  return Object.assign(function App(props: React.ComponentProps<T>) {
+    // Chosen once per visit: another type while the app is open would mount it anew.
+    const [Shown] = useState<React.ComponentType<any>>(() => ready ?? Late);
+    return <Shown {...props}/>;
+  }, { preload });
+}
+const Photos = app(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
-const CodeLibrary = React.lazy(() => import("./code-library").then(module => ({default: module.CodeLibrary})));
-const Backups = React.lazy(() => import("./backups").then(module => ({default: module.Backups})));
+const CodeLibrary = app(() => import("./code-library").then(module => ({default: module.CodeLibrary})));
+const Backups = app(() => import("./backups").then(module => ({default: module.Backups})));
 const Household = React.lazy(() => import("./household").then(module => ({default: module.Household})));
 const CalendarView = React.lazy(() => import("./calendar").then(module => ({default: module.CalendarView})));
-const Inbox = React.lazy(() => import("./inbox").then(module => ({default: module.Inbox})));
+const Inbox = app(() => import("./inbox").then(module => ({default: module.Inbox})));
 const Projects = React.lazy(() => import("./projects").then(module => ({default: module.Projects})));
-const ProjectCollections = React.lazy(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
-const Documents = React.lazy(() => import("./knowledge").then(module => ({default: module.Documents})));
-const Files = React.lazy(() => import("./files").then(module => ({default: module.Files})));
-const SettingsPage = React.lazy(() => import("./settings").then(module => ({default: module.SettingsPage})));
+const ProjectCollections = app(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
+const Documents = app(() => import("./knowledge").then(module => ({default: module.Documents})));
+const Files = app(() => import("./files").then(module => ({default: module.Files})));
+const SettingsPage = app(() => import("./settings").then(module => ({default: module.SettingsPage})));
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
-const Infrastructure = React.lazy(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
-const Bookmarks = React.lazy(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
-const Chat = React.lazy(() => import("./chat").then(module => ({default: module.Chat})));
+const Infrastructure = app(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
+const Bookmarks = app(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
+const Chat = app(() => import("./chat").then(module => ({default: module.Chat})));
 const Guest = React.lazy(() => import("./meeting-guest").then(module => ({default: module.Guest})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
@@ -358,12 +376,12 @@ function App() {
     }
     const timer = setTimeout(
       () =>
-        api(
-          "/search?q=" +
+        api<{ groups: { app: string; hits: { id: string; title: string }[] }[] }>(
+          "/search?app=note,memory,file&q=" +
             encodeURIComponent(prompt.trim().slice(0, 200)),
         )
-          .then((rows) => {
-            if (active) setMatches(rows);
+          .then((found) => {
+            if (active) setMatches(found.groups.flatMap(group => group.hits.slice(0, 3).map(hit => ({ id: hit.id, title: hit.title, kind: group.app }))));
           })
           .catch(() => {}),
       200,
@@ -373,19 +391,38 @@ function App() {
       clearTimeout(timer);
     };
   }, [profile?.user.id, prompt, selected?.project_context?.id]);
-  useEffect(() => {
+  // Before the next paint: what this component holds of one account never shows under another.
+  useLayoutEffect(() => {
     setAttachments([]);
     setSelected(null);
     setPrompt("");
     setTaskLimit(50);
+    setTasks([]);
+    setMatches([]);
+    setPlannedProjectTask(null);
   }, [profile?.user.id]);
+  // The code of the apps is fetched while the browser has nothing else to do, one at a time, so that the first visit
+  // of an app waits for its data only.
+  const signedIn = Boolean(profile);
+  useEffect(() => {
+    if (!signedIn || desktop || mobile) return;
+    let stopped = false;
+    const idle = (run: () => void) => window.requestIdleCallback ? window.requestIdleCallback(run, { timeout: 3000 }) : setTimeout(run, 300);
+    const rest = [Documents, Files, ProjectCollections, Inbox, CodeLibrary, Bookmarks, Photos, Chat, Infrastructure, Backups, SettingsPage];
+    const next = () => { const view = rest.shift(); if (view && !stopped && navigator.onLine) void view.preload().then(() => idle(next), () => {}); };
+    idle(next);
+    return () => { stopped = true; };
+  }, [signedIn, desktop, mobile]);
   const linkedConversation = page === "conversations" && jump?.kind === "conversation" ? jump.id : undefined;
   const [failedConversationLink, setFailedConversationLink] = useState<string>();
   useEffect(() => {
     setFailedConversationLink(undefined);
     if (!profile || desktop || !linkedConversation || selectedRef.current?.id === linkedConversation) return;
     const controller = new AbortController();
-    api<Task>("/tasks/"+linkedConversation, undefined, undefined, controller.signal).then(task => {
+    // The earlier turns are read beside the linked one, so the conversation opens in one piece.
+    const history = api(historyPath(linkedConversation), undefined, undefined, controller.signal).catch(() => undefined);
+    api<Task>("/tasks/"+linkedConversation, undefined, undefined, controller.signal).then(async task => {
+      await history;
       if (controller.signal.aborted) return;
       setSelected(task);
       if (isConversation(task)) setJump(null);
@@ -797,6 +834,8 @@ function App() {
   return (
     <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
+      {/* Also without the header (iPhone presentation): the chat's own "Suchen" opens it there. */}
+      {!desktop && <Search key={profile.user.id} me={profile.user.id} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
@@ -827,16 +866,9 @@ function App() {
           <NotificationBell open={()=>go("notifications")}/>
           <button
             aria-label={tr("Suchen")}
-            title={tr("Suchen")}
-            onClick={() => {
-              if (["conversations", "reader", "translate"].includes(page)) setPage("conversations");
-              else if (!go("conversations")) return;
-              requestAnimationFrame(() =>
-                document
-                  .querySelector<HTMLTextAreaElement>(".composer textarea")
-                  ?.focus(),
-              );
-            }}
+            title={`${tr("Suchen")} (${tr("Strg K")})`}
+            aria-haspopup="dialog"
+            onClick={() => openSearch()}
           >
             <AppIcon name="search" />
           </button>

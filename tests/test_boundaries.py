@@ -14,7 +14,7 @@ def test_search_and_device_target_cannot_cross_user():
     b, v = account()
     marker = 'private-' + uuid4().hex
     assert b.post('/api/documents',json=dict(title=marker,body='private')).status_code == 200
-    assert a.get('/api/search',params={'q':marker}).json() == []
+    assert [g['hits'] for g in a.get('/api/search',params={'q':marker}).json()['groups']] == [[]]*4
     device = b.post('/api/devices',json=dict(name='Other desktop')).json()
     assert a.post('/api/tasks',json=dict(target=device['id'],prompt='test',idempotency_key=str(uuid4()))).status_code == 403
 

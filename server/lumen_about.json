@@ -2,7 +2,7 @@
   "what": "Lumen ist deine selbst betriebene Assistenz: ein eigener Server mit Apps für Mail, Notizen, Dateien, Fotos, Projekte, Automationen und mehr, dazu Lumen Desktop und Lumen Mobile. In Gesprächen arbeitet ein Sprachmodell deines gewählten Anbieters mit den Werkzeugen dieser Apps und sieht nur, was du freigibst. In einem Gespräch, dem du zuschaust, führt Lumen vieles auf deine Bitte gleich aus, etwa ein Projekt oder eine Aufgabe anlegen; anderes, etwa Mail- und Terminentwürfe, Änderungen an Notizen und Einträge ins Gedächtnis, gilt erst mit deinem Ja.",
   "license": "AGPL-3.0",
   "apps": [
-    {"id": "conversations", "name": "Gespräche", "icon": "search", "text": "Mit Lumen sprechen, Aufträge geben und frühere Gespräche wiederfinden.", "way": "Hauptnavigation → Gespräche", "diagnose": {"area": "tasks", "stores": [], "engine": true}},
+    {"id": "conversations", "name": "Gespräche", "icon": "companion", "text": "Mit Lumen sprechen, Aufträge geben und frühere Gespräche wiederfinden.", "way": "Hauptnavigation → Gespräche", "diagnose": {"area": "tasks", "stores": [], "engine": true}},
     {"id": "translate", "name": "Compose", "text": "Texte übersetzen und umschreiben.", "way": "Gespräche → Compose", "diagnose": {"area": "translate", "stores": ["app_data"], "engine": true}},
     {"id": "chat", "name": "Chat & Meet", "icon": "chat", "text": "Mit Menschen auf deinem Server schreiben, einzeln oder in Gruppen.", "way": "Hauptnavigation → Chat & Meet"},
     {"id": "inbox", "name": "Inbox", "icon": "inbox", "text": "Private Post. Bewusst versenden.", "way": "Hauptnavigation → Inbox", "diagnose": {"area": "inbox", "stores": [], "engine": true}},

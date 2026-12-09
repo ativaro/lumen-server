@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {readRequest, invalidateReads} from '../src/read-requests.ts';
+import {readRequest, invalidateReads, lastRead} from '../src/read-requests.ts';
+import {liveChanged} from '../src/live-refresh.ts';
 
 let calls = 0;
 let release: () => void = () => {};
@@ -45,3 +46,40 @@ const ignoresAbort=readRequest('/ignores-abort',()=>new Promise<string>(r=>{slow
 const ignoresError=assert.rejects(ignoresAbort,{name:'AbortError'});
 await Promise.resolve();invalidateReads(true);await ignoresError;slowRelease('old-account-data');
 console.log('Shared reads, independent cancellation, fresh reads, write/session invalidation and isolated results passed');
+
+// What stays for a page the person returns to, and what has to take it away.
+const answer = (value: unknown) => () => Promise.resolve(value);
+const refuse = (status: number) => () => Promise.reject(Object.assign(new Error(String(status)), {status}));
+const keep = async () => { await readRequest('/bookmarks', answer({tiles: ['a']})); await readRequest('/files-storage', answer({used: 1})); };
+await keep();
+lastRead<{tiles: string[]}>('/bookmarks')!.tiles.push('changed');
+assert.deepEqual(lastRead('/bookmarks'), {tiles: ['a']});
+for (const path of ['/photos/timeline', '/vault/items', '/inbox/messages/1', '/chats', '/status']) {
+  await readRequest(path, answer({})); assert.equal(lastRead(path), undefined, path + ' must not be kept');
+}
+invalidateReads(); assert.ok(lastRead('/bookmarks'), 'ending shared reads alone keeps the lists');
+await assert.rejects(readRequest('/bookmarks', () => Promise.reject(new TypeError('offline'))));
+assert.ok(lastRead('/bookmarks'), 'a failed read keeps the last state');
+await assert.rejects(readRequest('/bookmarks', refuse(404)));
+assert.equal(lastRead('/bookmarks'), undefined); assert.ok(lastRead('/files-storage'));
+for (const status of [401, 403]) {
+  await keep(); await assert.rejects(readRequest('/anything', refuse(status)));
+  assert.equal(lastRead('/files-storage'), undefined, status + ' takes everything');
+}
+await keep(); invalidateReads(true); assert.equal(lastRead('/bookmarks'), undefined, 'another session sees nothing');
+let late: (value: unknown) => void = () => {};
+const overtaken = readRequest('/bookmarks', () => new Promise(r => {late = r;}));
+await Promise.resolve(); invalidateReads(); late({tiles: ['deleted']}); await overtaken;
+assert.equal(lastRead('/bookmarks'), undefined, 'a read a write overtook is not kept');
+for (let n = 0; n < 70; n++) await readRequest('/documents?q=' + n, answer([n]));
+assert.equal(lastRead('/documents?q=9'), undefined); assert.deepEqual(lastRead('/documents?q=69'), [69]);
+
+liveChanged(true); await keep();
+for (const kind of ['task.changed', 'task.created', 'notification.changed', 'chat.changed']) liveChanged(true, kind);
+assert.ok(lastRead('/bookmarks'), 'progress of a running answer and a chat message take nothing');
+for (const kind of ['file.trashed', 'document.deleted', 'task.completed', 'drive.share_changed', 'reset']) {
+  await keep(); liveChanged(true, kind); assert.equal(lastRead('/bookmarks'), undefined, kind);
+}
+liveChanged(false); await keep(); assert.ok(lastRead('/bookmarks'));
+liveChanged(true); assert.equal(lastRead('/bookmarks'), undefined, 'what happened while away is unknown');
+console.log('Kept lists: only the named ones, gone with refusals, sessions, events and overtaken reads');
