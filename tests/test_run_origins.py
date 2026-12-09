@@ -60,6 +60,7 @@ STARTS = {
     "project_runs.rs": (1, 2),            # the click on „Ausführen“ (a repeat inherits) / the project's schedule
     "task_rerun.rs": (1, 1),              # „Wiederholen“: the same kind of start as the original
     "project_question.rs": (1, 0),        # a question in a project conversation
+    "chat.rs": (1, 0),                    # „@Lumen“ in a chat and „Nur ich“: the question she writes, browser only (`chat::begin`)
     "project_code.rs": (1, 0),            # the person starts a Code action of a project task
     "code_v3.rs": (0, 3),                 # a step of an automation, tested or run: its trigger starts it, nobody watches
 }
