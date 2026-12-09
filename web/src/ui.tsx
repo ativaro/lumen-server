@@ -1,4 +1,18 @@
-import type React from "react";
+import React from "react";
+import { tr } from "./i18n";
+
+/** A display error replaces only its own area, not the whole window; going elsewhere (`at`) tries again. */
+export class ErrorBoundary extends React.Component<{ at?: string; children: React.ReactNode }, { at?: string; failed: boolean }> {
+  state: { at?: string; failed: boolean } = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  static getDerivedStateFromProps(props: { at?: string }, state: { at?: string }) {
+    return props.at === state.at ? null : { at: props.at, failed: false };
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <div className="error notice" role="alert">{tr("Diese Ansicht konnte nicht angezeigt werden.")}<button type="button" onClick={() => location.reload()}>{tr("Neu laden")}</button></div>;
+  }
+}
 export function Empty({
   icon: Icon,
   title,

@@ -15,6 +15,9 @@ async page=>{
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': synthetic\n\n'});
     if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'project-tasks@test.invalid',csrf:'fixture',admin:true},can_create:true};
     if(path==='/api/conversations')data={items:[],next:null};
+    if(path==='/api/chats/linked')data={places:[],chats:[],names:{}};
+    if(path===root+'/question-sources')data={project,items:[],next_offset:null};
+    if(path===root+'/conversations')data={items:[],next_offset:null};
     if(path==='/api/notifications')data={items:[],next:null,unread:0};
     if(path==='/api/sync-preferences')data={enabled:false,revision:1,profile:{}};
     if(path==='/api/project-collections')data={items:[project],next_offset:null};

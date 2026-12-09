@@ -10,7 +10,8 @@ async (page, screenshot, desktop = true) => {
   await page.route("**/api/**", async route => {
     const url = new URL(route.request().url()), p = url.pathname;
     const send = json => route.fulfill({json});
-    if (p==="/api/me") return send({user:{id:"30000000-0000-4000-8000-000000000001",name:"Notes QA",admin:false,csrf:"synthetic",desktop_app:desktop ? "notes" : undefined},can_create:true});
+    if (p==="/api/me") return send({user:{id:"30000000-0000-4000-8000-000000000001",name:"Notes QA",admin:false,csrf:"synthetic",desktop_app:desktop ? "notes" : undefined,capabilities:desktop ? ["notes"] : undefined},can_create:true});
+    if (p==="/api/chats/linked") return send({places:[],chats:[],names:{}});
     if (p==="/api/documents") return send([note]);
     if (p==="/api/documents/"+note.id && route.request().method()==="PATCH") {
       const value = route.request().postDataJSON();

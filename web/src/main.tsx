@@ -25,7 +25,7 @@ import { Translate } from "./translate";
 import type { ResourceKind } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Dashboard, AppCatalog } from "./dashboard";
-import { Empty, PageTitle } from "./ui";
+import { Empty, ErrorBoundary, PageTitle } from "./ui";
 import type { PhotoNavigation } from "./photos";
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -938,7 +938,7 @@ function App() {
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
           key={profile.user.id}
         >
-          <React.Suspense fallback={<Loading/>}>
+          <ErrorBoundary at={page}><React.Suspense fallback={<Loading/>}>
           {!connected && (
             <div className="notice" role="status">
               {tr("Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.")}
@@ -989,7 +989,7 @@ function App() {
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
             <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
           </nav>}
-          {!desktop && <div className="conversation-page-host" hidden={page !== "conversations"}>
+          {!desktop && <div className="conversation-page-host" hidden={page !== "conversations"}><ErrorBoundary at={selected?.id}>
             <ConversationPage
               key={profile.user.id}
 
@@ -1055,7 +1055,7 @@ function App() {
               )}
               </>}
             </ConversationPage>
-          </div>}
+          </ErrorBoundary></div>}
           {page === "tasks" && (
             <TaskCenter
               key={profile.user.id}
@@ -1297,7 +1297,7 @@ function App() {
               onDirty={setUnsaved}
             />
           )}
-          </React.Suspense>
+          </React.Suspense></ErrorBoundary>
         </main>
         {!desktop && <footer className="statusbar">
           <span>
@@ -1470,6 +1470,6 @@ function Composer({
 void textsReady.then(() => createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {/* A guest link of a meeting asks for no account: nothing of the app starts for it. */}
-    {location.pathname === "/gast" ? <React.Suspense fallback={<Loading />}><Guest /></React.Suspense> : <App />}
+    <ErrorBoundary>{location.pathname === "/gast" ? <React.Suspense fallback={<Loading />}><Guest /></React.Suspense> : <App />}</ErrorBoundary>
   </React.StrictMode>,
 ));

@@ -1,5 +1,5 @@
 async page=>{
- const origin='http://127.0.0.1:45947',evidence='/home/user/.local/state/lumen/server-code-sentence-ui-20261019/evidence';
+ const origin='http://127.0.0.1:45947',evidence='output/playwright/code-sentence';
  if(new URL(page.url()).origin!==origin)throw Error('Private synthetic fixture only');
  const assert=(v,m)=>{if(!v)throw Error(m);},errors=[],requests=[],themeTokens=[],scaleSamples=[],clockSamples=[];
  const paint=async p=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

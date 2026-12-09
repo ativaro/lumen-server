@@ -74,6 +74,11 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
   const restoring = useRef(false);
   const position = useRef(Number.isInteger(history.state?.position) ? history.state.position : 0);
   const undo = useRef(false);
+  // A modal dialog stays modal inside a hidden page and blocks the whole window. It closes with its page;
+  // its component learns that from the dialog's `close` event.
+  useEffect(() => {
+    for (const dialog of document.querySelectorAll<HTMLDialogElement>("[hidden] dialog[open]")) dialog.close();
+  }, [route.page]);
   useEffect(() => {
     if (!enabled) return;
     const serialized = JSON.stringify(route);
@@ -134,7 +139,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const pop = (event: PopStateEvent) => {
       if (undo.current) { undo.current = false; return; }
       const next = event.state?.lumenRoute as AppRoute | undefined;
-      if (!next) return;
+      // Back from a fragment ("Zum Inhalt") lands on the entry already shown: nothing is left, nothing to ask.
+      // Asking there made "cancel" call history.go(0), which reloads the page and drops the draft.
+      if (!next || event.state.position === position.current) return;
       if (!latest.current.canLeave(next)) {
         undo.current = true;
         history.go(position.current - event.state.position);

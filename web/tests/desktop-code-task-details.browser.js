@@ -11,7 +11,8 @@ async page => {
   await page.route('**/api/**',route=>{
     const path=new URL(route.request().url()).pathname,method=route.request().method();calls.push({path,method});
     const send=json=>route.fulfill({json});
-    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',desktop_app:'code'},can_create:true});
+    if(path==='/api/me')return send({user:{id:user,name:'Lumen Prüfung',email:'fixture@invalid.test',admin:false,csrf:'synthetic',desktop_app:'code',capabilities:['code']},can_create:true});
+    if(path==='/api/desktop/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library')return send({items:[entry],next:null});
     if(path==='/api/code-library/'+id)return send(entry);
     if(path==='/api/tasks/'+taskId){ if(holdPoll){oldPoll={route,snapshot:{...task}};holdPoll=false;return;} return send(task); }
@@ -29,7 +30,7 @@ async page => {
   const input=page.getByRole('textbox',{name:'Neue Eingabe',exact:true});await input.fill('Mein ungesendeter Entwurf');
   await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
-  await dialog.getByText('Werkzeuge',{exact:false}).first().click();await dialog.getByText('Notiz lesen',{exact:false}).waitFor();
+  await dialog.getByText('Belege und Laufzeitmeldungen',{exact:false}).first().click();await dialog.getByText('Notiz lesen',{exact:false}).waitFor();
   await dialog.getByRole('button',{name:'Einmal erlauben',exact:true}).click();
   await dialog.getByRole('button',{name:'Änderung rückgängig machen',exact:true}).click();
   await dialog.getByText('Rückgängig gemacht',{exact:true}).waitFor();

@@ -17,6 +17,7 @@ async page => {
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'notebook@example.test',csrf:'fixture',admin:true},can_create:true};
   if(path==='/api/health')data={worker:true};
+  if(path==='/api/chats/linked')data={places:[],chats:[],names:{}};
   if(path==='/api/provider')data={configured:true};
   if(path==='/api/conversations')data={items:tasks,next:null};
   if(path==='/api/notifications')data={items:[],unread:0,next:null};

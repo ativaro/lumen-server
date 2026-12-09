@@ -78,8 +78,11 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
     window.addEventListener("beforeunload", leave); return () => window.removeEventListener("beforeunload", leave);
   }, [dirty]);
   async function refresh() {
-    const [a,p] = await Promise.all([api<InboxAccount[]>("/inbox/accounts"),api("/inbox/preferences")]); setAccounts(a);
-    setAccount(old => a.some(v => v.id === old) ? old : a.some(v=>v.id===p.default_account)?p.default_account:a[0]?.id || "");
+    // The preferences only preselect the default account, so they never hold back the accounts. One more try covers a
+    // single failure; after a second one the first account is preselected and the preferences page reports the error.
+    const preferences = () => api("/inbox/preferences");
+    const [a,p] = await Promise.all([api<InboxAccount[]>("/inbox/accounts"),preferences().catch(preferences).catch(()=>null)]); setAccounts(a);
+    setAccount(old => a.some(v => v.id === old) ? old : a.some(v=>v.id===p?.default_account)?p.default_account:a[0]?.id || "");
   }
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
   function compose(values: Partial<ComposeIntent> = {}) {

@@ -77,8 +77,7 @@ async page => {
  entry={...entry,kind:'automation',title:'Lumen tägliche Notiz',definition:{flow:JSON.stringify(plan)},revision:entry.revision+1};trigger={...trigger,entry_revision:entry.revision};
  await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('section.lc-page').waitFor({state:'detached'});
  await page.evaluate(e=>window.wiringFixture.library(e),entry);
- await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
- await page.getByRole('button',{name:'Täglich · 09:00 · Europe/Zurich',exact:true}).click();
+ await page.getByRole('button',{name:'Auslöser · Jeden Tag um 09:00',exact:true}).click();
  const dialog=page.getByRole('dialog');await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).waitFor();
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=clock]').evaluate(o=>!o.disabled),'Clock trigger disabled');
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=file]').evaluate(o=>!o.disabled),'Qualified file trigger unavailable');
@@ -87,8 +86,7 @@ async page => {
  await dialog.getByText('Vorschau wird geladen …',{exact:true}).waitFor({state:'detached'});
  await page.screenshot({path:'output/playwright/desktop-code/source-capability.png',fullPage:true,animations:'disabled'});
  await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
- await page.getByRole('button',{name:'Bearbeitung beenden',exact:true}).click();
- await page.getByRole('button',{name:'Testlauf',exact:true}).click();
+ await page.getByRole('button',{name:'Vor Aktivierung testen',exact:true}).click();
  await page.getByRole('dialog').getByRole('button',{name:'Test starten',exact:true}).click();
  await page.getByRole('button',{name:'Aktivieren',exact:true}).click();
  await page.getByRole('button',{name:'Pausieren',exact:true}).waitFor();assert(trigger.enabled,'Clock activation failed');

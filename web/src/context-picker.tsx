@@ -53,7 +53,7 @@ export function ContextPicker({value,change,maxItems=20,completeCopies=false,onB
  useEffect(()=>{const form=button.current?.closest('form');if(!form)return;const paste=(e:ClipboardEvent)=>{const files=Array.from(e.clipboardData?.files||[]);if(!files.length)return;e.preventDefault();if(!uploading)void upload(files.map(file=>file.name==='clipboard.png'||file.name==='image.png'?new File([file],'Zwischenablage-'+Date.now()+'.png',{type:file.type}):file));};form.addEventListener('paste',paste);return()=>form.removeEventListener('paste',paste);},[uploading,maxItems,change]);
  return <>
   <button ref={button} type="button" className="composer-tool" aria-label={tr(label)} onClick={show}><Paperclip size={20}/>{referenceOnly&&tr(label)}{value.length>0&&<small>{value.length}</small>}</button>
-  <dialog ref={dialog} className="context-dialog" onCancel={e=>{if(uploading)e.preventDefault();else close();}}>
+  <dialog ref={dialog} className="context-dialog" onClose={()=>{request.current?.abort();setOpen(false);}} onCancel={e=>{if(uploading)e.preventDefault();else close();}}>
    <div className="section-title"><h2>{tr('Anhänge für Lumen')}</h2><button type="button" disabled={uploading} aria-label={tr('Kontext schließen')} onClick={close}><X/></button></div>
    <p className="muted">{tr('Dateien auswählen oder Bilder direkt in das Eingabefeld einfügen. Uploads bleiben in deinem persönlichen Lumen Drive.')}</p>
    <div className="context-actions"><button type="button" disabled={uploading} onClick={()=>fileInput.current?.click()}><Upload size={16}/>{tr('Datei hochladen')}</button><button type="button" disabled={uploading} onClick={()=>void clipboard()}><Clipboard size={16}/>{tr('Aus Zwischenablage')}</button></div>

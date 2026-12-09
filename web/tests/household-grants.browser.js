@@ -56,8 +56,8 @@ async page => {
   const filesCount=()=>calls.filter(c=>c.path==='/api/files').length;
   // Actual App profile wiring: household alone never reads or selects Drive files.
   await page.goto(origin+'/?app=household&presentation=mobile');await title.waitFor();
-  await page.getByText('Belege und Fristen bleiben in deinem persönlichen Haushalt. Erinnerungen aktivierst du ausdrücklich unter Routinen.',{exact:true}).waitFor();
-  assert(await page.getByText('Belege und Fristen bleiben in diesem Projekt. Erinnerungen aktivierst du ausdrücklich unter Routinen.',{exact:true}).count()===0,'Household copy still claims project ownership');
+  await page.getByText('Belege und Fristen bleiben in deinem persönlichen Haushalt. Eine Erinnerung daran gibt es nur, wenn du unter Routinen eine einrichtest oder Lumen sich selbst weckt; beides siehst du dort und kannst es beenden.',{exact:true}).waitFor();
+  assert(await page.getByText(/bleiben in diesem Projekt/).count()===0,'Household copy still claims project ownership');
   await select('Lumen Testgerät');
   assert(filesCount()===0,'Household-only view requested Drive');
   assert(await chooser().count()===0,'Household-only view offered file selection');

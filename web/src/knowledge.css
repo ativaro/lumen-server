@@ -343,6 +343,7 @@ img.ProseMirror-separator {
 .panorama[data-page=note] [data-note-layout=stacked] { display: flex; flex-direction: column; overflow: auto; }
 .panorama[data-page=note] [data-note-layout=stacked] .knowledge-notes { height: 420px; flex-shrink: 0; padding: 0 0 16px; }
 .panorama[data-page=note] [data-note-layout=stacked] .knowledge-notes > :not(.knowledge-note-list) { margin-right: 0; }
+.panorama[data-page=note] [data-note-layout=stacked] .knowledge-note-list { padding-inline-end: 0; scrollbar-gutter: auto; }
 .panorama[data-page=note] .knowledge-notes { border: 0; }
 .note-column-divider { position: relative; margin-inline: -5px; cursor: col-resize; touch-action: none; user-select: none; outline-offset: -2px; }
 .note-column-divider::before, .note-column-divider::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); background: var(--line); }

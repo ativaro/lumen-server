@@ -10,7 +10,7 @@ import { noteSummary } from "./note-rich-document";
 import { NoteTagsEditor } from "./note-tags-editor";
 import { tr, locale } from "./i18n";
 import "./knowledge.css";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Plus,
   BookOpen,
@@ -118,7 +118,8 @@ export function Documents({
   if (kind === "note" && collection !== null)
     query.set("collection", collection);
   if (kind === "memory" && collection !== null) query.set("memory_category", collection);
-  useEffect(() => {
+  // Not an ordinary effect: that one reaches the shell a render later, and a "Zurück" arriving in between would leave unasked.
+  useLayoutEffect(() => {
     onDirty(dirty);
     return () => onDirty(false);
   }, [dirty, onDirty]);

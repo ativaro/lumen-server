@@ -6,11 +6,17 @@ async page => {
   const errors = [], writes = [], assert = (ok, label) => {if (!ok) throw Error(label);};
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
-  await page.route('**/api/**', route => {
+  let catalog;const catalogue = new Promise(resolve => catalog = resolve);
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/code-library/capabilities') return route.fulfill({json: await catalogue});
+    if (path === '/api/code-library/content/preview') return route.fulfill({json: {groups:route.request().postDataJSON().blocks.map(b=>({kind:b.kind,items:[]})),projects:{},writes:false}});
     if (route.request().method() !== 'GET') writes.push(route.request().url());
     return route.fulfill({json: {items: [], next_offset: null}});
   });
   await page.goto(origin + '/tests/code-sentence.html');
+  await page.waitForFunction(() => window.codeCapabilities);
+  catalog(await page.evaluate(() => window.codeCapabilities));
   await page.getByRole('heading', {name:'Lumen Automation',exact:true}).waitFor();
   const initial = {version:3,nodes:[
     {id:'1'.repeat(32),kind:'manual',title:'Manuell starten',config:JSON.stringify({kind:'text',text:'Ein synthetischer Bericht.'})},

@@ -5,9 +5,17 @@ import {tr} from './i18n';
 import type {Project} from './project-collections';
 import {ConversationPage} from './conversation-page';
 import {ProjectOutput} from './project-output';
+import {Dictation} from './dictation';
+import {isDesktopPresentation,isMobilePresentation} from './app-routes';
+
+/** Dictation into a project question. The server takes it from a signed-in browser only, not from a device or app session. */
+export function ProjectDictation({disabled,field,onText,onBusy}:{disabled:boolean;field:string;onText:(text:string)=>void;onBusy:(busy:boolean)=>void}) {
+  if(isDesktopPresentation()||isMobilePresentation())return null;
+  return <Dictation textOnly attachments={[]} disabled={disabled} onBusy={onBusy} onText={text=>{onText(text);requestAnimationFrame(()=>document.getElementById(field)?.focus());}}/>;
+}
 
 export function ProjectConversation({task,changed,close,dirty,project,createdTask,regenerate,research,previewSource}:{task:Task;changed:(task:Task)=>void;close:()=>void;dirty:(value:boolean)=>void;project:Project;createdTask:(id:string)=>void;regenerate:()=>void;research:(topic:string)=>void;previewSource:(source:{id:string;kind:'file'|'note'|'conversation';revision:number})=>void}) {
-  const [prompt,setPrompt]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [prompt,setPrompt]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[voiceBusy,setVoiceBusy]=useState(false);
   const [status,setStatus]=useState<{changed:number;unavailable:number;added:number;outdated:boolean;forTask?:string;sources?:{id:string;kind:'file'|'note'|'conversation';revision:number}[]}|null>(null),[statusError,setStatusError]=useState(''),[statusRetry,setStatusRetry]=useState(0);
   const [savedNote,setSavedNote]=useState(false),[saving,setSaving]=useState(false),[taskEditor,setTaskEditor]=useState(false),[taskTitle,setTaskTitle]=useState('');
   const resultIntent=useRef({task:task.id,note:crypto.randomUUID(),item:crypto.randomUUID()}),taskDialog=useRef<HTMLDialogElement>(null),resultPending=useRef(false);
@@ -81,11 +89,12 @@ export function ProjectConversation({task,changed,close,dirty,project,createdTas
       {({stopping,stop,say}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send(say);}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>
-        <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy} onChange={e=>setPrompt(e.target.value)}
+        <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy||voiceBusy} onChange={e=>setPrompt(e.target.value)}
           placeholder={tr(active&&say?'Lumen noch etwas sagen …':'Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(say);}}}/>
         <div className="lpj-composer-actions">
+          <ProjectDictation disabled={busy||active} field="project-followup" onBusy={setVoiceBusy} onText={text=>setPrompt(old=>(old?old+'\n':'')+text)}/>
           {active&&<button type="button" disabled={stopping} onClick={()=>void stop()}><Square size={16}/>{tr(task.state==='waiting_approval'?'Auftrag abbrechen':'Antwort stoppen')}</button>}
-          {(!active||say)&&<button type="submit" disabled={busy||!prompt.trim()}><ArrowUp size={16}/>{tr(busy?'Frage wird gesendet …':active?'Nachricht senden':'Frage senden')}</button>}
+          {(!active||say)&&<button type="submit" disabled={busy||voiceBusy||!prompt.trim()}><ArrowUp size={16}/>{tr(busy?'Frage wird gesendet …':active?'Nachricht senden':'Frage senden')}</button>}
         </div>
       </form>
       }

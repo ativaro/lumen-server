@@ -12,6 +12,10 @@ async page=>{
   const req=route.request(),path=new URL(req.url()).pathname,method=req.method();const send=json=>route.fulfill({json});
   (method==='GET'?reads:writes).push({path,body:method==='GET'?null:req.postDataJSON()});
   if(path==='/api/project-collections')return send({items:[project],next_offset:null});
+  if(path==='/api/project-collections/'+id+'/question-sources')return send({project,items:[],next_offset:null});
+  if(path==='/api/project-collections/'+id+'/conversations')return send({items:latest?[{kind:'conversation',resource_id:first,available:true,source:true,resource:latest}]:[],next_offset:null});
+  if(path.endsWith('/file-updates'))return send({files:[]});
+  if(path.endsWith('/source-status'))return send({changed:0,unavailable:0,added:0,outdated:false,sources:[]});
   if(path==='/api/project-collections/'+id)return send({project,links:latest?[{kind:'conversation',resource_id:first,available:true,resource:latest}]:[],next_offset:null});
   if(path==='/api/project-collections/'+id+'/questions'){
    const body=req.postDataJSON();assert(body.project_chat&&body.sources.length===0&&body.revision===project.revision,'Lost project boundary');
@@ -40,14 +44,14 @@ async page=>{
  assert(writes.filter(r=>r.path==='/api/tasks').length===0,'Running Enter submitted a second project task');
  const sizes=[];
  for(const width of [900,390]){
-  await page.setViewportSize({width,height:1000});
+  await page.setViewportSize({width,height:1000});await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   const toggle=page.getByRole('button',{name:'Arbeitsschritte',exact:true});
   if(await toggle.getAttribute('aria-expanded')==='true')await toggle.click();
   const measure=()=>page.locator('.lpj-chat').evaluate(node=>{
    const layout=node.querySelector('.conversation-layout').getBoundingClientRect(),main=node.querySelector('.conversation-main').getBoundingClientRect(),panel=node.querySelector('.conversation-context').getBoundingClientRect();
    return {layoutWidth:layout.width,mainWidth:main.width,layoutHeight:layout.height,panelHeight:panel.height,panelRight:panel.right,layoutRight:layout.right};
   });
-  const closed=await measure();await toggle.click();const opened=await measure();
+  const closed=await measure();await toggle.click();await page.getByRole('complementary',{name:'Arbeitsschritte',exact:true}).waitFor();const opened=await measure();
   assert(Math.abs(opened.mainWidth-closed.mainWidth)<2&&Math.abs(opened.mainWidth-opened.layoutWidth)<2,'Project overlay reserves a column at '+width+': '+JSON.stringify({closed,opened}));
   assert(opened.panelHeight>=opened.layoutHeight-2,'Project overlay retains obsolete height cap at '+width+': '+JSON.stringify(opened));
   assert(opened.panelRight<=opened.layoutRight+2,'Project overlay escapes horizontal boundary at '+width);
@@ -63,6 +67,7 @@ async page=>{
  assert(await page.getByRole('dialog').count()===0,'Project question opened source picker');
  assert(await page.getByRole('button',{name:'Neues Gespräch',exact:true}).count()===0,'Project chat exposed generic task creation');
  assert(await page.getByRole('button',{name:'Als Werkzeug speichern',exact:true}).count()===0,'Project chat exposed another app');
+ assert(await page.getByRole('button',{name:'Diktieren',exact:true}).count()===0,'An app session is offered dictation, which the server refuses');
  const followup=page.getByRole('textbox',{name:'Frage zum Projekt',exact:true});await followup.fill('Was folgt als Nächstes?');await followup.press('Enter');
  await page.getByRole('cell',{name:'Gartenangebot.pdf',exact:true}).waitFor();assert(latest.id===second,'Follow-up did not select next turn');
  assert(await page.getByText('Projektgespräch: Lumen Gartenplanung',{exact:true}).isVisible(),'Visible project context missing');
@@ -72,7 +77,7 @@ async page=>{
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow: '+theme+' '+width);
   const path='output/playwright/project-chat/desktop-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);
  }
- await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');assert(await page.getByText('Project conversation: Lumen Gartenplanung',{exact:true}).isVisible(),'English context missing');
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');await page.getByText('Project conversation: Lumen Gartenplanung',{exact:true}).waitFor();
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
  await page.getByRole('button',{name:'Gesprächsübersicht',exact:true}).click();
  await page.getByRole('button',{name:/Welche Quellen sind vorhanden/}).click();

@@ -61,5 +61,30 @@ async page => {
   cases.push({scenario,preview_ids:writes.map(write=>write.body.id),current:'CURRENT B TEXT',late_response_ignored:true});
   await picker.getByRole('button',{name:'Kontext schließen',exact:true}).click();page.off('pageerror',errorListener);
  }
- return {passed:true,cases,synthetic:true,backend:'mocked'};
+ // The same holds for every page that stays mounted behind another one: Drive behind the Reader.
+ await page.unrouteAll({behavior:'wait'});
+ const fileId='30000000-0000-4000-8000-000000000009';
+ const file={id:fileId,family:fileId,name:'Zettel.md',mime:'text/markdown',size:4,version:1,revision:1,current:true,trashed:false,folder_id:null,can_write:true,created:'2026-12-09T08:00:00Z',updated:'2026-12-09T08:00:00Z'};
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
+  if(path.endsWith('/content'))return route.fulfill({contentType:'text/plain',body:'test'});
+  const data={'/api/me':{user:{id:'fixture',name:'Alex',email:'context-navigation@test.invalid',csrf:'fixture',admin:true},can_create:true},
+   '/api/conversations':{items:[],next:null},'/api/drive/browse':{items:[file],folders:[],next_offset:null,matches:[],trash_count:0},
+   '/api/files-storage':{used:4,limit:100,files:1,application:0},'/api/photos/settings':{libraries:[],supported_mimes:[]},
+   '/api/files':[file],['/api/files/'+fileId]:file,'/api/chats/linked':{places:[],chats:[],names:{}}}[path]??[];
+  return route.fulfill({json:data});
+ });
+ await page.goto('http://127.0.0.1:18582/?app=files');
+ const newFolder=page.getByRole('button',{name:'Neuer Ordner',exact:true});await newFolder.waitFor();
+ await page.evaluate(href=>{const link=document.createElement('a');link.href=href;link.textContent='Quellverweis der Probe';document.body.prepend(link);},'/?app=reader&file='+fileId);
+ await page.getByRole('link',{name:'Quellverweis der Probe'}).click();
+ const reader=page.getByRole('button',{name:'Zurück zu Drive',exact:true});await reader.waitFor();
+ await page.goBack();await newFolder.click();
+ const folderDialog=page.getByRole('dialog',{name:'Neuer Ordner',exact:true});await folderDialog.waitFor();
+ await page.goForward();await reader.waitFor();
+ assert(await page.locator('dialog.lf-dialog').count()>0,'Drive is no longer mounted behind the Reader');
+ assert(await page.locator('dialog[open]').count()===0,'A dialog of the hidden Drive page stays modal');
+ await page.goBack();await newFolder.click();await folderDialog.waitFor();
+ return {passed:true,cases,hidden_drive_dialog_closed:true,synthetic:true,backend:'mocked'};
 }

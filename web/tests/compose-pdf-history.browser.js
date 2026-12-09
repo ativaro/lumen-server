@@ -12,7 +12,7 @@ async page => {
     let released = false, posts = 0;
     await page.route('**/api/**', route => {
       const url = new URL(route.request().url()), method = route.request().method();
-      if (url.pathname === '/api/me') return route.fulfill({json:{user:{id:'7846b4f2-a7e5-4808-8a1d-96ff5d14826d',name:'Lumen Review',email:'review@fixture.invalid',admin:false,csrf:'synthetic',desktop_app:'compose'},can_create:true}});
+      if (url.pathname === '/api/me') return route.fulfill({json:{user:{id:'7846b4f2-a7e5-4808-8a1d-96ff5d14826d',name:'Lumen Review',email:'review@fixture.invalid',admin:false,csrf:'synthetic',desktop_app:'compose',capabilities:['translate']},can_create:true}});
       if (url.pathname === '/api/translate/pdf' && method === 'GET') {
         if (released) return route.fulfill({json:snapshot});
         history.push(route); return;

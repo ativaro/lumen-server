@@ -7,7 +7,8 @@ async page => {
   }));
   let confirmations = 0, writes = 0;
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
-  page.on('dialog', dialog => ++confirmations === 1 ? dialog.dismiss() : dialog.accept());
+  const rounds = 6;
+  page.on('dialog', dialog => ++confirmations <= rounds ? dialog.dismiss() : dialog.accept());
   await page.route('**/api/**', route => {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (req.method() !== 'GET' && path !== '/api/note-drafts/tags') writes++;
@@ -16,7 +17,7 @@ async page => {
       '/api/me': {user:{id:'test', name:'Probe', admin:true, csrf:'fixture'}, can_create:true},
        '/api/conversations': {items:[],next:null}, '/api/persona': {profile:{},presets:[]},
       '/api/sync-preferences': {enabled:false}, '/api/health': {worker:true}, '/api/notifications': {items:[],unread:0,next:null},
-      '/api/note-drafts/tags': {tags:[]}, '/api/documents': notes, ['/api/documents/' + notes[1].id]: notes[1]
+      '/api/note-drafts/tags': {tags:[]}, '/api/chats/linked': {places:[],chats:[],names:{}}, '/api/documents': notes, ['/api/documents/' + notes[1].id]: notes[1]
     }[path] ?? [];
     return route.fulfill({json:value});
   });
@@ -32,9 +33,19 @@ async page => {
   const isTitle = name => page.waitForFunction(name => document.querySelector('[aria-label="Notiztitel"]')?.value === name, name);
   await isTitle(notes[1].title);
   await title.fill('Ungesicherter Titel');
+  // "Zum Inhalt" and back stays on the same entry: no question, no reload, the draft stays.
+  await page.evaluate(() => document.querySelector('.skip-link').click());
   await page.goBack();
-  await page.waitForURL(url => url.searchParams.get('note') === notes[1].id);
-  await isTitle('Ungesicherter Titel');
+  await page.waitForTimeout(500);
+  if (confirmations || await title.inputValue() !== 'Ungesicherter Titel') throw Error('Zurück von "Zum Inhalt" fragt oder verliert den Entwurf: '+confirmations);
+  // "Zurück" right after typing asks every time, however fast: the unsaved flag is in the shell before the next event.
+  for (let round = 1; round <= rounds; round++) {
+    await title.fill('Ungesicherter Titel ' + round);
+    await page.goBack();
+    await page.waitForURL(url => url.searchParams.get('note') === notes[1].id);
+    await isTitle('Ungesicherter Titel ' + round);
+    if (confirmations !== round) throw Error('Zurück verließ die Notiz ungefragt in Runde ' + round + ': ' + confirmations);
+  }
   await page.goBack();
   await page.waitForURL(url => !url.searchParams.has('note'));
   await title.waitFor({state:'hidden'});
@@ -45,6 +56,6 @@ async page => {
   if (await title.isVisible()) throw Error('Der geschlossene Editor erscheint bei der Aktualisierung erneut');
   await page.goForward();
   await isTitle(notes[1].title);
-  if (confirmations !== 2 || writes) throw Error('Unerwartete Entscheidung oder Schreibaktion: '+confirmations+'/'+writes);
+  if (confirmations !== rounds + 1 || writes) throw Error('Unerwartete Entscheidung oder Schreibaktion: '+confirmations+'/'+writes);
   return {confirmations,writes, forward:await title.inputValue()};
 }

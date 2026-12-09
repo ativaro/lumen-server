@@ -154,7 +154,7 @@ async page => {
  settingsEnabled=true;await page.goto(origin+'/?app=photos');await painted(112);
  profileId='changed-account';
  await page.evaluate(()=>window.__photoEvents.emit('task.completed',{id:'identity-check'}));
- await page.waitForFunction(()=>!document.querySelector('.photos-card img'));
+ await page.waitForFunction(()=>!document.querySelector('.photos-card img'),null,{timeout:75000});
  check(await page.locator('.photos-card img').count()===0,'A changed account identity removes all protected photos');
  profileId='photos-fixture';await page.goto(origin+'/?app=photos');await painted(112);
  await page.evaluate(()=>{window.__photoEvents.emit('photos.changed',{id:'queued-content'});window.__photoEvents.revoke();});

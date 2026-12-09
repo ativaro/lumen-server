@@ -4,7 +4,7 @@ async page => {
  const id='72000000-0000-4000-8000-000000000001';
  const note={id,kind:'note',title:'Anforderungen an das Licht',body:'Der Schreibtisch soll am Abend angenehm beleuchtet sein.\n\nWichtig für die Auswahl\n• Dimmbar und blendfrei\n• Seitlich neben dem Bildschirm\n• Warmes Licht für den Abend\n\nNoch prüfen\nWelche Leuchte braucht am wenigsten Platz auf dem Tisch?',collection:'Arbeitszimmer',revision:1,can_write:true,confirmed:true,ai_allowed:false,ai_override:false,updated:'2026-10-18T08:10:00Z'};
  let status=200,user='embedded-fixture',scope='notes';
- const profile=()=>({user:{id:user,name:'Alex',email:'embedded@test.invalid',admin:false,csrf:'fixture',desktop_app:scope},can_create:true});
+ const profile=()=>({user:{id:user,name:'Alex',email:'embedded@test.invalid',admin:false,csrf:'fixture',desktop_app:scope,capabilities:['notes','projects','code','translate']},can_create:true});
  page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
  await page.route('**/api/**',async route=>{
@@ -12,6 +12,7 @@ async page => {
   calls.push({path,query:url.search,method:request.method()});let data=[];
   if(path==='/api/me')return route.fulfill({status,json:status===200?profile():{detail:'Anmeldung erforderlich.'}});
   if(path==='/api/health')data={worker:true};
+  if(path==='/api/chats/linked')data={places:[],chats:[],names:{}};
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/documents')data=[note];
   if(path==='/api/documents/'+id)data=note;
@@ -39,7 +40,7 @@ async page => {
    const url=new URL('/?app='+app+'&presentation=desktop'+(kind?'&'+query+'='+id:''),location.origin),route=readAppRoute(url);
    if(!isDesktopPresentation(url)||!isDesktopApp(route.page)||route.page!==page||kind&&!(route.jump?.kind===kind&&route.jump.id===id))throw Error('Canonical app/object route '+app);
   }
-  for(const app of ['vault','reader','files','settings','home','missing','__proto__','constructor','toString'])if(isDesktopApp(readAppRoute(new URL('/?app='+app,location.origin)).page)||desktopSessionApp(app))throw Error('Unreviewed app '+app);
+  for(const app of ['reader','files','settings','home','missing','__proto__','constructor','toString'])if(isDesktopApp(readAppRoute(new URL('/?app='+app,location.origin)).page)||desktopSessionApp(app))throw Error('Unreviewed app '+app);
   if(desktopSessionApp('note')!=='notes'||desktopSessionApp('translate')!=='compose')throw Error('Session app differs from API contract');
   if(isDesktopPresentation(new URL('/?app=note',location.origin))||isDesktopPresentation(new URL('/?app=note&presentation=browser',location.origin)))throw Error('Normal browser opted into desktop');
   return cases.length;
@@ -50,7 +51,7 @@ async page => {
  await page.getByRole('heading',{name:'Lumen Notes',exact:true}).waitFor();
  assert(await page.getByRole('heading',{name:'Lumen Einladung',exact:true}).count()===0,'Embedded mode mounted global invitation flow');isolated();
  const images=[];
- for(const [app,title] of [['note','Lumen Notes'],['projects','Lumen Projekte'],['code','Meine Sammlung'],['translate','Lumen Compose']]){
+ for(const [app,title] of [['note','Lumen Notes'],['projects','Lumen Projekte'],['code','Automationen'],['translate','Lumen Compose']]){
   scope={note:'notes',projects:'projects',code:'code',translate:'compose'}[app];calls.length=0;
   const endpoint={note:'/api/documents',projects:'/api/project-collections',code:'/api/code-library'}[app];
   const loaded=endpoint?page.waitForResponse(r=>new URL(r.url()).pathname===endpoint&&r.request().method()==='GET'):Promise.resolve();
@@ -81,7 +82,7 @@ async page => {
  assert(await page.locator('input[type=password]').count()===0,'Embedded mode offers unrestricted sign-in');isolated();
  status=401;scope='notes';await page.goto(origin+'/?app=note&presentation=desktop');await page.getByRole('alert').filter({hasText:'Anmeldung erforderlich.'}).waitFor();
  assert(await page.locator('input[type=password]').count()===0,'Expired session offers normal login');
- status=200;calls.length=0;await page.goto(origin+'/?app=vault&presentation=desktop');
+ status=200;calls.length=0;await page.goto(origin+'/?app=files&presentation=desktop');
  await page.getByRole('alert').filter({hasText:'Diese App ist nicht verfügbar.'}).waitFor();isolated();
  for(const invalid of [undefined,'code']){
   scope=invalid;await page.goto(origin+'/?app=note&presentation=desktop');
@@ -90,7 +91,8 @@ async page => {
  }
  scope='notes';await page.goto(origin+'/?app=note&presentation=desktop');
  await page.getByRole('heading',{name:'Lumen Notes',exact:true}).waitFor();
- scope='projects';await page.getByRole('alert').filter({hasText:'Anmeldung erforderlich.'}).waitFor();
+ // The open window's session now belongs to another app: the refresh keeps the profile, the shell refuses the app.
+ scope='projects';await page.getByRole('alert').filter({hasText:/Anmeldung erforderlich\.|Diese App ist nicht verfügbar\./}).waitFor();
  assert(await page.locator('.knowledge-layout').count()===0,'Changed app binding retained Notes');
  scope='compose';
  await page.goto(origin+'/?app=translate&presentation=desktop&task='+id+'&document='+id);
@@ -100,10 +102,11 @@ async page => {
  assert(await page.locator('.translate-columns').count()===0,'Account change retained previous app');user='embedded-fixture';
  scope=undefined;calls.length=0;await page.goto(origin+'/?app=note');
  const nav=page.getByRole('navigation',{name:'Hauptnavigation',exact:true});await nav.waitFor();
- await nav.getByRole('button',{name:'Projekte',exact:true}).click();await page.waitForURL('**/?app=projects');
+ await page.locator('.panorama-menu').click();await page.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Projekte',exact:true}).click();await page.waitForURL('**/?app=projects');
  await page.goBack();await page.waitForURL('**/?app=note');
  assert(await nav.isVisible(),'Browser navigation/back changed');
- assert(calls.some(c=>c.path==='/api/tasks')&&calls.some(c=>c.path==='/api/events/stream'),'Normal browser no longer uses existing global services');
+ // The task list loads on the Tasks page only (since 8690ae4c); the global event stream is what stays.
+ assert(calls.some(c=>c.path==='/api/events/stream'),'Normal browser no longer uses the existing event stream');
  assert(!errors.length,errors.join('\n'));
  return {passed:true,routeChecks,images,apiMocked:true,normalBrowserBack:true,metadataOnlyShell:true,expiredAndRevokedFailClosed:true,accountChangeBlocks:true,connectionDraftRetained:true,shellWriteRequests:0,existingNotesTagReadViaPost:true,nativeHostTested:false};
 }

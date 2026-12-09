@@ -40,7 +40,7 @@ const code = String.raw`async page => {
  assert(await dialog.locator('input[name=name]').inputValue()==='Lumen QA Desktop','Existing name lost');
  await dialog.locator('button.primary').click();
  await dialog.getByRole('link',{name:'In Lumen Desktop öffnen',exact:true}).waitFor();
- await page.screenshot({path:'/mnt/data/home/user/Lumen-Development/device-reconnect-20261023/reconnect-desktop-graphite.png'});
+ await page.screenshot({path:'output/playwright/device-reconnect/reconnect-desktop-graphite.png'});
  await dialog.getByRole('button',{name:'Anfrage abbrechen',exact:true}).click();
  await page.getByRole('button',{name:'Gerät hinzufügen',exact:true}).click();
  dialog=page.getByRole('dialog');
@@ -55,7 +55,7 @@ const code = String.raw`async page => {
   await page.setViewportSize({width,height:1080});
   await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
   assert(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'Removal dialog overflow');
-  await page.screenshot({path:'/mnt/data/home/user/Lumen-Development/device-reconnect-20261023/remove-device-'+theme+'-'+width+'.png'});
+  await page.screenshot({path:'output/playwright/device-reconnect/remove-device-'+theme+'-'+width+'.png'});
  }
  await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
  assert(devices.length===2,'Cancel removed device');

@@ -17,13 +17,13 @@ async (page, screenshot, seen) => {
     later: row("failed", {state: "refused", until: at(7200e3), quote: "Too many requests: the quota resets in 2 hours."}, limited),
     ...(seen ?? {})};
   for (const name of Object.keys(rows)) rows[name] = {...rows[name], id};
-  const system = {id: "10000000-0000-4000-8000-000000000001", name: "pve-01", kind: "virtualization", location: "Keller", connection_id: null, tools_seen: null, reading: 0,
+  const system = {id: "10000000-0000-4000-8000-000000000001", name: "pve-01", kind: "virtualization", location: "Keller", groups: [], connection_id: null, tools_seen: null, reading: 0,
     changing: 0, access: "read_only", ssh: null, locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "",
     standard: {}, states: {}, access_check: null, notes: [], approved: 0, notify: "important", without_asking: []};
   let shown = rows.waiting, last = {task_id: id, state: "running", started: at(-60e3), checked: at(-86400e3)};
   const state = () => ({access: "read_only", systems: [system], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], inventory: [], deadlines: [],
-    last_check: last, schedules: []});
+    last_check: last, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []});
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});

@@ -36,7 +36,8 @@ und Dateisystemwerkzeuge bleiben ausgeschlossen. Persönliche Remote-MCP-Dienste
 sind ausschließlich nach ausdrücklicher Freigabe für dieses Projekt nutzbar
 (siehe [Remote MCP](remote-mcp.md)); Projektmitglieder erben keine Zugangswerte.
 Automatisches globales Gedächtnislernen bleibt aus; reine Textdiktate bleiben
-erhalten. Es gibt keine sprach- oder schlüsselwortabhängigen Sonderantworten.
+erhalten (im angemeldeten Browser; Geräte- und App-Sitzungen haben kein Diktat).
+Es gibt keine sprach- oder schlüsselwortabhängigen Sonderantworten.
 
 Die bestehenden Kontextleser prüfen RLS, Gerätefreigaben, AI-Einwilligung,
 Empfängerkreis, Revision/`context_revision` sowie Datei-Integrität. Projektgebundene

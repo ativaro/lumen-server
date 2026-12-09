@@ -6,6 +6,8 @@ import {useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {SentenceBuilder,newSentence,sentenceError,type SentencePlan} from '../src/code-sentence-editor';
 import {LanguageSwitch,tr,useLanguage} from '../src/i18n';
+import {codeCapabilities} from './server-data';
+Object.assign(window,{codeCapabilities});
 const projects=[{id:'10000000-0000-4000-8000-000000000001',title:'Gemeinsamer ausführlicher Projektname für Planung und barrierefreie Bedienelemente'}];
 function Fixture(){
  useLanguage();
