@@ -489,7 +489,8 @@ def test_the_other_apps_attach_show_and_lead_back(people):
     assert cards["bookmark"]["url"] == "https://amt.example/dach"
     assert links(ben, chat) == [dict(locked=True, message=message, how="shared")] * len(things)
     everything = json.dumps([show(ben, chat), ok(ben.client.get(CHATS)), ok(ben.client.get("/api/notifications"))])
-    assert "Gartenhaus" not in everything and "amt@example" not in everything and "amt.example" not in everything
+    assert not any(title in everything for _, title in titles)
+    assert "amt@example" not in everything and "amt.example" not in everything
     for kind, thing in things:
         assert places(anna, kind, thing) == [(chat, message, "shared")], kind
         assert places(ben, kind, thing) is None, kind

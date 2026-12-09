@@ -309,7 +309,7 @@ pub(crate) async fn linked(
     // The second part are files a message carries from the sender's device, the third the chats the caller asked
     // @Lumen from in this conversation. Row security keeps the first two to the caller's chats and to what was
     // written since they joined; her runs stay hers after she left a chat, so the third asks whether she is in it.
-    // that half reads every message the caller may see; keep a column to index once chats grow large.
+    // the second part reads every message the caller may see; keep a column to index once chats grow large.
     let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)

@@ -18,6 +18,7 @@
 /* "In Chat & Meet" inside the other apps. */
 .lk-in { flex-shrink: 0; max-width: 520px; margin: 12px 0; text-align: left; }
 .lk-in summary { padding: 6px 0; font-size: 14px; font-weight: 600; cursor: pointer; }
+@media (pointer: coarse) { .lk-in summary { padding: 12px 0; line-height: 20px; } }
 .lk-in details > div { display: flex; flex-direction: column; gap: 6px; }
 .lk-in .lk-card { margin: 0; }
 .lk-in small { color: var(--muted); font-size: 12px; line-height: 18px; }

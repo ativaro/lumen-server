@@ -767,6 +767,7 @@ def test_a_wake_waits_only_for_a_computer_of_hers_and_a_command_of_this_conversa
 
 def test_an_ended_wake_stays_while_its_run_waits_for_the_yes_or_still_works(rust_server):
     owner, user, desk = person()
+    no_quiet(owner)
     first = running_task(user, tools_enabled=True)
     receipt(first, "lumen_web_read", {"url": "https://example.com"})
     woken = woken_by(first)
