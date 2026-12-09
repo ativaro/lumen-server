@@ -380,6 +380,16 @@ pub(crate) async fn result_area(
     origin: &str,
     area: &str,
 ) -> Result<bool, ApiError> {
+    // A member of a shared Bestand continues a question of her own: the request works as the owner
+    // (`infrastructure_shares::act_as`), whose reader her session is not. Her session was proven and is held since
+    // the request began; any other task of the owner takes the ordinary check below.
+    let hers: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND initiator_id::text=current_setting('lumen.infrastructure_member',true))")
+        .bind(id)
+        .fetch_one(request.connection())
+        .await?;
+    if hers {
+        return Ok(false);
+    }
     // audio: Audio Studio reads its own result files under the extra `artifacts` device grant.
     if area == "artifacts"
         && let Device::Desktop { id: device, app } = &request.session.device
