@@ -7,6 +7,9 @@ see "Rust backend") and uses the separately executed programs ImageMagick, FFmpe
 (LibRaw 0.22.1, LGPL 2.1, built from the supplied source). See
 [versions, license texts, matching sources and replacement details](licenses/photo-formats/README.md).
 
+The short, human-readable list of the most important projects, with thanks, is [CREDITS.md](CREDITS.md); this file is the
+complete inventory.
+
 Lumen-owned code is licensed under [AGPL-3.0-only](LICENSE). Dependencies retain their own licenses; Lumen's license does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
 
 Container base images also carry their own bundled dependency notices. Published images name their source location and revision in `licenses/SOURCE.txt`. This inventory is not a legal certification of a distributed binary bundle.
@@ -262,7 +265,7 @@ https://github.com/docker/compose and https://github.com/restic/restic.
 `web/public/alpenlicht.png` is the existing Lumen Alpenlicht illustration
 for Lumen Desktop. It is copied unchanged
 from `desktop/wallpapers/LumenAlpenlicht/contents/images/1672x941.png` in the
-Lumen repository; Lumen's license and any earlier applicable MIT grants apply. See that repository's `desktop/CREDITS.md`.
+Lumen repository; Lumen's license and any earlier applicable MIT grants apply. See [CREDITS.md](CREDITS.md).
 
 The optional desktop pairing dialog uses the existing Lumen Desktop PySide6/Qt
 runtime. Its upstream LGPL/GPL/commercial terms and replacement/debugging rights
@@ -370,14 +373,22 @@ and full license are retained in `licenses/geonames/`. Reproduction and original
 ZIP SHA256 are recorded in `deploy/build_photo_places.py`.
 These names describe nearby localities, not addresses or verified boundaries.
 
+## World map
+
+`web/public/photos-world.svg` (the world map of the photo places view) is drawn from the 1:110m Natural Earth
+atlas, which is in the public domain; Natural Earth asks for no credit
+(https://www.naturalearthdata.com/about/terms-of-use/).
+
 ## Local photo editing models
 
-- U²-Net architecture and official general salient-object weights from
+- U²-Net architecture and code from
   https://github.com/xuebinqin/U-2-Net, source revision
-  `ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29`, Apache-2.0. Original general
-  `u2net.pth` linked by the authors' README; no separate portrait/human dataset
-  checkpoint is included. The unchanged architecture is vendored with attribution
-  in `deploy/photo_edit_vendor/` for the image build.
+  `ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29`, Apache-2.0. The pretrained general
+  `u2net.pth` weights, linked by the authors' README, carry no license statement of
+  their own in that source; they will be replaced by BiRefNet_lite in the next release.
+  No separate portrait/human dataset checkpoint is included. The unchanged
+  architecture is vendored with attribution in `deploy/photo_edit_vendor/` for the
+  image build.
 - Real-ESRGAN SRVGGNetCompact from
   https://github.com/xinntao/Real-ESRGAN, revision
   `a4abfb2979a7bbff3f69f58f58ae324608821e27`, BSD-3-Clause. The official v0.2.5.0
@@ -448,6 +459,23 @@ says so); 9 packages have no text at all (the package ships none and the reposit
 names no repository). The file LICENSE.md of Bun 1.3.14 above, which lists the libraries inside the
 Bun runtime and their licenses, is `licenses/opencode/Bun-LICENSE.md`; the texts of those
 libraries themselves are not collected here.
+
+The nine packages without a text, with the license their own package declares (a declaration, not a
+license text; `licenses/opencode/manifest.json` records each with its note):
+
+| Package | Version | License declared by the package | Repository named by the package |
+|---|---|---|---|
+| @npmcli/agent | 4.0.2 | ISC | https://github.com/npm/agent |
+| @openauthjs/openauth | 0.0.0-172465074e9159e5 | none declared | none named |
+| @pierre/theming | 0.0.1 | apache-2.0 | none named |
+| abstract-logging | 2.0.1 | MIT | https://github.com/jsumners/abstract-logging |
+| data-uri-to-buffer | 4.0.1 | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
+| kubernetes-types | 1.30.0 | Apache-2.0 | https://github.com/silverlyra/kubernetes-types |
+| opentui-spinner | 0.0.7 | MIT | https://github.com/msmps/opentui-spinner |
+| spdx-exceptions | 2.5.0 | CC-BY-3.0 | https://github.com/kemitchell/spdx-exceptions.json |
+| spdx-license-ids | 3.0.23 | CC0-1.0 | https://github.com/jslicense/spdx-license-ids |
+
+For `@openauthjs/openauth` the license is not known: the package names none and no repository to take one from.
 
 ## OpenCode plugin SDK
 

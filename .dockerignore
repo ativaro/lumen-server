@@ -33,6 +33,7 @@ web/*.tsbuildinfo
 **/__pycache__/
 
 !THIRD_PARTY_NOTICES.md
+!CREDITS.md
 !licenses/
 !licenses/**
 

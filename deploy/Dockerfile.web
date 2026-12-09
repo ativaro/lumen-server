@@ -20,6 +20,7 @@ CMD ["run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
 
 COPY licenses /srv/notices
 COPY THIRD_PARTY_NOTICES.md /srv/THIRD_PARTY_NOTICES.md
+COPY CREDITS.md /srv/notices/CREDITS.md
 COPY LICENSE /srv/LICENSE
 COPY --from=license-texts /usr/share/common-licenses /srv/notices/common
 COPY --from=license-texts /usr/share/common-licenses/Apache-2.0 /srv/notices/caddy/LICENSE
