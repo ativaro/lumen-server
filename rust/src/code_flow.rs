@@ -610,7 +610,7 @@ pub(crate) async fn perform(
         "save_file" => {
             use sha2::{Digest, Sha256};
             use tokio::io::AsyncWriteExt;
-            let _slot = db.upload_slot()?;
+            let _slot = db.upload_slot_now()?;
             let token = token(run, node)?;
             let hash = Sha256::digest(text.as_bytes())
                 .iter()

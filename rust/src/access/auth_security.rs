@@ -62,6 +62,7 @@ async fn reauth(
     id: Uuid,
     password: Zeroizing<String>,
 ) -> Result<(Transaction<'static, Postgres>, PgRow), ApiError> {
+    let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     let row = sqlx::query(
         "SELECT password_hash,totp_cipher,totp_pending FROM users WHERE id=$1 AND active FOR UPDATE",
@@ -70,7 +71,9 @@ async fn reauth(
     .fetch_optional(&mut *tx)
     .await?;
     let valid = match &row {
-        Some(row) => crate::passwords::verify(row.try_get("password_hash")?, password).await?,
+        Some(row) => {
+            crate::passwords::verify(turn, row.try_get("password_hash")?, password).await?
+        }
         None => false,
     };
     match row {
@@ -229,6 +232,7 @@ pub(crate) async fn recover(
     let code = Zeroizing::new(text(&body, "code", 16, 80, None)?);
     let password = Zeroizing::new(text(&body, "password", 14, 512, None)?);
     limit(&db, &peer, &format!("recover:{email}")).await?;
+    let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     let id: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM users WHERE email=$1 AND active FOR UPDATE")
@@ -248,7 +252,7 @@ pub(crate) async fn recover(
             "Wiederherstellung nicht möglich. Eingaben prüfen.",
         ));
     };
-    let encoded = crate::passwords::hash(password).await?;
+    let encoded = crate::passwords::hash(turn, password).await?;
     sqlx::query("UPDATE users SET password_hash=$1,totp_cipher=NULL,totp_pending=NULL,totp_counter=-1 WHERE id=$2")
         .bind(encoded).bind(id).execute(&mut *tx).await?;
     for statement in [

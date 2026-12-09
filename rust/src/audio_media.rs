@@ -558,7 +558,7 @@ pub(crate) async fn upload(
     let mut tx = begin(&db, &headers, &Method::POST, None).await?;
     upload_reader(&mut tx, db.origin()).await?;
     tx.commit().await?;
-    let slot = db.upload_slot()?;
+    let slot = db.upload_slot().await?;
     // An already configured separate processing volume; no local fallback.
     let file = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await

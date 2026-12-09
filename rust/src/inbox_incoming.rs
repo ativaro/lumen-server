@@ -118,7 +118,7 @@ pub(crate) async fn forward_part(
         ));
     }
     tx.commit().await?;
-    let slot = db.upload_slot()?;
+    let slot = db.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let temporary = tokio::task::spawn_blocking(tempfile::tempfile)

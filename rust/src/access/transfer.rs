@@ -163,17 +163,7 @@ impl RequestTransaction {
         device: u64,
     ) -> Result<(i64, i64), ApiError> {
         for resource in ["drive-staging".to_owned(), format!("filesystem:{device}")] {
-            let locked: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(resource)
-                    .fetch_one(self.connection())
-                    .await?;
-            if !locked {
-                return Err(ApiError(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Zwischenspeicher ist beschäftigt. Bitte erneut versuchen.",
-                ));
-            }
+            self.transfer_turn(&resource).await?;
         }
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         let row = sqlx::query("SELECT coalesce(sum(size),0)::bigint AS reserved,coalesce(sum(size-received),0)::bigint AS remaining FROM drive_uploads WHERE NOT completed")

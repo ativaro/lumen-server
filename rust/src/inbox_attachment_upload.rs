@@ -201,7 +201,11 @@ pub(crate) async fn upload(
     }
     let filename = crate::file_upload::filename(&options.name)?;
     let headers = request.headers().clone();
-    let permit = db.upload_slot()?;
+    inbox_drafts::begin(&db, &headers, &Method::POST)
+        .await?
+        .commit()
+        .await?;
+    let permit = db.upload_slot().await?;
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
     let row = inbox_drafts::active(&mut tx, draft).await?;
     let previous:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 AND ready AND NOT removed").bind(id).bind(draft).fetch_optional(tx.connection()).await?;

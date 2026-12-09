@@ -65,7 +65,7 @@ pub(crate) async fn upload(
     let lock: Uuid = vault.try_get("id")?;
     let deposit: bool = vault.try_get("deposit")?;
     tx.commit().await?;
-    let _slot = db.upload_slot()?;
+    let _slot = db.upload_slot().await?;
     tokio::time::timeout(
         Duration::from_secs(180),
         receive(&db, request, headers, id, lock, deposit),

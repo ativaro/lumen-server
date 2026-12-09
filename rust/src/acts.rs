@@ -697,7 +697,7 @@ async fn perform(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result
                 name,
                 folder_id,
             } => {
-                let _slot = db.upload_slot()?;
+                let _slot = db.upload_slot_now()?;
                 let copy = crate::file_copy::copy_file(
                     db,
                     tx,

@@ -275,7 +275,7 @@ pub(crate) async fn scan(
     audience(&mut tx, &origin.owner, &owner).await?;
     let target = tx.upload_target(true).await?;
     tx.commit().await?;
-    let slot = db.upload_slot()?;
+    let slot = db.upload_slot().await?;
     let selected_path = path.clone();
     let (origin, root, items) = tokio::task::spawn_blocking(move || {
         let _slot = slot;

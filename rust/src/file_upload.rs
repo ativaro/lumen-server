@@ -155,7 +155,7 @@ pub(crate) async fn upload(
     let bridge = request.uri().path() == "/bridge/drive/upload";
     let initial = actor(&database, &headers, bridge).await?;
     initial.commit().await?;
-    let slot = database.upload_slot()?;
+    let slot = database.upload_slot().await?;
     let mut multipart = Multipart::from_request(request, &database)
         .await
         .map_err(|_| invalid())?;
@@ -525,10 +525,7 @@ async fn publish_in_tx(
         destination(&mut tx, &mut body.folder, body.replaces).await?
     };
     // All version/quota/share mutations already serialize on this owner key in Python.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(owner.key())
-        .execute(tx.connection())
-        .await?;
+    tx.transfer_turn(&owner.key()).await?;
     access(&mut tx, &owner, &body).await?;
     let photo_mime = photo_mime(&body.name, &body.mime);
     let mut photo_area = body.photos;

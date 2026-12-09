@@ -101,20 +101,29 @@ fn account_key(peer: &str, subject: &str) -> String {
 
 /// Shared brute-force budget with the Python security routes: 100 per peer, 10 per peer+subject.
 /// Every attempt is counted before its check, so concurrent tries cannot pass the budget; a complete
-/// sign-in then clears its peer+account count (`forgive`), so only failed sign-ins add up.
-pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<(), ApiError> {
+/// sign-in then takes its own count back (`forgive`), and so do an accepted invitation and a paired phone
+/// (`give_back`), so only failures add up. Answers the ends of the two windows that counted this attempt:
+/// the peer's and the subject's.
+pub(super) async fn limit(
+    db: &Database,
+    peer: &str,
+    subject: &str,
+) -> Result<[String; 2], ApiError> {
     let mut tx = db.transaction().await?;
     sqlx::query("DELETE FROM login_limits WHERE until<now()-interval '1 day'")
         .execute(&mut *tx)
         .await?;
     let mut exceeded = false;
-    for (value, budget) in [
+    let mut windows = [String::new(), String::new()];
+    let budgets = [
         (format!("ip:{peer}"), 100),
         (account_key(peer, subject), 10),
-    ] {
-        let attempts: i32 = sqlx::query_scalar("INSERT INTO login_limits VALUES ($1,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END, until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts")
+    ];
+    for ((value, budget), window) in budgets.into_iter().zip(&mut windows) {
+        let (attempts, until): (i32, String) = sqlx::query_as("INSERT INTO login_limits VALUES ($1,1,now()+interval '10 minutes') ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN login_limits.until<now() THEN 1 ELSE login_limits.attempts+1 END, until=CASE WHEN login_limits.until<now() THEN now()+interval '10 minutes' ELSE login_limits.until END RETURNING attempts,until::text")
             .bind(digest(&value)).fetch_one(&mut *tx).await?;
         exceeded |= attempts > budget;
+        *window = until;
     }
     tx.commit().await?;
     if exceeded {
@@ -123,14 +132,39 @@ pub(super) async fn limit(db: &Database, peer: &str, subject: &str) -> Result<()
             "Zu viele Versuche. Bitte in zehn Minuten erneut versuchen.",
         ));
     }
+    Ok(windows)
+}
+
+/// A success that is no sign-in takes only its own attempt back: from the peer, and with `shared` from
+/// the counter that everybody behind that address uses for this subject. Nothing is cleared, so what
+/// others failed with stays counted. Only within the windows that counted it.
+/// attempts still being checked count against the shared ten, so more than ten successes at
+/// the very same moment from one address are refused; a budget of its own for them if that ever happens.
+pub(super) async fn give_back(
+    db: &Database,
+    peer: &str,
+    shared: Option<&str>,
+    [address, subject]: &[String; 2],
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE login_limits SET attempts=attempts-1 WHERE (key=$1 AND until=$2::text::timestamptz) OR (key=$3 AND until=$4::text::timestamptz)")
+        .bind(digest(&format!("ip:{peer}")))
+        .bind(address)
+        .bind(shared.map(|shared| digest(&account_key(peer, shared))))
+        .bind(subject)
+        .execute(&db.pool)
+        .await?;
     Ok(())
 }
 
-/// A complete sign-in (password and second factor) clears the failed attempts of this peer and account.
-/// A locked account never gets here: `limit` refuses it before the password is checked. The peer budget stays.
-async fn forgive(db: &Database, peer: &str, subject: &str) -> Result<(), ApiError> {
-    sqlx::query("DELETE FROM login_limits WHERE key=$1")
+/// A complete sign-in (password and second factor) clears the failed attempts of this peer and account,
+/// and takes its own attempt back from the peer: what an address may try is used up by failures only.
+/// Only within the window that counted it, so that it never gives back a failure of a later one.
+/// A locked account never gets here: `limit` refuses it before the password is checked.
+async fn forgive(db: &Database, peer: &str, subject: &str, window: &str) -> Result<(), ApiError> {
+    sqlx::query("WITH cleared AS (DELETE FROM login_limits WHERE key=$1) UPDATE login_limits SET attempts=attempts-1 WHERE key=$2 AND until=$3::text::timestamptz")
         .bind(digest(&account_key(peer, subject)))
+        .bind(digest(&format!("ip:{peer}")))
+        .bind(window)
         .execute(&db.pool)
         .await?;
     Ok(())
@@ -308,6 +342,7 @@ fn credentials(body: &Map<String, Value>) -> Result<Credentials, ApiError> {
 
 async fn create_user(
     tx: &mut Transaction<'static, Postgres>,
+    turn: crate::passwords::Turn,
     email: &str,
     name: &str,
     password: Zeroizing<String>,
@@ -317,7 +352,7 @@ async fn create_user(
         return Ok(Err(SHORT));
     }
     let id = Uuid::new_v4();
-    let encoded = crate::passwords::hash(password).await?;
+    let encoded = crate::passwords::hash(turn, password).await?;
     let saved =
         sqlx::query("INSERT INTO users(id,email,name,password_hash,admin) VALUES ($1,$2,$3,$4,$5)")
             .bind(id)
@@ -462,7 +497,9 @@ pub(super) async fn sign_in(
 ) -> Result<(Uuid, String, String), ApiError> {
     let peer = anonymous(db, &request)?;
     let body = credentials(&object(request, false).await?)?;
-    limit(db, &peer, &body.email).await?;
+    let [window, _] = limit(db, &peer, &body.email).await?;
+    // Waited for before the account is read: the check meets the password as it stands then.
+    let turn = crate::passwords::turn().await?;
     let user = sqlx::query(
         "SELECT id,password_hash,active,totp_cipher,totp_counter FROM users WHERE email=$1",
     )
@@ -473,7 +510,7 @@ pub(super) async fn sign_in(
         Some(row) => row.try_get::<String, _>("password_hash")?,
         None => DUMMY.to_owned(),
     };
-    let valid = crate::passwords::verify(encoded, body.password).await?;
+    let valid = crate::passwords::verify(turn, encoded, body.password).await?;
     let Some(user) = user.filter(|row| valid && row.get::<bool, _>("active")) else {
         return Err(LOGIN_FAILED);
     };
@@ -497,7 +534,7 @@ pub(super) async fn sign_in(
     }
     let (token, csrf) = new_session(&mut tx, id).await?;
     tx.commit().await?;
-    forgive(db, &peer, &body.email).await?;
+    forgive(db, &peer, &body.email, &window).await?;
     Ok((id, token, csrf))
 }
 
@@ -541,6 +578,7 @@ pub(crate) async fn setup(
             "Der Einrichtungscode stimmt nicht.",
         ));
     }
+    let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
         .execute(&mut *tx)
@@ -557,6 +595,7 @@ pub(crate) async fn setup(
     }
     let id = match create_user(
         &mut tx,
+        turn,
         &body.credentials.email,
         &body.name,
         body.credentials.password,
@@ -589,7 +628,8 @@ pub(crate) async fn accept(
 ) -> Result<Response, ApiError> {
     let peer = anonymous(&db, &request)?;
     let body = registration(&object(request, false).await?)?;
-    limit(&db, &peer, "invite").await?;
+    let windows = limit(&db, &peer, "invite").await?;
+    let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     let invitation = digest(&body.token);
     if sqlx::query("SELECT i.token_hash FROM invitations i JOIN users u ON u.id=i.created_by WHERE i.token_hash=$1 AND NOT i.used AND i.expires>now() AND u.active AND u.admin FOR UPDATE OF i")
@@ -599,6 +639,7 @@ pub(crate) async fn accept(
     }
     let Ok(id) = create_user(
         &mut tx,
+        turn,
         &body.credentials.email,
         &body.name,
         body.credentials.password,
@@ -617,6 +658,8 @@ pub(crate) async fn accept(
         .await?;
     let (token, csrf) = new_session(&mut tx, id).await?;
     tx.commit().await?;
+    // An invitation works once: the accepted one costs the address nothing.
+    give_back(&db, &peer, Some("invite"), &windows).await?;
     Ok(reply(
         StatusCode::OK,
         json!({"csrf":csrf}),

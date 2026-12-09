@@ -207,7 +207,7 @@ pub(crate) async fn create(
         .await?;
     request_reader(&mut tx, db.origin()).await?;
     tx.commit().await?;
-    let _slot = db.upload_slot()?;
+    let _slot = db.upload_slot().await?;
     let file = crate::file_content::scratch_file()?;
     crate::file_copy::reserve(&file, INPUT)?;
     let mut file = tokio::fs::File::from_std(file);
