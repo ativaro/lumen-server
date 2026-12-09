@@ -31,7 +31,7 @@ def test_the_source_address_is_set():
     """Red until the public address stands on the line `Source:` of licenses/SOURCE.txt (the only place for it)."""
     address = re.search(r"^Source:\s+(\S+)\s*$", NOTICE.read_text(), re.M)[1]
     assert re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+(/\S*)?", address) and not re.search(
-        r"example|invalid|localhost|\.local\b|\.internal\b", address
+        r"example|invalid|localhost|\.local\b|\.internal\b|//\d+\.\d+\.\d+\.\d+", address
     ), f"licenses/SOURCE.txt: set the public address of the source code on the line `Source:` (now {address})"
 
 
