@@ -239,7 +239,8 @@ reservierter RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM p
 **Aufträge zugleich:** Compose führt drei Aufträge zugleich aus
 (`LUMEN_JOB_CONCURRENCY`, 1–4; ohne Vorgabe, etwa im Helm-Chart, einen). Aufträge
 desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
-einzeln. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
+einzeln; ein Diktat läuft in der API und kann neben der Spracherkennung eines Auftrags
+rechnen. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
 an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
 Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
 eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,

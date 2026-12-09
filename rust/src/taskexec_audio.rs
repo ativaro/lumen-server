@@ -1,7 +1,7 @@
 //! taskexec: local speech recognition and synthesis of a task. The pinned engines run as
 //! isolated children without network behind the shared Landlock/seccomp launcher (`isolate`).
 //! This body owns everything around them: their arguments and budgets, consent, the
-//! one-at-a-time slot, private scratch, format limits, deadlines and the result.
+//! synthesis slot, private scratch, format limits, deadlines and the result.
 use crate::{
     access::Database,
     file_upload::Owner,
@@ -119,6 +119,39 @@ pub(crate) fn digest(path: &Path) -> Result<String, Failure> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect())
+}
+
+/// Whether `path` has the pinned digest. A file is hashed once per process and again only after it
+/// changed: a write or a replacement changes its inode, size or one of its times.
+// remembers one file, the recognizer's model; a map once a second one uses this.
+fn has_digest(path: &Path, expected: &str) -> Result<bool, Failure> {
+    use std::os::unix::fs::MetadataExt;
+    type Seen = (PathBuf, String, [u64; 3], [i64; 4]);
+    static PROVEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    // Looked at before hashing: a change during the hash is seen again the next time.
+    let file = path.metadata().map_err(other)?;
+    let seen: Seen = (
+        path.to_owned(),
+        expected.to_owned(),
+        [file.dev(), file.ino(), file.size()],
+        [
+            file.mtime(),
+            file.mtime_nsec(),
+            file.ctime(),
+            file.ctime_nsec(),
+        ],
+    );
+    if PROVEN
+        .lock()
+        .is_ok_and(|proven| proven.as_ref() == Some(&seen))
+    {
+        return Ok(true);
+    }
+    let matching = digest(path)? == expected;
+    if matching && let Ok(mut proven) = PROVEN.lock() {
+        *proven = Some(seen);
+    }
+    Ok(matching)
 }
 
 /// Uncompressed PCM as the engines read and write it.
@@ -288,9 +321,8 @@ impl<G: Guard> Guard for Consent<'_, G> {
     }
 }
 
-/// The server's one speech recognition or synthesis, for a run. A run waits for it: the job queue keeps speech tasks and
-/// spoken project outputs apart, but a dictation holds the recognition lock beside it. Consent is checked while it waits,
-/// so stopping the task ends the wait.
+/// The server's one speech synthesis, for a run. A run waits for it while another one holds it. Consent is checked while it
+/// waits, so stopping the task ends the wait.
 async fn turn(
     db: &Database,
     key: i64,
@@ -329,8 +361,8 @@ pub(crate) async fn transcribe(
         guard,
     };
     consent.check().await?;
-    // one CPU recognition per server; add dedicated workers when demand warrants it.
-    let slot = turn(db, 86249004, &consent).await?;
+    // One recording at a time is the job queue's `speech-recognition` lock (`worker::clock`). A dictation
+    // is no part of it and runs beside a recording (`audio_setup::dictate`).
     let directory = scratch("speech-jobs", id)?;
     let (location, row) = recording(db, actor, owner, file).await?;
     let stored = crate::file_storage::Object::open(location, false)
@@ -354,7 +386,6 @@ pub(crate) async fn transcribe(
     )
     .await?;
     let text = crate::speakers::label(&directory.0, &consent, text).await?;
-    drop(slot);
     Ok(if text.is_empty() {
         "Keine Sprache erkannt.".to_owned()
     } else {
@@ -492,11 +523,11 @@ pub(crate) async fn recognize(
     }
     let (binary, model, expected) = media_catalog::speech();
     let model = std::path::absolute(model).map_err(other)?;
-    let pinned = model.clone();
-    let actual = tokio::task::spawn_blocking(move || digest(&pinned))
+    let path = model.clone();
+    if !tokio::task::spawn_blocking(move || has_digest(&path, expected))
         .await
-        .map_err(other)??;
-    if actual != expected {
+        .map_err(other)??
+    {
         return Err(shown(
             "Das Sprachmodell ist beschädigt. Bitte erneut einrichten.",
         ));
@@ -525,13 +556,16 @@ pub(crate) async fn recognize(
         .await?;
     let started = Instant::now();
     let (root, program, weights) = (text(directory)?, text(binary.as_ref())?, text(&model)?);
+    // Never more threads than processors: the recognizer's threads wait spinning for each other, which
+    // then makes decoding many times slower.
+    let threads = processors().min(4).to_string();
     engine(
         serde_json::json!({
             "root": root,
             "binary": program,
             "argv": [program, "-m", weights, "-f", text(&directory.join("audio.wav"))?, "-l", language,
-                     "-t", "4", "-ng", "-oj", "-of", text(&directory.join("transcript"))?],
-            "env": {"HOME": root, "LANG": "C.UTF-8", "OMP_NUM_THREADS": "4"},
+                     "-t", threads, "-ng", "-oj", "-of", text(&directory.join("transcript"))?],
+            "env": {"HOME": root, "LANG": "C.UTF-8"},
             "parent": std::process::id(),
             "chdir": true,
             "limits": {"memory": 2u64 << 30, "file": 4u64 << 20, "cpu": 1800},
@@ -771,6 +805,12 @@ fn split(text: &str) -> Vec<String> {
 
 const SYNTHESIS_CPU_SECONDS: u64 = 600;
 
+/// The processors this process may use: its affinity and the CPU quota of its container (rounded
+/// down, at least one), as the standard library reads them.
+fn processors() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
 fn synthesis_budget(cpus: usize) -> (usize, Duration) {
     let threads = cpus.clamp(1, 4);
     (
@@ -828,9 +868,7 @@ pub(crate) async fn render(
     let slot = turn(db, 86249006, guard).await?;
     let directory = scratch("voice-jobs", id)?;
     let started = Instant::now();
-    let (threads, chunk_budget) = synthesis_budget(
-        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
-    );
+    let (threads, chunk_budget) = synthesis_budget(processors());
     // A speaker change starts a new synthesis input, even if both turns fit on one line.
     let mut parts = Vec::new();
     if let Some(turns) = spoken_turns {

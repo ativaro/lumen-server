@@ -2,6 +2,7 @@
 
 The engines are tiny scripts behind the real isolated launcher; no model weights run.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import io
 import json
@@ -318,3 +319,50 @@ def test_a_speech_run_waits_for_the_one_synthesis_and_keeps_it_however_long_it_t
         worker.kill()
     row = one("SELECT state,error FROM tasks WHERE id=%s", task["id"])
     assert row["state"] == "completed", row["error"]
+
+
+def test_a_dictation_waits_for_other_dictations_and_not_for_a_recording(
+        isolated_database, rust_server, media, monkeypatch):
+    client, user = account()
+    second, _ = account()
+    answer = """printf '%s' '{"transcription":[{"offsets":{"from":0,"to":900},"text":"Gehört"}]}' > transcript.json"""
+    task = queued(user, kind="transcription", media_file=recording(client, wav()), speech_language="auto")
+    # The worker's recording runs on and on; the API's stand-in takes one second.
+    long = script(media / "recording-stand-in", "echo > started\nexec /bin/sleep 30")
+    short = script(media / "dictation-stand-in", "/bin/sleep 1\n" + answer)
+    monkeypatch.setenv("LUMEN_WHISPER_BIN", short)
+
+    def recognizers():
+        count = 0
+        for process in Path("/proc").glob("[0-9]*/cmdline"):
+            try:
+                count += process.read_bytes().split(b"\0")[:2] == [b"/bin/sh", os.fsencode(short)]
+            except OSError:
+                pass
+        return count
+
+    def dictate(person):
+        return person.post("/api/speech/dictate", content=wav(), headers={"Content-Type": "audio/wav"})
+
+    worker = subprocess.Popen([str(native_worker.binary()), "worker", "--once", f"execute:{task['id']}:1"],
+                              env=native_worker.environment({"LUMEN_WHISPER_BIN": long}), cwd=ROOT,
+                              stdout=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 60
+        while not list(media.glob("speech-jobs/*/started")):
+            assert worker.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        alone = dictate(client)
+        assert alone.status_code == 200 and alone.json() == {"text": "Gehört"}, alone.text
+        with ThreadPoolExecutor(2) as pool:
+            both = [pool.submit(dictate, person) for person in (client, second)]
+            most = 0
+            while not all(answered.done() for answered in both):
+                most = max(most, recognizers())
+                time.sleep(0.05)
+        assert [answered.result().status_code for answered in both] == [200, 200]
+        assert most == 1, "dictations take turns"
+        assert worker.poll() is None, "no dictation waited for the recording"
+    finally:
+        worker.kill()
+        worker.wait(timeout=10)

@@ -153,9 +153,9 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
     } else {
         "default"
     };
-    // Lumen's own speech models run one at a time on a server and a second run of them fails (`taskexec_audio`): the
-    // queue's lock holds the next task back instead, so that it waits visibly and takes no place. A project output that
-    // is spoken at its end (`project_output_media::render`) is such a task too.
+    // One task at a time for each of Lumen's own speech models: the queue's lock holds the next task back, so that it
+    // waits visibly and takes no place. A project output that is spoken at its end (`project_output_media::render`) is
+    // such a task too.
     // the lock holds from the start, so other speech also waits while the model still writes such an output;
     // giving the place back while the rendering waits for its turn is the way if that is felt.
     let spoken = matches!(

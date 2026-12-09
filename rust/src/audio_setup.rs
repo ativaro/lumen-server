@@ -319,11 +319,6 @@ pub(crate) async fn dictate(
             "Bitte eine WAV-Aufnahme senden.",
         ));
     }
-    // one CPU recognition per server; add dedicated workers when demand warrants it.
-    let slot = db.worker_lock(86249004).await?.ok_or(ApiError(
-        StatusCode::CONFLICT,
-        "Eine Spracherkennung läuft bereits. Bitte danach erneut starten.",
-    ))?;
     let folder = tempfile::Builder::new()
         .prefix("lumen-dictation-")
         .tempdir()
@@ -363,6 +358,12 @@ pub(crate) async fn dictate(
         timeout: 120,
         timestamps: false,
     };
+    // Dictations take turns in the order their recordings arrived; the worker's recordings are not waited
+    // for. A dropped request leaves the line.
+    // one recognizer per API process, which is what its memory limit holds (1 GiB in Compose);
+    // a second place once the waiting is felt.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = TURN.lock().await;
     // A dropped request drops this future: the recognizer ends with it, then its folder.
     let text = crate::taskexec_audio::recognize(folder.path(), "auto", &speaker, bounds)
         .await
@@ -371,6 +372,5 @@ pub(crate) async fn dictate(
             ended.unwrap_or(FAILED)
         })?;
     speaker.current().await?;
-    slot.commit().await?;
     Ok(Json(json!({"text": text})))
 }

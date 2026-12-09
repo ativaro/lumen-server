@@ -64,7 +64,11 @@ ohne Stimme; höchstens 90 Sekunden). Umgebungspegel bleibt einstellbar. Das Erg
 wird an den vorhandenen Entwurf angehängt, niemals automatisch an das LLM gesendet.
 
 `POST /api/speech/dictate` akzeptiert begrenztes Mono-PCM/WAV mit 16 kHz.
-Es verwendet dieselbe Offline-Erkennung und globale CPU-Begrenzung wie Meeting.
+Es verwendet dieselbe Offline-Erkennung wie das Audio Studio. Diktate laufen je API
+nacheinander in der Reihenfolge ihres Eingangs; ein Diktat wartet nicht auf eine
+Aufnahme des Workers und wird nicht abgewiesen, weil eine andere Erkennung läuft.
+Der Erkenner nutzt so viele Fäden, wie der Prozess Prozessoren nutzen darf
+(Zuordnung und CPU-Quote des Behälters), höchstens vier.
 Sitzung und Kontostatus werden während und nach der Erkennung erneut
 geprüft. Das Audio liegt nur in einem privaten temporären Verzeichnis (Compose:
 API-tmpfs); kein Dateien-, Aufgaben-, Gedächtnis- oder Ereigniseintrag entsteht.
