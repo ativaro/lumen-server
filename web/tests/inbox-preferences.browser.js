@@ -41,7 +41,9 @@ async tab=>{
  await button('Verwerfen').click();await button('Neu laden').click();
  await page.getByRole('combobox',{name:'Wochenbeginn im Kalender',exact:true}).locator('option:checked').filter({hasText:'Sonntag'}).waitFor({state:'attached'});
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&pref-failure=1');
- await page.getByText('Einstellungen vorübergehend nicht erreichbar.',{exact:true}).waitFor({state:'visible'});
+ const unavailable=page.getByText('Einstellungen vorübergehend nicht erreichbar.',{exact:true});
+ await page.getByRole('region',{name:'Inbox-Einstellungen'}).getByText('Einstellungen vorübergehend nicht erreichbar.',{exact:true}).waitFor({state:'visible'});
  await button('Aktuelle Einstellungen laden').click();await page.getByRole('switch',{name:'Bilder automatisch laden',exact:true}).waitFor({state:'visible'});
+ if(await unavailable.count())throw Error('The load error stays visible after the successful retry');
  return {keyboard:true,section_draft_preservation:true,hidden_validation:true,shared_fields_preserved:true,discard:true,explicit_lumen_help:true,conflict_reload:true,failed_load_retry:true};
 }

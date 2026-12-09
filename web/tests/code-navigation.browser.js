@@ -16,7 +16,7 @@ async page => {
     const send = json => route.fulfill({ json });
     if (path === '/api/me') return send({ user: {
       id: '30000000-0000-4000-8000-000000000001', name: 'Lumen QA', email: 'fixture@example.test', csrf: 'synthetic', admin: false,
-      ...(desktop ? { desktop_app: 'code', device_id: '60000000-0000-4000-8000-000000000001' } : {}),
+      ...(desktop ? { desktop_app: 'code', capabilities: ['code'], device_id: '60000000-0000-4000-8000-000000000001' } : {}),
     }, can_create: true });
     if (path === '/api/health') return send({ worker: true });
     if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'graphite' }, enabled: false, revision: 0 });

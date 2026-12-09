@@ -14,6 +14,7 @@ async page => {
   if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(path==='/api/me')data={user:{id:'fixture',name:'Alex',email:'notebook@example.test',csrf:'fixture',admin:true},can_create:true};
   if(path==='/api/health')data={worker:true};
+  if(path==='/api/chats/linked')data={places:[],chats:[],names:{}};
   if(path==='/api/provider')data={configured:true};
   if(path==='/api/conversations')data={items:tasks,next:null};
   if(path==='/api/notifications')data={items:[],unread:0,next:null};
@@ -21,6 +22,7 @@ async page => {
   if(path===`/api/project-collections/${projectId}`)data={project,links,next_offset:null};
   if(path.endsWith('/question-sources')&&revoked)return route.fulfill({status:403,json:{detail:'Projekt nicht mehr freigegeben.'}});
   if(path.endsWith('/question-sources'))data={project,items:sources,next_offset:null};
+  if(path===`/api/project-collections/${projectId}/conversations`)data={items:links.filter(l=>l.kind==='conversation').map(l=>({...l,source:true})),next_offset:null};
   if(path.endsWith('/source-preview')){assert(req.postDataJSON().id===noteId,'Preview read a locked source');data={title:sources[0].title,text:'Eine geprüfte Quelle mit konkretem Inhalt.',provenance:{id:noteId,kind:'note',revision:1}};}
   if(path==='/api/project-collections/resources/search')data={items:url.searchParams.get('kind')==='note'?[{id:'20000000-0000-4000-8000-000000000003',kind:'note',title:'Zusätzliche Projektquelle',revision:1}]:[],next_offset:null};
   if(path===`/api/project-collections/${projectId}/links`){const body=req.postDataJSON();sources.push({id:body.resource_id,kind:body.kind,title:'Zusätzliche Projektquelle',revision:1,eligible:true,reason:''});links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:{id:body.resource_id,title:'Zusätzliche Projektquelle',revision:1}});project={...project,revision:project.revision+1};data={};}

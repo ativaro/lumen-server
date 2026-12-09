@@ -75,6 +75,7 @@ window.fetch = async (input, options = {}) => {
   }
   if (path.startsWith('/documents/')) return json(notes.find(x => x.id === path.split('/').pop()) || notes[0]);
   if (path === '/note-drafts/tags') return json({tags: []});
+  if (path === '/chats/linked') return json({places: [], chats: [], names: {}});
   if (path === '/drive/browse') {
     const offset = Number(url.searchParams.get('offset') || 0);
     return json({items: files.slice(offset, offset + 100), folders: [], next_offset: offset + 100 < count ? offset + 100 : null, trash_count: 0, matches: []});

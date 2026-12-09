@@ -11,6 +11,7 @@ async page=>{
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(p==='/api/me')data={user:{id:'fixture',name:'Reviewer',email:'project-review@test.invalid',csrf:'fixture',admin:true},can_create:true};
   if(p==='/api/conversations')data={items:[],next:null};
+  if(p==='/api/chats/linked')data={places:[],chats:[],names:{}};
   if(p==='/api/notifications')data={items:[],unread:0,next:null};
   if(p==='/api/sync-preferences')data={enabled:false,revision:1,profile:{}};
   if(p==='/api/project-collections')data={items:projects,next_offset:null};
@@ -27,7 +28,7 @@ async page=>{
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
  await page.goto(origin+'/?app=conversations');
- await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Projekte',exact:true}).click();
+ await page.locator('.panorama-menu').click();await page.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Projekte',exact:true}).click();
  const article=page.locator('article[aria-label="Projektinhalt"]');
  await page.getByRole('button',{name:'Review B',exact:true}).click();await article.getByRole('heading',{name:'Review B',exact:true}).waitFor();
  await page.getByRole('button',{name:'Alle Projekte',exact:true}).click();await page.getByRole('button',{name:'Review A',exact:true}).click();await article.getByRole('heading',{name:'Review A',exact:true}).waitFor();

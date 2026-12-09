@@ -12,6 +12,9 @@ async page=>{
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method(),body=req.postDataJSON();calls.push({path,method});const send=value=>route.fulfill({json:value});
   if(path==='/api/project-collections'&&method==='GET')return send({items:[project],next_offset:null});
+  if(path==='/api/project-collections/'+id+'/question-sources')return send({project,items:links.map(r=>({id:r.resource_id,kind:r.kind,revision:1,title:r.resource.title,eligible:true,reason:'',link:{kind:r.kind,resource_id:r.resource_id}})),next_offset:null});
+  if(path==='/api/project-collections/'+id+'/conversations')return send({items:[],next_offset:null});
+  if(path==='/api/project-collections/'+id+'/source-preview')return send({text:'Beete an der Südseite.'});
   if(path==='/api/project-collections/'+id){if(method==='PUT'){assert(body.revision===project.revision,'Project CAS missing');project={...project,...body,revision:project.revision+1};return send(project);}return send({project,links,next_offset:null});}
   if(path==='/api/project-collections/'+id+'/links'){assert(body.revision===project.revision,'Link CAS missing');if(method==='POST')links.push({kind:body.kind,resource_id:body.resource_id,available:true,resource:note});else links.splice(links.findIndex(r=>r.resource_id===body.resource_id),1);project={...project,revision:project.revision+1};return send({});}
   if(path==='/api/project-collections/resources/search')return send({items:url.searchParams.get('kind')==='note'?[note]:[],next_offset:null});
@@ -30,12 +33,15 @@ async page=>{
  await page.goto(origin+'/tests/desktop-projects.html?app=projects&presentation=desktop');
  await page.getByRole('button',{name:'Lumen Gartenplanung',exact:true}).click();
  assert(await page.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).isEnabled(),'Qualified project conversation is unavailable');
- assert(await page.getByRole('button',{name:'Lumen Gartenideen',exact:false}).first().isDisabled(),'Cross-app note opener offered');
- await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();const editor=page.getByRole('dialog',{name:'Projekt bearbeiten',exact:true});
+ // A source opens as a preview inside Projects; the fixture throws on any cross-app opener.
+ await page.locator('.lpn-source-open',{hasText:'Lumen Gartenideen'}).click();
+ const preview=page.getByRole('dialog',{name:'Quelle ansehen'});await preview.getByText('Beete an der Südseite.').waitFor();await preview.getByRole('button',{name:'Schließen',exact:true}).click();
+ await page.locator('.lpn-project-menu > summary').click();await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();const editor=page.getByRole('dialog',{name:'Projekt bearbeiten',exact:true});
  await editor.getByRole('textbox',{name:'Name',exact:true}).fill('Lumen Gartenplanung neu');await editor.getByRole('button',{name:'Speichern',exact:true}).click();await editor.waitFor({state:'hidden'});assert(project.title==='Lumen Gartenplanung neu','Project write did not persist');
- await page.getByRole('button',{name:'Lumen Notes · Notizen',exact:true}).click();
- const picker=page.getByRole('dialog',{name:'Inhalt zuordnen',exact:true});await picker.getByRole('button',{name:'Lumen Pflanzenauswahl',exact:true}).click();await picker.waitFor({state:'hidden'});assert(links.some(r=>r.resource_id==='note2'),'Source assignment did not persist');
- await page.locator('.lpj-entry').filter({hasText:'Lumen Pflanzenauswahl'}).getByRole('button',{name:'Zuordnung entfernen',exact:true}).click();await page.locator('.lpj-entry').filter({hasText:'Lumen Pflanzenauswahl'}).waitFor({state:'detached'});assert(!links.some(r=>r.resource_id==='note2'),'Source removal did not persist');
+ await page.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();
+ await page.locator('.lpn-add-kinds').getByRole('button',{name:/^Notiz/}).click();await page.locator('.lpn-add-found').getByRole('button',{name:/Lumen Pflanzenauswahl/}).click();
+ const detach=page.getByRole('button',{name:'Aus dem Projekt entfernen: Lumen Pflanzenauswahl',exact:true});await detach.waitFor();assert(links.some(r=>r.resource_id==='note2'),'Source assignment did not persist');
+ await detach.click();await page.getByRole('alertdialog').getByRole('button',{name:'Entfernen',exact:true}).click();await detach.waitFor({state:'detached'});assert(!links.some(r=>r.resource_id==='note2'),'Source removal did not persist');
  await page.screenshot({path:'output/playwright/desktop-projects/journal-capability.png',fullPage:true,animations:'disabled'});
  await page.locator('.lpj-tabs').getByRole('button',{name:'Aufgaben',exact:true}).click();
  await page.getByRole('textbox',{name:'Neue Aufgabe',exact:true}).fill('Lumen Angebote vergleichen');

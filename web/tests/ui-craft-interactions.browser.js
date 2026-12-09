@@ -32,7 +32,7 @@ async (page, output = 'output/playwright/ui-craft') => {
   if(!result.backupSingleEnglish.includes('1 snapshot')||!result.backupSingleEnglish.includes('1 device backup')||result.backupSingleEnglish.includes('1 Generation'))throw Error('Backup singular translation lost its context');
   await page.setViewportSize({width: 1440, height: 1000});
   await page.goto(origin + '?app=projects&data=demo');
-  const key = page.getByRole('button', {name: 'Notes', exact: true}).first();
+  const key = page.locator('.panorama-apps button:visible').first();
   await key.focus(); await page.keyboard.down('Space'); await page.waitForTimeout(140);
   result.keyboard = await key.evaluate(e => ({active: e.matches(':active'), transform: getComputedStyle(e).transform, transition: getComputedStyle(e).transition,duration:getComputedStyle(e).transitionDuration}));
   if(result.keyboard.transform!=='none'||result.keyboard.duration.split(',').some(x=>parseFloat(x)>0))throw Error('Keyboard navigation animates');
@@ -97,7 +97,7 @@ async (page, output = 'output/playwright/ui-craft') => {
     await page.locator('.lc-selection').getByRole('button',{name:/^In den Papierkorb:/}).click();
     await page.waitForFunction(()=>window.__uiCraftActions.waiting);
     await page.locator('.lc-selection').getByRole('button',{name:'Schließen',exact:true}).click();
-    if(unmount)await page.getByRole('button',{name:'Notes',exact:true}).first().click();
+    if(unmount){await page.locator('.panorama-menu').click();await page.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Notes',exact:true}).click();}
     else await page.locator('.lc-row').nth(1).getByRole('button',{name:/^Beschreibung anzeigen:/}).click();
     await page.evaluate(()=>window.__uiCraftActions.release());
     await page.waitForFunction(()=>window.__uiCraftActions.finished);

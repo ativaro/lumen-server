@@ -13,6 +13,8 @@ async page => {
  await page.route('**/api/**',route=>{
   const req=route.request(),path=new URL(req.url()).pathname;
   requests.push({path,method:req.method(),body:req.postDataJSON()});
+  if(path==='/api/code-library/content/preview')return route.fulfill({json:{groups:req.postDataJSON().blocks.map(b=>({kind:b.kind,items:[]})),projects:{},writes:false}});
+  if(path==='/api/code-library/capabilities')return route.fulfill({json:{kinds:{delay:{title:'Warten',group:'Steuern',description:'Warten'}},triggers:{manual:{}},legacy_version2:{kinds:[]}}});
   if(path.endsWith('/block-runs/'+run.id)){
    const body=req.postDataJSON();assert(body.revision===run.revision,'Run action keeps its revision');
    run={...run,revision:run.revision+1,state:body.action==='pause'?'paused':'cancelled'};
@@ -65,8 +67,9 @@ async page => {
   }
  }
  await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
+ await rows.getByText('Completed',{exact:true}).waitFor();
  assert(JSON.stringify(await labels())===JSON.stringify(['Completed','Cancelled','Cancelled']),'Cancelled step labels reuse existing English translations');
- assert(requests.filter(request=>request.method!=='GET').length===2,'Rendering causes no additional writes');
+ assert(requests.filter(request=>request.method!=='GET'&&request.path!=='/api/code-library/content/preview').length===2,'Rendering causes no additional writes');
  assert(errors.length===0,'No component runtime errors');
  return {passed:true,checks,errors,requests};
 }

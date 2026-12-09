@@ -29,10 +29,12 @@ async page => {
       return route.fulfill({ status:readStatus, json:readStatus === 200 ? {...lastTask, state:'completed',
         result:'Synthetic result [file](/api/files/forbidden/content)', artifact_id:'forbidden'} : {detail:'Synthetic read revoked'} });
     }
+    if (path === '/api/desktop/events/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     return route.fulfill({ status: 403, json: { detail: 'Fixture: dieser Appweg bleibt gesperrt.' } });
   });
+  const session = call => call.method === 'GET' && ['/api/me', '/api/desktop/events/stream'].includes(call.path);
   const isolated = async () => {
-    assert(calls.every(call => !call.authorization && ((call.path === '/api/me' && call.method === 'GET') ||
+    assert(calls.every(call => !call.authorization && (session(call) ||
       (writable && ((call.path === '/api/translate' && call.method === 'POST') || (call.path === '/api/tasks/' + taskId && call.method === 'GET'))))),
       'Compose requested a write, global service, or native Authorization');
     assert(await page.locator('.server-nav,.panorama-apps,.panorama-rail,.account-menu,.statusbar,.conversation-page-host').count() === 0,
@@ -106,7 +108,7 @@ async page => {
   account = actor; app = 'notes'; await page.reload();
   await page.getByRole('alert').filter({ hasText: 'Anmeldung erforderlich.' }).waitFor();
   await isolated();
-  assert(calls.every(call => call.path === '/api/me' && call.method === 'GET'), 'Read-only case made a job request');
+  assert(calls.every(session), 'Read-only case made a job request');
   app = 'compose'; writable = true; await page.reload();
   await page.getByRole('heading', {name:'Lumen Compose', exact:true}).waitFor();
   for (const mode of ['Übersetzen', 'Umformulieren', 'Korrigieren']) {

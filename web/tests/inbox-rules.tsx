@@ -1,20 +1,18 @@
-// Generate tests/.inbox-rules-capabilities.json from server.code_blocks.capabilities and .inbox-templates.json {catalog:CATALOG,plans:{id:template(id)}} from server.inbox_automation_templates before serving.
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {InboxRules} from '../src/inbox-rules';
+import {codeCapabilities,inboxTemplate} from './server-data';
 import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';import '../src/inbox.css';
 import '@fontsource/dm-sans/latin.css';
 const account='10000000-0000-4000-8000-000000000001',mail='10000000-0000-4000-8000-000000000002';
-const catalog=await (await fetch('/tests/.inbox-rules-capabilities.json')).json();
-const templates=await (await fetch('/tests/.inbox-templates.json')).json();
 const log=document.createElement('pre');log.id='fixture-log';log.hidden=true;document.body.append(log);const calls:any[]=[];
 const entries=new Map<string,any>(),runs=new Map<string,any[]>(),triggers=new Map<string,any>();
 const response=(value:any)=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
 window.fetch=async(input:any,init?:RequestInit)=>{
  const url=new URL(typeof input==='string'?input:input.url,location.origin),path=url.pathname,body=typeof init?.body==='string'?JSON.parse(init.body):{},method=init?.method||'GET';
  calls.push({path,method,body});log.textContent=JSON.stringify(calls);
- if(path==='/api/inbox/rule-templates')return response(url.searchParams.get('identity')?templates.plans[url.searchParams.get('identity')!]:templates.catalog);
- if(path==='/api/code-library/capabilities')return response(catalog);
+ if(path==='/api/inbox/rule-templates')return response(inboxTemplate(url,'rules'));
+ if(path==='/api/code-library/capabilities')return response(codeCapabilities);
  if(path==='/api/inbox/projects')return response([]);
  if(path==='/api/code-library/event-sources'&&url.searchParams.get('category')==='calendar')return response({items:url.searchParams.get('calendar_id')?[{id:'meeting:2030-01-01T09:00:00Z',title:'Projektgespräch',config:{trigger:{sample:{uid:'meeting',start:'2030-01-01T09:00:00Z'}}}}]:[{id:account,title:'Lumen Kalender'}]});
  if(path==='/api/code-library/event-sources')return response({items:!url.searchParams.get('account_id')?[{id:account,title:'Synthetisches Postfach'}]:!url.searchParams.get('mailbox')?[{id:'INBOX',title:'Posteingang'},{id:'QXJjaGl2',title:'Archiv'}]:[{id:'12',title:'Mara · Offerte',config:{trigger:{sample:{uid:12,validity:'9'}}}}]});

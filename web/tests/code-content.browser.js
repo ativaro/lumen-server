@@ -1,7 +1,7 @@
 async page=>{
  const base='http://127.0.0.1:18794';if(new URL(page.url()).origin!==base)throw Error('Synthetic local fixture only');
  const dir='/mnt/data/home/user/Lumen-Development/automation-content-20261023';
- const capabilities=await(await page.request.get(base+'/tests/.code-content-capabilities.json')).json();
+ await page.waitForFunction(()=>window.codeCapabilities);const capabilities=await page.evaluate(()=>window.codeCapabilities);
  const assert=(v,label)=>{if(!v)throw Error(label);},errors=[],checks=[];
  page.on('pageerror',e=>errors.push(e.message));
  const id=n=>'10000000-0000-4000-8000-'+String(n).padStart(12,'0'),pid=id(1);

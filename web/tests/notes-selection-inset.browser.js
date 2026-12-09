@@ -4,7 +4,7 @@ async page => {
   const rows=Array.from({length:14},(_,i)=>({id:'50000000-0000-4000-8000-'+String(i+1).padStart(12,'0'),can_write:true,title:i?'Besprechung '+i:'test',body:'test\n\nEigene Notiz',tags:[],revision:1,confirmed:true,kind:'note',collection:'',ai_allowed:false,ai_override:false,updated:'2026-10-21T10:00:00Z'}));
   await page.unroute('**/api/**');
   await page.route('**/api/**',route=>{const path=new URL(route.request().url()).pathname;
-    if(path==='/api/me')return route.fulfill({json:{user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen Prüfung',admin:false,csrf:'synthetic',desktop_app:'notes'},can_create:true}});
+    if(path==='/api/me')return route.fulfill({json:{user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen Prüfung',admin:false,csrf:'synthetic',desktop_app:'notes',capabilities:['notes']},can_create:true}});
     if(path==='/api/documents')return route.fulfill({json:rows});
     if(path==='/api/note-collections'||path==='/api/knowledge-permissions'||path.endsWith('/connections'))return route.fulfill({json:[]});
     return route.fulfill({status:403,json:{detail:'Unexpected route in Notes fixture'}});

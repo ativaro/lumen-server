@@ -1,11 +1,10 @@
-// Generate .task-templates.json from TASK_CATALOG and template(); baseline comparison uses .task-baseline.tsx extracted from git325b8fd web/src/inbox.tsx. Generated files are not shipped.
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {InboxTasks} from '../src/inbox-tasks';
+import {inboxTemplate} from './server-data';
 import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';import '../src/inbox.css';
 import '@fontsource/dm-sans/latin.css';
 const params=new URLSearchParams(location.search),delay=Number(params.get('delay')||200),native=window.fetch.bind(window),calls:any[]=[];
-const templates=await (await native('/tests/.task-templates.json')).json();
 const rows=[['101','Angebot prüfen','Die Rückmeldung ist bis Freitag nötig.'],['102','Unterlagen vorbereiten','Nutze den neuen Plan.']].map(([id,title,body])=>({id:'10000000-0000-4000-8000-'+id.padStart(12,'0'),operation_id:crypto.randomUUID(),title,body,revision:1,state:'ready',done:false,trashed:false,due:'2026-11-06',source_id:null}));
 for(let i=2;i<Math.min(200,Number(params.get('count'))||2);i++)rows.push({...rows[0],id:'10000000-0000-4000-8000-'+String(101+i).padStart(12,'0'),operation_id:crypto.randomUUID(),title:'Zusatzaufgabe '+i,body:('Langer Prüftext '+i+'\n').repeat(300)});
 const entries=new Map();
@@ -21,7 +20,8 @@ window.fetch=async(input:any,init:any={})=>{
  await new Promise(resolve=>setTimeout(resolve,delay));
  const response=(value:any)=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
  if(path==='/api/inbox/projects')return response([]);
- if(path==='/api/inbox/task-templates')return response(url.searchParams.get('identity')?templates.plans[url.searchParams.get('identity')!]:templates.catalog);
+ if(path==='/api/chats/linked')return response({places:[],chats:[],names:{}});
+ if(path==='/api/inbox/task-templates')return response(inboxTemplate(url,'tasks'));
  if(path==='/api/code-library/capabilities')return native('/tests/task-automation-catalog.json');
  if(path==='/api/code-library/clock-preview')return response({next_runs:['2030-01-01T08:00:00Z']});
  if(path==='/api/code-library/content/preview')return response({groups:body.blocks.map((b:any)=>({kind:b.kind,project_id:null,items:rows.filter(r=>!r.done).map(r=>({id:r.id,title:r.title}))})),projects:{},since:null,until:new Date().toISOString(),writes:false});
@@ -37,6 +37,4 @@ window.fetch=async(input:any,init:any={})=>{
  throw Error('Unexpected '+path);
 };
 document.documentElement.dataset.theme=params.get('theme')||'graphite';
-const baselineModule='./.task-baseline.tsx';
-const Component=params.has('baseline')?(await import(/* @vite-ignore */ baselineModule)).InboxTasks:InboxTasks;
-createRoot(document.getElementById('root')!).render(<main className="panorama" style={{padding:24,maxWidth:1280,margin:'auto'}}><div className="inbox-app"><section className="li-stage"><Component canCreate={!params.has('readonly')} onDirty={()=>{}} onContext={()=>{}}/></section></div></main>);
+createRoot(document.getElementById('root')!).render(<main className="panorama" style={{padding:24,maxWidth:1280,margin:'auto'}}><div className="inbox-app"><section className="li-stage"><InboxTasks canCreate={!params.has('readonly')} onDirty={()=>{}} onContext={()=>{}}/></section></div></main>);

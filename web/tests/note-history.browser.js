@@ -16,7 +16,7 @@ async page => {
       '/api/me': {user:{id:'test', name:'Probe', admin:true, csrf:'fixture'}, can_create:true},
        '/api/conversations': {items:[],next:null}, '/api/persona': {profile:{},presets:[]},
       '/api/sync-preferences': {enabled:false}, '/api/health': {worker:true}, '/api/notifications': {items:[],unread:0,next:null},
-      '/api/note-drafts/tags': {tags:[]}, '/api/documents': notes, ['/api/documents/' + notes[1].id]: notes[1]
+      '/api/note-drafts/tags': {tags:[]}, '/api/chats/linked': {places:[],chats:[],names:{}}, '/api/documents': notes, ['/api/documents/' + notes[1].id]: notes[1]
     }[path] ?? [];
     return route.fulfill({json:value});
   });

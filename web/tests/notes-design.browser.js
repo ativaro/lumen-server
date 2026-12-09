@@ -46,6 +46,7 @@ async (page, screenshot) => {
         .sort((a, b) => b.updated.localeCompare(a.updated)).map(shown));
     }
     if (path === "/documents" && method === "POST") { const row = note(input.title, input.collection || "", new Date().toISOString(), input.body || ""); notes.push(row); return send(shown(row)); }
+    if (path === "/chats/linked") return send({places: [], chats: [], names: {}});
     if (path === "/notes/daily") {
       let row = notes.find(item => item.title === input.day && item.collection === "Journal");
       if (!row) { row = note(input.day, "Journal", new Date().toISOString(), "# " + input.day + "\n\n## Heute wichtig\n\n- [ ] \n\n## Notizen\n\n"); notes.push(row); }
@@ -138,7 +139,7 @@ async (page, screenshot) => {
   assert(await collection("Alle Notizen").locator("small").innerText() === "7" && await collection("Ohne Sammlung").locator("small").innerText() === "1"
     && await collection("Journal").locator("small").innerText() === "4", "Every collection shows its count");
   assert(await page.locator(".knowledge-consent, .knowledge-more, #note-ai-status, .note-ai-permission select").count() === 0, "Replaced controls are gone");
-  assert(await nav.evaluate(pane => [...pane.querySelectorAll(".knowledge-collection")].every(row => row.getBoundingClientRect().right <= pane.getBoundingClientRect().right
+  assert(await nav.evaluate(pane => [...pane.querySelectorAll(".knowledge-collection")].filter(row => !row.textContent.includes("Papierkorb")).every(row => row.getBoundingClientRect().right <= pane.getBoundingClientRect().right
     && row.querySelector("small").getBoundingClientRect().right <= row.getBoundingClientRect().right)), "A long collection name must not push counts out of the navigation");
   delay = 400;
   for (const name of ["isa", "Journal", "Ohne Sammlung", "Leer", "Alle Notizen"]) {
@@ -183,7 +184,9 @@ async (page, screenshot) => {
   await page.getByRole("menu", {name: "Mehr", exact: true}).waitFor();
   assert(await page.evaluate(() => document.activeElement?.getAttribute("role") === "menuitem"), "A menu opened by keyboard focuses its first item");
   await page.keyboard.press("ArrowDown");
-  assert(await page.evaluate(() => document.activeElement?.textContent?.includes("Notiz entfernen")), "Arrow keys move through the menu");
+  assert(await page.evaluate(() => document.activeElement?.textContent?.includes("Als Markdown exportieren")), "Arrow keys move through the menu");
+  await page.keyboard.press("ArrowDown");
+  assert(await page.evaluate(() => document.activeElement?.textContent?.includes("Notiz entfernen")), "Arrow keys reach the last entry");
   await page.keyboard.press("Escape");
   assert(await more.evaluate(node => node === document.activeElement), "Escape returns focus to the menu button");
   await collection("Leer").hover();

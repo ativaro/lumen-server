@@ -23,6 +23,9 @@ async page => {
     if(path==='/api/files/'+file)return send({id:file,name:'Prüfquelle.md',mime:'text/markdown',version:1,size:30});
     if(path==='/api/files/'+file+'/content')return route.fulfill({body:'# Prüfquelle\n\nEin belegter Satz.',contentType:'text/markdown'});
     if (path === '/api/health') return send({ worker: true });
+    if (path === '/api/drive/browse') return send({ items: [], folders: [], matches: [], next_offset: null });
+    if (path === '/api/files-storage') return send({ used: 0, limit: 1, files: 0, application: 0 });
+    if (path === '/api/photos/settings') return send({ supported_mimes: [], libraries: [] });
     if (path === '/api/tasks/' + id + '/cancel') { if (holdCancel) await new Promise(resolve => releaseCancel = resolve); task = { ...task, state: 'cancelled', revision: task.revision + 1 }; return send(task); }
     if (path === '/api/tasks' && request.method() === 'POST') {
       assert(['completed', 'failed', 'cancelled', 'interrupted'].includes(task.state), 'Follow-up requires a terminal parent');

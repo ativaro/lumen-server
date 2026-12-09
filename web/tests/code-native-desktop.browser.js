@@ -13,8 +13,11 @@ async (page, themes=[['graphite',1440],['glass',1440],['atelier',1440],['midnigh
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
   const body=request.postData();calls.push({path,method,body});const send=json=>route.fulfill({json});
-  if(path==='/api/me')return send({user:{id:'33333333-3333-4333-8333-333333333333',name:'Lumen Prüfung',desktop_app:'code',csrf:'synthetic'},can_create:true});
+  if(path==='/api/me')return send({user:{id:'33333333-3333-4333-8333-333333333333',name:'Lumen Prüfung',desktop_app:'code',capabilities:['code'],csrf:'synthetic'},can_create:true});
   if(path==='/api/sync-preferences')return send({enabled:false});
+  if(path==='/api/desktop/events/stream'||path.endsWith('/events'))return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
+  if(path.endsWith('/runtime/models'))return send({items:[{id:'fixture/model',name:'Prüfmodell'}],selected:'fixture/model'});
+  if(path.endsWith('/runtime/execution'))return send({target:'build',available:true,items:[{id:'build',title:'Prüfziel',kind:'ssh'}]});
   if(path==='/api/code-library')return send({items:entries,next:null});
   const item=entries.find(e=>path==='/api/code-library/'+e.id);if(item)return send(item);
   if(path.endsWith('/runtime/status'))return send({head:'a'.repeat(40),changes:true,preview_port:39101,mode:'build',ports:{PORT:39101}});
@@ -45,6 +48,7 @@ async (page, themes=[['graphite',1440],['glass',1440],['atelier',1440],['midnigh
  await page.getByRole('button',{name:'Meine Projektverwaltung',exact:true}).click();
  await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
  assert(await prompt.inputValue()==='Meine nächste Idee bleibt beim Projektwechsel erhalten.','Project draft lost');
+ await page.locator('#cs-output-toggle').click();
  await page.getByRole('button',{name:'src',exact:true}).click();await page.getByRole('button',{name:'main.ts',exact:true}).click();
  await page.getByLabel('Datei bearbeiten: src/main.ts').fill('export const greeting = "Vollständiges Projekt";');
  await page.getByRole('button',{name:'Speichern',exact:true}).click();

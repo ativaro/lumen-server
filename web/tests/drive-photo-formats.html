@@ -15,6 +15,7 @@ window.fetch=async(input,options)=>{
  if(p==='/api/drive/browse')return Response.json({items:files,folders:[{id:'pictures',name:'Pictures',parent_id:null,revision:1,trashed:false,can_write:true}],matches:[],next_offset:null});
  if(p==='/api/photos/settings')return Response.json({supported_mimes:types.map(t=>'image/'+t),libraries:[{id:'library',folder_id:'pictures',available:mode!=='inactive',enabled:true,revision:1,can_manage:true}]});
  if(p==='/api/files-storage')return Response.json({used:600,limit:10000,files:6,application:0});
+ if(p==='/api/chats/linked')return Response.json({places:[],chats:[],names:{}});
  return Response.json([]);
 };
 window.__opened=[];
