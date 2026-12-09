@@ -60,18 +60,18 @@ async (page, themes=[['graphite',1440],['glass',1440],['atelier',1440],['midnigh
  await page.getByText('Second complete diff section',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Vorheriger Abschnitt',exact:true}).click();
  assert((await page.getByRole('link',{name:'Vollständigen Diff herunterladen'}).getAttribute('href')).includes('/patch?tree='),'Complete patch download missing');
- for(const width of [1440,900]){await page.setViewportSize({width,height:1000});const path='/home/user/Documents/work/output/playwright/code-output-diff-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
+ for(const width of [1440,900]){await page.setViewportSize({width,height:1000});const path='output/playwright/code-output-diff-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
  await page.getByRole('tab',{name:'Prozesse',exact:true}).click();
  await page.getByRole('button',{name:/npm run dev/}).click();
  await page.getByText('Die Liveansicht zeigt die jüngste Ausgabe.',{exact:true}).waitFor();
  await page.waitForFunction(()=>document.querySelector('.cs-terminal-output')?.textContent?.length===1048576);
  assert(await page.getByRole('link',{name:'Aufbewahrtes Protokoll herunterladen'}).isVisible(),'Retained log download missing');
- for(const width of [1440,900]){await page.setViewportSize({width,height:1000});const path='/home/user/Documents/work/output/playwright/code-output-terminal-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
+ for(const width of [1440,900]){await page.setViewportSize({width,height:1000});const path='output/playwright/code-output-terminal-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
  await page.getByRole('tab',{name:'Dateien',exact:true}).click();
  for(const [theme,width] of themes){
   await page.setViewportSize({width,height:1000});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal clipping');
-  const path='/home/user/Documents/work/output/playwright/code-output-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:"disabled"});images.push(path);
+  const path='output/playwright/code-output-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:"disabled"});images.push(path);
  }
  await page.setViewportSize({width:900,height:1000});
  const menu=page.getByRole('button',{name:'Projekte',exact:true}),dialog=page.getByRole('dialog');
@@ -87,7 +87,7 @@ async (page, themes=[['graphite',1440],['glass',1440],['atelier',1440],['midnigh
  await menu.click();await dialog.getByRole('button',{name:'Meine Projektverwaltung',exact:true}).click();
  await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
  await menu.click();
- await page.screenshot({path:'/home/user/Documents/work/output/playwright/code-native-project-menu-900.png',fullPage:true,animations:'disabled'});
+ await page.screenshot({path:'output/playwright/code-native-project-menu-900.png',fullPage:true,animations:'disabled'});
  await dialog.getByRole('button',{name:'Neues Projekt',exact:true}).click();
  await page.getByRole('heading',{name:'Code im Projekt',exact:true}).waitFor();
  await page.getByRole('button',{name:'Schließen',exact:true}).click();

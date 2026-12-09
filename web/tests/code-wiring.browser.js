@@ -1,5 +1,5 @@
 async page=>{
- const origin='http://127.0.0.1:45949',evidence='/home/user/.local/state/lumen/server-code-wiring-20261020/evidence';
+ const origin='http://127.0.0.1:45949',evidence='output/playwright/code-wiring';
  if(new URL(page.url()).origin!==origin)throw Error('Isolated fixture required');
  await page.unrouteAll({behavior:'wait'});page.removeAllListeners('dialog');page.removeAllListeners('pageerror');page.removeAllListeners('console');
  const assert=(v,m)=>{if(!v)throw Error(m);},errors=[],consoleErrors=[],requests=[];
