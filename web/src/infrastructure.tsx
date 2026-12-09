@@ -278,7 +278,7 @@ const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts: für einen Plan, oder im Voraus als Dauerfreigabe, die nur du im Browser erteilst.",
   "Eine Dauerfreigabe gilt für genau den Inhalt einer Aufgabe, den du gelesen hast, in einem Fenster oder bei einem Störfall, für die Systeme, die du wählst, höchstens so oft wie festgelegt und bis zu ihrem Ablauf. Jeder Lauf prüft vorher, legt einen Sicherungspunkt an, ändert und prüft nach; schlägt das fehl, geht Lumen den Rückweg, hält an, und die Dauerfreigabe ruht. Löschen, Bereitstellen, Aktionen im Bestand und Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln gehen nie per Dauerfreigabe.",
   "Ändern kann Lumen nur an Systemen, die du auf „mit Ja ändern“ gestellt hast, und nur mit einem Plan, dem du Ja sagst. Zeilen, die in keiner freigegebenen Aufgabe stehen, findet Lumen in der Doku des Herstellers; der Plan nennt für jede die Quelle. Den Rumpf eines Aufrufs siehst du wörtlich in seiner Zeile; ein anderer Rumpf ist ein anderer Plan und braucht ein neues Ja.",
-  "Jede Änderung braucht genau ein Ja im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach 15 Minuten; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
+  "Jede Änderung braucht genau ein Ja im Browser: einmal für einen Plan, dessen Zeilen du alle siehst, in ihrer Reihenfolge. Danach laufen genau diese Zeilen über den Zugang des Systems, nie über einen Lesezugang. Ein Vorschlag verfällt nach sieben Tagen; ändert sich bis dahin eine Aufgabe, aus der eine Zeile stammt, die Zielfreigabe, die Stufe oder die Sperre, wird nichts ausgeführt.",
   "Eine Aktion im Bestand (Starten, Stoppen, Neu starten, Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen, Löschen) ist eine ändernde Zeile aus der freigegebenen Aufgabe „Steuern“ des Systems, Bereitstellen eine Zeile aus der Aufgabe „Bereitstellen“. Dein Klick auf „Ausführen“ oder „Anlegen“ ist das Ja für genau diese Zeilen; Lumen setzt nur den Namen des Bausteins und deine Angaben ein und liest danach den Betrieb. Löschen verlangt den Namen des Bausteins und geht nur einzeln.",
   "Auf einem System läuft höchstens eine Änderung zugleich. Jede Ausführung schreibt der Server ins Änderungsprotokoll in Notes.",
   "Ein Soll, eine Abweichung und eine Herstellermeldung erlauben nichts. Beheben und Aktualisieren gehen nur als Plan, dem du Ja sagst; eine Herstellermeldung zählt nur, wenn Lumen die Version am System selbst gelesen hat.",
@@ -335,6 +335,10 @@ const questions = ["Was braucht gerade meine Aufmerksamkeit?", "Welche Updates s
 const symbols = { ok: "✓", warn: "!", bad: "✕", info: "i" };
 const terminal = (state: string) => ["completed", "failed", "cancelled", "interrupted"].includes(state);
 const when = (value: string) => new Date(value).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
+// How long ago, in calendar days: „heute“, „gestern“, „vor 3 Tagen“.
+const age = (value: string) => new Intl.RelativeTimeFormat(locale(), { numeric: "auto" }).format(Math.round((new Date(value).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000), "day");
+// When Lumen made a proposal that waits: its day, its time and how long it has waited.
+const madeAt = (row: Proposal) => `${tr("Vorschlag von Lumen")} ${when(row.created)} · ${age(row.created)}`;
 
 function Status({ kind, children }: { kind: keyof typeof symbols; children: ReactNode }) {
   return <span className={"infra-status " + kind}><span aria-hidden="true">{symbols[kind]}</span> {children}</span>;
@@ -813,7 +817,7 @@ export function Infrastructure({ canCreate, openNote }: { canCreate: boolean; op
   const proposalRow = (row: Proposal) => { const on = together(row);
     return <li key={row.id}><button className="infra-row" onClick={() => setDeciding(row.id)}>
     <Status kind="warn">{tr("Dein Ja")}</Status>
-    <div><strong>{on.length > 1 ? `${on.length} ${tr("Systeme")} (${on.map(item => system(item.system_id)?.name).join(", ")})` : system(row.system_id)?.name}: {planName(row)}</strong><code className="infra-cmd clamp">{row.line}</code></div>
+    <div><strong>{on.length > 1 ? `${on.length} ${tr("Systeme")} (${on.map(item => system(item.system_id)?.name).join(", ")})` : system(row.system_id)?.name}: {planName(row)}</strong><code className="infra-cmd clamp">{row.line}</code><small>{madeAt(row)}</small></div>
     <small>{tr("Ansehen")}</small></button></li>; };
   const awaited = (rows: Proposal[]) => rows.length > 0 && <><h2>{tr("Wartet auf dein Ja")}</h2><ul className="infra-rows">{rows.map(proposalRow)}</ul></>;
   // Findings, the ones that need the owner most first.
@@ -1777,6 +1781,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
       <div className="infra-sheet-body">
         <p className="muted">{open && one ? `${run.length} ${tr("Systeme")}` : system?.name ?? tr("System")} · {proposal.action ? `${tr("aus der freigegebenen Aufgabe")} „${proposal.guide}“` : from}
           {proposal.risk && <> · <Status kind={risks[proposal.risk][0]}>{tr(risks[proposal.risk][1])}</Status></>}</p>
+        {open && <p className="infra-sources">{madeAt(proposal)}</p>}
         {open && one && <>
           <h3>{tr("Ein Plan für")} {run.length} {tr("Systeme, eines nach dem anderen")}</h3>
           <ol className="infra-systems">{run.map(row => <li key={row.plan.id}>{row.name}</li>)}</ol>
@@ -1810,7 +1815,7 @@ function ChangeView({ proposal, system, stopped, busy, close, run, decide, allow
           : "Das ist Lumens Angabe, keine geprüfte Tatsache. Was ausgeführt wird, ist allein die Zeile oben.")}</p></>}
         {open ? <p data-need={stopped ? undefined : "change"} className="infra-sources">{stopped ? tr("Not-Aus ist an: Nichts Änderndes wird ausgeführt.")
           : `${one ? `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${proposal.steps.length} ${tr("Zeilen an jedem der")} ${run.length} ${tr("Systeme aus, in dieser Reihenfolge.")}`
-            : count === 1 ? tr("Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus.") : `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt um")} ${new Date(proposal.expires).toLocaleTimeString(locale(), { timeStyle: "short" })}.`}</p> : <>
+            : count === 1 ? tr("Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus.") : `${tr("Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese")} ${count} ${tr("Zeilen aus, in dieser Reihenfolge.")}`} ${tr("Der Vorschlag verfällt am")} ${when(proposal.expires)}.`}</p> : <>
           <p><Status kind={kind}>{tr(text)}</Status> <span className="muted">{[proposal.standing_id ? tr("allein gelaufen, in den Grenzen der Dauerfreigabe") : proposal.unasked ? tr("ohne Rückfrage") : proposal.decided_name, proposal.decided && when(proposal.decided), proposal.detail && tr(proposal.detail)].filter(Boolean).join(" · ")}</span></p>
           {proposal.state === "executing" && <p role="status" className="infra-working"><LumenHalo active size={18}/>{tr(proposal.queued ? "Wartet, bis die Systeme davor fertig sind" : "Wird ausgeführt")} …</p>}
           {proposal.result && <>{!plan && <><h3>{tr("Ausgabe (Auszug)")}</h3><code className="infra-cmd">{proposal.result.output || tr("Keine Ausgabe.")}</code></>}

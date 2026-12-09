@@ -204,10 +204,8 @@ PRIVATE = {"lumen_inbox_search", "lumen_inbox_read", "lumen_notes_search", "lume
 def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(isolated_database):
     """The run of a member's question works as the owner (`actor_id`), started by the member (`initiator_id`).
 
-    The task row is written as `task_create::mark` writes it; the route itself (`POST /api/infrastructure/tasks?owner=`)
-    ends in 403 for a member today, because its answer reads the task under the owner's session
-    (`lumen_lock_task_result_reader`, migration 128: „current session revoked“) and the transaction is rolled back.
-    The rule must hold the moment that read is fixed."""
+    The task row is written as `task_create::mark` writes it; the route itself is checked in
+    `test_infrastructure_shares.py`."""
     from test_tool_rights import infrastructure_task
 
     owner, user = account()

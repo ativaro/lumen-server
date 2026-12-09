@@ -273,6 +273,15 @@ Zielfreigabe, Dienstzugang), dazu: Stufe „mit Ja ändern“, kein System, dess
 Lesezugang ist, Not-Aus aus, höchstens fünf offene Vorschläge je System. Ausgeführt wird dabei
 nichts. `lumen_infrastructure_run` lehnt ändernde Zeilen weiterhin ab und verweist aufs Vorschlagen.
 
+**Wie lange ein Vorschlag wartet.** Sieben Tage, so lange wie jeder Lauf, der auf die Person wartet
+(`service_calls::RUN_WAITS_DAYS`; Vorgabe der Spalte seit Migration
+`300_infrastructure_plans_wait.sql`, ältere Zeilen behalten ihre Zeit). Die App zeigt an jedem
+wartenden Vorschlag, wann Lumen ihn gemacht hat („heute“, „gestern“, „vor 3 Tagen“), und bis wann er
+gilt. Löst ein neuer Plan offene ab, nennt Lumen deren Kennungen in `replaces`: Sie schließen im
+selben Schritt als „verfallen“ mit „Durch einen neueren Vorschlag ersetzt.“, und ihre Mitteilung ist
+erledigt. Ersetzen lässt sich nur, was offen ist und eines der Systeme des neuen Plans betrifft; sonst
+wird nichts vorgeschlagen und nichts geschlossen.
+
 **Woher eine Zeile kommt** (`infrastructure_guides::plan_step`). Steht sie wörtlich in einer
 freigegebenen, unveränderten Aufgabe des Systems, gilt, wie die Aufgabe sie kennzeichnet („liest“
 oder „ändert“), und der Schritt hält Notiz und Hash dieser Aufgabe wie bisher. Jede andere Zeile –
@@ -418,8 +427,8 @@ Begründung stehen in der Meldung. Mit der Entscheidung oder dem Verfall ist sie
 (`…/decline`, ändert nichts) gehen nur in einer Browser-Sitzung des Besitzers; ein Gerät, ein
 Auftrag oder das Modell hat dafür keinen Weg. Das Ja wird nicht aufbewahrt: Es **ist** die
 Ausführung dieses einen Vorschlags. Vorher prüft der Server alles noch einmal, in derselben
-Transaktion, die den Vorschlag übernimmt: nicht verfallen (15 Minuten nach dem Vorschlag, wie bei
-Dienstanfragen), Not-Aus aus, Stufe „mit Ja ändern“, nicht gesperrt, der Plan ist der gezeigte
+Transaktion, die den Vorschlag übernimmt: nicht verfallen und nicht ersetzt (sieben Tage nach dem
+Vorschlag), Not-Aus aus, Stufe „mit Ja ändern“, nicht gesperrt, der Plan ist der gezeigte
 (Hash), eine Zeile aus einer Aufgabe steht weiter so in einer freigegebenen Aufgabe und **Notiz und
 Hash sind die des Vorschlags**, eine Zeile aus keiner Aufgabe hat weiter die Form einer Zeile einer
 Aufgabe, die aus Zeile und Werten neu gebildete Zeile ist **wörtlich die vorgeschlagene**, das Ziel ist freigegeben, der
@@ -1262,7 +1271,7 @@ nacheinander nicht lesen), beginnt eine Überschreitung. Dann genau eine Mitteil
 und 7 Tage und Dringlichkeit, und ein Lauf von Lumen, wenn das Budget für automatische Läufe es
 erlaubt: Lumen liest nur dieses System, hält einen Befund fest und schlägt einen Plan vor, der wie
 jeder Plan ein Ja braucht. Die Mitteilung nennt den Plan statt einer zweiten Mitteilung; verfällt er
-nach 15 Minuten, holt „Beheben“ am Befund einen neuen. Solange die Überschreitung hält, kommt nichts
+nach sieben Tagen, holt „Beheben“ am Befund einen neuen. Solange die Überschreitung hält, kommt nichts
 nach. Ist der Wert 15 Minuten lang wieder innerhalb, ist die Mitteilung erledigt. Beginnt binnen
 sechs Stunden eine neue Überschreitung desselben Messwerts, steht sie nur in Lumen und startet
 keinen Lauf. Ob ein Wert ohne Schwelle von seinem Verlauf abweicht, beurteilt Lumen in jeder
@@ -1627,9 +1636,19 @@ an alle mit „bekommt Mitteilungen“, je mit ihrem Weg und ihrer Ruhezeit (Sch
 Störfalls schreibt „An dich, Ali Demir …“. Wird die Mitteilung der Person erledigt oder umformuliert,
 folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffnet den geteilten Bestand.
 
+Was eine Person mit Rolle startet (Prüfen, Fragen, Nachfragen), läuft als Lauf der Person des
+Bestands, mit den Werkzeugen der Infrastruktur, dem Web und dem Warten, aber mit nichts Persönlichem
+von ihr: Der Lauf liest weder ihr Gedächtnis noch ihre Projekte, durchsucht und öffnet keine anderen
+Gespräche und lehrt ihr nichts. Die App zeigt der Person, die ihn startet, Stand und Antwort.
+
 Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
-in ihr Budget; das eigene Gespräch mit Lumen und die eigenen Routinen reichen nicht in einen
-geteilten Bestand. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
+in ihr Budget; ihr Stil für Lumens Antworten (samt Anrede) steht auch in einem solchen Lauf, ein
+unbeobachteter Lauf nennt dem Modell außerdem ihre Aktionsstufen; jede Rolle, auch „lesen“, liest
+jeden Lauf des Bestands, dessen Kennung sie kennt; eine beobachtete Frage kann Messwerte einrichten,
+die nur „verwalten“ wieder entfernt; das eigene Gespräch mit Lumen und die eigenen Routinen reichen
+nicht in einen geteilten Bestand. Ein solcher Lauf hat keine Werkzeuge für Notes: „Aufgabe entwerfen“
+startet bei einer Mitbetreuerin, legt aber keinen Entwurf an, und an Systemnotizen schlägt ihr Lauf
+nichts vor. Notizen in Notes (Aufgaben, Abschlussbericht) öffnet nur die Person des Bestands;
 die App zeigt ihren Inhalt. „Weckt dich“ (Block 2e) weckt nur die Person des Bestands; wer
 mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine Vertretung mit
 Weckruf ist noch keine Rolle. Wird das Konto einer Person gesperrt, die den Bestand mit „verwalten“
@@ -1804,7 +1823,7 @@ fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
 | `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
 | `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_propose` | Schlägt dem Besitzer einen Plan vor (`steps`, bis zu zwölf Zeilen in Reihenfolge, je `command`, `values`, bei Zeilen aus keiner freigegebenen Aufgabe `kind` und `source`) oder eine ändernde Zeile einer freigegebenen Aufgabe (`command`, `values`): `system_id`, `reason`, für Pläne aus keiner Aufgabe `risk`, `rollback`, `sources`. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_propose` | Schlägt dem Besitzer einen Plan vor (`steps`, bis zu zwölf Zeilen in Reihenfolge, je `command`, `values`, bei Zeilen aus keiner freigegebenen Aufgabe `kind` und `source`) oder eine ändernde Zeile einer freigegebenen Aufgabe (`command`, `values`): `system_id`, `reason`, für Pläne aus keiner Aufgabe `risk`, `rollback`, `sources`; `replaces` schließt offene Vorschläge, die der neue ablöst. Der Vorschlag wartet sieben Tage. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
 | `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre, Maßstab, den drei Zuständen und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Freigabestand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen

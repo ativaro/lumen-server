@@ -998,7 +998,7 @@ pub(crate) async fn said_plan(
     // Who was informed stays the last line.
     sqlx::query("UPDATE notifications SET body=left(regexp_replace(regexp_replace(body,'\\n\\nInformiert: [^\\n]*$',''),' Lumen sieht nach, woran es liegt, und schlägt einen Plan vor\\. Ausgeführt wird er nur mit deinem Ja\\.$',''),1500)||$2||coalesce(substring(body from '\\n\\nInformiert: [^\\n]*$'),''),updated=clock_timestamp() WHERE user_id=lumen_uid() AND source_key=$1")
         .bind(key)
-        .bind(format!(" Lumen schlägt einen Plan vor: „{name}“. Er wartet in der Infrastruktur-App auf dein Ja und verfällt nach 15 Minuten; danach holt „Beheben“ am Befund einen neuen."))
+        .bind(format!(" Lumen schlägt einen Plan vor: „{name}“. Er wartet in der Infrastruktur-App auf dein Ja und verfällt nach sieben Tagen; danach holt „Beheben“ am Befund einen neuen."))
         .execute(tx.connection())
         .await?;
     crate::infrastructure_shares::mirror(tx, key).await?;

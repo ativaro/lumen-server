@@ -1945,6 +1945,85 @@ def test_a_change_runs_only_after_the_owners_yes_in_the_browser(monkeypatch, tar
     assert "PRIVATE" not in body and "PRIVATE" not in json.dumps(owner.get("/api/infrastructure").json())
 
 
+def test_a_plan_waits_seven_days_and_a_newer_one_replaces_it(monkeypatch, target, rust_server, tmp_path):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    place = tmp_path / "wartet"
+    place.mkdir()
+    touch = f"touch {place}/<name>"
+    for name in ("eins", "zwei"):
+        assert enter_ssh(owner, target, name=name)[1].status_code == 200
+    one, two = sorted(owner.get("/api/infrastructure").json()["systems"], key=lambda row: row["name"])
+    for row in (one, two):
+        note = owner.post("/api/documents", json=dict(kind="note", title="Wartung", collection=row["collection"], ai_allowed=True,
+                                                      body=sectioned(f"Zweck: Wartung.\n\n- ändert: `{touch}`\n", row["name"]))).json()
+        shown = next(item for item in owner.get("/api/infrastructure").json()["systems"] if item["id"] == row["id"])
+        current = next(item for item in shown["notes"] if item["id"] == note["id"])
+        owner.post("/api/infrastructure/guides", json=dict(system_id=row["id"], note_id=note["id"], hash=current["hash"])).raise_for_status()
+        owner.post(f"/api/infrastructure/systems/{row['id']}/level", json={"level": "confirm"}).raise_for_status()
+
+    def propose(*plans):
+        """One task in which Lumen proposes a line each: (system, name, replaces, further arguments)."""
+        seen = {}
+
+        def respond(task, context, check, progress):
+            seen["results"] = [call(task["_native"], "lumen_infrastructure_propose", dict(
+                system_id=system["id"], command=touch, values={"name": name}, reason="Synthetic reason.", replaces=replaces, **more), 20 + number)
+                for number, (system, name, replaces, more) in enumerate((*plan, {})[:4] for plan in plans)]
+            check()
+            return "Vorgeschlagen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        _, task = run(start(owner, "ask", prompt="Schlage vor.").json()["id"])
+        assert task["state"] == "completed", task["error"]
+        return seen["results"]
+
+    def aged(identity, past):
+        """As if that much time had passed since Lumen proposed it."""
+        with connection() as db:
+            db.execute("UPDATE infrastructure_proposals SET created=created-%s::interval,expires=expires-%s::interval WHERE id=%s", (past, past, identity))
+
+    first = propose(*[(one, f"m{number}", []) for number in range(1, 6)])
+    a, b, c, d, e = (value(result)["id"] for result in first)
+    assert value(first[0])["expires_in_days"] == 7
+    with connection() as db:
+        assert db.execute("SELECT bool_and(expires-created BETWEEN interval '7 days'-interval '1 minute' AND interval '7 days') week FROM infrastructure_proposals").fetchone()["week"]
+    # Half an hour and almost seven days later the yes still runs it; after seven days it does not.
+    aged(a, "30 minutes")
+    aged(b, "6 days 23 hours")
+    aged(c, "7 days 1 minute")
+    for identity in (a, b):
+        assert approve(owner, identity).status_code == 200
+        assert settled(owner, identity)["state"] == "completed"
+    assert approve(owner, c).status_code == 409 and proposal(owner, c)["state"] == "expired"
+    assert sorted(path.name for path in place.iterdir()) == ["m1", "m2"]
+
+    # Five wait: a sixth is refused unless it replaces one. What cannot be replaced, and a refused plan, keep everything as it was.
+    f, g, h = (value(result)["id"] for result in propose(*[(one, f"m{number}", []) for number in range(6, 9)]))
+    other = value(propose((two, "n1", []))[0])["id"]
+    refused = [refusal(result) for result in propose(
+        (one, "m9", []), (one, "m9", [a]), (one, "m9", [c]), (one, "m9", [d, a]), (one, "m9", [other]), (one, "m9", [str(uuid4())]),
+        (one, "m9", [d], dict(finding=str(uuid4()))))]
+    assert "fünf Vorschläge" in refused[0] and "replaces" in refused[0]
+    assert all("Ersetzen kannst du nur offene Vorschläge" in text for text in refused[1:6]), refused
+    assert [proposal(owner, row)["state"] for row in (d, e, f, g, h, other)] == ["pending"] * 6
+    newer = value(propose((one, "m9", [d, e]))[0])["id"]
+    assert [(proposal(owner, row)["state"], proposal(owner, row)["detail"]) for row in (d, e)] == [("expired", "Durch einen neueren Vorschlag ersetzt.")] * 2
+    assert proposal(owner, newer)["state"] == "pending" and approve(owner, d).status_code == 409
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM notifications WHERE user_id=%s AND resolved AND source_key=ANY(%s)",
+                          (user["id"], ["infrastructure-proposal:" + row for row in (d, e)])).fetchone()["n"] == 2
+
+    # An open plan stays on the page however many newer ones have been decided since.
+    aged(f, "6 days")
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_proposals SELECT (jsonb_populate_record(p,jsonb_build_object('id',gen_random_uuid(),'state','declined','created',now()))).* "
+                   "FROM infrastructure_proposals p,generate_series(1,41) WHERE p.id=%s", (f,))
+    shown = owner.get("/api/infrastructure").json()["proposals"]
+    assert {row["id"] for row in shown if row["state"] == "pending"} == {f, g, h, other, newer} and len(shown) == 45
+    assert [path.name for path in place.iterdir() if path.name == "m9"] == []
+
+
 def test_a_plan_runs_in_order_after_one_yes_and_stops_at_the_first_step_that_fails(monkeypatch, target, rust_server, tmp_path):
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     owner, _ = administrator()

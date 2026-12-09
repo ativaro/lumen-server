@@ -2630,8 +2630,12 @@ pub(crate) async fn start(
         .bind(systems)
         .execute(tx.connection())
         .await?;
-    let task =
-        crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full).await?;
+    // A member gets the run as the app shows it to her (`GET /api/infrastructure/runs/{id}`).
+    let task = if person.owner.is_some() {
+        crate::infrastructure_shares::shown(&mut tx, id).await?
+    } else {
+        crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::Full).await?
+    };
     tx.commit().await?;
     Ok(Json(task))
 }
