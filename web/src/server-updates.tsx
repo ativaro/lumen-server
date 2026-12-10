@@ -88,7 +88,7 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
       {status?.available && <>
         {!status.renews && <>
           <p>{tr("Dieser Update-Dienst erneuert sich noch nicht selbst. Führe den Installationsbefehl einmal am Server aus. Danach geschieht jedes Update von hier aus.")}</p>
-          <code>curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash</code>
+          <code>wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash</code>
         </>}
         <div className="settings-row"><span><strong>{tr("Installierter Stand")}</strong><small>{status.current ? status.current.revision.slice(0,12) : tr("Installiert außerhalb des Updatekanals")}</small></span><span className="settings-tag">{status.current?.version ?? tr("Keine Releasekennung")}</span></div>
         <div className="settings-row"><span><strong>{available ? tr("Neue Version") : tr("Versionsprüfung")}</strong><small>{status.checked_at ? `${tr("Zuletzt geprüft")}: ${new Date(status.checked_at*1000).toLocaleString(locale())}` : tr("Noch nicht geprüft")}</small></span><span>{available ? status.candidate?.version : tr("Kein neuer Stand")}</span></div>

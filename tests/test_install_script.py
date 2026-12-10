@@ -76,22 +76,32 @@ def foreign(program, output, language):
 
 
 # Real tools the script and the stand-in launcher need.
-REAL = ("bash", "sh", "curl", "tar", "gzip", "sha256sum", "mktemp", "rm", "ls", "mkdir", "sed", "head", "cat", "env", "dirname", "touch", "pwd", "grep", "base64", "tr")
+REAL = ("bash", "sh", "curl", "tar", "gzip", "sha256sum", "mktemp", "rm", "ls", "mkdir", "sed", "head", "cat", "env", "dirname", "touch", "pwd", "grep", "base64", "tr", "ln")
 
 # One line per call goes to $FIXTURE_LOG, with the folder the call ran in.
 STUBS = {
-    "id": '[ "$1" = -u ] && echo "${FIXTURE_UID:-0}"',
+    "id": 'case $1 in -u) echo "${FIXTURE_UID:-0}" ;; -nG) echo "${FIXTURE_GROUPS:-users}" ;; esac',
     "ip": '[ -n "${FIXTURE_NO_ROUTE:-}" ] || echo "1.1.1.1 via 10.9.8.1 dev eth0 src 10.9.8.7 uid 0"',
     "docker": 'echo "docker $*" >> "$FIXTURE_LOG"; [ "$1 $2" = "compose version" ] && [ -e "$FIXTURE_DOCKER" ]',
-    "apt-get": 'echo "apt-get $*" >> "$FIXTURE_LOG"; [ -z "${FIXTURE_APT_FAIL:-}" ] && touch "$FIXTURE_DOCKER"',
+    "apt-get": 'echo "apt-get $*" >> "$FIXTURE_LOG"; [ -z "${FIXTURE_APT_FAIL:-}" ] || exit 1; '
+               'case "$*" in *docker.io*) touch "$FIXTURE_DOCKER" ;; *"install -y curl"*) ln -s "$FIXTURE_CURL" "${0%/*}/curl" ;; esac',
+    # Ubuntu has the package docker-compose-v2, Debian does not.
+    "apt-cache": '[ -n "${FIXTURE_DEBIAN:-}" ] || echo "Package: $2"',
+    # Present: the PATH is complete and the script leaves it alone, so no real tool of this computer gets into reach.
+    "ldconfig": 'exit 0',
     "systemctl": 'echo "systemctl $*" >> "$FIXTURE_LOG"',
 }
+# Stand-ins that run what they are given as the "administrator". sudo -n works only without a password.
+SUDO = 'echo "sudo $1" >> "$FIXTURE_LOG"; if [ "$1" = -n ]; then [ -z "${FIXTURE_SUDO_PASSWORD:-}" ]; exit; fi; FIXTURE_UID=0 exec "$@"'
+# Like su on Debian, it replaces the language of the user with that of the system.
+SU = 'echo "su $1 $2 $3 $5 $6" >> "$FIXTURE_LOG"; code=$4; shift 6; LANG=C FIXTURE_UID=0 exec bash -c "$code" "$@"'
 
 # The launcher of the package. `install` reads its standard input to the end, as a child of a piped script might.
 PACKAGE_LAUNCHER = r'''#!/bin/sh
 echo "lumen $* (in $PWD)" >> "$FIXTURE_LOG"
 case "$1" in
- check) [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt AVX2, das Lumen braucht.' >&2; exit 1; } ;;
+ check) echo "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" > "$FIXTURE_LOG.language"
+  [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt AVX2, das Lumen braucht.' >&2; exit 1; } ;;
  install) cat >/dev/null; mkdir -p instance; [ -z "${FIXTURE_INSTALL_FAIL:-}" ] || { echo 'Lumen: Ein Dienst ist nicht gestartet.' >&2; exit 1; }
   case "$*" in *--email*) tls=me@example.org ;; *) tls=internal ;; esac
   echo "LUMEN_TLS=\"$tls\"" > instance/.env
@@ -127,8 +137,7 @@ class InstallScriptTests(unittest.TestCase):
             if found := shutil.which(name):
                 (self.bin / name).symlink_to(found)
         for name, body in STUBS.items():
-            (self.bin / name).write_text("#!/bin/sh\n" + body + "\n")
-            (self.bin / name).chmod(0o755)
+            self.stub(name, body)
         self.log = self.root / "calls.log"
         self.log.touch()
         self.release = self.root / "release"
@@ -136,13 +145,18 @@ class InstallScriptTests(unittest.TestCase):
         self.directory = self.root / "srv-lumen"
         self.publish(package())
 
+    def stub(self, name, body):
+        (self.bin / name).write_text("#!/bin/sh\n" + body + "\n")
+        (self.bin / name).chmod(0o755)
+
     def publish(self, archive, sums=None):
         name = "lumen-server-0123456789ab.tar.gz"
         (self.release / name).write_bytes(archive)
         (self.release / "SHA256SUMS").write_text(sums if sums is not None else hashlib.sha256(archive).hexdigest() + "  " + name + "\n")
 
-    def run_script(self, *arguments, piped=False, extra=None, docker=False, language=GERMAN):
-        """Runs install.sh as root with stand-in tools; `piped` feeds the script through a pipe like curl | bash."""
+    def run_script(self, *arguments, piped=False, extra=None, docker=False, language=GERMAN, terminal=False):
+        """Runs install.sh as root with stand-in tools; `piped` feeds the script through a pipe like wget | bash.
+        Without `terminal` there is none, whatever the test itself runs in."""
         env = {
             "PATH": str(self.bin), "HOME": str(self.root / "home"), "TMPDIR": str(self.root), "LANG": language,
             "FIXTURE_LOG": str(self.log), "FIXTURE_DOCKER": str(self.root / "docker-installed"), **(extra or {}),
@@ -155,7 +169,16 @@ class InstallScriptTests(unittest.TestCase):
         else:
             command, data = ["bash", str(INSTALL), *options], None
         # Without a pipe nothing is there to read: a child that waits for input must not hang the test.
-        return subprocess.run(command, input=data, stdin=None if data else subprocess.DEVNULL, env=env, capture_output=True, text=False, timeout=60)
+        open_terminal = None
+        if terminal:
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            name = os.ttyname(slave)
+            # The first terminal a new session opens becomes its own (/dev/tty).
+            open_terminal = lambda: os.close(os.open(name, os.O_RDWR))
+        return subprocess.run(command, input=data, stdin=None if data else subprocess.DEVNULL, env=env, capture_output=True, text=False,
+                              timeout=60, start_new_session=True, preexec_fn=open_terminal)
 
     def calls(self):
         return self.log.read_text().splitlines()
@@ -232,12 +255,70 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, self.text(result))
         self.assertIn("SENTINEL-AFTER-THE-SCRIPT", self.text(result))
 
-    def test_without_administrator_rights_nothing_happens(self):
-        result = self.run_script(extra={"FIXTURE_UID": "1000"})
+    def test_without_a_way_to_administrator_rights_nothing_happens(self):
+        for terminal in (False, True):
+            result = self.run_script(extra={"FIXTURE_UID": "1000"}, terminal=terminal)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Administratorrechte", self.text(result))
+            self.assertEqual(self.calls(), [])
+            self.assertFalse(self.directory.exists())
+        # A password would be needed, and there is no terminal to type it at.
+        self.stub("sudo", SUDO)
+        self.stub("su", SU)
+        result = self.run_script(extra={"FIXTURE_UID": "1000", "FIXTURE_SUDO_PASSWORD": "1", "FIXTURE_GROUPS": "anna sudo"})
         self.assertEqual(result.returncode, 1)
-        self.assertIn("sudo bash", self.text(result))
-        self.assertEqual(self.calls(), [])
-        self.assertFalse(self.directory.exists())
+        self.assertIn("Administratorrechte", self.text(result))
+        self.assertEqual(self.calls(), ["sudo -n"])
+
+    def test_a_normal_user_runs_the_piped_script_again_as_administrator_with_the_same_options(self):
+        self.stub("sudo", SUDO)
+        self.directory = self.root / "srv lumen"
+        result = self.run_script("--origin", "https://lumen.example.org", "--email", "me@example.org", extra={"FIXTURE_UID": "1000"},
+                                 piped=True, docker=True)
+        output = self.text(result)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
+        self.assertIn(f"lumen install --origin https://lumen.example.org --no-open --email me@example.org (in {self.directory})", self.calls())
+        self.assertEqual([c for c in self.calls() if c.startswith("sudo")], ["sudo -n", "sudo bash"])
+        self.assertNotIn("Passwort", output, "sudo asks for none here")
+
+    def test_the_password_is_asked_for_by_sudo_or_where_there_is_none_by_su(self):
+        self.stub("su", SU)
+        asked = {"FIXTURE_UID": "1000", "FIXTURE_SUDO_PASSWORD": "1"}
+        # Debian with a root password: no sudo at all.
+        result = self.run_script(extra=asked, piped=True, docker=True, terminal=True)
+        output = self.text(result)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("Passwort für „root“", output)
+        self.assertIn("su -s /bin/bash -c -- root", self.calls())
+        self.assertEqual((self.root / "calls.log.language").read_text().strip(), GERMAN, "./lumen speaks the language of the user")
+        self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, output)
+        # sudo is there, but this user may not use it.
+        self.stub("sudo", SUDO)
+        self.log.write_text("")
+        result = self.run_script(extra=asked, docker=True, terminal=True)
+        self.assertEqual(result.returncode, 0, self.text(result))
+        self.assertIn("su -s /bin/bash -c -- root", self.calls())
+        # Ubuntu Desktop: the user types the own password.
+        self.log.write_text("")
+        result = self.run_script(extra={**asked, "FIXTURE_GROUPS": "anna adm sudo users"}, docker=True, terminal=True)
+        output = self.text(result)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("Tippe dein Passwort ein", output)
+        self.assertEqual([c for c in self.calls() if c.startswith("su")], ["sudo -n", "sudo bash"])
+
+    def test_a_system_without_curl_gets_it_before_the_download(self):
+        curl = os.readlink(self.bin / "curl")
+        (self.bin / "curl").unlink()
+        result = self.run_script(extra={"FIXTURE_CURL": curl})
+        self.assertEqual(result.returncode, 0, self.text(result))
+        self.assertEqual(self.calls()[:2], ["apt-get -o DPkg::Lock::Timeout=300 -qq update",
+                                            "apt-get -o DPkg::Lock::Timeout=300 -qq install -y curl ca-certificates"])
+
+    def test_debian_gets_docker_compose_under_its_name_there(self):
+        result = self.run_script(extra={"FIXTURE_DEBIAN": "1"})
+        self.assertEqual(result.returncode, 0, self.text(result))
+        self.assertIn("apt-get -o DPkg::Lock::Timeout=300 -qq install -y docker.io docker-compose", self.calls())
 
     def test_a_wrong_checksum_installs_nothing(self):
         self.publish(package(), sums="0" * 64 + "  lumen-server-0123456789ab.tar.gz\n")
@@ -342,7 +423,7 @@ class InstallScriptTests(unittest.TestCase):
             FINGERPRINT,
             "The link is meant for you only.",
             f"Manage: sudo {self.directory}/lumen status | logs | stop | start"])
-        for sentence in ("Lumen: Downloading the checked installation package …", "Lumen: Installing Docker from the Ubuntu package sources …",
+        for sentence in ("Lumen: Downloading the checked installation package …", "Lumen: Installing Docker from the package sources of this system …",
                          "Lumen: Setup is running (https://10.9.8.7) …", "Lumen: Turning on the update service …"):
             self.assertIn(sentence, output)
 
@@ -353,7 +434,7 @@ class InstallScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, sentence)
             self.assertIn(sentence, self.text(result, "en"))
 
-        failing("Lumen: The command needs administrator rights", extra={"FIXTURE_UID": "1000"})
+        failing("Lumen: Administrator rights are needed", extra={"FIXTURE_UID": "1000"})
         self.publish(package(), sums="0" * 64 + "  lumen-server-0123456789ab.tar.gz\n")
         failing("The checksum of the package does not match. Nothing was installed")
         self.publish(package(), sums="not a sum\n")
@@ -387,14 +468,14 @@ class InstallScriptTests(unittest.TestCase):
     def test_the_address_of_the_package_is_written_once_and_the_readme_names_the_same_command(self):
         text = INSTALL.read_text()
         self.assertEqual([line for line in text.splitlines() if line.startswith("package_url=")].__len__(), 1)
-        command = next(line for line in text.splitlines() if line.startswith("#   curl -fsSL "))[4:]
+        command = next(line for line in text.splitlines() if line.startswith("#   wget -nv -O- "))[4:]
         self.assertIn(command, (ROOT / "README.md").read_text())
         # One repository holds this script (root of `main`) and the package (its latest release): one name, written in these places.
         repository = re.search(r"^package_url=https://github\.com/([^/]+/[^/]+)/releases/", text, re.M)[1]
         self.assertEqual(repository, "ativaro/lumen-server")
         self.assertIn(f"https://raw.githubusercontent.com/{repository}/main/install.sh", command)
         self.assertNotIn("ativaro/lumen-install", text + (ROOT / "README.md").read_text())
-        for gone in ("--auth-file", "Forgejo", "git.", "read -r", "/dev/tty"):
+        for gone in ("--auth-file", "Forgejo", "git.", "read -r"):
             self.assertNotIn(gone, text)
 
     def test_the_old_private_way_is_gone_from_the_documents(self):

@@ -73,23 +73,23 @@ There are two ways, and both end in the same installation: one command on a serv
 
 You need:
 
-- A server with **Ubuntu Server 26.04 LTS** (x86_64, at least 2 processor cores). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
-- **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu Server 26.04 LTS has a new enough kernel. In a virtual machine, set the processor type to "host".
+- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
+- **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. In a virtual machine, set the processor type to "host".
 - Room for Docker, updates and your own content. The five images together are 5.17 GB. On a fresh Ubuntu Server, the installation uses about 7.4 GiB of disk space in total, an increase of about 5.7 GiB. The meaning search keeps about 500 MiB of memory, shared by all accounts. Other services and jobs need more.
-- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.7 GB, 121 MiB of it Ubuntu packages for Docker. On a fast connection the command takes about 3 minutes (2 min 50 s measured); slower connections take longer.
+- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.7 GB, about 120 MiB of it system packages for Docker (measured on Ubuntu Server). On a fast connection the command takes about 3 minutes (2 min 50 s measured); slower connections take longer.
 
-Run this on the server:
+Copy this into a terminal on the server and press Enter. If it asks for a password, it is the one you sign in with; on a Debian without `sudo` it is the `root` password.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
+wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash
 ```
 
-The command downloads the installation package of the [latest release](https://github.com/ativaro/lumen-server/releases/latest) and checks its checksum. Then it checks processor, AVX2 and kernel within seconds and, if one of them does not fit, names the reason in one sentence. It installs Docker and Docker Compose from the Ubuntu package sources if they are missing, sets Lumen up in `/srv/lumen` (the data lives in `/srv/lumen/instance`) with the prebuilt images from `ghcr.io/ativaro`, and switches on the update service. At the end it prints the next steps with your setup link (`https://…/#setup=…`). The address is the IP address of the server. On a cloud server that can be the internal one; then give the right address with `--origin`. The messages follow the system language: German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first of them that is not empty) begins with `de`, otherwise English.
+The command downloads the installation package of the [latest release](https://github.com/ativaro/lumen-server/releases/latest) and checks its checksum. Then it checks processor, AVX2 and kernel within seconds and, if one of them does not fit, names the reason in one sentence. It installs Docker and Docker Compose (and `curl`) from the Ubuntu or Debian package sources if they are missing, sets Lumen up in `/srv/lumen` (the data lives in `/srv/lumen/instance`) with the prebuilt images from `ghcr.io/ativaro`, and switches on the update service. At the end it prints the next steps with your setup link (`https://…/#setup=…`). The address is the IP address of the server. On a cloud server that can be the internal one; then give the right address with `--origin`. The messages follow the system language: German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first of them that is not empty) begins with `de`, otherwise English.
 
 An own domain is optional. Point DNS at the server and make sure the HTTPS port is reachable:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash -s -- --origin https://lumen.example.org --email me@example.org
+wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash -s -- --origin https://lumen.example.org --email me@example.org
 ```
 
 Running the command again is safe: it replaces neither your data nor your keys, and it keeps the address the server already has. If the installation was interrupted (power cut, lost connection, full disk), run the same command again.
@@ -213,10 +213,10 @@ A server installed with the one command updates from inside Lumen. The update se
 Press **Install now** as usual, then run the install command once more on the server:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
+wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash
 ```
 
-It keeps your data, keys and address and renews the update service. After that, updating takes one click. If you installed into your own folder, add `-s -- --directory /your/folder` after `sudo bash`.
+It keeps your data, keys and address and renews the update service. After that, updating takes one click. If you installed into your own folder, add `-s -- --directory /your/folder` after `bash`.
 
 #### After a power cut
 
@@ -261,7 +261,7 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 
 ## Known limits
 
-- The one-command installer is made for Ubuntu Server 26.04 LTS and installs Docker only through `apt`. On another system, install Docker and Docker Compose first, or build from source.
+- The one-command installer is made for Ubuntu 26.04 LTS and Debian 13 and installs Docker only through `apt`. On another system, install Docker and Docker Compose first, or build from source.
 - One host with Docker Compose is the main way to run it. Kubernetes uses a Helm chart, and the Docker-based update service is not installed there.
 - Linux x86_64 only, with kernel 6.12 or newer. ARM and rootless Docker are not supported.
 - The web address is fixed at the first install.

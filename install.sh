@@ -1,10 +1,13 @@
 #!/bin/bash
-# Installs Lumen Server on a fresh Ubuntu Server 26.04 LTS with one command and no account:
-#   curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
+# Installs Lumen Server on a fresh Ubuntu 26.04 LTS (Server or Desktop) or Debian 13 with one command and no account:
+#   wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash
 # With an own domain (open the HTTPS port, DNS pointing at this server):
-#   curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash -s -- --origin https://lumen.example.org --email me@example.org
-# This script is only the glue: it fetches the checked package, installs Docker from Ubuntu, and runs ./lumen from the
-# package. What it checks and sets up is done by deploy/container/lumen (install, check) and the update service.
+#   wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash -s -- --origin https://lumen.example.org --email me@example.org
+# wget, because Ubuntu Desktop comes without curl. No sudo in the command, because Debian often comes without it: the
+# script asks for the administrator rights itself.
+# This script is only the glue: it fetches the checked package, installs curl and Docker from the system if they are
+# missing, and runs ./lumen from the package. What it checks and sets up is done by deploy/container/lumen (install,
+# check) and the update service.
 #
 # The whole script is one function that is called on the last line, so that bash has read all of it before anything
 # runs. Nothing it starts may read what is left of a pipe: stdin of everything is /dev/null.
@@ -31,8 +34,8 @@ done
 text() { # key [value ...]
     local fmt="[$lang.$1]"
     case $lang.$1 in
-        de.usage) fmt='Lumen Server installieren (Ubuntu Server 26.04 LTS, als Administrator):\n  curl -fsSL <Adresse von install.sh> | sudo bash\n  curl -fsSL <Adresse von install.sh> | sudo bash -s -- --origin https://lumen.example.org --email ich@example.org\nOptionen: --origin URL (Webadresse, Voreinstellung: https://<IP-Adresse dieses Servers>)\n          --email ADRESSE (nur mit eigener Domain, für das öffentliche Zertifikat)\n          --directory ORDNER (absolut; Paket und Daten, Voreinstellung: /srv/lumen)\n          --package-url ORDNER (https:// oder file://, mit SHA256SUMS und dem Paket darin; für Spiegel und Proben)' ;;
-        en.usage) fmt='Install Lumen Server (Ubuntu Server 26.04 LTS, as administrator):\n  curl -fsSL <address of install.sh> | sudo bash\n  curl -fsSL <address of install.sh> | sudo bash -s -- --origin https://lumen.example.org --email me@example.org\nOptions:  --origin URL (web address, default: https://<IP address of this server>)\n          --email ADDRESS (only with your own domain, for the public certificate)\n          --directory FOLDER (absolute; package and data, default: /srv/lumen)\n          --package-url FOLDER (https:// or file://, with SHA256SUMS and the package in it; for mirrors and tests)' ;;
+        de.usage) fmt='Lumen Server installieren (Ubuntu 26.04 LTS oder Debian 13):\n  wget -nv -O- <Adresse von install.sh> | bash\n  wget -nv -O- <Adresse von install.sh> | bash -s -- --origin https://lumen.example.org --email ich@example.org\nOptionen: --origin URL (Webadresse, Voreinstellung: https://<IP-Adresse dieses Servers>)\n          --email ADRESSE (nur mit eigener Domain, für das öffentliche Zertifikat)\n          --directory ORDNER (absolut; Paket und Daten, Voreinstellung: /srv/lumen)\n          --package-url ORDNER (https:// oder file://, mit SHA256SUMS und dem Paket darin; für Spiegel und Proben)' ;;
+        en.usage) fmt='Install Lumen Server (Ubuntu 26.04 LTS or Debian 13):\n  wget -nv -O- <address of install.sh> | bash\n  wget -nv -O- <address of install.sh> | bash -s -- --origin https://lumen.example.org --email me@example.org\nOptions:  --origin URL (web address, default: https://<IP address of this server>)\n          --email ADDRESS (only with your own domain, for the public certificate)\n          --directory FOLDER (absolute; package and data, default: /srv/lumen)\n          --package-url FOLDER (https:// or file://, with SHA256SUMS and the package in it; for mirrors and tests)' ;;
         de.fetch_failed) fmt='%s ließ sich nicht laden. Internetverbindung prüfen und denselben Befehl noch einmal ausführen.' ;;
         en.fetch_failed) fmt='%s could not be downloaded. Check the internet connection and run the same command again.' ;;
         de.option_value) fmt='Wert für %s fehlt.' ;;
@@ -43,8 +46,14 @@ text() { # key [value ...]
         en.directory_absolute) fmt='--directory needs an absolute path that starts with /.' ;;
         de.url_scheme) fmt='--package-url braucht eine Adresse mit https:// oder file://.' ;;
         en.url_scheme) fmt='--package-url needs an address that starts with https:// or file://.' ;;
-        de.need_root) fmt='Der Befehl braucht Administratorrechte: am Ende „| sudo bash“ schreiben, nicht „| bash“.' ;;
-        en.need_root) fmt='The command needs administrator rights: end it with "| sudo bash", not "| bash".' ;;
+        de.need_root) fmt='Dafür sind Administratorrechte nötig, und hier lässt sich nicht danach fragen. Als Administrator (root) anmelden und denselben Befehl noch einmal ausführen.' ;;
+        en.need_root) fmt='Administrator rights are needed, and they cannot be asked for here. Sign in as administrator (root) and run the same command again.' ;;
+        de.sudo_password) fmt='Lumen braucht Administratorrechte. Tippe dein Passwort ein und drücke die Eingabetaste.\nBeim Tippen erscheint nichts, das ist richtig so.' ;;
+        en.sudo_password) fmt='Lumen needs administrator rights. Type your password and press Enter.\nNothing appears while you type; that is normal.' ;;
+        de.root_password) fmt='Lumen braucht Administratorrechte. Tippe das Passwort für „root“ ein, das du beim Installieren von Linux festgelegt hast, und drücke die Eingabetaste.\nBeim Tippen erscheint nichts, das ist richtig so. Vertippt? Dann denselben Befehl noch einmal.' ;;
+        en.root_password) fmt='Lumen needs administrator rights. Type the password for "root" that you chose when you installed Linux, and press Enter.\nNothing appears while you type; that is normal. Mistyped it? Run the same command again.' ;;
+        de.curl_installing) fmt='Lumen: Das fehlende Programm curl wird installiert …' ;;
+        en.curl_installing) fmt='Lumen: Installing the missing program curl …' ;;
         de.tool_missing) fmt='%s fehlt. Auf Ubuntu: sudo apt install %s' ;;
         en.tool_missing) fmt='%s is missing. On Ubuntu: sudo apt install %s' ;;
         de.folder_taken) fmt='Der Ordner %s ist belegt und enthält keine Lumen-Installation. Ihn leeren oder verschieben.' ;;
@@ -59,8 +68,8 @@ text() { # key [value ...]
         en.unpack_failed) fmt='The package could not be unpacked. Usually the disk is full (df -h): free at least 10 GB and run the same command again.' ;;
         de.no_apt) fmt='Docker und Docker Compose fehlen, und sie lassen sich hier nicht selbst installieren (kein apt-get). Beide installieren, dann denselben Befehl noch einmal.' ;;
         en.no_apt) fmt='Docker and Docker Compose are missing, and they cannot be installed here automatically (no apt-get). Install both, then run the same command again.' ;;
-        de.docker_installing) fmt='Lumen: Docker wird aus den Paketquellen von Ubuntu installiert …' ;;
-        en.docker_installing) fmt='Lumen: Installing Docker from the Ubuntu package sources …' ;;
+        de.docker_installing) fmt='Lumen: Docker wird aus den Paketquellen dieses Systems installiert …' ;;
+        en.docker_installing) fmt='Lumen: Installing Docker from the package sources of this system …' ;;
         de.docker_failed) fmt='Docker ließ sich nicht installieren (die Meldung steht darüber). Internetverbindung prüfen und denselben Befehl noch einmal ausführen.' ;;
         en.docker_failed) fmt='Docker could not be installed (the message is above). Check the internet connection and run the same command again.' ;;
         de.no_address) fmt='Die Netzwerkadresse dieses Servers ließ sich nicht erkennen. Sie mit --origin angeben, zum Beispiel --origin https://192.168.1.20' ;;
@@ -108,8 +117,40 @@ fetch() { # name file
         fail fetch_failed "$1"
 }
 
+# apt without questions. It waits for an update that the system may be running by itself.
+apt_get() { DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq "$@"; }
+
+# Not the administrator yet: the same script once more as root, with sudo or, where there is none (Debian installed with a
+# root password), with su. It hands over its own functions, because a script that came through a pipe has no file that
+# could be run a second time.
+as_root() { # the options of the call
+    local code
+    # The language goes along: su on Debian sets the one of the system, and ./lumen would then not speak that of this user.
+    code="set -euo pipefail; umask 077
+export LC_MESSAGES=${locale@Q}
+$(declare -p package_url directory work lang)
+$(declare -f)
+main \"\$@\" </dev/null"
+    if command -v sudo >/dev/null && sudo -n true 2>/dev/null; then
+        sudo bash -c "$code" bash "$@"
+        return
+    fi
+    # A password is typed at the terminal; without one there is nobody to ask.
+    (: </dev/tty) 2>/dev/null || fail need_root
+    if command -v sudo >/dev/null && [[ " $(id -nG) " =~ \ (sudo|wheel|admin)\  ]]; then
+        say sudo_password
+        sudo bash -c "$code" bash "$@"
+    elif command -v su >/dev/null; then
+        say root_password
+        su -s /bin/bash -c "$code" -- root bash "$@" </dev/tty
+    else
+        fail need_root
+    fi
+}
+
 main() {
-    local origin= email= address line sum name options updates link fingerprint again=false
+    local origin= email= address line sum name options updates link fingerprint compose again=false
+    local arguments=("$@")
     while (($#)); do
         case $1 in
             --origin | --email | --package-url | --directory)
@@ -122,7 +163,16 @@ main() {
     done
     [[ $directory == /* ]] || fail directory_absolute
     [[ $package_url == https://* || $package_url == file://* ]] || fail url_scheme
-    [[ $(id -u) == 0 ]] || fail need_root
+    if [[ $(id -u) != 0 ]]; then
+        as_root "${arguments[@]}"
+        return
+    fi
+    # After a plain "su" on Debian the folders of the system programs are missing, and packages cannot be installed.
+    command -v ldconfig >/dev/null || PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
+    if ! command -v curl >/dev/null && command -v apt-get >/dev/null; then
+        say curl_installing
+        apt_get update && apt_get install -y curl ca-certificates || fail fetch_failed curl
+    fi
     for tool in curl tar sha256sum; do
         command -v "$tool" >/dev/null || fail tool_missing "$tool" "$tool"
     done
@@ -154,9 +204,11 @@ main() {
     if ! docker compose version >/dev/null 2>&1; then
         command -v apt-get >/dev/null || fail no_apt
         say docker_installing
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get -o DPkg::Lock::Timeout=300 -qq update && apt-get -o DPkg::Lock::Timeout=300 -qq install -y docker.io docker-compose-v2 ||
-            fail docker_failed
+        apt_get update || fail docker_failed
+        # Ubuntu calls the package of Docker Compose docker-compose-v2, Debian docker-compose.
+        compose=docker-compose-v2
+        [[ -n $(apt-cache show "$compose" 2>/dev/null) ]] || compose=docker-compose
+        apt_get install -y docker.io "$compose" || fail docker_failed
         if command -v systemctl >/dev/null; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
     fi
 
