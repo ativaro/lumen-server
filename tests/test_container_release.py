@@ -12,14 +12,14 @@ spec = importlib.util.spec_from_file_location(
 )
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+ROLES = ("api", "web", "db", "rest", "code_runtime", "updater")
 
 
 def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_path):
     images = {
-        name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")
+        name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ROLES
     }
-    updater = "registry.test/lumen/updater@sha256:" + "a" * 64
-    result = m.pack(tmp_path / "out", images, "b" * 40, updater)
+    result = m.pack(tmp_path / "out", images, "b" * 40)
     with tarfile.open(result["archive"]) as archive:
         required = {
             "lumen-server/" + n
@@ -45,7 +45,7 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
         assert manifest["images"] == images
         assert archive.getmember("lumen-server/lumen").mode == 0o755
     with pytest.raises(FileExistsError):
-        m.pack(tmp_path / "out", images, "b" * 40, updater)
+        m.pack(tmp_path / "out", images, "b" * 40)
 
 
 def test_a_package_brings_its_update_channel_registry_and_public_key(tmp_path):
@@ -56,10 +56,9 @@ def test_a_package_brings_its_update_channel_registry_and_public_key(tmp_path):
     public = tmp_path / "release.pub"
     subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(private)], check=True, capture_output=True)
     subprocess.run(["openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)], check=True, capture_output=True)
-    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")}
-    updater = "registry.test/lumen/updater@sha256:" + "a" * 64
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ROLES}
     channel = "https://updates.example.test/stable/release.json"
-    result = m.pack(tmp_path / "out", images, "b" * 40, updater, update_source=(channel, public))
+    result = m.pack(tmp_path / "out", images, "b" * 40, update_source=(channel, public))
     with tarfile.open(result["archive"]) as archive:
         source = json.load(archive.extractfile("lumen-server/update-source.json"))
         key = archive.extractfile("lumen-server/release.pub").read()
@@ -76,13 +75,13 @@ def test_a_package_brings_its_update_channel_registry_and_public_key(tmp_path):
     for number, bad in enumerate(["http://updates.example.test/r.json", "https://reader@updates.example.test/r.json",
                                   "https://updates.example.test/r.json?token=1", "https://updates.example.test/r.json#x", "updates.example.test"]):
         with pytest.raises(ValueError):
-            m.pack(tmp_path / f"bad{number}", images, "b" * 40, updater, update_source=(bad, public))
+            m.pack(tmp_path / f"bad{number}", images, "b" * 40, update_source=(bad, public))
         assert not (tmp_path / f"bad{number}").exists()
     rsa = tmp_path / "rsa.pub"
     subprocess.run(["openssl", "genpkey", "-algorithm", "rsa", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(tmp_path / "rsa.key")], check=True, capture_output=True)
     subprocess.run(["openssl", "pkey", "-in", str(tmp_path / "rsa.key"), "-pubout", "-out", str(rsa)], check=True, capture_output=True)
     with pytest.raises(ValueError):
-        m.pack(tmp_path / "bad-key", images, "b" * 40, updater, update_source=(channel, rsa))
+        m.pack(tmp_path / "bad-key", images, "b" * 40, update_source=(channel, rsa))
     # An address is never built into the launcher: it comes with the package.
     assert "http" not in (root / "deploy/container/updates").read_text()
 
@@ -94,15 +93,19 @@ def test_signed_package_names_its_release_and_takes_every_lumen_image_from_one_r
     subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", str(key)], check=True, capture_output=True)
     key.chmod(0o600)
     api = "registry.test/lumen/server-api@sha256:" + "a" * 64
-    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("web", "db", "code_runtime")}
+    images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("web", "db", "code_runtime", "updater")}
     images.update(api=api, rest="registry.test/lumen/lumen-rest-server@sha256:" + "a" * 64)
     release = m.sign(images, "b" * 40, version="1.2", sequence=3, schema=1, expires=2**33, notes="n", signing_key=key)
-    # One registry for all of them: neither the backup nor the database image may come from somewhere else.
-    for role in ("rest", "db"):
+    # One registry for all of them: neither the backup, the database nor the update service may come from somewhere else.
+    for role in ("rest", "db", "updater"):
         with pytest.raises(ValueError):
             m.sign(dict(images, **{role: "other.example.test/x@sha256:" + "a" * 64}), "b" * 40, version="1.2", sequence=3,
                    schema=1, expires=2**33, notes="n", signing_key=key)
-    result = m.pack(tmp_path / "out", images, "b" * 40, "registry.test/lumen/updater@sha256:" + "a" * 64, release)
+    # The release names the update service too: that is how it replaces itself.
+    with pytest.raises(ValueError):
+        m.sign({k: v for k, v in images.items() if k != "updater"}, "b" * 40, version="1.2", sequence=3, schema=1,
+               expires=2**33, notes="n", signing_key=key)
+    result = m.pack(tmp_path / "out", images, "b" * 40, release)
     with tarfile.open(result["archive"]) as archive:
         packed = archive.extractfile("lumen-server/installed-release.json").read().decode()
     assert packed == release
@@ -181,7 +184,8 @@ def test_the_signing_way_needs_the_backup_image_and_names_the_database_copy_of_t
     files, signed = read_package(tmp_path / "out")
     mirror = m.REGISTRY + "/postgres:18.7-bookworm@sha256:1757c628698dd1ca67ff7a5fc386bfd91040afc62a45484c346c788b0cbe5402"
     given = {role: f"{m.REGISTRY}/{name}@sha256:" + "e" * 64 for role, name in
-             dict(api="lumen-server-api", web="lumen-server-web", code_runtime="lumen-code-runtime", rest="lumen-rest-server").items()}
+             dict(api="lumen-server-api", web="lumen-server-web", code_runtime="lumen-code-runtime", rest="lumen-rest-server",
+                  updater="lumen-server-updater").items()}
     # The signed release, the package's list of images and images.env all name the same images, the database one the
     # copy in the registry of the others (not Docker Hub), the backup one the image of the command line.
     assert signed == dict(given, db=mirror)
@@ -232,6 +236,9 @@ def test_both_ways_make_their_package_from_the_same_export_with_the_revision_of_
     labelled = {command[command.index("-t") + 1]: f"org.opencontainers.image.revision={head}" in command for command in calls if command[1] == "build"}
     assert labelled == {f"registry.test/lumen/{name}:{head[:12]}": name != "lumen-rest-server" for name in
                         ("lumen-server-api", "lumen-code-runtime", "lumen-server-web", "lumen-rest-server", "lumen-server-updater")}
+    # Every one of them names the repository, so GitHub shows the package there.
+    address = m.source_notice(original, head)[1]
+    assert all(f"org.opencontainers.image.source={address}" in command for command in calls if command[1] == "build")
 
 
 def test_the_signing_way_refuses_an_unclean_tree_and_images_of_another_revision(tmp_path, monkeypatch, capsys):
@@ -312,8 +319,9 @@ def test_the_database_image_is_a_copy_in_the_registry_of_the_other_images(tmp_pa
     assert [args[1] for args in seen] == [m.REGISTRY, "registry.test/lumen"]
     # The package of the older way, from images that are already published, names the same copy.
     images = {name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "code_runtime")}
-    images.update(db=m.db_image("registry.test/lumen"), rest="registry.test/lumen/lumen-rest-server@sha256:" + "a" * 64)
-    result = m.pack(tmp_path / "out", images, "b" * 40, "registry.test/lumen/updater@sha256:" + "a" * 64)
+    images.update(db=m.db_image("registry.test/lumen"), rest="registry.test/lumen/lumen-rest-server@sha256:" + "a" * 64,
+                  updater="registry.test/lumen/updater@sha256:" + "a" * 64)
+    result = m.pack(tmp_path / "out", images, "b" * 40)
     with tarfile.open(result["archive"]) as archive:
         env = archive.extractfile("lumen-server/images.env").read().decode().splitlines()
     assert all(line.split("=", 1)[1].startswith("registry.test/lumen/") for line in env), env
@@ -414,10 +422,10 @@ def test_published_images_take_exactly_the_fixed_photo_models(tmp_path):
     ],
 )
 def test_mutable_or_injected_images_are_rejected_without_output(tmp_path, value):
-    images = {name: "registry.test/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")}
+    images = {name: "registry.test/" + name + "@sha256:" + "a" * 64 for name in ROLES}
     images["api"] = value
     with pytest.raises(ValueError):
-        m.pack(tmp_path / "out", images, "b" * 40, "registry.test/updater@sha256:" + "a" * 64)
+        m.pack(tmp_path / "out", images, "b" * 40)
     assert not (tmp_path / "out").exists()
 
 
@@ -921,6 +929,7 @@ def test_the_set_image_takes_several_tags_for_the_one_image(tmp_path, monkeypatc
     m.tool(["sources-image", "--output", str(tmp_path / "set"), "--tag", "ghcr.io/example/sources:0123456789ab", "--tag", "ghcr.io/example/sources:latest"])
     (command,) = builds
     assert [command[n + 1] for n, word in enumerate(command) if word == "-t"] == ["ghcr.io/example/sources:0123456789ab", "ghcr.io/example/sources:latest"]
+    assert command[command.index("--label") + 1] == "org.opencontainers.image.source=https://github.com/ativaro/lumen-server"
     with pytest.raises(SystemExit):  # without a name there is nothing to push
         m.tool(["sources-image", "--output", str(tmp_path / "set")])
 

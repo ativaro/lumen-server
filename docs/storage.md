@@ -248,8 +248,11 @@ gestartet hat, samt seinen Teilaufträgen, danach, was Lumen von sich aus beginn
 (Routinen, Wecken, Lernen), je nach Eingang. Solange Personen ständig fragen, wartet
 Lumens eigene Arbeit. Aufträge
 desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
-einzeln; ein Diktat läuft in der API und kann neben der Spracherkennung eines Auftrags
-rechnen. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
+einzeln. Freistellen, Hochskalieren und Wiederherstellen laufen auf dem ganzen Server einzeln:
+Ein Freistellen belegt rund 2 GiB, zwei zugleich passen nicht in die 4 GiB des Workers. Der
+nächste Auftrag wartet in der Warteschlange und belegt dabei keinen Platz. Maske, Drehen,
+Ausschnitt und Farbe laden kein Modell und warten nicht darauf. Ein Diktat läuft in der API und
+kann neben der Spracherkennung eines Auftrags rechnen. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
 an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
 Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
 eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,
@@ -263,7 +266,7 @@ höchstens so viele wie Plätze, mindestens vier sind möglich. Acht Plätze bra
 4,5 GiB (gerechnet, nicht gemessen), also ein höheres `LUMEN_WORKER_MEMORY` als die
 voreingestellten 4 GiB. Jeder Platz hält außerdem zwei der 100 Datenbankverbindungen
 offen. Mit 2 GiB beendet der Kernel Engines und Aufträge scheitern; wer das Limit klein hält, setzt
-`LUMEN_JOB_CONCURRENCY=1`. Bildanalyse, Spracherkennung und Sprachausgabe brauchen
+`LUMEN_JOB_CONCURRENCY=1`. Bildanalyse, Bildbearbeitung, Spracherkennung und Sprachausgabe brauchen
 ihren Speicher zusätzlich.
 
 **Wiederherstellung:** Datenbankkatalog, unverändertes `LUMEN_SECRET_KEY` und alle

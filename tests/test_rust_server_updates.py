@@ -180,6 +180,21 @@ def test_no_docker_access_and_the_api_reads_the_marker_only():
     assert "update-probe" in runtime
 
 
+def test_every_fixed_message_of_the_updates_page_has_an_english_text():
+    # The page shows the service's status message through its translation table; one that is missing there stays German.
+    english = json.loads((ROOT / "web/src/en.json").read_text())
+    code = "".join((ROOT / "updater/src" / name).read_text().split("#[cfg(test)]\nmod ")[0]
+                   for name in ("main.rs", "runtime.rs", "renewal.rs"))
+    # From each place that sets the message to the end of its statement (semicolons inside texts do not end it),
+    # and the texts that have a name.
+    places = [re.match(r'(?:"(?:[^"\\]|\\.)*"|[^";])*', code[found.end():])[0]
+              for found in re.finditer(r"\.phase\(|\.message =|const [A-Z_]+: &str =", code)]
+    messages = {text for place in places for text in re.findall(r'"((?:[^"\\{]|\\.)*)"', place)
+                if " " in text and text.endswith(".")}
+    assert len(messages) > 20, messages
+    assert sorted(messages - set(english)) == []
+
+
 def test_the_gateway_is_never_stopped_without_a_deadline():
     # Its own grace period is endless and every open browser holds an event stream: with
     # `--timeout -1` the first real "install now" never returned.

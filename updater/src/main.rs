@@ -1,4 +1,5 @@
 mod model;
+mod renewal;
 mod runtime;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -10,9 +11,10 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::Read,
-    os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt, chown},
-    path::PathBuf,
+    os::unix::fs::{FileTypeExt, PermissionsExt, chown},
+    path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -54,7 +56,7 @@ async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
 }
 
 async fn failure(runtime: &Runtime, error: anyhow::Error) {
-    if let Err(recovery_error) = runtime.recover().await {
+    if let Err(recovery_error) = runtime.recover(false).await {
         let _ = runtime.recovery_failure(&recovery_error);
     } else if runtime.state.lock().unwrap().phase != "recovered" {
         let _ = runtime.phase("failed", &format!("Vorgang nicht abgeschlossen: {error:#}"));
@@ -105,8 +107,17 @@ async fn connection(mut stream: UnixStream, runtime: Arc<Runtime>) -> Result<()>
     Ok(())
 }
 
+/// A check of the channel that failed is tried again after this long, not every minute: without Internet (a LAN
+/// whose router has no connection) the service would otherwise be busy for up to 30 s of every minute and rewrite its state.
+const CHECK_RETRY: std::time::Duration = std::time::Duration::from_secs(900);
+
+fn retry_waits(failed: Option<tokio::time::Instant>, now: tokio::time::Instant) -> bool {
+    failed.is_some_and(|at| now.duration_since(at) < CHECK_RETRY)
+}
+
 async fn scheduled(runtime: Arc<Runtime>) {
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+    let mut check_failed: Option<tokio::time::Instant> = None;
     loop {
         interval.tick().await;
         let Ok(_guard) = runtime.operation.try_lock() else {
@@ -125,10 +136,16 @@ async fn scheduled(runtime: Arc<Runtime>) {
         if state
             .checked_at
             .is_none_or(|t| now.timestamp() - t >= 21_600)
-            && let Err(e) = runtime.check().await
         {
-            failure(&runtime, e).await;
-            continue;
+            if retry_waits(check_failed, tokio::time::Instant::now()) {
+                continue;
+            }
+            check_failed = None;
+            if let Err(e) = runtime.check().await {
+                check_failed = Some(tokio::time::Instant::now());
+                failure(&runtime, e).await;
+                continue;
+            }
         }
         let Ok(_host) = runtime.host_lock_synced() else {
             continue;
@@ -169,6 +186,36 @@ async fn scheduled(runtime: Arc<Runtime>) {
     }
 }
 
+/// A renewal that is still open when the service starts: the new one finishes it, the old one tries again after a power
+/// cut. No other operation starts meanwhile.
+async fn finish_renewal(runtime: Arc<Runtime>) {
+    if runtime.state.lock().unwrap().renewal.is_none() {
+        return;
+    }
+    let guard = runtime.operation.clone().lock_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        let host = loop {
+            match runtime.host_lock() {
+                Ok(lock) => break lock,
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        };
+        if let Err(error) = runtime.renew().await {
+            failure(&runtime, error).await;
+        }
+        drop(host);
+    });
+}
+
+fn package_option(mut args: impl Iterator<Item = String>) -> Result<Option<String>> {
+    match args.next() {
+        None => Ok(None),
+        Some(option) if option == "--package" => Ok(Some(args.next().context("Wert fehlt.")?)),
+        Some(option) => bail!("Unbekannte Option: {option}"),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -183,6 +230,20 @@ async fn run() -> Result<()> {
     let command = args
         .next()
         .context("Befehl fehlt: configure, serve oder call")?;
+    // These two run in a short-lived container of their own, without the data folder.
+    match command.as_str() {
+        "spawn" => {
+            let mut value = || args.next().context("Wert fehlt.");
+            let (root, name, image) = (value()?, value()?, value()?);
+            return renewal::spawn(&root, &name, &image, package_option(args)?.as_deref());
+        }
+        "host-files" => {
+            let mut value = || args.next().context("Wert fehlt.");
+            let (folder, image) = (value()?, value()?);
+            return renewal::host_files(Path::new(&folder), &image);
+        }
+        _ => (),
+    }
     let root = PathBuf::from(args.next().context("Installationsordner fehlt.")?);
     let socket = PathBuf::from(
         std::env::var("LUMEN_UPDATER_SOCKET")
@@ -233,17 +294,9 @@ async fn run() -> Result<()> {
             ensure!(parsed["ok"] == true, "Update-Anfrage wurde abgewiesen.");
         }
         "serve" => {
-            let lock = fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .mode(0o600)
-                .open(root.join("updater/process.lock"))?;
-            lock.try_lock().context("Ein Updater läuft bereits.")?;
-            let runtime = Arc::new(Runtime::open(root.clone())?);
-            runtime.verify_installation().await?;
+            let runtime = Arc::new(renewal::take_over(&root, package_option(args)?).await?);
             let recovery_lock = runtime.host_lock()?;
-            if let Err(error) = runtime.recover().await {
+            if let Err(error) = runtime.recover(true).await {
                 runtime.recovery_failure(&error)?;
             }
             drop(recovery_lock);
@@ -257,9 +310,13 @@ async fn run() -> Result<()> {
             let listener = UnixListener::bind(&socket)?;
             chown(&socket, Some(0), Some(10001))?;
             fs::set_permissions(&socket, fs::Permissions::from_mode(0o660))?;
+            finish_renewal(runtime.clone()).await;
             tokio::spawn(scheduled(runtime.clone()));
             loop {
-                let (stream, _) = listener.accept().await?;
+                let (stream, _) = tokio::select! {
+                    accepted = listener.accept() => accepted?,
+                    _ = runtime.restart.notified() => bail!("Neustart nach abgebrochener Erneuerung."),
+                };
                 let runtime = runtime.clone();
                 tokio::spawn(async move {
                     let _ = connection(stream, runtime).await;
@@ -275,6 +332,17 @@ async fn run() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn a_failed_check_waits_a_quarter_of_an_hour_before_the_next() {
+        let start = tokio::time::Instant::now();
+        assert!(!retry_waits(None, start));
+        assert!(retry_waits(
+            Some(start),
+            start + std::time::Duration::from_secs(60)
+        ));
+        assert!(!retry_waits(Some(start), start + CHECK_RETRY));
+    }
+
+    #[test]
     fn protocol_has_no_shell_or_path_capability() {
         for input in [
             r#"{"action":"shell","command":"id"}"#,
@@ -286,14 +354,8 @@ mod tests {
         assert!(serde_json::from_str::<Request>(r#"{"action":"install","sequence":1}"#).is_ok());
     }
 
-    /// A data folder as the installer leaves it, whose channel takes the connection and never answers: a check
-    /// hangs in its request. The receiver holds the connections and tells when one comes.
-    fn silent_channel(
-        name: &str,
-    ) -> (
-        Arc<Runtime>,
-        tokio::sync::mpsc::UnboundedReceiver<tokio::net::TcpStream>,
-    ) {
+    /// A data folder as the installer leaves it, with its channel on this port of this computer.
+    fn data_folder(name: &str, port: u16) -> Arc<Runtime> {
         use base64::{Engine, prelude::BASE64_STANDARD};
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = std::env::temp_dir().join(format!("lumen-update-{name}-{}", std::process::id()));
@@ -310,13 +372,8 @@ mod tests {
             .map(|role| (role.into(), "example.test/lumen/image:source".into()))
             .collect();
         model::write_images(&root.join("images.env"), &images).unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let config = runtime::Config {
-            channel: format!(
-                "https://127.0.0.1:{}/release.json",
-                listener.local_addr().unwrap().port()
-            ),
+            channel: format!("https://127.0.0.1:{port}/release.json"),
             registry: "example.test/lumen".into(),
             username: None,
             token: None,
@@ -327,6 +384,20 @@ mod tests {
             serde_json::to_vec(&config).unwrap(),
         )
         .unwrap();
+        Arc::new(Runtime::open(root).unwrap())
+    }
+
+    /// A data folder whose channel takes the connection and never answers: a check hangs in its request. The
+    /// receiver holds the connections and tells when one comes.
+    fn silent_channel(
+        name: &str,
+    ) -> (
+        Arc<Runtime>,
+        tokio::sync::mpsc::UnboundedReceiver<tokio::net::TcpStream>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let runtime = data_folder(name, listener.local_addr().unwrap().port());
         let (held, asked) = tokio::sync::mpsc::unbounded_channel();
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
         tokio::spawn(async move {
@@ -334,7 +405,7 @@ mod tests {
                 let _ = held.send(stream);
             }
         });
-        (Arc::new(Runtime::open(root).unwrap()), asked)
+        (runtime, asked)
     }
 
     async fn request_reached_the_channel(
@@ -416,6 +487,20 @@ mod tests {
         let state = runtime.state.lock().unwrap().clone();
         assert!(state.phase.is_empty() && state.mode == Mode::Notify && state.checked_at.is_none());
         drop(launcher);
+        fs::remove_dir_all(&runtime.root).unwrap();
+    }
+
+    /// A LAN without Internet: nothing listens where the channel is. The check says that in the words of the other
+    /// reason, and the service does not ask again every minute.
+    #[tokio::test]
+    async fn an_unreachable_channel_is_named_and_asked_again_only_after_a_quarter_of_an_hour() {
+        let port = {
+            let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            free.local_addr().unwrap().port()
+        };
+        let runtime = data_folder("unreachable", port);
+        let error = runtime.check().await.unwrap_err();
+        assert_eq!(format!("{error:#}"), "Versionskanal ist nicht erreichbar.");
         fs::remove_dir_all(&runtime.root).unwrap();
     }
 }

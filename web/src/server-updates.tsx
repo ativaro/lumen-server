@@ -6,7 +6,7 @@ import about from "../../server/lumen_about.json";
 import "./server-updates.css";
 
 type Release = {sequence:number; version:string; revision:string; schema:number; notes:string};
-type Status = {available:boolean; manager:string; phase?:string; message?:string; current?:Release; previous?:Release; candidate?:Release; downloaded?:number; checked_at?:number; mode?:string; hour?:number; rollback?:boolean; snapshot?:string; held_sequence?:number; busy?:boolean};
+type Status = {available:boolean; manager:string; phase?:string; message?:string; current?:Release; previous?:Release; candidate?:Release; downloaded?:number; checked_at?:number; mode?:string; hour?:number; rollback?:boolean; snapshot?:string; held_sequence?:number; busy?:boolean; renews?:boolean};
 const phases = [
   ["downloading", "Herunterladen"], ["backing_up", "Sichern"], ["installing", "Installieren"], ["opening", "Öffnen"],
 ];
@@ -16,7 +16,7 @@ const news = (entries: typeof about.news) => <ul className="update-news">{entrie
   <p>{entry.text}</p>
 </li>)}</ul>;
 // The update service's phase → the step above that is running.
-const running: Record<string,string> = {downloading:"downloading", waiting:"backing_up", backing_up:"backing_up", installing:"installing", recovering:"installing", opening:"opening"};
+const running: Record<string,string> = {downloading:"downloading", waiting:"backing_up", backing_up:"backing_up", installing:"installing", recovering:"installing", opening:"opening", renewing:"opening"};
 
 export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   const [status,setStatus] = useState<Status|null>(null), [error,setError] = useState(""), [sending,setSending] = useState(false);
@@ -26,9 +26,18 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
   // During a switch the server closes its web access, so no answer is expected then and not an error.
   const [offline,setOffline] = useState(false), [switching,setSwitching] = useState(false);
   const working = useRef(false);
+  // The version that ran when this view saw work begin. If another one runs when it ends, this page is the old web app.
+  const before = useRef<number|undefined>(undefined);
   function received(next:Status) {
     setStatus(next);setOffline(false);working.current=!!next.busy;
-    if(!next.busy)setSwitching(false);
+    if(next.busy){before.current??=next.current?.sequence??0;return;}
+    setSwitching(false);
+    const changed=before.current!==undefined&&before.current!==(next.current?.sequence??0);
+    before.current=undefined;
+    if(changed&&next.phase==="complete"){
+      const here=new URL(location.href);here.searchParams.set("app","settings");here.searchParams.set("section","updates");
+      location.replace(here);
+    }
   }
   function failed(e:unknown) {
     const code = (e as {status?:number}).status;
@@ -73,10 +82,14 @@ export function ServerUpdates({active: visible = true}: {active?: boolean}) {
       {!status && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
       {status && !status.available && <>
         <p>{tr(status.manager === "helm" ? "Diese Installation wird über Helm oder GitOps aktualisiert. Änderungen bleiben beim zuständigen Cluster-Verwalter." : "Der Update-Dienst ist noch nicht eingerichtet. Einmalig am Server starten:")}</p>
-        {status.manager !== "helm" && <code>./lumen updates start</code>}
-        {status.manager !== "helm" && <p>{tr("Ein eigener oder privater Kanal wird am Server mit ./lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.")}</p>}
+        {status.manager !== "helm" && <code>sudo /srv/lumen/lumen updates start</code>}
+        {status.manager !== "helm" && <p>{tr("Ein eigener oder privater Kanal wird am Server mit sudo /srv/lumen/lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.")}</p>}
       </>}
       {status?.available && <>
+        {!status.renews && <>
+          <p>{tr("Dieser Update-Dienst erneuert sich noch nicht selbst. Führe den Installationsbefehl einmal am Server aus. Danach geschieht jedes Update von hier aus.")}</p>
+          <code>curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash</code>
+        </>}
         <div className="settings-row"><span><strong>{tr("Installierter Stand")}</strong><small>{status.current ? status.current.revision.slice(0,12) : tr("Installiert außerhalb des Updatekanals")}</small></span><span className="settings-tag">{status.current?.version ?? tr("Keine Releasekennung")}</span></div>
         <div className="settings-row"><span><strong>{available ? tr("Neue Version") : tr("Versionsprüfung")}</strong><small>{status.checked_at ? `${tr("Zuletzt geprüft")}: ${new Date(status.checked_at*1000).toLocaleString(locale())}` : tr("Noch nicht geprüft")}</small></span><span>{available ? status.candidate?.version : tr("Kein neuer Stand")}</span></div>
         {available && status.candidate?.notes && <p className="update-notes">{status.candidate.notes}</p>}

@@ -28,6 +28,12 @@ fn boolean(value: &Value) -> Result<bool, ApiError> {
     }
 }
 
+/// The operations that load an editing model (about 2 GiB and, for an upscale, minutes). Every other edit (turn, crop,
+/// colours, mask brush) is plain raster work.
+pub(crate) fn loads_model(operation: Option<&str>) -> bool {
+    matches!(operation, Some("cutout" | "upscale" | "restore"))
+}
+
 pub(crate) fn stored(value: &Value) -> Result<Value, ApiError> {
     let object = value.as_object().ok_or_else(invalid)?;
     if object.keys().any(|k| {

@@ -350,7 +350,7 @@ impl Job<'_> {
             }
         }
         if self.kind == "enhanced" {
-            // Cutout (U²-Net) or upscale/restore (Real-ESRGAN) of the raster: `variant.png`.
+            // Cutout (BiRefNet_lite) or upscale/restore (Real-ESRGAN) of the raster: `variant.png`.
             self.stage("model")?;
             let limits = [64 << 20, 900];
             self.models(

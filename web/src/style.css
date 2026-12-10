@@ -996,10 +996,7 @@ code {
   margin: 8px 0 16px;
 }
 
-/* Lumen Server: shared petrol palette and the panoramic, three-column overview. */
-body {
-  background: radial-gradient(ellipse at 55% 5%, #153741 0, var(--window) 66%);
-}
+/* Lumen Server: the panoramic, three-column overview. */
 button,
 a {
   transition:
@@ -1011,7 +1008,7 @@ input,
 textarea,
 select {
   border-color: var(--line);
-  background: #0c242d;
+  background: var(--surface);
 }
 input::placeholder,
 textarea::placeholder {
@@ -1032,19 +1029,20 @@ option {
 .send {
   background: var(--accent);
   border-color: var(--accent);
-  color: #07272e;
+  color: var(--on-accent);
 }
 .primary:hover,
 .send:hover {
-  background: #b3fff3;
+  background: var(--accent);
+  filter: brightness(1.08);
 }
 .secondary {
-  border-color: #5b929d;
-  color: #def9fa;
+  border-color: var(--line);
+  color: var(--text);
   background: var(--soft);
 }
 .secondary:hover {
-  background: #244a55;
+  background: var(--button);
 }
 .text-button {
   color: var(--accent);
@@ -1053,7 +1051,7 @@ option {
   color: var(--text);
 }
 .eyebrow {
-  color: #9ebcc7;
+  color: var(--muted);
 }
 .panel {
   background: linear-gradient(115deg, #15343ec9, #102b34d9);
@@ -1082,11 +1080,18 @@ option {
 .answer blockquote {
   color: var(--muted);
 }
-.auth-story {
+/* The picture is dark in every theme, so what stands on it takes these light colours. */
+.auth:not(.installation-auth) .auth-story {
   background:
     linear-gradient(90deg, #081f27ad, #081f2770),
     url("/alpenlicht.png") center/cover;
   color: #efffff;
+  --muted: #c3d3d9;
+  --line: #ffffff40;
+  --icon-ring: #94d8c9;
+  --icon-edge: #62b8a7;
+  --icon-shine: #d1fff0;
+  --icon-ink: #d3f6ec;
 }
 .auth-story h1 {
   color: #efffff;

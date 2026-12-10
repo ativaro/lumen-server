@@ -55,8 +55,8 @@ text() { # key [value ...]
         en.sums_invalid) fmt='SHA256SUMS is invalid. Nothing was installed.' ;;
         de.sum_wrong) fmt='Die Prüfsumme des Pakets stimmt nicht. Es wurde nichts installiert; den Befehl später noch einmal ausführen.' ;;
         en.sum_wrong) fmt='The checksum of the package does not match. Nothing was installed; run the command again later.' ;;
-        de.unpack_failed) fmt='Das Paket ließ sich nicht auspacken.' ;;
-        en.unpack_failed) fmt='The package could not be unpacked.' ;;
+        de.unpack_failed) fmt='Das Paket ließ sich nicht auspacken. Meist ist die Festplatte voll (df -h): mindestens 10 GB frei machen und denselben Befehl noch einmal ausführen.' ;;
+        en.unpack_failed) fmt='The package could not be unpacked. Usually the disk is full (df -h): free at least 10 GB and run the same command again.' ;;
         de.no_apt) fmt='Docker und Docker Compose fehlen, und sie lassen sich hier nicht selbst installieren (kein apt-get). Beide installieren, dann denselben Befehl noch einmal.' ;;
         en.no_apt) fmt='Docker and Docker Compose are missing, and they cannot be installed here automatically (no apt-get). Install both, then run the same command again.' ;;
         de.docker_installing) fmt='Lumen: Docker wird aus den Paketquellen von Ubuntu installiert …' ;;
@@ -67,18 +67,30 @@ text() { # key [value ...]
         en.no_address) fmt='The network address of this server could not be detected. Give it with --origin, for example --origin https://192.168.1.20' ;;
         de.setup_running) fmt='Lumen: Die Einrichtung läuft (%s) …' ;;
         en.setup_running) fmt='Lumen: Setup is running (%s) …' ;;
-        de.setup_aborted) fmt='Die Einrichtung ist abgebrochen. Die Meldung darüber nennt den Grund; deine Daten bleiben erhalten. Nach der Behebung denselben Befehl noch einmal ausführen.' ;;
-        en.setup_aborted) fmt='The setup was aborted. The message above gives the reason; your data is kept. After fixing it, run the same command again.' ;;
+        de.setup_aborted) fmt='Die Einrichtung ist abgebrochen. Die Meldung darüber nennt den Grund; deine Daten bleiben erhalten. Steht dort no space left on device, ist die Festplatte voll: mindestens 10 GB frei machen. Nach der Behebung denselben Befehl noch einmal ausführen.' ;;
+        en.setup_aborted) fmt='The setup was aborted. The message above gives the reason; your data is kept. If it says no space left on device, the disk is full: free at least 10 GB. After fixing it, run the same command again.' ;;
         de.updates_starting) fmt='Lumen: Der Update-Dienst wird eingeschaltet …' ;;
         en.updates_starting) fmt='Lumen: Turning on the update service …' ;;
         de.link_unreadable) fmt='Der Einrichtungslink ließ sich nicht lesen. Ihn zeigt: sudo %s/lumen link' ;;
         en.link_unreadable) fmt='The setup link could not be read. It is shown by: sudo %s/lumen link' ;;
         de.running) fmt='Lumen läuft. Hier einrichten: %s' ;;
         en.running) fmt='Lumen is running. Set it up here: %s' ;;
+        de.running_again) fmt='Lumen läuft. Anmelden: %s' ;;
+        en.running_again) fmt='Lumen is running. Sign in here: %s' ;;
+        de.setup_again) fmt='Noch kein Konto angelegt? Dann hier einrichten: %s' ;;
+        en.setup_again) fmt='No account yet? Then set it up here: %s' ;;
         de.link_private) fmt='Der Link ist nur für dich bestimmt.' ;;
         en.link_private) fmt='The link is meant for you only.' ;;
-        de.certificate_hint) fmt='Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt (Hinweis weiter oben).' ;;
-        en.certificate_hint) fmt='If the browser warns about the certificate, Lumen issued it itself (see the note above).' ;;
+        de.next_steps) fmt='Lumen läuft. So geht es weiter:' ;;
+        en.next_steps) fmt='Lumen is running. Next steps:' ;;
+        de.step_open) fmt='1. Öffne diese Adresse im Browser:\n   %s' ;;
+        en.step_open) fmt='1. Open this address in your browser:\n   %s' ;;
+        de.step_open_new) fmt='   Noch kein Konto angelegt? Dann stattdessen diese:\n   %s' ;;
+        en.step_open_new) fmt='   No account yet? Then open this one instead:\n   %s' ;;
+        de.step_warning) fmt='2. Der Browser warnt, weil Lumen sein Zertifikat selbst ausstellt. Klicke auf „Erweitert“ und dann auf „Weiter“.\n3. Klicke auf der Seite auf „Dieses Gerät einrichten“. Danach warnt er nicht mehr.' ;;
+        en.step_warning) fmt='2. The browser warns because Lumen issues its certificate itself. Click "Advanced" and then "Proceed".\n3. On the page, choose English at the top and click "Set up this device". After that the warning is gone.' ;;
+        de.fingerprint) fmt='Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:\n%s' ;;
+        en.fingerprint) fmt='Fingerprint of the certificate (SHA-256), to compare:\n%s' ;;
         de.manage) fmt='Verwalten: sudo %s/lumen status | logs | stop | start' ;;
         en.manage) fmt='Manage: sudo %s/lumen status | logs | stop | start' ;;
         de.updates_failed) fmt='Der Update-Dienst ließ sich nicht einschalten (Meldung weiter oben). Später nachholen: sudo %s/lumen updates start' ;;
@@ -97,7 +109,7 @@ fetch() { # name file
 }
 
 main() {
-    local origin= email= address line sum name options updates link
+    local origin= email= address line sum name options updates link fingerprint again=false
     while (($#)); do
         case $1 in
             --origin | --email | --package-url | --directory)
@@ -118,6 +130,10 @@ main() {
         fail folder_taken "$directory"
     fi
 
+    # The setup link only works until the first account exists (afterwards the page asks for the sign-in instead), and nothing here
+    # can tell whether that happened. So a repeated call names the sign-in first and keeps the link for an account that is still missing.
+    [[ ! -e $directory/lumen ]] || again=true
+
     work=$(mktemp -d "${TMPDIR:-/tmp}/lumen-install.XXXXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     trap 'exit 130' INT
@@ -129,8 +145,8 @@ main() {
     sum=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]}
     fetch "$name" "$work/$name"
     [[ $(sha256sum "$work/$name") == "$sum  $work/$name" ]] || fail sum_wrong
-    mkdir -p -- "$directory"
-    tar -xzf "$work/$name" -C "$directory" --strip-components=1 --no-same-owner || fail unpack_failed
+    mkdir -p -- "$directory" &&
+        tar -xzf "$work/$name" -C "$directory" --strip-components=1 --no-same-owner || fail unpack_failed
 
     # In seconds, before anything large is downloaded.
     "$directory/lumen" check
@@ -144,6 +160,10 @@ main() {
         if command -v systemctl >/dev/null; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
     fi
 
+    # An installation keeps its address: without --origin the one it has counts (its own domain, or the IP of back then).
+    if [[ -z $origin && -f $directory/instance/.env ]]; then
+        origin=$(sed -n 's/^LUMEN_ORIGIN="\(.*\)"$/\1/p' "$directory/instance/.env")
+    fi
     if [[ -z $origin ]]; then
         address=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9][0-9.]*\).*/\1/p' | head -n 1)
         [[ -n $address ]] || fail no_address
@@ -152,7 +172,8 @@ main() {
     options=(--origin "$origin" --no-open)
     [[ -z $email ]] || options+=(--email "$email")
     say setup_running "$origin"
-    (cd "$directory" && ./lumen install "${options[@]}") ||
+    # LUMEN_INSTALL_SH: the steps in the browser come once, at the end of this script.
+    (cd "$directory" && LUMEN_INSTALL_SH=1 ./lumen install "${options[@]}") ||
         fail setup_aborted
 
     # A failing update service must not hide the working Lumen; it is reported after the link.
@@ -162,10 +183,26 @@ main() {
     link=$(cd "$directory" && ./lumen link) || fail link_unreadable "$directory"
 
     printf '\n'
-    say running "$link"
+    # Without an own domain Lumen issues the certificate itself, and the browser warns.
+    if [[ $origin == https://* ]] && grep -qx 'LUMEN_TLS="internal"' "$directory/instance/.env"; then
+        say next_steps
+        if [[ $again == true ]]; then
+            say step_open "$origin"
+            say step_open_new "$link"
+        else
+            say step_open "$link"
+        fi
+        say step_warning
+        fingerprint=$(cd "$directory" && ./lumen certificate | sed '/^-----/d' | base64 -d | sha256sum | sed 's/ .*//; s/../&:/g; s/:$//' | tr a-f A-F) ||
+            fingerprint=
+        [[ -z $fingerprint ]] || say fingerprint "$fingerprint"
+    elif [[ $again == true ]]; then
+        say running_again "$origin"
+        say setup_again "$link"
+    else
+        say running "$link"
+    fi
     say link_private
-    # Without an own domain Lumen makes the certificate itself.
-    [[ -n $email ]] || say certificate_hint
     say manage "$directory"
     if [[ $updates == failed ]]; then
         say updates_failed "$directory" >&2

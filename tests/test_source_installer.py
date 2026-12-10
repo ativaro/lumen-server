@@ -2,6 +2,7 @@
 
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import contextlib
 import fcntl
 import json
 import os
@@ -63,6 +64,11 @@ elif args[:1]==['inspect'] and args[-1]=='lumen-server-updater':
     fmt=args[args.index('--format')+1]
     print(fmt.replace('{{.State.Running}}',str(status in ('running','restarting')).lower())
           .replace('{{.State.Status}}',status).replace('{{.Config.Image}}',image))
+elif args[:1]==['run'] and '--entrypoint' in args and args[args.index('--entrypoint')+1]=='sh':
+    # A look into the data folder, done for real on the mounted folder.
+    import subprocess
+    folder=next(a for a in args if a.startswith('type=bind,src=')).split('src=',1)[1].split(',dst=',1)[0]
+    sys.exit(subprocess.run(['sh','-c',args[-1].replace('/data/',folder+'/')]).returncode)
 elif args[:1]==['run']:
     if args[-2:-1]==['name']:
         if (fixture/'no-updater-image').exists(): sys.exit(125)
@@ -85,6 +91,9 @@ elif 'compose' in args:
         if args[-3] not in networks: sys.exit(1)
         print(networks[args[-3]])
     if 'up' in args and (fixture/'fail-start').exists():sys.exit(23)
+    if 'up' in args and '--project-directory' in args:
+        # Like PostgreSQL, which fills its folder on the first start.
+        (pathlib.Path(args[args.index('--project-directory')+1])/'db/18').mkdir(parents=True,exist_ok=True)
 """
 
 
@@ -205,7 +214,8 @@ class SourceInstallerTests(unittest.TestCase):
         result = self.run_installer("install", "--build", "--origin", "https://192.0.2.10")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.data / "caddy-config/lumen-global.caddy").read_text(), "default_sni 192.0.2.10\n")
-        self.assertIn("lumen certificate --directory", result.stdout)
+        self.assertIn("„Dieses Gerät einrichten“", result.stdout)
+        self.assertNotIn("lumen certificate", result.stdout)
 
     @unittest.skipUnless(os.environ.get("LUMEN_CADDY_TEST_IMAGE"), "Explicit pinned gateway image required")
     def test_ip_web_address_answers_through_docker_port_forwarding(self):
@@ -224,10 +234,11 @@ class SourceInstallerTests(unittest.TestCase):
         self.addCleanup(docker, "rm", "-f", name)
         docker("run", "-d", "--pull=never", "--name", name, "-p", f"127.0.0.1:{port}:{port}",
                "-v", f"{ROOT}/deploy/Caddyfile:/etc/caddy/Caddyfile:ro",
+               "-v", f"{ROOT}/deploy/web-entrypoint.sh:/opt/lumen-web:ro",
                "-v", f"{self.data}/caddy-config:/config:ro",
-               "-e", "LUMEN_WEB_ADDRESS=" + origin, "-e", "LUMEN_WEB_TLS=tls internal",
-               "-e", "LUMEN_PROXY_SCHEME=https", os.environ["LUMEN_CADDY_TEST_IMAGE"],
-               "caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", check=True)
+               "-e", "LUMEN_ORIGIN=" + origin, "-e", "LUMEN_TLS=internal", "--entrypoint", "sh",
+               os.environ["LUMEN_CADDY_TEST_IMAGE"],
+               "/opt/lumen-web", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile", check=True)
         end = time.monotonic() + 15
         while True:
             ca = docker("exec", name, "cat", "/data/caddy/pki/authorities/local/root.crt")
@@ -240,6 +251,20 @@ class SourceInstallerTests(unittest.TestCase):
             except OSError as error:
                 self.assertLess(time.monotonic(), end, str(error) + docker("logs", name).stderr[-2000:])
                 time.sleep(0.2)
+
+        def get(path):
+            connection = HTTPSConnection("127.0.0.1", port, timeout=3, context=ssl.create_default_context(cadata=ca.stdout))
+            with contextlib.closing(connection):
+                connection.request("GET", path)
+                response = connection.getresponse()
+                return response.status, response.getheader("content-type"), response.read().decode(errors="replace")
+
+        # The devices fetch the public root, and this one file only: the private key lies next to it.
+        self.assertEqual(get("/lumen-server-ca.crt"), (200, "application/x-x509-ca-cert", ca.stdout))
+        for path in ("/root.key", "/lumen-server-ca.crt/../root.key", "/lumen-server-ca.crt/%2e%2e/root.key",
+                     "/lumen-server-ca.crt%2f..%2froot.key", "/lumen-server-ca.crt/root.key", "/lumen-server-ca.crt?file=root.key",
+                     "/data/caddy/pki/authorities/local/root.key", "/intermediate.key"):
+            self.assertNotIn("PRIVATE KEY", get(path)[2], path)
 
     def test_a_refused_space_report_does_not_end_the_installation(self):
         report = self.bin / "df"
@@ -322,8 +347,10 @@ class SourceInstallerTests(unittest.TestCase):
     def start_updates(self, script):
         result = subprocess.run(["sh", str(script), "start", "--directory", str(self.data)],
                                 env=self.env, capture_output=True, text=True, timeout=20)
-        removed = [c for c in self.calls() if c[0] == "rm"]
-        started = [c[c.index("serve") - 1] for c in self.calls() if c[:2] == ["run", "-d"]]
+        # A successor left over from a cut-off renewal is cleared on the way; only the service itself counts here.
+        removed = [c for c in self.calls() if c[0] == "rm" and not c[-1].endswith("-next")]
+        # The new image starts the service itself: `spawn <folder> <name> <image>`.
+        started = [c[c.index("spawn") + 3] for c in self.calls() if "spawn" in c]
         return result, removed, started
 
     def test_updates_start_needs_the_settings_in_the_data_folder(self):
@@ -332,7 +359,8 @@ class SourceInstallerTests(unittest.TestCase):
         (self.data / "compose.yaml").unlink()
         result, removed, started = self.start_updates(script)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("./lumen install", result.stderr)
+        # The script is the one of a package here, so the hint names the command of the installed package.
+        self.assertIn(f"sudo {script.parent.resolve()}/lumen install", result.stderr)
         self.assertEqual((removed, started), ([], []))
 
     def test_updates_start_replaces_an_update_service_of_another_image(self):
@@ -341,6 +369,11 @@ class SourceInstallerTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((removed, started), ([["rm", "-f", "lumen-server-updater"]], [NEW]), status)
             self.assertIn("ersetzt", result.stdout)
+            self.assertIn(["rm", "-f", "lumen-server-updater-next"], self.calls())
+        # The service of a release package is told where the package is, so that it can renew its programs.
+        (spawn,) = [c for c in self.calls() if "spawn" in c]
+        self.assertEqual(spawn[spawn.index("spawn") :],
+                         ["spawn", str(self.data), "lumen-server-updater", NEW, "--package", str(self.root.resolve() / "package")])
 
     def test_updates_start_leaves_the_current_update_service_alone(self):
         result, removed, started = self.start_updates(self.updater(running=NEW))
@@ -396,6 +429,8 @@ class SourceInstallerTests(unittest.TestCase):
         rebuilt = "lumen-server-updater:build-" + "b" * 64
         self.assertEqual((len(removed), started), (1, [rebuilt]))
         self.assertEqual((self.data / "updater.image").read_text(), rebuilt + "\n")
+        # A source tree is not a package: the service never writes into it.
+        self.assertFalse(any("--package" in c for c in self.calls() if "spawn" in c))
 
     def configured_calls(self):
         return [c for c in self.calls() if c[:1] == ["run"] and "configure" in c]
@@ -448,6 +483,26 @@ class SourceInstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("ist bereit", result.stdout)
         self.assertTrue((self.data / ".env").exists())
+
+    def test_a_database_whose_first_setup_was_cut_off_is_set_up_anew(self):
+        (self.root / "fail-start").touch()
+        self.assertNotEqual(self.run_installer("install", "--build").returncode, 0)
+        note = self.data / "database-unfinished"
+        self.assertTrue(note.exists())
+        # What a power cut leaves: some files, but no database that opens.
+        (self.data / "db/18").mkdir()
+        (self.data / "db/18/PG_VERSION").write_text("18")
+        (self.root / "fail-start").unlink()
+        result = self.run_installer("install", "--build")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(note.exists())
+        self.assertEqual(len(list(self.data.glob("database-unfinished-*-18/PG_VERSION"))), 1)
+        # Not inside the database folder: PostgreSQL does not start next to another database.
+        self.assertEqual([p.name for p in (self.data / "db").iterdir()], ["18"])
+        # A database that was ready once is never touched again.
+        (self.data / "db/18/mine").write_text("data")
+        self.assertEqual(self.run_installer("install", "--build").returncode, 0)
+        self.assertEqual((self.data / "db/18/mine").read_text(), "data")
 
     def test_modified_image_manifest_is_not_executed(self):
         first = self.run_installer("install", "--build")

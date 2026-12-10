@@ -5,15 +5,20 @@ Releasepakete. Docker ist der Standard für einen einzelnen Linux-x86_64-Host;
 Kubernetes verwendet dasselbe Programm mit dem vorhandenen Helm-Chart.
 Die Anwendung und ihre Datenverträge bleiben identisch. Die Meldungen von `./lumen` und `./lumen updates` erscheinen
 auf Deutsch, wenn `LC_ALL`, `LC_MESSAGES` oder `LANG` (die erste nicht leere) mit `de` beginnt, sonst auf Englisch.
+Die Hinweise nennen den Befehl so, dass er dort geht, wo er erscheint: im Quellbaum als `./lumen …`, im installierten Paket
+(Standard `/srv/lumen`, nur für den Administrator lesbar) als `sudo /srv/lumen/lumen …`.
 
 ## Updates über Lumen
 
-Einmalig `./lumen updates start` ausführen (bei einem eigenen Datenordner `--directory`
-ergänzen). Der Update-Dienst wird mit dem Kanal, der Registry und dem Prüfschlüssel des
-Pakets eingerichtet, ohne Frage und ohne Anmeldung. Danach unter
-**Einstellungen → Server → Updates** prüfen, herunterladen oder mit Sicherung
-installieren. Der getrennte Rust-Dienst überlebt Neustarts der Anwendung. Automatische
-Installation ist zunächst ausgeschaltet. Einen eigenen oder privaten Kanal richtet
+Unter **Einstellungen → Server → Updates** prüfen, herunterladen und mit Sicherung
+installieren. Ein Klick bringt alles, was die neue Version ändert, auch den
+Update-Dienst selbst und die Programme `lumen` und `updates` am Server. Der
+Installationsbefehl aus dem README schaltet den Update-Dienst ein; wer das Paket selbst
+entpackt oder aus dem Quellbaum installiert, führt dafür einmalig `./lumen updates start`
+aus (bei einem eigenen Datenordner `--directory` ergänzen). Der Dienst wird mit dem
+Kanal, der Registry und dem Prüfschlüssel des Pakets eingerichtet, ohne Frage und ohne
+Anmeldung. Er überlebt Neustarts der Anwendung. Automatische Installation ist zunächst
+ausgeschaltet. Einen eigenen oder privaten Kanal richtet
 `./lumen updates configure` ein. [Einrichtung und Rückweg](../../docs/server-updates.md);
 [was ein Update mitbringt](../../docs/server-updates.md#was-ein-update-mitbringt).
 
@@ -105,13 +110,15 @@ selbst aus, ohne `--email`:
 ./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
 ```
 
-Ohne `--email` verwendet der direkte Docker-Betrieb eine lokale Zertifizierungsstelle.
-Deren öffentliches Zertifikat kann exportiert und auf den eigenen Geräten
-vertraut werden:
-
-```sh
-./lumen certificate --directory /srv/lumen > lumen-server-ca.crt
-```
+Ohne `--email` verwendet der direkte Docker-Betrieb eine lokale Zertifizierungsstelle,
+und der Browser warnt, bis ein Gerät ihr vertraut. Dafür braucht es kein Terminal auf
+dem Server: Die Einrichtung und die Anmeldung führen zu **Dieses Gerät einrichten**
+(`/geraet-einrichten`). Dort lädt das Gerät das öffentliche Zertifikat und findet die
+Schritte für Windows, macOS, Linux, Android und iPhone/iPad. Der Webserver gibt unter
+`/lumen-server-ca.crt` nur diese eine Datei heraus. Am Ende der Installation steht ihr
+SHA-256-Fingerabdruck zum Vergleichen. Wer die Datei auf dem Server selbst braucht,
+etwa für `--ca-file` des Connectors, bekommt sie mit `./lumen certificate`. Mit
+`--email` (öffentliches Zertifikat) gibt es weder die Seite noch die Adresse.
 
 Die Zertifikatsprüfung wird nicht abgeschaltet. Für localhost ist der einfache
 HTTP-Standardweg vorgesehen. Datenbank und Code-Controller werden nicht als

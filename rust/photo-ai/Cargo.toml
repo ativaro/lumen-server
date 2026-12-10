@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 license = "AGPL-3.0-only"
-description = "Lumen's photo models: faces with dlib, categories with CLIP, cutout with U²-Net, upscale with Real-ESRGAN"
+description = "Lumen's photo models: faces with dlib, categories with CLIP, cutout with BiRefNet_lite, upscale with Real-ESRGAN"
 
 # A program of its own with its own Cargo.lock: it runs models on untrusted pictures, with C++ (dlib)
 # and ONNX Runtime, so lumen-backend starts it behind `isolate` and stays free of C++ itself.

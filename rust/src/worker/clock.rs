@@ -143,8 +143,33 @@ async fn receipt(
     Ok(matched.then_some(true))
 }
 
+/// The job a kind of task becomes and the lock it runs under. A lock holds the next job back, so that it waits visibly
+/// and takes no place: one task at a time for each of Lumen's own speech models, and for the picture editing models
+/// (cutout, upscale and restore load a model of 2 GiB beside the other jobs of a worker with 4 GiB). The other edits
+/// load no model and wait for nobody. A project output that is spoken at its end (`project_output_media::render`) is a
+/// synthesis too.
+// the speech lock holds from the start, so other speech also waits while the model still writes such an
+// output; giving the place back while the rendering waits for its turn is the way if that is felt.
+pub(super) fn job_of(
+    kind: &str,
+    actor: Uuid,
+    spoken: bool,
+    operation: Option<&str>,
+) -> (&'static str, Option<String>) {
+    match kind {
+        "memory_learning" => ("lumen.memory.learn", Some(format!("memory:{actor}"))),
+        "transcription" => ("lumen.execute", Some("speech-recognition".to_owned())),
+        "speech" => ("lumen.execute", Some("speech-synthesis".to_owned())),
+        "photo_edit" if crate::photo_recipe::loads_model(operation) => {
+            ("lumen.execute", Some("photo-editing".to_owned()))
+        }
+        _ if spoken => ("lumen.execute", Some("speech-synthesis".to_owned())),
+        _ => ("lumen.execute", None),
+    }
+}
+
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
@@ -155,22 +180,12 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
     } else {
         "default"
     };
-    // One task at a time for each of Lumen's own speech models: the queue's lock holds the next task back, so that it
-    // waits visibly and takes no place. A project output that is spoken at its end (`project_output_media::render`) is
-    // such a task too.
-    // the lock holds from the start, so other speech also waits while the model still writes such an output;
-    // giving the place back while the rendering waits for its turn is the way if that is felt.
     let spoken = matches!(
         row.try_get::<Option<String>, _>("format")?.as_deref(),
         Some("audio" | "podcast" | "debate_audio" | "video")
     );
-    let (name, lock) = match kind.as_str() {
-        "memory_learning" => ("lumen.memory.learn", Some(format!("memory:{actor}"))),
-        "transcription" => ("lumen.execute", Some("speech-recognition".to_owned())),
-        "speech" => ("lumen.execute", Some("speech-synthesis".to_owned())),
-        _ if spoken => ("lumen.execute", Some("speech-synthesis".to_owned())),
-        _ => ("lumen.execute", None),
-    };
+    let operation: Option<String> = row.try_get("operation")?;
+    let (name, lock) = job_of(&kind, actor, spoken, operation.as_deref());
     // One rule of the one queue, for every run: what a person began, or started by hand, goes before what Lumen began on
     // its own (routines, wakes, learning). A part of a run goes as its main run does.
     // no ageing: while people keep asking, Lumen's own work waits.

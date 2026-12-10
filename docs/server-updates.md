@@ -49,10 +49,15 @@ nennt Kanal, Registry und Schlüssel selbst und meldet sich nur dann an (unten).
    öffentlichen Webzugang starten und deren Healthchecks sowie die tatsächliche
    HTTP-Anwendung prüfen.
 7. Den geprüften Stand dauerhaft verbuchen, dann Schreibzugriffe und Webzugang öffnen.
-   Dienste, die nur die verlassene Version hatte, werden entfernt.
+   Dienste, die nur die verlassene Version hatte, werden entfernt, ebenso Images, die
+   weder die laufende noch die vorherige Version verwendet.
+8. Den [Update-Dienst selbst](#der-update-dienst-erneuert-sich-selbst) erneuern, wenn
+   die Version einen anderen mitbringt.
 
 Ein Abbruch vor dem erfolgreichen Abschluss führt beim Neustart zur Wiederaufnahme
-des bisherigen Stands, mit dessen `compose.yaml` und Images. Nach einem
+des bisherigen Stands, mit dessen `compose.yaml` und Images. Die Seite nennt dann den
+Grund: durch einen Neustart unterbrochen, nicht gesund gestartet oder Sicherung nicht
+gelungen. Nach einem
 fehlgeschlagenen Kandidaten wird die geprüfte Sicherung bei geschlossenem Zugang
 zurückgespielt. Dabei werden die Container
 dieser Installation neu angelegt, damit abgebrochene Compose-Zwischenstände und
@@ -88,8 +93,9 @@ Ein signiertes Release bestimmt die Einstellungen der Installation: Dienste,
 Befehle, Einbindungen, Rechte und Werte stehen in der `compose.yaml` seiner Version,
 und der privilegierte Dienst führt sie aus. Wer den Signierschlüssel und den
 Update-Kanal in die Hand bekommt, kann damit den ganzen Rechner übernehmen. Der
-Update-Dienst prüft Signatur und Digest, nicht den Inhalt der Datei. Er selbst wird
-bewusst nur am Host ersetzt (`./lumen updates start`). Vor einem Wechsel prüft er, dass die installierte API das Wartungsprotokoll
+Update-Dienst prüft Signatur und Digest, nicht den Inhalt der Datei. Dass er auch
+seinen eigenen Nachfolger aus demselben Release nimmt, gibt dem Schlüssel deshalb
+nichts, was er nicht schon hat. Vor einem Wechsel prüft er, dass die installierte API das Wartungsprotokoll
 unterstützt. Kandidaten werden vor dem Worker-Start ebenso geprüft. Die persistente
 Wartungsmarkierung blockiert Schreibzugriffe und Worker auch nach einem Host-Neustart.
 Kubernetes-Installationen bleiben unter ihrem vorhandenen Helm-/GitOps-Verwalter.
@@ -101,8 +107,10 @@ voraus, dass Releases mit unveränderter Datenvertragsnummer dort keine inkompat
 
 ## Was ein Update mitbringt
 
-Die Images und die Einstellungen der Installation. Beide liegen im Datenordner:
-`images.env` und `compose.yaml`. Die `compose.yaml` ist die der installierten
+Alles, was eine Version ändert: die Images, die Einstellungen der Installation, den
+Update-Dienst und die beiden Programme am Server (`lumen`, `updates`). Nach **Jetzt
+installieren** ist dafür kein Terminal nötig. Images und Einstellungen liegen im
+Datenordner: `images.env` und `compose.yaml`. Die `compose.yaml` ist die der installierten
 Version; der Update-Dienst liest sie aus dem API-Image (`/app/compose.yaml`), dessen
 Digest im signierten Release steht. Er hat keine eigene Fassung. „Zurück zu …“ bringt
 die Einstellungen der vorherigen Version wieder, eine Wiederherstellung die zuletzt
@@ -115,20 +123,45 @@ sie. Eigenes gehört in `.env` und `compose.override.yaml`; beide schreibt der
 Update-Dienst nie, und beide gelten bei jedem Start. Der Dienst ergänzt keine Werte
 in `.env`: Eine neue Variable in der `compose.yaml` braucht dort einen Standardwert.
 
-Nicht dabei sind der Update-Dienst selbst und das Skript `./lumen`. Eine neuere
-Fassung kommt am Server mit dem Paket oder Quellstand:
+### Der Update-Dienst erneuert sich selbst
 
-```sh
-./lumen updates start --directory /srv/lumen
-```
+Das signierte Release nennt unter `images.updater` den Update-Dienst seiner Version,
+mit Digest und aus derselben Registry. Weicht er vom laufenden ab, geschieht nach
+dem Öffnen der neuen Version, ohne weiteren Klick:
 
-`updates start` ersetzt einen angehaltenen oder anderen Update-Dienst und lässt
-einen passenden laufen; während eines Updatevorgangs bricht es ab. Es verlangt die
-`compose.yaml` im Datenordner (`./lumen install` legt sie an). Im Quellrepository
+1. Der laufende Dienst startet den neuen daneben (`<Installationsname>-updater-next`).
+   Mit welchen Optionen er läuft, bestimmt das neue Image selbst.
+2. Der neue prüft Datenordner, Einstellungen und Sicherungsprogramm und meldet
+   sich bereit.
+3. Erst dann gibt der alte die Sperre frei. Der neue übernimmt, entfernt den alten
+   und heißt wie er.
+4. Er schreibt die Programme `lumen` und `updates` seiner Version in den Paketordner
+   (`/srv/lumen`) und merkt sich dort sein Image (`updater.image`). Das macht ein
+   kurzlebiger Container ohne Netz und ohne Docker-Socket, der nur diesen Ordner
+   sieht. Prüfschlüssel und Update-Quelle im Paket werden nie geschrieben.
+
+Wird der neue nicht bereit, bleibt der alte, und die Seite sagt das; die neue Version
+von Lumen läuft trotzdem, und das nächste Update versucht es wieder. Nach einem
+Stromausfall starten beide; wer die Sperre bekommt, ist der Dienst, räumt den anderen
+weg und holt die Erneuerung nach. „Zurück zu …“ bringt nie einen älteren
+Update-Dienst. Ein Release ohne `images.updater` lässt den laufenden, wie er ist.
+
+**Einmal von Hand:** Ein Update-Dienst von v2026.12.1 kann sich noch nicht erneuern.
+Er installiert die neue Version von Lumen wie gewohnt, und die Seite sagt dann, was
+fehlt. Den Installationsbefehl aus dem README einmal am Server ausführen (er lässt
+Daten und Schlüssel in Ruhe) bringt den neuen Dienst; danach ist nie wieder ein
+Terminal nötig. Ohne diesen Schritt ginge es nur, wenn ein Release einem seiner
+Dienste Docker-Zugriff gäbe; den hat ausschließlich der Update-Dienst.
+
+Ein im Quellrepository gebauter Dienst schreibt nichts in den Quellbaum.
+
+Von Hand ersetzt `updates start` einen angehaltenen oder anderen Update-Dienst und
+lässt einen passenden laufen; während eines Updatevorgangs bricht es ab. Es verlangt
+die `compose.yaml` im Datenordner (`./lumen install` legt sie an). Im Quellrepository
 baut es das Image vorher (der Docker-Buildcache wird verwendet), im Paket lädt
-Docker das neue Image (bei einer privaten Registry mit der Anmeldung des Hosts,
-`docker login`). Nur den neueren
-Stand nehmen: Ein älteres Paket ersetzt auch einen neueren Dienst.
+Docker das Image (bei einer privaten Registry mit der Anmeldung des Hosts,
+`docker login`). Nur den neueren Stand nehmen: Ein älteres Paket ersetzt auch einen
+neueren Dienst.
 
 Eine geänderte Einstellung eines benannten Volumes übernimmt Compose nicht, solange
 das Volume besteht; das gilt für den Update-Dienst wie für `./lumen`.
@@ -198,8 +231,8 @@ nicht. Ein Zugang mit Schreibrechten gehört nicht hierher, lesen genügt. Ein s
 
 `updater/backup.key` zusammen mit der geschützten Konfiguration getrennt sichern.
 Das lokale verschlüsselte Repository ist ein Rückweg für den Updatevorgang, kein
-Ersatz für eine Sicherung auf einem anderen Datenträger. Keine automatische
-Bereinigung: Speicherverbrauch und Aufbewahrung bleiben bewusst beim Betreiber.
+Ersatz für eine Sicherung auf einem anderen Datenträger. Sicherungen werden nicht
+bereinigt: Ihr Speicherverbrauch und ihre Aufbewahrung bleiben bewusst beim Betreiber.
 
 Host-Befehle für den Fall einer nicht erreichbaren Weboberfläche:
 

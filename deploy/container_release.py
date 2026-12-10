@@ -87,7 +87,8 @@ IMAGE = r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[a-f0-9]{64}"
 def validate(images, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("A fixed source revision is required")
-    if set(images) != {"api", "web", "db", "rest", "code_runtime"} or any(
+    # The update service is one of them: it replaces itself with the one the signed release names.
+    if set(images) != {"api", "web", "db", "rest", "code_runtime", "updater"} or any(
         not re.fullmatch(IMAGE, v) for v in images.values()
     ):
         raise ValueError("All images must use immutable SHA-256 digests")
@@ -271,6 +272,11 @@ def source_notice(text, revision):
     return text.replace(found[1] + "\n", found[1] + "\nRevision:  " + revision + "\n", 1), found[2]
 
 
+def source_label(address):
+    """On every image that is published: GitHub links a package to its repository by this label. Display only."""
+    return "org.opencontainers.image.source=" + address
+
+
 def clean_revision():
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
         raise SystemExit("Commit the scoped source before packaging")
@@ -333,8 +339,9 @@ def build(output, registry, photo_models, channel, public_key, deny, only=(), us
         command = ["docker", "build", "--provenance=false", "-t", tag, "-f", str(export / dockerfile)]
         if not use_cache:
             command.append("--no-cache")
-        if key != "rest":  # an upstream program; its Dockerfile names its own source and license
-            for label, value in (("source", source_url), ("revision", revision), ("licenses", LICENSE_ID)):
+        command += ["--label", source_label(source_url)]
+        if key != "rest":  # an upstream program; its Dockerfile names its own revision and license
+            for label, value in (("revision", revision), ("licenses", LICENSE_ID)):
                 command += ["--label", f"org.opencontainers.image.{label}={value}"]
         if key == "api":
             command += ["--build-context", f"photo-models={photo_models}"]
@@ -345,8 +352,7 @@ def build(output, registry, photo_models, channel, public_key, deny, only=(), us
     print(json.dumps(built, indent=2))
     if set(built) != set(IMAGES):
         return
-    updater = built.pop("updater")
-    result = pack(output / "package", dict(built, db=db_image(registry)), revision, updater, root=export,
+    result = pack(output / "package", dict(built, db=db_image(registry)), revision, root=export,
                   update_source=(channel, public_key))
     refuse(result["archive"], deny)
     print(json.dumps(result))
@@ -519,8 +525,9 @@ def sources_image(output, *tags):
                 except OSError:
                     shutil.copy2(output / name, target)
         recipe = "FROM scratch\n" + "".join(f"COPY L{number:02d} /\n" for number in range(len(groups)))
-        subprocess.run(["docker", "build", "--provenance=false", *(a for tag in tags for a in ("-t", tag)), "-f", "-", context],
-                       input=recipe.encode(), check=True)
+        address = source_notice((ROOT / "licenses/SOURCE.txt").read_text(), "")[1]
+        subprocess.run(["docker", "build", "--provenance=false", "--label", source_label(address),
+                        *(a for tag in tags for a in ("-t", tag)), "-f", "-", context], input=recipe.encode(), check=True)
 
 
 def tool(arguments):
@@ -554,11 +561,9 @@ def tool(arguments):
         sources_image(a.output, *a.tag)
 
 
-def pack(destination, images, revision, updater_image, release=None, root=ROOT, update_source=None):
+def pack(destination, images, revision, release=None, root=ROOT, update_source=None):
     validate(images, revision)
     registry = images["api"].rsplit("/", 1)[0]
-    if not re.fullmatch(IMAGE, updater_image) or not updater_image.startswith(registry + "/"):
-        raise ValueError("The updater image must use an immutable SHA-256 digest from the registry of the other images")
     source_files = update_files(*update_source, registry) if update_source else {}
     destination = Path(destination)
     destination.mkdir(mode=0o700, exist_ok=False)
@@ -578,7 +583,7 @@ def pack(destination, images, revision, updater_image, release=None, root=ROOT, 
     files["images.env"] = "".join(
         "LUMEN_" + name.upper() + "_IMAGE=" + image + "\n" for name, image in images.items()
     ).encode()
-    files["updater.image"] = (updater_image + "\n").encode()
+    files["updater.image"] = (images["updater"] + "\n").encode()
     if release:
         # The signed release this package installs; the update service then knows what is running.
         files["installed-release.json"] = release.encode()
@@ -646,7 +651,7 @@ def main(arguments=None):
     a = p.parse_args(arguments)
     revision = clean_revision()
     images = dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, rest=a.rest_image,
-                  db=db_image(a.api_image.rsplit("/", 1)[0]))
+                  updater=a.updater_image, db=db_image(a.api_image.rsplit("/", 1)[0]))
     signed = [a.version, a.sequence, a.schema, a.expires, a.notes_file, a.signing_key]
     if any(value is not None for value in signed) and not all(value is not None for value in signed):
         p.error("Signing requires version, sequence, schema, expires, notes-file and signing-key")
@@ -660,7 +665,7 @@ def main(arguments=None):
     with tempfile.TemporaryDirectory(prefix="lumen-package-") as folder:
         # The same tree as in `build`, notice with its revision included.
         export, _ = export_source(folder, revision)
-        result = pack(a.output, images, revision, a.updater_image, release, root=export, update_source=(a.channel, a.public_key) if a.channel else None)
+        result = pack(a.output, images, revision, release, root=export, update_source=(a.channel, a.public_key) if a.channel else None)
     if release:
         (Path(a.output) / "release.json").write_text(release)
     print(json.dumps(result))

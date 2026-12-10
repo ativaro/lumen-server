@@ -140,12 +140,7 @@ fn ready(job: PhotoJob, recipe: Option<&Value>, background: bool) -> Result<(), 
         ));
     }
     if job == PhotoJob::Edit
-        && recipe.is_some_and(|r| {
-            matches!(
-                r["operation"].as_str(),
-                Some("cutout" | "upscale" | "restore")
-            )
-        })
+        && recipe.is_some_and(|r| crate::photo_recipe::loads_model(r["operation"].as_str()))
         && !photo_catalog::models_ready(true)
     {
         return Err(ApiError(

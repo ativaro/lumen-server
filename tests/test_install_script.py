@@ -4,8 +4,10 @@ Nothing here reaches the network, Docker, apt, a registry or a real installation
 script starts is a stand-in in a folder of its own that is the whole PATH.
 """
 
+import base64
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "install.sh"
 LAUNCHER = ROOT / "deploy/container/lumen"
 LINK = "https://10.9.8.7/#setup=0123abcd"
+# A stand-in for the certificate of Lumen's own authority, and its fingerprint as both programs print it.
+DER = bytes(range(256)) * 2
+PEM = "-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(DER).decode() + "-----END CERTIFICATE-----\n"
+FINGERPRINT = ":".join(f"{byte:02X}" for byte in hashlib.sha256(DER).digest())
 
 UPDATES = ROOT / "deploy/container/updates"
 GERMAN, ENGLISH = "de_DE.UTF-8", "C"
@@ -70,7 +76,7 @@ def foreign(program, output, language):
 
 
 # Real tools the script and the stand-in launcher need.
-REAL = ("bash", "sh", "curl", "tar", "gzip", "sha256sum", "mktemp", "rm", "ls", "mkdir", "sed", "head", "cat", "env", "dirname", "touch", "pwd", "grep")
+REAL = ("bash", "sh", "curl", "tar", "gzip", "sha256sum", "mktemp", "rm", "ls", "mkdir", "sed", "head", "cat", "env", "dirname", "touch", "pwd", "grep", "base64", "tr")
 
 # One line per call goes to $FIXTURE_LOG, with the folder the call ran in.
 STUBS = {
@@ -86,7 +92,11 @@ PACKAGE_LAUNCHER = r'''#!/bin/sh
 echo "lumen $* (in $PWD)" >> "$FIXTURE_LOG"
 case "$1" in
  check) [ -z "${FIXTURE_CHECK_FAIL:-}" ] || { echo 'Lumen: Dem Prozessor fehlt AVX2, das Lumen braucht.' >&2; exit 1; } ;;
- install) cat >/dev/null; mkdir -p instance; [ -z "${FIXTURE_INSTALL_FAIL:-}" ] || { echo 'Lumen: Ein Dienst ist nicht gestartet.' >&2; exit 1; } ;;
+ install) cat >/dev/null; mkdir -p instance; [ -z "${FIXTURE_INSTALL_FAIL:-}" ] || { echo 'Lumen: Ein Dienst ist nicht gestartet.' >&2; exit 1; }
+  case "$*" in *--email*) tls=me@example.org ;; *) tls=internal ;; esac
+  echo "LUMEN_TLS=\"$tls\"" > instance/.env
+  echo "closing steps left to install.sh: ${LUMEN_INSTALL_SH:-no}" >> "$FIXTURE_LOG" ;;
+ certificate) cat certificate.pem ;;
  updates) [ -z "${FIXTURE_UPDATES_FAIL:-}" ] || { echo 'Lumen Updates: kein Zugriff auf die Registry.' >&2; exit 1; } ;;
  link) echo "https://10.9.8.7/#setup=0123abcd" ;;
 esac
@@ -95,7 +105,7 @@ esac
 
 def package(files=None):
     """The archive of a package as `container_release.pack` writes it, with a stand-in launcher."""
-    files = files or {"lumen": PACKAGE_LAUNCHER.encode(), "images.env": b"LUMEN_API_IMAGE=registry.test/x@sha256:" + b"a" * 64 + b"\n"}
+    files = files or {"lumen": PACKAGE_LAUNCHER.encode(), "certificate.pem": PEM.encode(), "images.env": b"LUMEN_API_IMAGE=registry.test/x@sha256:" + b"a" * 64 + b"\n"}
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
         for name, data in files.items():
@@ -173,12 +183,23 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn("apt-get -o DPkg::Lock::Timeout=300 -qq install -y docker.io docker-compose-v2", steps)
         self.assertIn("systemctl enable --now docker", steps)
         self.assertEqual([s for s in steps if s.startswith("lumen ")],
-                         ["lumen check", "lumen install --origin https://10.9.8.7 --no-open", "lumen updates start", "lumen link"])
+                         ["lumen check", "lumen install --origin https://10.9.8.7 --no-open", "lumen updates start", "lumen link",
+                          "lumen certificate"])
+        self.assertIn("closing steps left to install.sh: 1", calls)
         self.assertLess(steps.index("lumen check"), steps.index("apt-get -o DPkg::Lock::Timeout=300 -qq update"))
         self.assertTrue(all(call.endswith(f"(in {self.directory})") for call in calls if call.startswith("lumen ") and "check" not in call))
-        lines = output.rstrip().splitlines()
-        self.assertEqual(lines[-4], "Lumen läuft. Hier einrichten: " + LINK, "the link is the first line of the last block")
-        self.assertIn("Warnt der Browser vor dem Zertifikat", output)
+        # One block at the end: open, click through the warning, set up the device; no command to type.
+        self.assertEqual(output.split("\n\n")[-1].splitlines(), [
+            "Lumen läuft. So geht es weiter:",
+            "1. Öffne diese Adresse im Browser:",
+            "   " + LINK,
+            "2. Der Browser warnt, weil Lumen sein Zertifikat selbst ausstellt. Klicke auf „Erweitert“ und dann auf „Weiter“.",
+            "3. Klicke auf der Seite auf „Dieses Gerät einrichten“. Danach warnt er nicht mehr.",
+            "Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:",
+            FINGERPRINT,
+            "Der Link ist nur für dich bestimmt.",
+            f"Verwalten: sudo {self.directory}/lumen status | logs | stop | start"])
+        self.assertNotIn("lumen certificate", output)
         self.assertTrue((self.directory / "instance").is_dir() and (self.directory / "images.env").is_file())
         # Nothing of the download is left behind.
         self.assertEqual([p.name for p in self.root.glob("lumen-install.*")], [])
@@ -189,12 +210,26 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         self.assertIn("lumen install --origin https://lumen.example.org --no-open --email me@example.org", "\n".join(self.calls()))
         self.assertNotIn("apt-get", "\n".join(self.calls()), "Docker is there: nothing is installed")
-        self.assertNotIn("Zertifikat", output.split("Lumen läuft.")[1])
+        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
+        for gone in ("Zertifikat", "Fingerabdruck", "Dieses Gerät einrichten"):
+            self.assertNotIn(gone, output)
+        self.assertNotIn("lumen certificate", "\n".join(self.calls()))
+
+    def test_a_repeated_call_keeps_the_address_the_installation_has(self):
+        # What the updates page asks for: the plain command, on a server with its own domain (or another IP by now).
+        self.assertEqual(self.run_script(docker=True).returncode, 0)
+        (self.directory / "instance/.env").write_text('LUMEN_ORIGIN="https://lumen.example.org"\n')
+        self.log.write_text("")
+        result = self.run_script(docker=True)
+        output = self.text(result)
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("lumen install --origin https://lumen.example.org --no-open (in", "\n".join(self.calls()))
+        self.assertIn("1. Öffne diese Adresse im Browser:\n   https://lumen.example.org\n", output)
 
     def test_piped_like_curl_nothing_the_script_starts_reads_the_rest_of_it(self):
         result = self.run_script(piped=True, docker=True)
         self.assertEqual(result.returncode, 0, self.text(result))
-        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, self.text(result))
+        self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, self.text(result))
         self.assertIn("SENTINEL-AFTER-THE-SCRIPT", self.text(result))
 
     def test_without_administrator_rights_nothing_happens(self):
@@ -264,7 +299,7 @@ class InstallScriptTests(unittest.TestCase):
         result = self.run_script(extra={"FIXTURE_UPDATES_FAIL": "1"}, docker=True)
         self.assertEqual(result.returncode, 1)
         output = self.text(result)
-        self.assertIn("Lumen läuft. Hier einrichten: " + LINK, output)
+        self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, output)
         self.assertIn("Update-Dienst ließ sich nicht einschalten", output)
         self.assertIn(f"sudo {self.directory}/lumen updates start", output)
 
@@ -279,15 +314,34 @@ class InstallScriptTests(unittest.TestCase):
         self.assertEqual(self.run_script(docker=True).returncode, 0)
         self.assertEqual(self.run_script(docker=True).returncode, 0, "the same command a second time")
 
+    def test_a_repeated_call_names_the_sign_in_and_keeps_the_link_for_an_account_that_is_still_missing(self):
+        # The setup link is no use once the first account exists (the page then asks for the sign-in), and install.sh cannot tell.
+        self.assertIn("1. Öffne diese Adresse im Browser:\n   " + LINK, self.text(self.run_script(docker=True)))
+        for language, own_domain, certificate_of_its_own in (
+            (GERMAN, "Lumen läuft. Anmelden: https://10.9.8.7\nNoch kein Konto angelegt? Dann hier einrichten: " + LINK,
+             "1. Öffne diese Adresse im Browser:\n   https://10.9.8.7\n   Noch kein Konto angelegt? Dann stattdessen diese:\n   " + LINK),
+            (ENGLISH, "Lumen is running. Sign in here: https://10.9.8.7\nNo account yet? Then set it up here: " + LINK,
+             "1. Open this address in your browser:\n   https://10.9.8.7\n   No account yet? Then open this one instead:\n   " + LINK)):
+            for options, expected in (((), certificate_of_its_own), (("--email", "me@example.org"), own_domain)):
+                result = self.run_script(*options, docker=True, language=language)
+                output = self.text(result, "de" if language == GERMAN else "en")
+                self.assertEqual(result.returncode, 0, output)
+                self.assertIn(expected, output)
+
     def test_the_command_in_english_on_a_system_that_is_not_german(self):
         result = self.run_script(language=ENGLISH)
         output = self.text(result, "en")
         self.assertEqual(result.returncode, 0, output)
-        lines = output.rstrip().splitlines()
-        self.assertEqual(lines[-4], "Lumen is running. Set it up here: " + LINK)
-        self.assertEqual(lines[-3:], ["The link is meant for you only.",
-                                      "If the browser warns about the certificate, Lumen issued it itself (see the note above).",
-                                      f"Manage: sudo {self.directory}/lumen status | logs | stop | start"])
+        self.assertEqual(output.split("\n\n")[-1].splitlines(), [
+            "Lumen is running. Next steps:",
+            "1. Open this address in your browser:",
+            "   " + LINK,
+            '2. The browser warns because Lumen issues its certificate itself. Click "Advanced" and then "Proceed".',
+            '3. On the page, choose English at the top and click "Set up this device". After that the warning is gone.',
+            "Fingerprint of the certificate (SHA-256), to compare:",
+            FINGERPRINT,
+            "The link is meant for you only.",
+            f"Manage: sudo {self.directory}/lumen status | logs | stop | start"])
         for sentence in ("Lumen: Downloading the checked installation package …", "Lumen: Installing Docker from the Ubuntu package sources …",
                          "Lumen: Setup is running (https://10.9.8.7) …", "Lumen: Turning on the update service …"):
             self.assertIn(sentence, output)
@@ -421,6 +475,188 @@ class MachineCheckTests(unittest.TestCase):
         self.assertEqual(foreign("lumen", text, "de"), [], text)
 
 
+class PackageHintTests(unittest.TestCase):
+    """What the launcher of the installed package prints names `sudo /srv/lumen/lumen`, as install.sh does: the folder is for the
+    administrator only, so the `./lumen` of the source tree does not work there. Docker is a stand-in that answers like a healthy one."""
+
+    DOCKER = r"""#!/bin/sh
+case "$*" in
+ "compose version"*|info|"image inspect "*|"network ls "*|"network inspect "*|"ps -aq "*) ;;
+ "context inspect "*) echo unix:///var/run/docker.sock;;
+ "info --format {{json .SecurityOptions}}") echo '["name=seccomp"]';;
+ "info --format {{.Architecture}}") echo x86_64;;
+ "info --format {{.NCPU}}") echo 4;;
+ "info --format {{.KernelVersion}}") echo 6.17.0-1-generic;;
+ *"container-install info --field name") echo lumen-server;;
+ *"container-install info --field origin") cat @STATE@/origin;;
+ *"container-install link") echo "$(cat @STATE@/origin)/#setup=0123abcd";;
+ *"container-install probe "*) [ ! -e @STATE@/probe-fails ];;
+ *"container-install "*) ;;
+ *" ps -q web") [ -e @STATE@/no-web ] || echo web123;;
+ *" exec -T web cat "*) cat @STATE@/root.crt;;
+ *" exec -T "*) echo 1;;
+ *" up -d "*) [ ! -e @STATE@/up-fails ];;
+ "run --rm --network none --read-only -v "*" name "*) echo lumen-server;;
+ "inspect --format {{.State.Status}} {{.Config.Image}} lumen-server-updater") echo "exited image";;
+esac
+"""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="lumen-hint-test-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(os.path.realpath(temporary.name))
+        self.bin, self.state, self.package, self.data = (self.root / name for name in ("bin", "state", "package", "data"))
+        for folder in (self.bin, self.state, self.package, self.data, self.root / "home"):
+            folder.mkdir()
+        for name in ("sh", "env", "dirname", "cat", "mkdir", "cp", "mv", "rm", "id", "uname", "sed", "base64", "sha256sum", "tr"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        stubs = {"docker": self.DOCKER.replace("@STATE@", str(self.state)), "flock": "#!/bin/sh\nexit 1\n",
+                 "grep": f'#!/bin/sh\n[ "$*" = "-qw avx2 /proc/cpuinfo" ] && exit 0\nexec {shutil.which("grep")} "$@"\n'}
+        for name, body in stubs.items():
+            (self.bin / name).write_text(body)
+            (self.bin / name).chmod(0o755)
+        for program in ("lumen", "updates"):
+            shutil.copy(ROOT / "deploy/container" / program, self.package / program)
+        (self.package / "images.env").write_text("".join(f"LUMEN_{role}_IMAGE=registry.test/x@sha256:{'a' * 64}\n" for role in ("API", "WEB", "CODE_RUNTIME", "DB", "REST")))
+        (self.package / "updater.image").write_text("registry.test/updater@sha256:" + "b" * 64 + "\n")
+        (self.package / "compose.yaml").touch()
+        (self.state / "origin").write_text("https://localhost:18443")
+        (self.state / "root.crt").write_text(PEM)
+        self.instance = self.package / "instance"
+        self.command = f"sudo {self.package}/lumen"
+
+    def run_launcher(self, launcher, *arguments, language=ENGLISH, **env):
+        env = {"PATH": str(self.bin), "HOME": str(self.root / "home"), "XDG_DATA_HOME": str(self.data), "LANG": language, **env}
+        result = subprocess.run(["sh", str(launcher), *arguments], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return result.returncode, result.stdout + result.stderr
+
+    def hint(self, key, *arguments, files=(), values=(), program="lumen", code=1):
+        """Runs the launcher of the package in both languages: it must print message `key` with the sudo command, and no ./lumen."""
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        for language, locale in (("en", ENGLISH), ("de", GERMAN)):
+            result, output = self.run_launcher(self.package / "lumen", *arguments, language=locale)
+            self.assertEqual(result, code, output)
+            self.assertIn(render(merged(program)[language][key], self.command, *values), output)
+            self.assertNotIn("./lumen", output)
+
+    def test_no_message_names_the_command_of_the_source_tree_except_the_one_that_is_about_the_source_tree(self):
+        for program, allowed in (("install.sh", []), ("lumen", ["images_missing"]), ("updates", [])):
+            for language, messages in merged(program).items():
+                self.assertEqual(sorted(key for key, fmt in messages.items() if "./lumen" in fmt), allowed, f"{program} {language}")
+
+    def test_what_the_update_service_and_the_web_page_show_names_the_command_of_the_package_too(self):
+        # The service and the page do not know the folder of the package: they name the standard one.
+        shown = [(path.name, line.strip()[:60]) for path in (*(ROOT / "web/src").glob("*.ts*"), ROOT / "web/src/en.json", *(ROOT / "updater/src").glob("*.rs"))
+                 for line in path.read_text().splitlines() if re.search(r"\./lumen [a-z]", line) and not line.lstrip().startswith("//")]
+        self.assertEqual(shown, [])
+        self.assertIn("sudo /srv/lumen/lumen updates configure", (ROOT / "updater/src/runtime.rs").read_text())
+        self.assertIn("sudo /srv/lumen/lumen updates start", (ROOT / "web/src/server-updates.tsx").read_text())
+
+    def test_an_unknown_command_names_the_help_of_the_package(self):
+        self.hint("unknown_command", "nope")
+
+    def test_install_by_hand_ends_with_the_steps_in_the_browser_only_where_lumen_issued_the_certificate(self):
+        self.instance.mkdir()
+        link = "https://localhost:18443/#setup=0123abcd"
+        for language, locale in (("en", ENGLISH), ("de", GERMAN)):
+            messages = merged("lumen")[language]
+            steps, fingerprint = render(messages["certificate_steps"], link), render(messages["certificate_fingerprint"], FINGERPRINT)
+            (self.instance / ".env").write_text('LUMEN_TLS="internal"\n')
+            code, output = self.run_launcher(self.package / "lumen", "install", language=locale)
+            self.assertEqual(code, 0, output)
+            self.assertTrue(output.endswith(steps + "\n" + fingerprint + "\n"), output)
+            self.assertNotIn("certificate --directory", output)
+            # Called by install.sh, which says all of this once at its own end.
+            code, output = self.run_launcher(self.package / "lumen", "install", language=locale, LUMEN_INSTALL_SH="1")
+            self.assertEqual(code, 0, output)
+            self.assertNotIn(link, output)
+            self.assertNotIn(FINGERPRINT, output)
+            # With a public certificate there is only the link.
+            (self.instance / ".env").write_text('LUMEN_TLS="me@example.org"\n')
+            code, output = self.run_launcher(self.package / "lumen", "install", language=locale)
+            self.assertEqual(code, 0, output)
+            self.assertTrue(output.endswith(render(messages["setup_link"], link) + "\n"), output)
+            self.assertNotIn(FINGERPRINT, output)
+        code, output = self.run_launcher(self.package / "lumen", "certificate")
+        self.assertEqual((code, output), (0, PEM), "the command itself stays")
+
+    def test_the_installer_and_the_web_page_use_the_same_words_and_the_page_has_english_texts(self):
+        page = (ROOT / "web/src/device-setup.tsx").read_text()
+        english = json.loads((ROOT / "web/src/en.json").read_text())
+        used = set(re.findall(r'\btr\("((?:[^"\\]|\\.)*)"\)', page))
+        self.assertEqual(sorted(used - set(english)), [])
+        name = "Dieses Gerät einrichten"
+        self.assertIn(name, used)
+        for program, key in (("install.sh", "step_warning"), ("lumen", "certificate_steps")):
+            self.assertIn(f"„{name}“", merged(program)["de"][key])
+            self.assertIn(f'"{english[name]}"', merged(program)["en"][key])
+
+    def test_a_service_that_does_not_start_or_answer_names_the_logs_of_the_package(self):
+        for name, key in (("up-fails", "start_failed"), ("no-web", "web_not_running"), ("probe-fails", "web_unreachable")):
+            (self.state / name).touch()
+            self.hint(key, "install", values=(str(self.instance),))
+            (self.state / name).unlink()
+
+    def test_a_running_update_names_the_status_of_the_package(self):
+        self.hint("maintenance", "install", files=[self.instance / "updater-api/maintenance"])
+        (self.instance / "updater-api/maintenance").unlink()
+        self.hint("update_running", "install", files=[self.instance / "updater-api/operation.lock"])
+
+    def test_install_finishes_an_update_that_was_left_open(self):
+        """A power cut or a full disk left the update open and the lock free: the install command starts a fresh update
+        service, waits until it has finished and goes on. If that fails, it says what to do."""
+        maintenance = self.instance / "updater-api/maintenance"
+        (self.bin / "flock").write_text("#!/bin/sh\nexit 0\n")
+        (self.bin / "sleep").symlink_to(shutil.which("true"))
+        for finishes in (True, False):
+            for path in (maintenance, self.instance / "updater-api/operation.lock", self.instance / "updater/config.json",
+                         self.instance / "updater/state.json", self.instance / ".lumen-install.json", self.instance / "compose.yaml"):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            answers = f'"exec lumen-server-updater "*) {f"rm -f {maintenance}" if finishes else ":"};;\n *" spawn "*) : > {self.state}/spawned;;\n'
+            (self.bin / "docker").write_text(self.DOCKER.replace("@STATE@", str(self.state)).replace('case "$*" in\n', 'case "$*" in\n ' + answers))
+            code, output = self.run_launcher(self.package / "lumen", "install", LUMEN_INSTALL_SH="1")
+            self.assertTrue((self.state / "spawned").exists(), output)
+            self.assertIn(render(merged("updates")["en"]["finishing"]), output)
+            if finishes:
+                self.assertEqual(code, 0, output)
+                self.assertIn("Lumen Server is ready", output)
+            else:
+                self.assertEqual(code, 1, output)
+                self.assertIn(render(merged("updates")["en"]["unfinished"], str(self.instance)), output)
+                self.assertNotIn("Lumen Server is ready", output)
+
+    def test_the_update_service_names_the_command_of_the_package_too(self):
+        (self.instance / "updater-api").mkdir(parents=True)
+        (self.instance / ".lumen-install.json").touch()
+        self.hint("compose_missing", "updates", "start", program="updates")
+        for path in (self.instance / "compose.yaml", self.instance / "updater/config.json", self.instance / "updater-api/operation.lock"):
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        self.hint("update_running", "updates", "start", program="updates")
+
+    def test_in_the_source_tree_the_messages_still_name_dot_slash_lumen(self):
+        instance = self.data / "lumen-server/instance"
+        instance.mkdir(parents=True)
+        (instance / ".lumen-install.json").touch()
+        code, output = self.run_launcher(ROOT / "deploy/container/updates", "start")
+        self.assertEqual(code, 1, output)
+        self.assertIn(render(merged("updates")["en"]["compose_missing"], "./lumen"), output)
+
+    def test_the_steps_of_the_package_count_from_one_to_two(self):
+        for language, locale in (("en", ENGLISH), ("de", GERMAN)):
+            code, output = self.run_launcher(self.package / "lumen", "install", language=locale)
+            self.assertEqual(code, 0, output)
+            lines = output.splitlines()
+            for key, number in (("step_prepare", "1"), ("step_start", "2")):
+                self.assertIn(render(merged("lumen")[language][key], number, "2"), lines)
+            self.assertFalse([line for line in lines if re.match(r"[34]/4 ", line)], output)
+        code, output = self.run_launcher(self.package / "lumen", "start")
+        self.assertIn(render(merged("lumen")["en"]["step_start"], "1", "1"), output.splitlines())
+
+
 class LanguageTests(unittest.TestCase):
     """The language of the messages of install.sh, ./lumen and ./lumen updates: one rule, one table each, never mixed."""
 
@@ -444,7 +680,8 @@ class LanguageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="lumen-language-test-") as home:
             for program, (command, key, prefix) in self.CALLS.items():
                 messages = merged(program)
-                values = ("--nope",) if key == "option_unknown" else ()
+                # The launcher of the source tree names itself ./lumen.
+                values = {"option_unknown": ("--nope",), "unknown_command": ("./lumen",)}.get(key, ())
                 for locale, language in self.CASES:
                     env = {"PATH": os.environ["PATH"], "HOME": home, **locale}
                     result = subprocess.run(command, env=env, capture_output=True, text=True)
@@ -501,7 +738,7 @@ class LanguageTests(unittest.TestCase):
     def test_the_words_of_the_interface_are_used(self):
         # One thing, one word: the English texts say what the web interface says (web/src/en.json).
         english = " ".join(merged("lumen")["en"].values()) + " ".join(merged("updates")["en"].values())
-        for word in ("update service", "Settings → Server → Updates", "setup link", "certificate", "data folder", "devices"):
+        for word in ("update service", "Settings → Server → Updates", "setup link", "certificate", "data folder", "device"):
             self.assertIn(word, english)
         for gone in ("Updater", "updater service", "set-up link", "installation link", "Private installation"):
             self.assertNotIn(gone, english.replace("Updater-", ""))
@@ -511,8 +748,8 @@ class LanguageTests(unittest.TestCase):
             for language in ("de", "en"):
                 text = merged(program)[language][key]
                 self.assertNotRegex(text, r"(?i)private|Images und Einstellungen|übernommen")
-        self.assertEqual(merged("lumen")["en"]["step_prepare"], "3/4 · Prepare the installation …")
-        self.assertEqual(merged("lumen")["de"]["step_prepare"], "3/4 · Installation vorbereiten …")
+        self.assertEqual(merged("lumen")["en"]["step_prepare"], "%s/%s · Prepare the installation …")
+        self.assertEqual(merged("lumen")["de"]["step_prepare"], "%s/%s · Installation vorbereiten …")
         # What happens, and what to do: the running version stays, newer ones come from the update service.
         self.assertIn("Neue Versionen installierst du unter Einstellungen → Server → Updates", merged("lumen")["de"]["update_keeps_version"])
         self.assertIn("Install newer versions under Settings → Server → Updates", merged("lumen")["en"]["update_keeps_version"])

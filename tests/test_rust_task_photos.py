@@ -26,7 +26,7 @@ def configured(request,monkeypatch,tmp_path):
     monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN",str(binary))
     monkeypatch.setenv("LUMEN_PHOTO_AI_BIN",str(binary))
     monkeypatch.setenv("LUMEN_ONNX_RUNTIME",str(binary))
-    for variable,names in [("LUMEN_PHOTO_MODELS",["shape_predictor_5_face_landmarks.dat","dlib_face_recognition_resnet_model_v1.dat","clip-image.onnx","clip.json"]),("LUMEN_PHOTO_EDIT_MODELS",["u2net.onnx","realesr.onnx","edit.json"])]:
+    for variable,names in [("LUMEN_PHOTO_MODELS",["shape_predictor_5_face_landmarks.dat","dlib_face_recognition_resnet_model_v1.dat","clip-image.onnx","clip.json"]),("LUMEN_PHOTO_EDIT_MODELS",["birefnet-lite.onnx","realesr.onnx","edit.json"])]:
         root=tmp_path/variable
         root.mkdir()
         for name in names:

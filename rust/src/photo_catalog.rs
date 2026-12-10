@@ -102,7 +102,7 @@ pub(crate) fn models_ready(editing: bool) -> bool {
     let (root, names): (_, &[&str]) = if editing {
         (
             path("LUMEN_PHOTO_EDIT_MODELS", "/opt/photo-edit-models"),
-            &["u2net.onnx", "realesr.onnx", "edit.json"],
+            &["birefnet-lite.onnx", "realesr.onnx", "edit.json"],
         )
     } else {
         (

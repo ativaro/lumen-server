@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, RefreshCw } from "lucide-react";
 import { api } from "./api";
+import { DeviceSetupLink } from "./device-setup";
 import { Devices } from "./devices";
 import { LanguageSwitch, tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
@@ -43,6 +44,7 @@ export function InstallationSetup({ done }: { done: () => void }) {
         <span className="eyebrow">{tr("DEIN LUMEN. DEIN SERVER.")}</span>
         <h1>{tr("Einrichten und loslegen.")}</h1>
         <p>{tr("Dein Administratorkonto ist bereit. Verbinde jetzt, was du verwenden möchtest.")}</p>
+        <DeviceSetupLink />
         <ol>{steps.map((label, i) => <li key={label} aria-current={progress?.step === i ? "step" : undefined}><span>{progress && progress.step > i ? <Check size={16}/> : i + 1}</span>{tr(label)}</li>)}</ol>
         <p className="muted">{tr("Du kannst jeden Schritt später in den Einstellungen ergänzen. Dein Fortschritt bleibt auf diesem Server gespeichert.")}</p>
       </aside>

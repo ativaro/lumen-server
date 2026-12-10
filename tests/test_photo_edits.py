@@ -200,7 +200,7 @@ def test_model_variant_keeps_the_reported_checkpoints(monkeypatch, tmp_path, ope
     expected = CHECKPOINTS["cutout" if operation == "cutout" else "upscale"]
     assert variant["recipe"]["operation"] == operation and variant["recipe"]["models"] == expected
     assert struct.unpack(">II", owner.get("/api/files/" + variant["file_id"] + "/content").content[16:24]) == (16, 12)
-    edit_runtime(monkeypatch, tmp_path, {"u2net.pth": "0" * 64})
+    edit_runtime(monkeypatch, tmp_path, {"birefnet-lite-source.onnx": "0" * 64})
     task = owner.post(route, json={"request_id": str(uuid4()), "recipe": recipe})
     execute(task.json()["id"])
     done = owner.get("/api/tasks/" + task.json()["id"]).json()

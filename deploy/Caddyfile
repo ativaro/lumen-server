@@ -45,6 +45,15 @@
    header_up X-Forwarded-Proto {$LUMEN_PROXY_SCHEME}
   }
  }
+ # Without an own domain Lumen issues the certificate itself. Devices fetch the public root of that authority here: this
+ # one file and nothing else of /data, where the private key lies next to it. The entrypoint names the folder only in that
+ # case; with a public certificate the address answers 404.
+ handle /lumen-server-ca.crt {
+  root * {$LUMEN_CA_FOLDER:/var/empty}
+  rewrite * /root.crt
+  header Content-Type application/x-x509-ca-cert
+  file_server
+ }
  # Meetings: LiveKit's signalling under the same name. Sound and picture go to LiveKit's own ports, not through here.
  handle /rtc* {
   reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}

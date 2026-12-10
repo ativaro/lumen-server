@@ -72,9 +72,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config zlib
 COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
 RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
-# The photo models: fetched by checksum, then exported to ONNX with PyTorch. The Python environment, the
-# network definitions and the upstream weights stay in this stage; the image gets the exports with their
-# manifests and dlib's two files.
+# The photo models: fetched by checksum, then the CLIP and Real-ESRGAN networks exported to ONNX with
+# PyTorch and BiRefNet_lite's ONNX file rewritten to use the DeformConv operator (same weights). The Python
+# environment, the network definitions and the upstream files stay in this stage; the image gets the exports
+# with their manifests and dlib's two files.
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS photo-models
 RUN python -m venv /build/photo/env
 COPY deploy/photo-export-requirements-hashed.txt /tmp/photo-export-requirements.txt
@@ -88,10 +89,10 @@ COPY rust/photo-ai/src/categories.json /build/photo/categories.json
 RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models && \
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_clip.py /opt/photo-models /build/photo/categories.json && \
     rm /opt/photo-models/open_clip_model.safetensors
-# Editing: U²-Net and Real-ESRGAN's compact network with both of its checkpoints.
+# Editing: BiRefNet_lite from its authors' ONNX file, and Real-ESRGAN's compact network with both of its checkpoints.
 RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models && \
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
-    rm /opt/photo-edit-models/*.pth
+    rm /opt/photo-edit-models/*.pth /opt/photo-edit-models/birefnet-lite-source.onnx
 
 # Published images do not convert per build: the stage above ran once, its result is kept as the fixed state
 # named in deploy/photo-models.sha256 and handed in as `--build-context photo-models=<folder>`, which takes
@@ -118,9 +119,10 @@ RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chow
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-models /opt/photo-models /opt/photo-models
 COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
-# The exported models must give PyTorch's values in this image.
+# The exported models must give PyTorch's values in this image, and the editing models must do it within the
+# 6 GiB of address space an editing job has (rust/src/photo_codec.rs).
 RUN export ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 && \
-    lumen-photo-ai check /opt/photo-models && lumen-photo-ai check /opt/photo-edit-models
+    lumen-photo-ai check /opt/photo-models && prlimit --as=6442450944 lumen-photo-ai check /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 # photo_raster.rs starts the image's codec programs by these paths, next to ImageMagick's convert.
 COPY --from=libraw-build /tmp/LibRaw-0.22.1/bin/dcraw_emu /tmp/LibRaw-0.22.1/bin/raw-identify /usr/bin/

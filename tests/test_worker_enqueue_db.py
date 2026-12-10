@@ -6,6 +6,7 @@ import time
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 import pytest
 from test_auth import account
 import native_worker as task_execution
@@ -169,3 +170,31 @@ def test_a_second_task_for_the_speech_model_waits_under_its_lock(isolated_databa
             claimed.append(job["task"])
     # The first recognition, the first synthesis (the podcast) and the two runs that speak nothing.
     assert claimed == [tasks[0], tasks[2], tasks[7], tasks[8]]
+
+
+def test_only_an_edit_that_loads_a_model_waits_for_the_one_before_it(isolated_database, drive_tools):
+    """Cutout, upscale and restore share one lock on the whole server. Turn, crop, colours and the mask brush load no
+    model: they run beside a long upscale."""
+    with connection() as db:
+        native_worker.apply_schema(db)
+    client, _ = account()
+    tasks = []
+    asked = ("upscale", "cutout", "mask", "restore", None)
+    for operation in asked:
+        response = client.post("/api/tasks", json={"prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())})
+        assert response.status_code == 200, response.text
+        tasks.append(response.json()["id"])
+        recipe = {"operation": operation} if operation else {"rotation": 1}
+        with connection() as db:
+            db.execute("UPDATE tasks SET kind='photo_edit', photo_recipe=%s WHERE id=%s", (Jsonb(recipe), tasks[-1]))
+    assert native_worker.dispatch() == len(asked)
+    claimed = []
+    with connection() as db:
+        worker = db.execute("INSERT INTO procrastinate_workers DEFAULT VALUES RETURNING id").fetchone()["id"]
+        while job := db.execute("SELECT args->>'task_id' AS task FROM procrastinate_fetch_job_v2(ARRAY['default']::varchar[], %s)",
+                                (worker,)).fetchone():
+            if not job["task"]:
+                break
+            claimed.append(job["task"])
+    # The upscale, then the mask and the turn; cutout and restore wait their turn.
+    assert claimed == [tasks[0], tasks[2], tasks[4]]

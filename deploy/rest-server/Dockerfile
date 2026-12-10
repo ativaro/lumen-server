@@ -32,7 +32,7 @@ COPY --from=builder /build/rest-server /usr/bin
 COPY --from=builder /notices /usr/share/licenses/rest-server
 COPY --from=license-texts /usr/share/common-licenses /usr/share/licenses/common
 COPY licenses/SOURCE-OFFER.txt licenses/SOURCE.txt /usr/share/licenses/rest-server/
-LABEL org.opencontainers.image.source="https://github.com/restic/rest-server" org.opencontainers.image.revision="ad130de02124c445300f149fa4f8e826dfdd0e3f" org.opencontainers.image.version="0.14.0" org.opencontainers.image.licenses="BSD-2-Clause"
+LABEL org.opencontainers.image.url="https://github.com/restic/rest-server" org.opencontainers.image.revision="ad130de02124c445300f149fa4f8e826dfdd0e3f" org.opencontainers.image.version="0.14.0" org.opencontainers.image.licenses="BSD-2-Clause"
 VOLUME /data
 EXPOSE 8000
 CMD [ "/entrypoint.sh" ]

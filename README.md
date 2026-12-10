@@ -84,7 +84,7 @@ Run this on the server:
 curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
 ```
 
-The command downloads the installation package of the [latest release](https://github.com/ativaro/lumen-server/releases/latest) and checks its checksum. Then it checks processor, AVX2 and kernel within seconds and, if one of them does not fit, names the reason in one sentence. It installs Docker and Docker Compose from the Ubuntu package sources if they are missing, sets Lumen up in `/srv/lumen` (the data lives in `/srv/lumen/instance`) with the prebuilt images from `ghcr.io/ativaro`, and switches on the update service. At the end it prints the link: `Lumen is running. Set it up here: https://…/#setup=…`. The address is the IP address of the server. On a cloud server that can be the internal one; then give the right address with `--origin`. The messages follow the system language: German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first of them that is not empty) begins with `de`, otherwise English.
+The command downloads the installation package of the [latest release](https://github.com/ativaro/lumen-server/releases/latest) and checks its checksum. Then it checks processor, AVX2 and kernel within seconds and, if one of them does not fit, names the reason in one sentence. It installs Docker and Docker Compose from the Ubuntu package sources if they are missing, sets Lumen up in `/srv/lumen` (the data lives in `/srv/lumen/instance`) with the prebuilt images from `ghcr.io/ativaro`, and switches on the update service. At the end it prints the next steps with your setup link (`https://…/#setup=…`). The address is the IP address of the server. On a cloud server that can be the internal one; then give the right address with `--origin`. The messages follow the system language: German if `LC_ALL`, `LC_MESSAGES` or `LANG` (the first of them that is not empty) begins with `de`, otherwise English.
 
 An own domain is optional. Point DNS at the server and make sure the HTTPS port is reachable:
 
@@ -92,17 +92,13 @@ An own domain is optional. Point DNS at the server and make sure the HTTPS port 
 curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash -s -- --origin https://lumen.example.org --email me@example.org
 ```
 
-Running the command again is safe: it replaces neither your data nor your keys.
+Running the command again is safe: it replaces neither your data nor your keys, and it keeps the address the server already has. If the installation was interrupted (power cut, lost connection, full disk), run the same command again.
 
-Then:
+Then, in a browser on any device in your network:
 
-1. **Trust the certificate (without an own domain, the normal case).** For an IP address, Lumen issues the certificate itself with its own certificate authority, and the browser warns once. Export its **public** certificate and trust that file on your devices. The phone app and the desktop need it too:
-
-   ```sh
-   sudo /srv/lumen/lumen certificate > lumen-server-ca.crt
-   ```
-
-2. **Set it up in the browser.** Open the setup link. Create your own account with a long passphrase. The link is meant for you only. After the first administrator account exists, the initial setup is closed.
+1. **Open the address.** Open the setup link the command printed. It is meant for you only. Without an own domain (the normal case) the browser warns once, because Lumen issues its certificate itself: click **Advanced**, then **Proceed** (the wording differs between browsers).
+2. **Set up this device.** Choose your language at the top and click **Set up this device**. Download your server's certificate there and follow the few steps for Windows, macOS, Linux, Android or iPhone/iPad, then restart the browser: the warning is gone. Do this once on every device; the link is also on the sign-in page. No command on the server is needed. Lumen Desktop also needs the certificate in the Linux system, and the page names the command for that. With an own domain you skip this step.
+3. **Create your account** with a long passphrase. If you restarted the browser before that, open the setup link again. After the first administrator account exists, the initial setup is closed.
 
 The server runs from `/srv/lumen`; see [Day to day](#day-to-day). The full guide, with internal HTTPS addresses, operator settings and troubleshooting, is [`deploy/container/README.md`](deploy/container/README.md).
 
@@ -180,11 +176,7 @@ With the one command the web address is the IP address of the server from the st
 ./lumen install --build --directory /srv/lumen --origin https://192.168.1.20
 ```
 
-Because the address cannot be changed later, give the server a fixed IP address first. Without `--email`, Lumen issues the certificate itself with a local certificate authority. Your browser will warn until you trust it. Export its **public** certificate and trust that file on your devices:
-
-```sh
-./lumen certificate --directory /srv/lumen > lumen-server-ca.crt
-```
+Because the address cannot be changed later, give the server a fixed IP address first. Without `--email`, Lumen issues the certificate itself with a local certificate authority. Your browser will warn until the device trusts it: **Set up this device**, linked on the setup and sign-in pages, downloads the certificate and shows the steps. If you need the file on the server itself, `./lumen certificate --directory /srv/lumen > lumen-server-ca.crt` writes it.
 
 For your own domain, point DNS at the host and add `--email`. Lumen then gets a public certificate. The HTTPS port must be reachable. More on addresses, certificates and reverse proxies is in [`deploy/container/README.md`](deploy/container/README.md).
 
@@ -214,7 +206,21 @@ A server installed with the one command lives in `/srv/lumen`: run `lumen` from 
 
 A source build is updated by checking out the revision you want and running `./lumen install --build` again. This builds that revision and restarts your installation with its existing keys and data. The previous image references stay in `images.previous.env`. That is not a database backup and not an automatic rollback, so back up first.
 
-A server installed with the one command updates from inside Lumen. The update service is switched on by the command and reads the signed channel [`release.json`](release.json) of this repository. Under Settings → Server → Updates you check, download and install a release (automatic installation is off by default), and Lumen backs up data and keys first. `./lumen updates` offers the same on the command line (`status`, `check`, `download`, `install`). A source build has no channel of its own: its operator provides one with `./lumen updates configure --channel … --registry … --public-key …`. See [Server updates](docs/server-updates.md).
+A server installed with the one command updates from inside Lumen. The update service is switched on by the command and reads the signed channel [`release.json`](release.json) of this repository. Under **Settings → Server → Updates** you check, **Download** and **Install now**. Lumen backs up data and keys first, and one click brings everything the new version changes, including the update service itself. **Return to** takes you back to the previous version. Automatic installation in a daily maintenance window is off by default. `./lumen updates` offers the same on the command line (`status`, `check`, `download`, `install`). A source build has no channel of its own: its operator provides one with `./lumen updates configure --channel … --registry … --public-key …`. See [Server updates](docs/server-updates.md).
+
+#### Coming from 2026.12.1
+
+Press **Install now** as usual, then run the install command once more on the server:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | sudo bash
+```
+
+It keeps your data, keys and address and renews the update service. After that, updating takes one click. If you installed into your own folder, add `-s -- --directory /your/folder` after `sudo bash`.
+
+#### After a power cut
+
+If Lumen does not come back after a power cut, or updates keep failing afterwards, run the install command again on the server. It finishes or undoes the interrupted update, and your data is kept.
 
 ### Back up the server
 

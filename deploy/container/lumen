@@ -18,8 +18,8 @@ text() { # key [value ...]
  case $lang.$1 in
   de.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptionen: --directory PFAD --origin URL --bind IP --name NAME --email ADRESSE --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PFAD] [--values DATEI]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PFAD --public-key DATEI]';;
   en.help) fmt='Lumen: install [--build] | start | stop | status | logs | link | certificate | check\nOptions: --directory PATH --origin URL --bind IP --name NAME --email ADDRESS --no-open\nKubernetes: --kubernetes --context NAME --namespace NAME [--registry HOST/PATH] [--values FILE]\nUpdates: updates start | updates status | updates check | updates configure [--login | --channel URL --registry HOST/PATH --public-key FILE]';;
-  de.unknown_command) fmt='Unbekannter Befehl. Hilfe: ./lumen --help';;
-  en.unknown_command) fmt='Unknown command. Help: ./lumen --help';;
+  de.unknown_command) fmt='Unbekannter Befehl. Hilfe: %s --help';;
+  en.unknown_command) fmt='Unknown command. Help: %s --help';;
   de.option_value) fmt='Wert fehlt für %s.';;
   en.option_value) fmt='The value for %s is missing.';;
   de.option_unknown) fmt='Unbekannte Option: %s';;
@@ -52,14 +52,14 @@ text() { # key [value ...]
   en.no_buildx) fmt='Docker Buildx is missing for building it yourself. On Ubuntu: sudo apt install docker-buildx (for Docker from the Docker repository: sudo apt install docker-buildx-plugin). Then run the same command again.';;
   de.retry) fmt='Die Fehlermeldung steht darüber. Bei abgebrochenem Download oder vollem Speicher (df -h) denselben Befehl noch einmal; fertige Schritte werden wiederverwendet.';;
   en.retry) fmt='The error message is above. After an interrupted download or full storage (df -h), run the same command again; finished steps are reused.';;
-  de.step_check) fmt='1/4 · Docker, Prozessor und Kernel prüfen …';;
-  en.step_check) fmt='1/4 · Checking Docker, processor and kernel …';;
+  de.step_check) fmt='%s/%s · Docker, Prozessor und Kernel prüfen …';;
+  en.step_check) fmt='%s/%s · Checking Docker, processor and kernel …';;
   de.check_build_failed) fmt='Die Systemprüfung ließ sich nicht bauen. %s';;
   en.check_build_failed) fmt='The system check could not be built. %s';;
   de.system_check_failed) fmt='Lumen kann auf diesem Rechner so nicht laufen. Der Satz darüber nennt den Grund.';;
   en.system_check_failed) fmt='Lumen cannot run on this computer like this. The sentence above gives the reason.';;
-  de.step_build) fmt='2/4 · Lumen-Images bauen …';;
-  en.step_build) fmt='2/4 · Building the Lumen images …';;
+  de.step_build) fmt='%s/%s · Lumen-Images bauen …';;
+  en.step_build) fmt='%s/%s · Building the Lumen images …';;
   de.image_build_failed) fmt='%s-Image konnte nicht gebaut werden. %s';;
   en.image_build_failed) fmt='The %s image could not be built. %s';;
   de.images_missing) fmt='Installationsimages fehlen. Im Quellrepository ./lumen install --build verwenden.';;
@@ -86,36 +86,38 @@ text() { # key [value ...]
   en.flock_missing) fmt='flock is missing; do not risk a parallel installation.';;
   de.update_wait) fmt='Der Update-Dienst arbeitet gerade. Ich warte bis zu 40 Sekunden …';;
   en.update_wait) fmt='The update service is busy right now. Waiting up to 40 seconds …';;
-  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst updates status prüfen.';;
-  en.update_running) fmt='An update is in progress. Run ./lumen updates status first.';;
-  de.maintenance) fmt='Ein Update oder eine Wiederherstellung läuft. Zuerst updates status prüfen.';;
-  en.maintenance) fmt='An update or a restore is in progress. Run ./lumen updates status first.';;
+  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst %s updates status ausführen.';;
+  en.update_running) fmt='An update is in progress. Run %s updates status first.';;
+  de.maintenance) fmt='Ein Update oder eine Wiederherstellung ist offen. Den Stand zeigt %s updates status. Bleibt es dabei, den Installationsbefehl noch einmal ausführen.';;
+  en.maintenance) fmt='An update or a restore is open. %s updates status shows where it is. If it stays that way, run the install command again.';;
   de.folder_not_empty) fmt='Der Datenordner %s ist nicht leer. Einen leeren oder neuen Ordner wählen: --directory PFAD.';;
   en.folder_not_empty) fmt='The data folder %s is not empty. Choose an empty or new folder: --directory PATH.';;
   de.update_keeps_version) fmt='Lumen ist schon installiert, und der Update-Dienst verwaltet die Version. Die Version dieses Pakets wird nicht eingespielt, die laufende bleibt unverändert. Neue Versionen installierst du unter Einstellungen → Server → Updates.';;
   en.update_keeps_version) fmt='Lumen is already installed, and the update service manages its version. The version in this package is not installed; the running version stays as it is. Install newer versions under Settings → Server → Updates.';;
-  de.step_prepare) fmt='3/4 · Installation vorbereiten …';;
-  en.step_prepare) fmt='3/4 · Prepare the installation …';;
+  de.step_prepare) fmt='%s/%s · Installation vorbereiten …';;
+  en.step_prepare) fmt='%s/%s · Prepare the installation …';;
   de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.';;
   en.origin_differs) fmt='This installation already has a different web address, and it cannot be changed yet. Run the command without --origin.';;
   de.name_taken) fmt='Installationsname wird bereits von einer anderen Installation verwendet.';;
   en.name_taken) fmt='The installation name is already used by another installation.';;
   de.operator_invalid) fmt='Ungültige Betreiber-Konfiguration.';;
   en.operator_invalid) fmt='Invalid operator configuration.';;
-  de.step_start) fmt='4/4 · Dienste starten und prüfen …';;
-  en.step_start) fmt='4/4 · Starting and checking the services …';;
-  de.start_failed) fmt='Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: ./lumen logs --directory "%s". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal.';;
-  en.start_failed) fmt='A service did not start; your data is kept. The cause is shown by: ./lumen logs --directory "%s". If the output above says port is already allocated or address already in use, another program is using the port: stop it and run the same command again.';;
-  de.web_not_running) fmt='Der Dienst web läuft nicht. Die Ursache zeigt: ./lumen logs --directory "%s"';;
-  en.web_not_running) fmt='The web service is not running. The cause is shown by: ./lumen logs --directory "%s"';;
-  de.web_unreachable) fmt='Die Weboberfläche ist nicht erreichbar. Die Ursache zeigt: ./lumen logs --directory "%s"';;
-  en.web_unreachable) fmt='The web interface cannot be reached. The cause is shown by: ./lumen logs --directory "%s"';;
+  de.step_start) fmt='%s/%s · Dienste starten und prüfen …';;
+  en.step_start) fmt='%s/%s · Starting and checking the services …';;
+  de.start_failed) fmt='Ein Dienst ist nicht gestartet; deine Daten bleiben erhalten. Die Ursache zeigt: %s logs --directory "%s". Steht oben port is already allocated oder address already in use, belegt ein anderes Programm den Port: dieses beenden und denselben Befehl noch einmal.';;
+  en.start_failed) fmt='A service did not start; your data is kept. The cause is shown by: %s logs --directory "%s". If the output above says port is already allocated or address already in use, another program is using the port: stop it and run the same command again.';;
+  de.web_not_running) fmt='Der Dienst web läuft nicht. Die Ursache zeigt: %s logs --directory "%s"';;
+  en.web_not_running) fmt='The web service is not running. The cause is shown by: %s logs --directory "%s"';;
+  de.web_unreachable) fmt='Die Weboberfläche ist nicht erreichbar. Die Ursache zeigt: %s logs --directory "%s"';;
+  en.web_unreachable) fmt='The web interface cannot be reached. The cause is shown by: %s logs --directory "%s"';;
   de.ready) fmt='Lumen Server ist bereit: %s\nDatenordner: %s';;
   en.ready) fmt='Lumen Server is ready: %s\nData folder: %s';;
   de.setup_link) fmt='Privater Einrichtungslink (im Browser öffnen, nicht weitergeben): %s';;
   en.setup_link) fmt='Private setup link (open it in the browser, do not share it): %s';;
-  de.certificate_warning) fmt='Warnt der Browser vor dem Zertifikat, hat Lumen es selbst ausgestellt. Ausgeben mit: ./lumen certificate --directory "%s" > lumen-server-ca.crt, dann diese Datei auf deinen Geräten als vertrauenswürdig eintragen.';;
-  en.certificate_warning) fmt='If the browser warns about the certificate, Lumen issued it itself. Print it with: ./lumen certificate --directory "%s" > lumen-server-ca.crt, then add this file as trusted on your devices.';;
+  de.certificate_steps) fmt='So geht es weiter:\n1. Öffne diese Adresse im Browser (nur für dich bestimmt):\n   %s\n2. Der Browser warnt, weil Lumen sein Zertifikat selbst ausstellt. Klicke auf „Erweitert“ und dann auf „Weiter“.\n3. Klicke auf der Seite auf „Dieses Gerät einrichten“. Danach warnt er nicht mehr.';;
+  en.certificate_steps) fmt='Next steps:\n1. Open this address in your browser (it is meant for you only):\n   %s\n2. The browser warns because Lumen issues its certificate itself. Click "Advanced" and then "Proceed".\n3. On the page, choose English at the top and click "Set up this device". After that the warning is gone.';;
+  de.certificate_fingerprint) fmt='Fingerabdruck des Zertifikats (SHA-256), zum Vergleichen:\n%s';;
+  en.certificate_fingerprint) fmt='Fingerprint of the certificate (SHA-256), to compare:\n%s';;
   de.kube_tool_missing) fmt='%s fehlt für die Kubernetes-Installation.';;
   en.kube_tool_missing) fmt='%s is missing for the Kubernetes installation.';;
   de.kube_context_missing) fmt='Einen vorhandenen Kubernetes-Kontext wählen.';;
@@ -159,6 +161,10 @@ source_root=
 if [ -f "$package/../../deploy/Dockerfile" ] && [ "$package" = "$(CDPATH= cd -- "$package/../.." && pwd -P)/deploy/container" ]; then
  source_root=$(CDPATH= cd -- "$package/../.." && pwd -P)
 fi
+# The command that the messages name. In the source tree it is ./lumen. The installed package is in a folder that only the
+# administrator may read (/srv/lumen), so there it is sudo with the full path, as install.sh says it.
+self=./lumen
+[ -n "$source_root" ] || self="sudo $package/lumen"
 action=${1:-install}
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$action" = updates ]; then exec sh "$package/updates" "$@"; fi
@@ -167,7 +173,7 @@ case "$action" in
   say help
   exit 0;;
  install|start|stop|status|logs|link|certificate|check) ;;
- *) fail unknown_command;;
+ *) fail unknown_command "$self";;
 esac
 directory="$package/instance"
 origin=https://localhost:18443
@@ -259,13 +265,13 @@ prepare_images() {
   build_tag=building-$$
   retry=$(text retry)
   temporary_images="lumen-install-check:$build_tag lumen-server-api:$build_tag lumen-server-web:$build_tag lumen-code-runtime:$build_tag lumen-rest-server:$build_tag"
-  say step_check
+  step=$((step + 1)); say step_check "$step" "$steps"
   engine build --target preflight -f "$source_root/deploy/Dockerfile" -t "lumen-install-check:$build_tag" "$source_root" || fail check_build_failed "$retry"
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" "lumen-install-check:$build_tag" preflight || fail system_check_failed
   docker_root=$(engine info --format '{{.DockerRootDir}}')
   # For information only: some file systems refuse this to a user who may use Docker but not look into its folder.
   if [ -d "$docker_root" ]; then df -h "$docker_root" 2>/dev/null || true; fi
-  say step_build
+  step=$((step + 1)); say step_build "$step" "$steps"
   engine build -f "$source_root/deploy/Dockerfile" -t "lumen-server-api:$build_tag" "$source_root" || fail image_build_failed API "$retry"
   engine build -f "$source_root/deploy/Dockerfile.web" -t "lumen-server-web:$build_tag" "$source_root" || fail image_build_failed Web "$retry"
   engine build -f "$source_root/deploy/Dockerfile.code-runtime" -t "lumen-code-runtime:$build_tag" "$source_root" || fail image_build_failed Code "$retry"
@@ -302,9 +308,15 @@ open_link() {
   xdg-open "$link" >/dev/null 2>&1 &
  fi
 }
+# Steps are shown as n/m: starting the services is one; install prepares first; building the images (in the source tree when it
+# has none or with --build, and for Kubernetes) checks the machine and builds, two more.
+step=0
+steps=1
+[ "$action" != install ] || steps=2
 if [ "$kubernetes" = true ]; then
  [ -n "$source_root" ] || fail kube_needs_source
  [ "$directory_given" = false ] && [ -z "$bind$email" ] || fail kube_flags
+ steps=2
  . "$package/kubernetes.sh"
  exit
 fi
@@ -326,12 +338,22 @@ case "$action" in install|start|stop)
   # those moments, so that a call that comes just then does not fail.
   flock -n 9 || {
    say update_wait
-   flock -w 40 9 || fail update_running
+   flock -w 40 9 || fail update_running "$self"
   }
  fi;;
 esac
 if [ -e "$directory/updater-api/maintenance" ]; then
- case "$action" in install|start|stop) fail maintenance;; esac
+ case "$action" in
+  install)
+   [ -f "$directory/updater/state.json" ] || fail maintenance "$self"
+   # The update service holds the lock while it works, and the lock is free: the update was left behind (a power cut,
+   # a full disk). The install command is the way out of it.
+   exec 9>&-
+   sh "$package/updates" start --directory "$directory"
+   exec 9>"$directory/updater-api/operation.lock"
+   flock -w 40 9 || fail update_running "$self";;
+  start|stop) fail maintenance "$self";;
+ esac
 fi
 image_env="$package/images.env"
 # Package images that this call installs into the data folder.
@@ -342,6 +364,7 @@ if [ -n "$source_root" ]; then
   fail folder_not_empty "$directory"
  fi
  if [ "$action" = install ] && { [ "$build" = true ] || [ ! -f "$image_env" ]; }; then
+  steps=$((steps + 2))
   prepare_images
  fi
 elif [ -f "$directory/images.env" ] && { [ "$action" != install ] || [ -d "$directory/updater" ]; }; then
@@ -367,17 +390,19 @@ compose() {
  fi
  engine compose --project-name "$name" --project-directory "$directory" --env-file "$image_env" --env-file "$directory/.env" -f "$directory/compose.yaml" "$@"
 }
+# The public root of the authority with which Lumen issues its certificate without an own domain.
+certificate() { compose exec -T web cat /data/caddy/pki/authorities/local/root.crt; }
 probe() {
  web=$(compose ps -q web)
- [ -n "$web" ] || fail web_not_running "$directory"
+ [ -n "$web" ] || fail web_not_running "$self" "$directory"
  engine run --rm --network="container:$web" --volumes-from "$web:ro" --read-only --user 0:0 --cap-drop=ALL --security-opt=no-new-privileges \
-  --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail web_unreachable "$directory"
+  --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install probe --origin "$origin" || fail web_unreachable "$self" "$directory"
 }
 case "$action" in
  install)
   engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || engine pull "$LUMEN_API_IMAGE"
   engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --env "LUMEN_LANG=$lang" --entrypoint /usr/local/bin/lumen-backend "$LUMEN_API_IMAGE" container-install preflight
-  say step_prepare
+  step=$((step + 1)); say step_prepare "$step" "$steps"
   if [ ! -e "$directory/.env" ]; then
    case "$origin" in http://localhost:*|http://localhost|http://127.0.0.1:*|https://localhost:*|https://localhost|https://127.0.0.1:*) bind=${bind:-127.0.0.1};; *) bind=${bind:-0.0.0.0};; esac
    ids=$(engine network ls -q)
@@ -419,26 +444,59 @@ done
 case "$action" in
  install|start)
   if [ "$pull" = true ]; then compose pull; fi
-  say step_start
+  step=$((step + 1)); say step_start "$step" "$steps"
+  # A first database setup that is cut off (power cut, restart) leaves half a database that PostgreSQL never opens
+  # again. The note is made while the database folder is empty and removed once the database listens on the network,
+  # which it only does when it is set up. Nothing else has started before that, so a database with a note holds nothing:
+  # the next call moves it aside and sets it up anew. A database without a note is never touched.
+  note=$directory/database-unfinished
+  # As root, which the database folder asks for.
+  in_data_folder() { engine run --rm --network=none --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/data" --entrypoint sh "$LUMEN_DB_IMAGE" -c "$1"; }
+  if [ -e "$note" ]; then
+   compose rm --stop --force db
+   # Out of the database folder: PostgreSQL does not start next to another database.
+   in_data_folder 'for d in /data/db/*; do [ ! -e "$d" ] || mv "$d" "/data/database-unfinished-$(date +%s)-${d##*/}"; done'
+  # Empty only if the folder could be read: a failed look must never pass for an empty database.
+  elif in_data_folder 'inside=$(ls -A /data/db/) && [ -z "$inside" ]'; then
+   : > "$note"
+  fi
+  if [ -e "$note" ]; then
+   # --wait gives up at once when the database stops. Its health check already passes during the setup, so the network
+   # is asked afterwards.
+   compose up -d --wait --wait-timeout 180 db || fail start_failed "$self" "$directory"
+   tries=0
+   until compose exec -T db pg_isready -q -h 127.0.0.1 -U lumen >/dev/null 2>&1; do
+    tries=$((tries + 1)); [ "$tries" -lt 120 ] || fail start_failed "$self" "$directory"
+    sleep 1
+   done
+   rm -f -- "$note"
+  fi
   # worker and code-runtime keep the network api had when they started. After a stop or restart of api by hand they
   # have none (code-runtime still reports healthy), the database keeps the clock lock of the cut-off worker, and `up`
   # changes none of that. So unless all three run in one network, everything is stopped first; nothing is removed.
   # if worker and code-runtime were also restarted by hand, a clock lock left behind goes unnoticed here.
   net() { compose exec -T "$1" readlink /proc/self/ns/net 2>/dev/null; }
   api_net=$(net api) && [ "$(net code-runtime)" = "$api_net" ] && [ "$(net worker)" = "$api_net" ] || compose stop
-  compose up -d --wait --wait-timeout 180 || fail start_failed "$directory"
+  compose up -d --wait --wait-timeout 180 || fail start_failed "$self" "$directory"
   probe
   say ready "$origin" "$directory"
-  if [ "$action" = install ]; then
+  # install.sh ends with these steps itself.
+  if [ "$action" = install ] && [ -z "${LUMEN_INSTALL_SH:-}" ]; then
    link=$(helper link)
-   say setup_link "$link"
+   if [ "${origin#https://}" != "$origin" ] && grep -qx 'LUMEN_TLS="internal"' "$directory/.env"; then
+    say certificate_steps "$link"
+    if pem=$(certificate); then
+     say certificate_fingerprint "$(printf '%s\n' "$pem" | sed '/^-----/d' | base64 -d | sha256sum | sed 's/ .*//;s/../&:/g;s/:$//' | tr a-f A-F)"
+    fi
+   else
+    say setup_link "$link"
+   fi
    open_link
-   case "$origin" in https://*) say certificate_warning "$directory";; esac
   fi
   ;;
  stop) compose stop;;
  status) compose ps;;
  logs) compose logs --tail=80 api worker code-runtime web;;
  link) helper link;;
- certificate) compose exec -T web cat /data/caddy/pki/authorities/local/root.crt;;
+ certificate) certificate;;
 esac

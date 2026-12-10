@@ -1,5 +1,5 @@
-use crate::model::*;
-use anyhow::{Context, Result, ensure};
+use crate::{model::*, renewal::Itself};
+use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::Utc;
 use ring::rand::{SecureRandom, SystemRandom};
@@ -10,6 +10,7 @@ use std::{
     os::unix::fs::{OpenOptionsExt, PermissionsExt, chown},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{process::Command, sync::Mutex as AsyncMutex};
 
@@ -78,6 +79,14 @@ pub struct Runtime {
     pub state: Mutex<State>,
     pub operation: Arc<AsyncMutex<()>>,
     pub client: reqwest::Client,
+    /// This service's container; without one (the tests) it never replaces itself.
+    pub itself: Option<Itself>,
+    /// The lock of the one running update service, held until it hands over to its successor.
+    pub process: Mutex<Option<fs::File>>,
+    /// Ends the process, so that Docker starts it again.
+    pub restart: tokio::sync::Notify,
+    /// One step of the waits of a renewal; only the tests set a shorter one.
+    pub tick: Duration,
 }
 
 pub fn root_metadata(root: &Path) -> Result<Value> {
@@ -256,6 +265,7 @@ impl Runtime {
         let client = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(30))
             .build()?;
         Ok(Self {
@@ -266,6 +276,10 @@ impl Runtime {
             state: Mutex::new(state),
             operation: Arc::new(AsyncMutex::new(())),
             client,
+            itself: None,
+            process: Mutex::new(None),
+            restart: tokio::sync::Notify::new(),
+            tick: Duration::from_secs(1),
         })
     }
 
@@ -348,18 +362,23 @@ impl Runtime {
             .as_ref()
             .zip(s.previous.as_ref())
             .is_some_and(|(a, b)| a.schema == b.schema && a.images.get("db") == b.images.get("db"));
-        json!({"available":true,"manager":"docker","phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,"busy":self.operation.try_lock().is_err()})
+        json!({"available":true,"manager":"docker","renews":true,"phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,"busy":self.operation.try_lock().is_err()})
     }
 
-    pub fn recovery_failure(&self, error: &anyhow::Error) -> Result<()> {
+    /// Adds an error to the private diagnosis file.
+    pub fn diagnose(&self, key: &str, error: &anyhow::Error) -> Result<()> {
         let path = self.home.join("diagnostic.json");
         let mut diagnostic = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .unwrap_or_else(|| json!({}));
         // Command errors contain only our fixed message, never child output or arguments.
-        diagnostic["recovery_error"] = json!(format!("{error:#}"));
-        atomic(&path, &serde_json::to_vec(&diagnostic)?)?;
+        diagnostic[key] = json!(format!("{error:#}"));
+        atomic(&path, &serde_json::to_vec(&diagnostic)?)
+    }
+
+    pub fn recovery_failure(&self, error: &anyhow::Error) -> Result<()> {
+        self.diagnose("recovery_error", error)?;
         let opening = matches!(
             self.state.lock().unwrap().phase.as_str(),
             "opening" | "opening_failed"
@@ -371,9 +390,12 @@ impl Runtime {
         )
     }
 
-    async fn command(&self, binary: &str, args: &[&str]) -> Result<String> {
+    pub(crate) async fn command(&self, binary: &str, args: &[&str]) -> Result<String> {
         let output = Command::new(binary)
             .args(args)
+            // restic without its cache: the repository is on the same disk, and a cache that a power cut left half
+            // written makes every later backup fail.
+            .args((binary == "restic").then_some("--no-cache"))
             .env_clear()
             .env("PATH", &self.programs)
             .env("HOME", &self.home)
@@ -386,7 +408,8 @@ impl Runtime {
             .output()
             .await?;
         // Keep diagnostics private; never return child output through the control API.
-        if !output.status.success() && args.first() != Some(&"inspect") {
+        // A look at a container that is not there, or an image that is still used, is no fault to record.
+        if !output.status.success() && !matches!(args.first(), Some(&"inspect" | &"image")) {
             let mut diagnostic = String::from_utf8_lossy(&output.stderr).into_owned();
             let mut secrets = vec![];
             if let Some((username, token)) = self.config.login() {
@@ -419,7 +442,7 @@ impl Runtime {
         Ok(String::from_utf8(output.stdout)?)
     }
 
-    async fn docker(&self, args: &[&str]) -> Result<String> {
+    pub(crate) async fn docker(&self, args: &[&str]) -> Result<String> {
         self.command("docker", args).await
     }
 
@@ -430,8 +453,9 @@ impl Runtime {
             metadata["name"].as_str().unwrap()
         );
         let containers = self.docker(&["ps", "-aq", "--filter", &filter]).await?;
+        // A power cut in the middle of a recovery can leave no container at all; the recovery brings them back.
         ensure!(
-            !containers.trim().is_empty(),
+            !containers.trim().is_empty() || self.state.lock().unwrap().recovery.is_some(),
             "Für diese Installation wurden keine Container gefunden."
         );
         for id in containers.split_whitespace() {
@@ -532,7 +556,7 @@ impl Runtime {
     }
 
     /// Compose with the installed version.
-    async fn compose(&self, args: &[&str]) -> Result<String> {
+    pub(crate) async fn compose(&self, args: &[&str]) -> Result<String> {
         self.compose_of(&self.root, args).await
     }
 
@@ -569,7 +593,12 @@ impl Runtime {
 
     pub async fn check(&self) -> Result<()> {
         self.phase("checking", "Freigegebene Version wird geprüft.")?;
-        let mut response = self.channel_request().send().await?;
+        // Without Internet the request fails before there is an answer; the reason is the same for the person at the host.
+        let mut response = self
+            .channel_request()
+            .send()
+            .await
+            .map_err(|_| anyhow!("Versionskanal ist nicht erreichbar."))?;
         let status = response.status();
         ensure!(
             status.is_success(),
@@ -577,7 +606,7 @@ impl Runtime {
             match (status.as_u16(), self.config.login().is_some()) {
                 (401 | 403, true) => "Der Versionskanal hat die Anmeldung abgewiesen.",
                 (401 | 403, false) =>
-                    "Der Versionskanal verlangt eine Anmeldung. Am Server ./lumen updates configure --login ausführen.",
+                    "Der Versionskanal verlangt eine Anmeldung. Am Server sudo /srv/lumen/lumen updates configure --login ausführen.",
                 _ => "Versionskanal ist nicht erreichbar.",
             }
         );
@@ -647,10 +676,26 @@ impl Runtime {
         })
     }
 
+    /// A restic that was cut off (power cut, restart of the server) leaves its lock in the repository, and restic never
+    /// removes it by itself: every later backup and every restore would fail. Only this service uses the repository,
+    /// one operation at a time, so a lock that is there when an operation begins is such a leftover.
+    async fn unlock_backups(&self) -> Result<()> {
+        self.command("restic", &["unlock", "--remove-all"]).await?;
+        Ok(())
+    }
+
     async fn backup(&self) -> Result<String> {
-        if !self.home.join("backups/config").exists() {
+        let repository = self.home.join("backups");
+        if !repository.join("config").exists() {
+            // An `init` that was cut off left keys without a config, and restic then refuses to try again. Without a
+            // config there never was a backup; the leftover is moved aside, not deleted.
+            if repository.exists() {
+                let aside = format!("backups.unfinished-{}", Utc::now().timestamp());
+                fs::rename(&repository, self.home.join(aside))?;
+            }
             self.command("restic", &["init"]).await?;
         }
+        self.unlock_backups().await?;
         self.command("restic", &["snapshots", "--json"]).await?;
         let excluded = self.home.to_str().unwrap();
         let socket = self.root.join("updater-api");
@@ -772,7 +817,9 @@ impl Runtime {
                 .is_none_or(|c| release.schema >= c.schema),
             "Ein älterer Datenvertrag benötigt eine geplante Wiederherstellung."
         );
-        self.switch_release(release, None).await
+        self.switch_release(release, None).await?;
+        // Only an installation renews the update service: going back never brings an older one.
+        self.renew().await
     }
 
     async fn switch_release(&self, release: Release, held_sequence: Option<u64>) -> Result<()> {
@@ -789,8 +836,9 @@ impl Runtime {
             .context("Der Update-Dienst kann die Einstellungen dieser Version nicht mit .env und compose.override.yaml verwenden.")?;
         self.verify_maintenance_protocol().await?;
         let before = read_images(&self.root.join("images.env"))?;
-        let before_settings = fs::read_to_string(self.root.join("compose.yaml"))
-            .context("compose.yaml fehlt im Datenordner. Am Server ./lumen install ausführen.")?;
+        let before_settings = fs::read_to_string(self.root.join("compose.yaml")).context(
+            "compose.yaml fehlt im Datenordner. Am Server sudo /srv/lumen/lumen install ausführen.",
+        )?;
         self.change(|s| {
             s.recovery = Some(Recovery {
                 images: before.clone(),
@@ -848,20 +896,52 @@ impl Runtime {
         write_images(&self.root.join("images.env"), &release.images)?;
         self.validate(true).await?;
         // Persist commitment before opening writes; crash recovery must never rewind accepted data.
+        let renewal = held_sequence
+            .is_none()
+            .then(|| self.renewal_for(&release))
+            .flatten();
+        let renews = renewal.is_some();
+        let mut dropped = None;
         self.change(|s| {
+            dropped = s.previous.take();
             s.previous = s.current.clone();
             s.current = Some(release);
             s.held_sequence = held_sequence;
             s.held_by_choice = held_sequence.is_some();
+            s.renewal = renewal;
             s.recovery = None;
             s.phase = "opening".into();
             s.message = "Version geprüft. Zugang wird geöffnet.".into();
         })?;
         self.reopen().await?;
+        if let Some(dropped) = dropped {
+            self.remove_images(dropped).await;
+        }
+        if renews {
+            // `renew` says what happens next.
+            return Ok(());
+        }
         self.phase("complete", "Lumen wurde aktualisiert und ist bereit.")
     }
 
-    pub async fn recover(&self) -> Result<()> {
+    /// The images that neither the running nor the previous version uses go, so that updates do not fill the disk.
+    /// Docker itself keeps what a container still uses.
+    async fn remove_images(&self, old: Release) {
+        let kept: Vec<String> = {
+            let s = self.state.lock().unwrap();
+            [&s.current, &s.previous]
+                .into_iter()
+                .flatten()
+                .flat_map(|release| release.images.values().cloned())
+                .collect()
+        };
+        for image in old.images.values().filter(|image| !kept.contains(image)) {
+            let _ = self.docker(&["image", "rm", image]).await;
+        }
+    }
+
+    /// `interrupted`: the switch was cut off by a restart, not by an error of its own.
+    pub async fn recover(&self, interrupted: bool) -> Result<()> {
         let saved = self.state.lock().unwrap().clone();
         let Some(recovery) = saved.recovery else {
             if matches!(saved.phase.as_str(), "opening" | "opening_failed") {
@@ -895,6 +975,8 @@ impl Runtime {
                 snapshot.len() == 64 && snapshot.bytes().all(|c| c.is_ascii_hexdigit()),
                 "Ungültiger Sicherungsnachweis."
             );
+            // The restore that this one repeats may have been cut off itself.
+            self.unlock_backups().await?;
             self.command("restic", &["check"]).await?;
             root_metadata(&self.root)?;
             for name in ["app", "db", "keys", "backups", "caddy-data", "caddy-config"] {
@@ -936,7 +1018,13 @@ impl Runtime {
         self.reopen().await?;
         self.phase(
             "recovered",
-            "Bisheriger Stand ist wieder aktiv. Neue Version wurde nicht übernommen.",
+            if interrupted {
+                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil ein Neustart die Installation unterbrochen hat."
+            } else if recovery.changed {
+                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil sie nicht gesund gestartet ist."
+            } else {
+                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil die Sicherung davor nicht gelungen ist. Meist fehlt Speicherplatz auf dem Server: Platz schaffen und noch einmal installieren."
+            },
         )
     }
 
@@ -1009,6 +1097,58 @@ mod tests {
             .recovery_failure(&anyhow::anyhow!("synthetic failure"))
             .unwrap();
         assert_eq!(runtime.state.lock().unwrap().phase, "opening_failed");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A power cut leaves restic's lock, or half an `init`, behind. The next backup has to work all the same. The
+    /// stand-in behaves like restic 0.19: `check` refuses while a lock is there, `init` refuses where keys are.
+    #[tokio::test]
+    async fn a_backup_works_after_a_power_cut_left_a_lock_or_half_a_repository() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let root = std::env::temp_dir().join(format!("lumen-update-lock-{}", std::process::id()));
+        let repository = root.join("updater/backups");
+        fs::create_dir_all(repository.join("keys")).unwrap();
+        fs::create_dir_all(root.join("bin")).unwrap();
+        fs::write(
+            root.join(".lumen-install.json"),
+            serde_json::to_vec(&json!({"format":1,"host_dir":root,"name":"synthetic"})).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("updater/config.json"),
+            serde_json::to_vec(&Config {
+                channel: "https://example.test/release.json".into(),
+                registry: "example.test/lumen".into(),
+                username: None,
+                token: None,
+                public_key: String::new(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let restic = r#"#!/bin/sh
+case "$1" in
+init) [ ! -e REPO/keys ] || exit 1; mkdir -p REPO/keys; : > REPO/config;;
+unlock) rm -f REPO/lock;;
+check) [ ! -e REPO/lock ] || exit 11;;
+backup) echo '{"snapshot_id":"abc"}';;
+esac
+"#
+        .replace("REPO", repository.to_str().unwrap());
+        fs::write(root.join("bin/restic"), restic).unwrap();
+        fs::set_permissions(root.join("bin/restic"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut runtime = Runtime::open(root.clone()).unwrap();
+        runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
+        // Half an `init`: keys, no config.
+        assert_eq!(runtime.backup().await.unwrap(), "abc");
+        // A lock left behind.
+        fs::write(repository.join("lock"), "").unwrap();
+        assert_eq!(runtime.backup().await.unwrap(), "abc");
+        // What was there is moved aside, not deleted.
+        assert!(fs::read_dir(root.join("updater")).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name();
+            name.to_string_lossy().starts_with("backups.unfinished-")
+        }));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1246,7 +1386,8 @@ esac
                 .as_ref(),
         )
         .unwrap();
-        // Release `n` is built from images with the digest `n`; its API image holds `settings`.
+        // Release `n` is built from images with the digest `n`; its API image holds `settings`. From 5 on a release
+        // also names an update service.
         let release = |n: u64, settings: &str| {
             let digest = n.to_string().repeat(64);
             write(&format!("in-image/{digest}"), settings);
@@ -1261,6 +1402,7 @@ esac
                 // The database image stays the same, as the way back requires.
                 images: ROLES
                     .into_iter()
+                    .chain((n >= 5).then_some("updater"))
                     .map(|r| {
                         let digest = if r == "db" {
                             "d".repeat(64)
@@ -1361,7 +1503,7 @@ esac
         assert!(runtime.install(4).await.is_err());
         assert_eq!(read("compose.yaml"), "BROKEN\n");
         fs::write(root.join("calls"), "").unwrap();
-        runtime.recover().await.unwrap();
+        runtime.recover(false).await.unwrap();
         // What only the failed version had goes as an orphan, with its own grace period.
         assert!(read("calls").contains(" down --remove-orphans\n"));
         assert_eq!(read("at-down"), "small\n");
@@ -1371,7 +1513,74 @@ esac
             installed.images
         );
         assert_eq!(runtime.state.lock().unwrap().phase, "recovered");
+        assert!(
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .message
+                .ends_with("nicht gesund gestartet ist.")
+        );
         assert_eq!(own_files(), own);
+
+        // An installation renews the update service. This stand-in never gets ready: the app is on the new version, the
+        // old service stays and says so. What neither this nor the previous version uses is removed.
+        runtime.tick = std::time::Duration::from_millis(1);
+        runtime.itself = Some(Itself {
+            id: "old".into(),
+            name: "synthetic-updater".into(),
+            image: format!("example.test/lumen/updater@sha256:{}", "0".repeat(64)),
+            package: None,
+        });
+        let (renewing, envelope) = release(5, "small\n");
+        runtime
+            .change(|s| {
+                s.candidate = Some(envelope);
+                s.downloaded = Some(5);
+            })
+            .unwrap();
+        fs::write(root.join("calls"), "").unwrap();
+        runtime.install(5).await.unwrap();
+        let state = runtime.state.lock().unwrap().clone();
+        assert_eq!(state.current, Some(renewing));
+        assert!(state.renewal.is_none() && state.phase == "complete");
+        assert!(
+            state
+                .message
+                .contains("Der Update-Dienst ließ sich nicht erneuern")
+        );
+        let calls = read("calls");
+        assert!(calls.contains(" spawn ") && calls.contains("rm -f synthetic-updater-next\n"));
+        let removed = |role: &str, digit: &str| {
+            calls.contains(&format!(
+                "image rm example.test/lumen/{role}@sha256:{}\n",
+                digit.repeat(64)
+            ))
+        };
+        assert!(removed("api", "3") && removed("web", "3"));
+        assert!(!removed("db", "d") && !removed("api", "1") && !removed("api", "5"));
+
+        // Going back never brings another update service.
+        fs::write(root.join("calls"), "").unwrap();
+        runtime.rollback(1).await.unwrap();
+        assert!(!read("calls").contains(" spawn "));
+
+        // A power cut in the middle of a recovery can leave no container at all; the service still starts and recovers.
+        write("bin/docker", "#!/bin/sh\n");
+        assert!(runtime.verify_installation().await.is_err());
+        runtime
+            .change(|s| {
+                s.recovery = Some(Recovery {
+                    images: installed.images.clone(),
+                    settings: "small\n".into(),
+                    current: None,
+                    snapshot: None,
+                    changed: false,
+                    target_sequence: 5,
+                })
+            })
+            .unwrap();
+        runtime.verify_installation().await.unwrap();
         fs::remove_dir_all(root).unwrap();
     }
     /// A public key as the package keeps it: the PEM file of the key a release is signed with.

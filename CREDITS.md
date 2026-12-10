@@ -9,8 +9,8 @@ LGPL and MPL programs that ship in our images is offered in `licenses/SOURCE-OFF
 
 ## Models
 
-- **U2-Net** (Xuebin Qin and co-authors, code Apache-2.0) cuts the subject out of a photo. Shipped
-  today; being replaced by **BiRefNet_lite** (Zheng Peng and contributors, MIT) in an upcoming release.
+- **BiRefNet_lite** (Peng Zheng and co-authors, MIT, github.com/ZhengPeng7/BiRefNet) cuts the subject out of a
+  photo.
 - **CLIP ViT-B/32** (trained on LAION-2B with OpenCLIP, MIT) tells what a photo shows, so that photos can
   be sorted into categories. Shipped today; being replaced by **SigLIP 2** (Google, Apache-2.0) in an
   upcoming release.

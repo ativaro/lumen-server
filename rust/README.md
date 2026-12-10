@@ -433,18 +433,22 @@ into the shim `src/dlib.cpp`. Building the crate needs a C++ compiler and
 
 `lumen-photo-ai edit DIR MODELS` runs the editing models on the raster
 `edit-source.png` (8-bit RGB or RGBA, nothing else is accepted) for the recipe in
-`recipe.json`: cutout with U²-Net (`mask.png`, and the mask times the picture's
-alpha as the alpha of `variant.png`), upscale and restore with Real-ESRGAN's
+`recipe.json`: cutout with BiRefNet_lite at 1024 x 1024 (`mask.png`, and the mask
+times the picture's alpha as the alpha of `variant.png`), upscale and restore with Real-ESRGAN's
 compact network over tiles of 128 pixels with a 36-pixel halo. `realesr.onnx`
 holds the parameters of both checkpoints and blends them in the graph from two
 scalar inputs, the strength and its complement, as the retired Python step
 blended the weights. `photo_codec.rs` starts it like the analysis, with 64 MiB
 file size and 900 processor seconds; its JSON line (`model.json`) names the
-upstream checkpoints with their checksums, which the worker checks and stores
-with the recipe. `u2net.onnx`, `realesr.onnx` and `edit.json` (checksums and
-PyTorch's values for fixed inputs) come from `deploy/convert_photo_edit.py` at
-image build time; `lumen-photo-ai check MODELS` covers them too. No Python
-program of the server runs in the image any more.
+models (upstream files and checkpoints) with their checksums, which the worker checks and stores
+with the recipe. `birefnet-lite.onnx` is the authors' ONNX file with each deformable
+convolution rewritten to the operator `DeformConv` (same weights; about 2 GiB of
+memory for a cutout instead of more than 6 GiB), `realesr.onnx` is Real-ESRGAN's network,
+and `edit.json` holds the checksums of the sources and of both files and PyTorch's
+values for a fixed input; all three come from `deploy/convert_photo_edit.py` at image
+build time, and `lumen-photo-ai check MODELS` covers all of them (the image build runs it
+inside the 6 GiB address space of an editing job). No Python program of the server runs
+in the image any more.
 
 For host-side photo tests build with `cargo build --locked --manifest-path rust/Cargo.toml`
 and set `LUMEN_RUST_TOOL_BINARY` to the absolute path of the resulting executable.

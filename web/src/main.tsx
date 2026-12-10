@@ -5,6 +5,7 @@ import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
 import { InstallationSetup } from "./installation-setup";
+import { DeviceSetup, DeviceSetupLink } from "./device-setup";
 import { AppIcon } from "./app-icon";
 import { AppNavigation, serverApps as nav } from "./app-navigation";
 import { useAccountPreferences } from "./sync-preferences";
@@ -139,6 +140,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
             ? tr("Lege dein persönliches Lumen-Konto an.")
             : tr("Melde dich an, um mit Lumen weiterzumachen.")}
         </p>
+        <DeviceSetupLink />
         <form
           onSubmit={async (e) => {
             e.preventDefault();
@@ -1472,6 +1474,6 @@ function Composer({
 void textsReady.then(() => createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {/* A guest link of a meeting asks for no account: nothing of the app starts for it. */}
-    <ErrorBoundary>{location.pathname === "/gast" ? <React.Suspense fallback={<Loading />}><Guest /></React.Suspense> : <App />}</ErrorBoundary>
+    <ErrorBoundary>{location.pathname === "/gast" ? <React.Suspense fallback={<Loading />}><Guest /></React.Suspense> : location.pathname === "/geraet-einrichten" ? <DeviceSetup /> : <App />}</ErrorBoundary>
   </React.StrictMode>,
 ));

@@ -381,14 +381,23 @@ atlas, which is in the public domain; Natural Earth asks for no credit
 
 ## Local photo editing models
 
-- U²-Net architecture and code from
-  https://github.com/xuebinqin/U-2-Net, source revision
-  `ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29`, Apache-2.0. The pretrained general
-  `u2net.pth` weights, linked by the authors' README, carry no license statement of
-  their own in that source; they will be replaced by BiRefNet_lite in the next release.
-  No separate portrait/human dataset checkpoint is included. The unchanged
-  architecture is vendored with attribution in `deploy/photo_edit_vendor/` for the
-  image build.
+- BiRefNet_lite (Bilateral Reference for High-Resolution Dichotomous Image Segmentation;
+  Peng Zheng, Dehong Gao, Deng-Ping Fan, Li Liu, Jorma Laaksonen, Wanli Ouyang and
+  Nicu Sebe), MIT. The authors' ONNX file `onnx/model.onnx` (224005088 bytes, SHA-256
+  `5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333`) from
+  https://huggingface.co/onnx-community/BiRefNet_lite-ONNX at revision
+  `de15b22ba131738a16dff04aab8bdf8dc32e3ac1`. The code and the models are released under
+  the MIT License, "Copyright (c) 2024 ZhengPeng"; the license text of
+  https://github.com/ZhengPeng7/BiRefNet at commit `7982911c8eaf343995f73bf7d73f48a9a0e4fef6`
+  is retained unchanged at `licenses/photo-edit/BiRefNet-LICENSE` (SHA-256
+  `92a7089e0915fc32bc40067560b398f1e6a7a5958abd7d04eda393629a5acefb`), and the model card of
+  the ONNX repository (`license: mit`) at `licenses/photo-edit/BiRefNet_lite-ONNX-model-card.md`.
+  The base model is https://huggingface.co/ZhengPeng7/BiRefNet_lite. The image build rewrites the file
+  (`deploy/convert_photo_edit.py`): the weights and every other node stay, and each of its
+  20 deformable convolutions, which the file spells out in about 120 nodes each, becomes
+  one node of the ONNX operator `DeformConv` (opset 19) with the same offsets, modulation
+  and weights. No other BiRefNet weights are included. The card does not describe the
+  training data.
 - Real-ESRGAN SRVGGNetCompact from
   https://github.com/xinntao/Real-ESRGAN, revision
   `a4abfb2979a7bbff3f69f58f58ae324608821e27`, BSD-3-Clause. The official v0.2.5.0
@@ -396,13 +405,14 @@ atlas, which is in the public domain; Natural Earth asks for no credit
   The unused BasicSR registry wiring is removed from the architecture copy.
   Qualcomm's model distribution also identifies this trained model as BSD-3-Clause:
   https://huggingface.co/qualcomm/Real-ESRGAN-General-x4v3/blob/main/LICENSE.
-- Source licenses are retained in `licenses/photo-edit/`; exact weight sizes,
-  download sources and hashes are in `deploy/fetch_photo_edit_models.py`. The
-  image build exports both networks with these weights to ONNX
-  (`deploy/convert_photo_edit.py`: `u2net.onnx`; `realesr.onnx` with the
-  parameters of both Real-ESRGAN checkpoints); the image carries the exports,
-  not the checkpoint files or the architecture sources. They run in
-  `lumen-photo-ai` on ONNX Runtime. No model downloading at runtime.
+- Licenses and the model card are retained in `licenses/photo-edit/` (`BiRefNet-LICENSE`, `Real-ESRGAN-LICENSE`); exact file
+  sizes, download sources and hashes are in `deploy/fetch_photo_edit_models.py`. The
+  image build exports the Real-ESRGAN network with its weights to ONNX
+  (`deploy/convert_photo_edit.py`: `realesr.onnx` with the parameters of both
+  checkpoints) and rewrites BiRefNet_lite into `birefnet-lite.onnx` as described above.
+  The image carries these two files, not the checkpoint files, the authors' ONNX file or
+  the architecture sources. They run in `lumen-photo-ai` on ONNX Runtime. No model
+  downloading at runtime.
 
 ## Local photo text recognition
 

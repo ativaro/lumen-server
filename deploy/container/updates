@@ -23,8 +23,8 @@ text() { # key [value ...]
   en.docker_socket) fmt='The update service needs the local Docker socket /var/run/docker.sock.';;
   de.install_first) fmt='Zuerst Lumen installieren.';;
   en.install_first) fmt='Install Lumen first.';;
-  de.compose_missing) fmt='compose.yaml fehlt im Datenordner. Zuerst ./lumen install mit diesem Paket oder Quellstand ausführen.';;
-  en.compose_missing) fmt='compose.yaml is missing in the data folder. First run ./lumen install with this package or source version.';;
+  de.compose_missing) fmt='compose.yaml fehlt im Datenordner. Zuerst %s install mit diesem Paket oder Quellstand ausführen.';;
+  en.compose_missing) fmt='compose.yaml is missing in the data folder. First run %s install with this package or source version.';;
   de.image_missing) fmt='Updater-Image fehlt. Ein vollständiges Releasepaket verwenden oder im Quellrepository configure starten.';;
   en.image_missing) fmt='The update service image is missing. Use a complete release package, or run configure in the source repository.';;
   de.image_invalid) fmt='Ungültiges Updater-Image.';;
@@ -43,14 +43,18 @@ text() { # key [value ...]
   en.prompt_token) fmt='Read-only package token: ';;
   de.flock_missing) fmt='flock fehlt; den Update-Dienst nicht während eines Updatevorgangs ersetzen.';;
   en.flock_missing) fmt='flock is missing; do not replace the update service during an update.';;
-  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst updates status prüfen.';;
-  en.update_running) fmt='An update is in progress. Run ./lumen updates status first.';;
+  de.update_running) fmt='Ein Updatevorgang läuft. Zuerst %s updates status ausführen.';;
+  en.update_running) fmt='An update is in progress. Run %s updates status first.';;
   de.running) fmt='Update-Dienst läuft bereits. Verwaltung: Einstellungen → Server → Updates.';;
   en.running) fmt='The update service is already running. Manage it under Settings → Server → Updates.';;
   de.replaced) fmt='Bisherigen Update-Dienst ersetzt.';;
   en.replaced) fmt='The previous update service was replaced.';;
   de.started) fmt='Update-Dienst gestartet. Verwaltung: Einstellungen → Server → Updates.';;
   en.started) fmt='Update service started. Manage it under Settings → Server → Updates.';;
+  de.finishing) fmt='Das letzte Update wurde nicht abgeschlossen. Es wird jetzt zu Ende gebracht; das kann einige Minuten dauern …';;
+  en.finishing) fmt='The last update was not finished. Finishing it now; this can take a few minutes …';;
+  de.unfinished) fmt='Das letzte Update ließ sich nicht abschließen. Daten und Sicherung sind erhalten. Freien Speicher prüfen (df -h), den Server neu starten und denselben Befehl noch einmal ausführen. Die Ursache steht in %s/updater/diagnostic.json';;
+  en.unfinished) fmt='The last update could not be finished. Your data and the backup are kept. Check the free storage (df -h), restart the server and run the same command again. The cause is in %s/updater/diagnostic.json';;
   de.sequence_needed) fmt='--sequence mit geprüfter Versionsnummer angeben.';;
   en.sequence_needed) fmt='Give --sequence with a checked version number.';;
   de.commands) fmt='Befehle: configure, start, status, check, download, install, rollback';;
@@ -69,6 +73,10 @@ if [ -f "$package/../../deploy/Dockerfile.updater" ]; then
  source_root=$(CDPATH= cd -- "$package/../.." && pwd -P)
  directory="${XDG_DATA_HOME:-$HOME/.local/share}/lumen-server/instance"
 fi
+# The command that the messages name: ./lumen in the source tree, else the installed package (a folder only the administrator
+# may read), as the launcher and install.sh say it.
+self=./lumen
+[ -n "$source_root" ] || self="sudo $package/lumen"
 # Channel, registry and the public key of the signature come with the release package (update-source.json,
 # release.pub). Only an operator with a channel of their own names them.
 channel=
@@ -98,7 +106,7 @@ image_file="$directory/updater.image"
 # configure and start set up the update service that this package or source brings; the other commands only talk to
 # the one that runs. A self-built one is built again (from Docker's cache while the source is unchanged).
 case "$action" in configure|start)
- [ -f "$directory/compose.yaml" ] || fail compose_missing
+ [ -f "$directory/compose.yaml" ] || fail compose_missing "$self"
  if [ -n "$source_root" ]; then
   build_image="lumen-server-updater:building-$$"
   docker build -f "$source_root/deploy/Dockerfile.updater" -t "$build_image" "$source_root"
@@ -145,6 +153,10 @@ configure_service() {
   docker run --rm --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges -v "$directory:$directory" -v "$package:/run/package:ro" -v "${key:-/dev/null}:/run/release.pub:ro" "$image" "$@" </dev/null
  fi
 }
+# An update or a restore that was left open: it is marked as such, or the service gave up on it.
+unfinished() {
+ [ -e "$directory/updater-api/maintenance" ] || grep -Eqs '"phase":"(recovery|opening)_failed"' "$directory/updater/state.json"
+}
 case "$action" in
  configure)
   configure_service
@@ -153,7 +165,11 @@ case "$action" in
   # A release package names its own channel and key: the service then starts without a setup of its own.
   if [ ! -f "$directory/updater/config.json" ]; then configure_service; fi
   state=$(docker inspect --format '{{.State.Status}} {{.Config.Image}}' "$container" 2>/dev/null || true)
-  if [ "$state" = "running $image" ]; then
+  # With something left open, a running service is replaced too (unless it is at work, see the lock below): a fresh
+  # one finishes it when it starts.
+  stuck=
+  if unfinished; then stuck=1; fi
+  if [ "$state" = "running $image" ] && [ -z "$stuck" ]; then
    say running
    exit 0
   fi
@@ -161,14 +177,31 @@ case "$action" in
    # The service holds this lock while it switches or recovers; it is never replaced in the middle of that.
    command -v flock >/dev/null 2>&1 || fail flock_missing
    exec 9>"$directory/updater-api/operation.lock"
-   flock -n 9 || fail update_running
+   flock -n 9 || fail update_running "$self"
    docker rm -f "$container" >/dev/null
    # Released before the new service starts: it takes the lock itself.
    exec 9>&-
   fi
-  docker run -d --name "$container" --restart unless-stopped --read-only --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges --log-opt max-size=10m --log-opt max-file=3 --tmpfs /tmp:mode=1777 -v /var/run/docker.sock:/var/run/docker.sock -v "$directory:$directory" -v "$directory/updater-api:/run/lumen-updater" "$image" serve "$directory" >/dev/null
+  # A successor left behind by a renewal that was cut off would keep the new service waiting.
+  docker rm -f "$container-next" >/dev/null 2>&1 || true
+  # The image itself knows how it has to run (`spawn`). A release package also names its folder: the service then keeps
+  # the programs in it up to date. A source tree stays as it is.
+  set --
+  [ -n "$source_root" ] || set -- --package "$package"
+  docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges -v /var/run/docker.sock:/var/run/docker.sock "$image" spawn "$directory" "$container" "$image" "$@" >/dev/null
   [ -z "$state" ] || say replaced
-  say started;;
+  say started
+  if [ -n "$stuck" ]; then
+   say finishing
+   # The service answers once it has finished.
+   tries=0
+   until docker exec "$container" lumen-updater call "$directory" '{"action":"status"}' >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 360 ] || break
+    sleep 5
+   done
+   ! unfinished || fail unfinished "$directory"
+  fi;;
  status|check|download)
   docker exec "$container" lumen-updater call "$directory" "{\"action\":\"$action\"}";;
  install|rollback)

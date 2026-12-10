@@ -270,7 +270,7 @@ impl<G: Guard> Photo<'_, G> {
             std::fs::write(work.path().join("recipe.json"), raw).map_err(other)?;
         }
         let operation = recipe.and_then(|recipe| recipe["operation"].as_str());
-        let enhanced = matches!(operation, Some("cutout" | "upscale" | "restore"));
+        let enhanced = crate::photo_recipe::loads_model(operation);
         let mode = if task["kind"] == "photo_ocr" {
             "ocr"
         } else if enhanced {
@@ -334,7 +334,7 @@ impl<G: Guard> Photo<'_, G> {
                 .ok_or_else(|| shown("Ungültiger Modellbericht."))
                 .and_then(|raw| serde_json::from_slice(&raw).map_err(other))?;
             let expected = if operation == Some("cutout") {
-                json!({"u2net.pth":"10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58"})
+                json!({"birefnet-lite-source.onnx":"5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333"})
             } else {
                 json!({"realesr-general-x4v3.pth":"8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
                     "realesr-general-wdn-x4v3.pth":"1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca"})

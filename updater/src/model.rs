@@ -125,8 +125,9 @@ pub struct Recovery {
     pub target_sequence: u64,
 }
 
+/// Unknown fields are skipped: an update service that took over and failed may have written some.
 #[derive(Clone, Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct State {
     pub phase: String,
     pub message: String,
@@ -144,9 +145,17 @@ pub struct State {
     pub attempted_day: String,
     pub recovery: Option<Recovery>,
     pub snapshot: Option<String>,
+    /// The new image of the update service, while it still has to take over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renewal: Option<String>,
 }
 
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    replace(path, data, 0o600)
+}
+
+/// Replaces a file in one step: it is the old one or the new one, never a part of either. The owner stays.
+pub fn replace(path: &Path, data: &[u8], mode: u32) -> Result<()> {
     let owner = match fs::symlink_metadata(path) {
         Ok(info) => {
             ensure!(
@@ -165,7 +174,7 @@ pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&temporary)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    file.set_permissions(fs::Permissions::from_mode(mode))?;
     file.write_all(data)?;
     if let Some((uid, gid)) = owner {
         chown(&temporary, Some(uid), Some(gid))?;

@@ -161,10 +161,10 @@ def analysis_runtime(monkeypatch, root, result=None):
 
 
 # The files `lumen-photo-ai edit` reads.
-EDIT_MODELS = ('u2net.onnx', 'realesr.onnx', 'edit.json')
-# The upstream checkpoints whose names and checksums `lumen-photo-ai edit` reports.
+EDIT_MODELS = ('birefnet-lite.onnx', 'realesr.onnx', 'edit.json')
+# The upstream model files and checkpoints whose names and checksums `lumen-photo-ai edit` reports.
 CHECKPOINTS = {
-    'cutout': {'u2net.pth': '10025a17f49cd3208afc342b589890e402ee63123d6f2d289a4a0903695cce58'},
+    'cutout': {'birefnet-lite-source.onnx': '5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333'},
     'upscale': {'realesr-general-x4v3.pth': '8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292',
                 'realesr-general-wdn-x4v3.pth': '1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca'},
 }

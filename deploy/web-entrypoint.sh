@@ -26,4 +26,8 @@ if [ "${LUMEN_WEB_TLS+x}" != x ]; then
         *) export LUMEN_WEB_TLS="tls ${LUMEN_TLS:-internal}" ;;
     esac
 fi
+# Only Caddy's own authority has a root that devices need; the Caddyfile offers it for download.
+if [ "$LUMEN_WEB_TLS" = 'tls internal' ]; then
+    export LUMEN_CA_FOLDER=/data/caddy/pki/authorities/local
+fi
 exec caddy "$@"
