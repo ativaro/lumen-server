@@ -227,6 +227,8 @@ const incidentStatus = (state: Incident["state"], settled: boolean | null) =>
   state === "closed" ? ["ok", "Geschlossen"] as const : settled ? ["warn", "Behoben, nicht geschlossen"] as const : ["bad", "Läuft"] as const;
 const clock = (value: string) => new Date(value).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 const urgencyWord = (urgency: Urgency) => urgencies.find(([id]) => id === urgency)![1];
+// A line of a Zeitleiste is the server's own text unless Lumen noted it („reads“, „memory“).
+const entrySaid = (entry: { kind: IncidentKind; text: string }) => entry.kind === "reads" || entry.kind === "memory" ? entry.text : tr(entry.text);
 const number = (value: number) => value.toLocaleString(locale(), { maximumFractionDigits: 2 });
 // What a breach says: beyond the Schwelle since when, or back within it and settling.
 const breachSaid = (breach: NonNullable<Metric["breach"]>) => `${tr(breach.under ? "wieder innerhalb der Schwelle" : breach.value === null ? "ohne Wert"
@@ -274,6 +276,8 @@ const sollScope = (row: Desired) => row.kind ? `${tr("Art")} „${tr(kinds[row.k
 const holdsWords = { yes: ["ok", "✓", "stimmt"], no: ["bad", "✕", "weicht ab"], unknown: ["unknown", "?", "unbekannt"] } as const;
 // The tag of a finding about a point of a Soll: a deviation, or a change that did not come from Lumen.
 const istTag = (ist: Ist) => ist.holds === "no" ? "Abweichung" : ist.changed_by === "other" ? "Nicht von Lumen" : "Soll";
+// The server's own finding: someone else changed a point that still holds or cannot be judged. All others are Lumen's words.
+const findingSaid = (row: Finding, text: string) => row.desired?.changed_by === "other" && row.desired.holds !== "no" ? tr(text) : text;
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 const rules = [
   "Ohne dein Ja ändert Lumen an deinen Systemen nichts: für einen Plan, oder im Voraus als Dauerfreigabe, die nur du im Browser erteilst.",
@@ -387,7 +391,7 @@ function StateTabs({ id, held, found, chosen, choose, empty, extra, act, foot }:
       <div className="infra-findings">
         {extra?.[chosen]}
         {rows.map(row => <div key={row.id} className="infra-finding">{row.severity !== "info" && <Mark grade={row.severity} word={false}/>}
-          <div><span>{row.title}</span>{row.text && <small className="infra-text">{row.text}</small>}<Sources rows={row.sources}/></div>{act(row)}</div>)}
+          <div><span>{findingSaid(row, row.title)}</span>{row.text && <small className="infra-text">{findingSaid(row, row.text)}</small>}<Sources rows={row.sources}/></div>{act(row)}</div>)}
         {!rows.length && !extra?.[chosen] && <p className="muted">{tr("Kein Befund.")}</p>}</div>
       <div className="infra-state-foot">{foot}</div>
     </div></section>;
@@ -435,7 +439,7 @@ function Metrics({ system, rows, systems, busy, reload, run }: { system: System;
           <Spark metric={row} points={points} limit={limit?.value}/>
           <p className="muted infra-meta">{values.length > 1 && `${tr("7 Tage")}: ${number(Math.min(...values))} – ${number(Math.max(...values))} ${row.unit} · `}
             {limit ? `${tr("Schwelle")}: ${limitSaid(limit, row.unit)}${limit.group ? ` · ${tr("Gruppe")} „${limit.group}“` : ""} · ${tr(limit.incident ? "Störfall eröffnen" : "Nur melden")}` : tr("Keine Schwelle")}</p>
-          {row.last?.error && <p className="infra-text infra-warn">{row.last.error}</p>}
+          {row.last?.error && <p className="infra-text infra-warn">{tr(row.last.error)}</p>}
           {row.proposed && <div className="infra-notice" role="group" aria-label={tr("Vorschlag von Lumen")}>
             <span><strong>{tr("Lumen schlägt vor")}: {limitSaid(row.proposed, row.unit)}{row.proposed.group ? ` ${tr("für die Gruppe")} „${row.proposed.group}“` : ""}.</strong> {row.proposed.reason}</span>
             <button data-need="manage" className="primary" disabled={busy} onClick={() => accept(row.proposed!, row)}>{tr("Übernehmen")}</button>
@@ -623,7 +627,7 @@ function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, r
   const writing = row.state === "closed" && !row.note_id && !!row.report_state && !terminal(row.report_state);
   const name = (system: string) => systems.find(item => item.id === system)?.name ?? row.systems.find(item => item.id === system)?.name ?? tr("System");
   return <article className="infra-incident" aria-labelledby="infra-incident-title">
-      <div className="infra-bar infra-incident-head">{home}<h2 id="infra-incident-title">{tr("Störfall")}: {row.title}</h2><Status kind={kind}>{tr(word)}</Status></div>
+      <div className="infra-bar infra-incident-head">{home}<h2 id="infra-incident-title">{tr("Störfall")}: {tr(row.title)}</h2><Status kind={kind}>{tr(word)}</Status></div>
       <p className="muted">{row.closed ? `${when(row.opened)} ${tr("bis")} ${clock(row.closed)}` : `${tr("seit")} ${when(row.opened)}`} · {tr("betroffen")}:{" "}
         {row.systems.map((item, index) => <span key={item.id}>{index > 0 && ", "}<button type="button" className="infra-inline" onClick={() => openSystem(item.id)}>{item.name}</button></span>)}
         {row.threshold && ` · ${tr("Schwelle")} „${row.threshold.metric}“ ${tr(row.threshold.above ? "über" : "unter")} ${number(row.threshold.value)} ${row.threshold.unit}${row.threshold.group ? ` · ${tr("Gruppe")} „${row.threshold.group}“` : ""}`.trimEnd()}
@@ -632,7 +636,7 @@ function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, r
       <ol className="infra-timeline">{row.entries.map((entry, index) => <li key={index}>
         <time dateTime={entry.at}>{clock(entry.at)}</time>
         <span className={"infra-entry" + (entry.mark ? " " + entry.mark : entry.kind === "changes" ? " changes" : "")}>{entry.mark && <span aria-hidden="true">{symbols[entry.mark]} </span>}{tr(entryWords[entry.kind])}</span>
-        <span className="infra-text">{entry.text}</span></li>)}
+        <span className="infra-text">{entrySaid(entry)}</span></li>)}
         {row.state === "open" && <li className="muted"><span/><span>…</span><span>{tr("Lumen führt die Zeitleiste, während es liest und handelt.")}</span></li>}</ol>
       {waiting.length > 0 && <><h3>{tr("Wartet auf dein Ja")}</h3><ul className="infra-rows">{waiting.map(item => <li key={item.id}><button className="infra-row" onClick={() => decide(item.id)}>
         <Status kind="warn">{tr("Dein Ja")}</Status><div><strong>{name(item.system_id)}</strong><code className="infra-cmd clamp">{item.line}</code></div><small>{tr("Ansehen")}</small></button></li>)}</ul></>}
@@ -641,7 +645,7 @@ function IncidentView({ id, systems, busy, back, openSystem, decide, openNote, r
         : writing ? "Lumen schreibt den Abschlussbericht aus der Zeitleiste …" : "Lumen hat keinen Abschlussbericht abgelegt.")}</p>
         <div className="infra-tools">{row.note_id && <button data-need="owner" className="secondary" onClick={() => openNote(row.note_id!)}>{tr("Abschlussbericht öffnen")}</button>}
           {row.state === "open" && <button data-need="change" className="primary" disabled={busy} onClick={() => void run(async () => { await api(`/infrastructure/incidents/${id}/close`, {}); await load(); await reload(); })}>{tr("Störfall schließen")}</button>}</div></div>
-      <InChat closed kind="incident" id={id} title={row.title}/>
+      <InChat closed kind="incident" id={id} title={tr(row.title)}/>
       {error && <p className="error" role="alert">{error}</p>}
     </article>;
 }
@@ -653,7 +657,7 @@ function SystemIncidents({ system, rows, input, busy, run, reload, open }: { sys
   return <section aria-labelledby={"infra-incidents-" + system.id}><div className="infra-bar"><h2 id={"infra-incidents-" + system.id}>{tr("Störfälle")}</h2></div>
     {rows.length ? <ul className="infra-rows">{rows.slice(0, 5).map(row => { const [kind, word] = incidentStatus(row.state, row.settled);
       return <li key={row.id}><button className="infra-row" onClick={() => open(row.id)}><Status kind={kind}>{tr(word)}</Status>
-        <div><strong>{row.title}</strong><small>{row.closed ? `${when(row.opened)} – ${clock(row.closed)}` : `${tr("seit")} ${when(row.opened)}`}</small></div><small>{tr("Ansehen")}</small></button></li>; })}</ul>
+        <div><strong>{tr(row.title)}</strong><small>{row.closed ? `${when(row.opened)} – ${clock(row.closed)}` : `${tr("seit")} ${when(row.opened)}`}</small></div><small>{tr("Ansehen")}</small></button></li>; })}</ul>
       : <p className="muted">{tr("Noch kein Störfall. Lumen eröffnet einen, wenn ein Wert eine Schwelle mit „Störfall eröffnen“ überschreitet oder dieses System ein Ereignis sendet.")}</p>}
     <details className="infra-more"><summary>{tr("Ereignisse")} <small>{tr(input ? "Schlüssel angelegt" : "kein Schlüssel")}</small></summary>
       <p className="muted infra-lead">{tr("Mit einem Schlüssel darf dieses System Alarme und Log-Zeilen an Lumen senden. Ein Ereignis ist für Lumen nur Daten: Es kann einen Störfall eröffnen, aber nichts erlauben.")}</p>
@@ -837,7 +841,7 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
   const aspectWord = (row: Finding) => aspects.find(([id]) => id === row.aspect)?.[1] ?? "";
   const finding = (row: Finding) => <li key={row.id} className="infra-row">
     {row.kind === "finding" && row.severity !== "info" && <Mark grade={row.severity}/>}
-    <div><strong>{row.title}</strong>{row.text && <p className="infra-text">{row.text}</p>}
+    <div><strong>{findingSaid(row, row.title)}</strong>{row.text && <p className="infra-text">{findingSaid(row, row.text)}</p>}
       <small>{[system(row.system_id)?.name, tr(aspectWord(row)), when(row.created)].filter(Boolean).join(" · ")}</small><Sources rows={row.sources}/></div></li>;
   // What needs the owner: a yes Lumen waits for, what a check found, and guides that wait for approval.
   const urgent = found.filter(row => row.severity === "notice" || row.severity === "important");
@@ -855,9 +859,9 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
   const incidentRow = (row: Incident) => { const [kind, word] = incidentStatus(row.state, row.settled);
     return <li key={row.id}><button className="infra-row" onClick={() => openIncident(row.id)}>
       <Status kind={kind}>{tr(row.state === "open" ? "Störfall" : word)}</Status>
-      <div><strong>{row.title}</strong>
+      <div><strong>{tr(row.title)}</strong>
         <small>{[row.state === "open" ? tr(word) : "", row.closed ? `${when(row.opened)} – ${clock(row.closed)}` : `${tr("seit")} ${when(row.opened)}`, row.systems.map(id => system(id)?.name).filter(Boolean).join(", ")].filter(Boolean).join(" · ")}</small>
-        {row.state === "open" && row.last && <p className="infra-text clamp">{tr(entryWords[row.last.kind])}: {row.last.text}</p>}</div><small>{tr("Ansehen")}</small></button></li>; };
+        {row.state === "open" && row.last && <p className="infra-text clamp">{tr(entryWords[row.last.kind])}: {entrySaid(row.last)}</p>}</div><small>{tr("Ansehen")}</small></button></li>; };
   // Herstellermeldungen that fit a system and were not set aside, and the Soll Lumen proposed.
   const notices = state.advisories.filter(row => !row.dismissed && row.systems.length > 0), proposedSoll = state.desired.filter(row => row.state === "proposed");
   const openWishes = state.wishes.filter(row => row.state === "open");
@@ -902,7 +906,7 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
         {resting.map(row => <li key={row.id}><button className="infra-row" onClick={() => setStandingFor(row.guide)}>
           <Status kind="bad">{tr("Allein gelaufen")}</Status>
           <div><strong>„{row.guide}“: {tr("angehalten, die Dauerfreigabe ruht")}</strong>
-            <small>{when(row.resting!)} · {tr("Nachprüfung fehlgeschlagen, Rückweg gegangen")}</small><p className="infra-text clamp">{row.resting_detail}</p></div><small>{tr("Ansehen")}</small></button></li>)}
+            <small>{when(row.resting!)} · {tr("Nachprüfung fehlgeschlagen, Rückweg gegangen")}</small><p className="infra-text clamp">{tr(row.resting_detail)}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {waitingOnce.map(proposalRow)}
         {breached.map(row => <li key={row.id}><button className="infra-row" onClick={() => openSystem(row.system_id)}>
           <Status kind={row.breach!.urgency === "notice" ? "warn" : "bad"}>{tr(urgencyWord(row.breach!.urgency))}</Status>
@@ -921,7 +925,7 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
             {row.reason && <p className="infra-text clamp">{row.reason}</p>}</div><small>{tr("Ansehen")}</small></button></li>)}
         {urgent.map(row => <li key={row.id}><button className="infra-row" onClick={() => { if (row.object_id) openPart(row.object_id, row.aspect ?? ""); else if (row.system_id) openSystem(row.system_id, row.aspect ?? ""); else { setArea(row.area); go("inventory"); } }}>
           {row.desired ? <Status kind={row.severity === "important" ? "bad" : "warn"}>{tr(istTag(row.desired))}</Status> : <Mark grade={row.severity as Grade}/>}
-          <div><strong>{row.title}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row)), row.desired?.changed_by === "other" && row.desired.before_at ? `${tr("geändert seit")} ${when(row.desired.before_at)}, ${tr("nicht von Lumen")}` : ""].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{row.text}</p></div><small>{tr("Ansehen")}</small></button></li>)}
+          <div><strong>{findingSaid(row, row.title)}</strong><small>{[system(row.system_id)?.name, tr(aspectWord(row)), row.desired?.changed_by === "other" && row.desired.before_at ? `${tr("geändert seit")} ${when(row.desired.before_at)}, ${tr("nicht von Lumen")}` : ""].filter(Boolean).join(" · ")}</small><p className="infra-text clamp">{findingSaid(row, row.text)}</p></div><small>{tr("Ansehen")}</small></button></li>)}
         {unapproved.map(([name, rows]) => <li key={name}><button className="infra-row" onClick={() => rows.length === 1 ? setViewing(`${rows[0][0].id}/${rows[0][1].id}`) : go("jobs")}>
           <Status kind="warn">{tr("Freigabe")}</Status>
           <div><strong>{tr("Aufgabe")} „{name}“ {tr("wartet auf deine Freigabe.")}</strong><small>{rows.map(([on]) => on.name).join(", ")}</small></div><small>{tr("Ansehen")}</small></button></li>)}
@@ -1342,7 +1346,7 @@ function Outposts({ rows, systems, busy, run, reload, enter }: { rows: Outpost[]
           await api("/infrastructure/outposts/" + row.id, undefined, "DELETE"); await reload(); })}>{tr("Widerrufen")}</button></div>}
     </li>)}</ul> : <p className="muted">{tr("Noch kein Außenposten. Alle Systeme sind direkt erreichbar.")}</p>}
     {made && <div className="infra-card" role="status">
-      <p><strong>{tr("Nur jetzt sichtbar.")}</strong> {tr("Lege am Standort einen Ordner an, nur für das Konto des Programms lesbar, mit diesen zwei Dateien. Dann starte")} <code>lumen-outpost &lt;Ordner&gt;</code>.</p>
+      <p><strong>{tr("Nur jetzt sichtbar.")}</strong> {tr("Lege am Standort einen Ordner an, nur für das Konto des Programms lesbar, mit diesen zwei Dateien. Dann starte")} <code>{tr("lumen-outpost <Ordner>")}</code>.</p>
       <p className="muted">outpost.json</p><code className="infra-cmd">{JSON.stringify(made.config)}</code>
       <p className="muted">token</p><code className="infra-cmd">{made.token}</code>
       <div className="infra-bar"><button className="secondary" onClick={() => copy(JSON.stringify(made.config))}>{tr("outpost.json kopieren")}</button>
@@ -1503,7 +1507,7 @@ function SystemSettings({ system, pane, choose, log, busy, canLearn, services, s
   // Taking a pending access: the server logs in with it first; only then the system uses it.
   const confirm = (pending: string, fingerprint: string, done: string) => act(async () => { await step({ step: "confirm", access: pending, fingerprint }); setFlow(null); setEdit(""); said(tr(done)); });
   const checkRow = <div className="infra-set-row"><div><strong>{working && !flow ? tr("Lumen prüft den Zugang") + " …" : system.access_check
-    ? <><Mark grade={system.access_check.ok ? "ok" : "important"} word={false}/> {system.access_check.text}</> : tr("Noch nicht geprüft")}</strong>
+    ? <><Mark grade={system.access_check.ok ? "ok" : "important"} word={false}/> {tr(system.access_check.text)}</> : tr("Noch nicht geprüft")}</strong>
     {system.access_check?.reader && <small>{system.access_check.reader}</small>}
     <small>{system.access_check && `${tr("Zuletzt geprüft")} ${when(system.access_check.at)}`}</small></div>
     <button className="secondary" disabled={working || system.locked} onClick={() => void act(() => step({ step: "test" }))}>{tr("Zugang prüfen")}</button></div>;
@@ -2073,7 +2077,7 @@ function StandingView({ name, rows, held, stopped, busy, close, act }: { name: s
       <div className="infra-sheet">{header}
         <div className="infra-sheet-body">
           <p>{stopped ? <Status kind="bad">{tr("Not-Aus ist an")}</Status> : <Status kind={kind}>{tr(word)}</Status>} <span className="muted">{tr("gilt bis")} {new Date(held.until).toLocaleDateString(locale(), { dateStyle: "medium" })} · {tr("erteilt von")} {held.granted_name} {when(held.granted)}</span></p>
-          {held.state === "resting" && <p className="infra-text">{tr("Seit")} {when(held.resting!)}: {held.resting_detail}. {tr("Lumen ändert mit dieser Dauerfreigabe nichts mehr, bis du sie wieder aufnimmst.")}</p>}
+          {held.state === "resting" && <p className="infra-text">{tr("Seit")} {when(held.resting!)}: {tr(held.resting_detail)}. {tr("Lumen ändert mit dieser Dauerfreigabe nichts mehr, bis du sie wieder aufnimmst.")}</p>}
           {held.state === "lapsed" && <p className="infra-text">{tr("Die Aufgabe wurde geändert. Die Dauerfreigabe gilt nicht mehr; erteile sie für den neuen Inhalt neu.")}</p>}
           <div className="infra-set">{[["Wann", held.when], ["Wie viel", held.how_many],
             ["Wo", held.systems.map(id => rows.find(([row]) => row.id === id)?.[0].name ?? tr("entferntes System")).join(", ")],
@@ -2315,7 +2319,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
   const failed = error && <p className="error" role="alert" ref={node => node?.scrollIntoView({ block: "nearest" })}>{error}</p>;
   const answer = (row: Found) => {
     const what = `${row.port} ${row.way === "ssh" ? "SSH" : tr("Web-Schnittstelle")}`;
-    return row.state === "open" ? ["✓", `${what} ${tr("antwortet")}`, row.detail]
+    return row.state === "open" ? ["✓", `${what} ${tr("antwortet")}`, tr(row.detail)]
       : row.state === "closed" ? ["–", `${what} ${tr("antwortet nicht")}`, ""]
       : row.state === "unverified" ? ["!", `${what} ${tr("antwortet mit einem Zertifikat, das keine Stelle bestätigt")}`, tr("Du kannst es im nächsten Schritt vergleichen und festhalten.")]
       : row.state === "untrusted" ? ["!", `${what} ${tr("antwortet, aber nicht über HTTPS")}`, tr("So lässt sich die Web-Schnittstelle nicht benutzen.")]
@@ -2336,7 +2340,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
     footer = <>{state.can_add_ssh && goBack}{cancel}{state.connections.length > 0 && <button className="primary" disabled={busy || !name.trim() || !connection}>{tr("Eintragen")}</button>}</>;
   } else if (scanning && step === 0) {
     const way = (item: Scan["found"][number]["ways"][number]) => (item.way === "ssh" ? "SSH" : tr("Web-Schnittstelle"))
-      + (item.state === "untrusted" ? ` (${tr("kein HTTPS")})` : item.state === "unverified" ? ` (${tr("Zertifikat zum Festhalten")})` : "") + (item.detail ? ` · ${item.detail}` : "");
+      + (item.state === "untrusted" ? ` (${tr("kein HTTPS")})` : item.state === "unverified" ? ` (${tr("Zertifikat zum Festhalten")})` : "") + (item.detail ? ` · ${tr(item.detail)}` : "");
     submit = seen && chosen.length ? () => { setQueue(chosen.slice(1)); setScanning(false); setSeen(null); setAddress(chosen[0]); void look(chosen[0]); } : search;
     body = <>{head("Netz durchsuchen")}<div className="infra-sheet-body">
       <label>{tr("Bereich")}<select value={range} onChange={e => { setRange(e.target.value); setSeen(null); setError(""); }}>
@@ -2427,7 +2431,7 @@ function AddSystem({ state, canCreate, task, reload, adopt, close }: { state: St
           {checked ? <p className="infra-card"><strong>{access.user}:</strong> {accountSaid(checked)}
             <small>{tr("Nicht root, über sudo nichts ohne Passwort. Sieh dir die Unix-Gruppen an: Was das Konto über sie ändern kann, begrenzt nur das Konto selbst. Mit „Als Lesezugang verbinden“ prüft Lumen das System gleich zum ersten Mal.")}</small></p>
             : <p className="infra-text">{tr("Mit „Eingetragen – prüfen“ liest Lumen Benutzer-ID und Unix-Gruppen des Kontos und prüft, dass es nicht root ist und über sudo nichts ohne Passwort darf. Du siehst das Ergebnis, bevor das System eingetragen wird.")}</p>}</>
-          : <><h3>3. {tr("Erste Aufgabe")}: {state.intro.title}</h3>
+          : <><h3>3. {tr("Erste Aufgabe")}: {tr(state.intro.title)}</h3>
           {lines(state.intro.commands)}
           <p className="muted infra-sources">{tr("Mit „Eingetragen – verbinden“ gibst du diese drei Lesebefehle frei. Damit erkennt Lumen Produkt und Version, liest die Doku des Herstellers und entwirft Steckbrief und eine Aufgabe „Zustand prüfen“.")}</p></>}
       </>}

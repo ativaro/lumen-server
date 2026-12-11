@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import time
 
+import httpx
 import pytest
 
 import service_keys as engine
@@ -257,15 +258,51 @@ def test_native_engine_missing_or_changed_sdk_never_starts(runtime, engine_sdk, 
     assert not list(root.rglob("pid"))
 
 
-def test_native_probe_deadline_covers_slow_incomplete_responses(runtime):
+def test_native_probe_has_no_time_of_its_own_and_the_person_ends_it(runtime):
+    """The check of a connection is an exchange on the one rule of every run (stillstand, steps, tokens), not on a clock of its own:
+    an engine that stays busy is not cut off after the 45 seconds this check once had; the person's change ends it."""
     client, root = runtime
     owner, user = configured("deadline")
-    previous = engine.load_config(user["id"])
-    started = time.monotonic()
-    response = client.post("/api/provider/setup", headers=auth(owner), json={"provider":"deadline","model":"one"}, timeout=70)
-    elapsed = time.monotonic() - started
-    assert response.status_code == 502, response.text
-    assert "nicht rechtzeitig" in response.text
-    assert 44 <= elapsed < 54, f"Probe exceeded total deadline and cleanup allowance: {elapsed:.2f}s"
-    assert engine.load_config(user["id"]) == previous
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/provider/setup", headers=auth(owner), json={"provider": "deadline", "model": "one"}, timeout=90)
+        deadline = time.monotonic() + 3
+        while not list(root.rglob("pid")) and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert list(root.rglob("pid"))
+        time.sleep(50)
+        assert not pending.done(), "the check ended on a time of its own"
+        newest = dict(provider="newest", api_key="preserve-this", model="newest/one")
+        engine.store_provider(user["id"], newest)
+        response = pending.result(timeout=25)
+        assert response.status_code == 409, response.text
+    assert engine.load_config(user["id"]) == newest
     assert not list(root.rglob("pid"))
+
+
+def test_native_probe_goes_with_its_caller_and_frees_the_person(runtime):
+    """The lock of a check (one per person) and its engine belong to the request: when the caller goes away (tab closed, request
+    cancelled) the check ends with it, so that the person can start the next one at once."""
+    client, root = runtime
+    owner, _ = configured("deadline")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/provider/setup", headers=auth(owner), json={"provider": "deadline", "model": "one"}, timeout=4)
+        deadline = time.monotonic() + 3
+        while not list(root.rglob("pid")) and time.monotonic() < deadline:
+            time.sleep(.02)
+        assert list(root.rglob("pid"))
+        # While it runs, a second one of the same person waits for it.
+        assert client.get("/api/provider/models", headers=auth(owner)).status_code == 429
+        # The caller gives up (a read timeout closes the connection).
+        assert isinstance(pending.exception(timeout=10), httpx.ReadTimeout)
+    deadline = time.monotonic() + 5
+    while True:
+        status = client.get("/api/provider/models", headers=auth(owner)).status_code
+        if status != 429 or time.monotonic() > deadline:
+            break
+        time.sleep(.1)
+    assert status == 200, "the lock of the person outlived the request"
+    deadline = time.monotonic() + 5
+    while list(root.rglob("pid")) and time.monotonic() < deadline:
+        time.sleep(.1)
+    assert not list(root.rglob("pid")), "the engine of the check outlived the request"
+

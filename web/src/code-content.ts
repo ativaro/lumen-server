@@ -7,9 +7,11 @@ export const contentNames={inbox_tasks:'Persönliche Aufgaben',tasks:'Aufgaben',
 export function contentTitle(b:ContentBlock):string{
  return b.kind==='inbox_tasks'?(b.scope==='open'?'Offene persönliche Aufgaben':b.scope==='due'?'Anstehende und überfällige Aufgaben':'Ausgewählte persönliche Aufgaben'):b.kind==='tasks'?(b.scope==='open'?'Offene Aufgaben':b.scope==='due'?'Aufgaben mit naher Frist':'Ausgewählte Aufgaben'):b.kind==='conversations'?(b.scope==='new'?'Neue Gesprächsbeiträge':'Ganze Gespräche'):b.kind==='sources'?'Ausgewählte Quellen':b.kind==='changes'?'Änderungen seit dem letzten Lauf':'Eigener Text';
 }
-export function contentPhrase(b:ContentBlock,g?:ContentGroup):string{
+// `say` is the page's tr(); this file stays free of the page so that its checks run without one.
+export function contentPhrase(b:ContentBlock,g?:ContentGroup,say:(text:string)=>string=text=>text):string{
  const names=g?[...new Set(g.items.map(x=>'„'+x.title+'“'))].join(', '):'';
- return b.kind==='inbox_tasks'?(b.scope==='due'?'deine anstehenden und überfälligen Aufgaben':b.scope==='open'?'deine offenen persönlichen Aufgaben':'die persönlichen Aufgaben'+(names?' '+names:' deiner Auswahl')):b.kind==='text'?'deinen festen Text':b.kind==='conversations'?(b.scope==='new'?'die neuen Beiträge':'den ganzen Verlauf')+(names?' in '+names:' ausgewählter Gespräche'):b.kind==='sources'?'die Quellen'+(names?' '+names:' deiner Auswahl'):b.kind==='tasks'?(b.scope==='due'?'die offenen Aufgaben mit Frist in den nächsten sieben Tagen':b.scope==='open'?'die offenen Aufgaben':'die Aufgaben'+(names?' '+names:' deiner Auswahl')):'die Änderungen seit dem letzten erfolgreichen Durchlauf';
+ const chosen=names?' '+names:' '+say('deiner Auswahl');
+ return b.kind==='inbox_tasks'?(b.scope==='due'?say('deine anstehenden und überfälligen Aufgaben'):b.scope==='open'?say('deine offenen persönlichen Aufgaben'):say('die persönlichen Aufgaben')+chosen):b.kind==='text'?say('deinen festen Text'):b.kind==='conversations'?(b.scope==='new'?say('die neuen Beiträge'):say('den ganzen Verlauf'))+(names?' in '+names:' '+say('ausgewählter Gespräche')):b.kind==='sources'?say('die Quellen')+chosen:b.kind==='tasks'?(b.scope==='due'?say('die offenen Aufgaben mit Frist in den nächsten sieben Tagen'):b.scope==='open'?say('die offenen Aufgaben'):say('die Aufgaben')+chosen):say('die Änderungen seit dem letzten erfolgreichen Durchlauf');
 }
 export function contentValid(b:ContentBlock):boolean{
  return b.kind==='text'?!!b.text?.trim():b.kind==='sources'?!!b.refs?.length:b.kind==='conversations'||['tasks','inbox_tasks'].includes(b.kind)&&b.scope==='selected'?!!b.ids?.length:true;

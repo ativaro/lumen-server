@@ -897,7 +897,7 @@ function ProjectResults({
               </button>
             )}
           </div>
-          {run.error && <p className="error">{run.error}</p>}
+          {run.error && <p className="error">{tr(run.error)}</p>}
           {run.result ? <Answer key={run.id} text={run.result} /> : <p>{tr("Noch kein Ergebnistext verfügbar.")}</p>}
           <details>
             <summary>{tr("Verwendeter Projektstand")}</summary>

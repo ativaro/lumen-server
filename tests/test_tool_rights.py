@@ -20,7 +20,7 @@ from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a syntheti
 from test_taskexec_routine import due
 
 CHANGING = sorted(name for name, spec in tool_dispatch.TOOLS.items() if spec.get("effect") == "changes")
-CHANGES = {"lumen_notes_create", "lumen_notification_remind", "lumen_inbox_organize", "lumen_drive_copy", "lumen_drive_edit",
+CHANGES = {"lumen_notes_create", "lumen_notification_remind", "lumen_inbox_organize", "lumen_inbox_change", "lumen_drive_copy", "lumen_drive_edit",
            "lumen_inbox_task_create", "lumen_project_task_update"}
 STEP = dict(title="Notiz anlegen", why=["Mail von 11:31"], step=dict(kind="note", title="Zählertausch", body="Donnerstag 10 Uhr"))
 
@@ -329,7 +329,7 @@ def test_every_tool_that_writes_says_what_it_does_and_in_which_area():
             assert spec["area"] is None or spec["area"] in areas, name
         else:
             assert "effect" not in spec and "area" not in spec, name
-        assert spec.get("needs") in {None, "project", "infrastructure", "services", "output"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
+        assert spec.get("needs") in {None, "project", "infrastructure", "services", "output", "code", "resumable"} and spec.get("shared") in {None, True} and spec.get("credentials") in {None, True}, name
         # What a conversation others read is answered by never writes and needs nothing but its own context.
         assert not (spec.get("shared") and spec["writes"]), name
     # Whatever carries a draft or a plan to the person's yes is not a direct change.

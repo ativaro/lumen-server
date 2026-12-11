@@ -60,7 +60,7 @@ export function LumenRun({ run, newest, take, changed, failed }: {
     {works(run) && <p role="status">{tr("Lumen arbeitet …")}</p>}
     {asks && <ToolApprovals task={run.task} writable />}
     {run.result && <Answer text={run.result} headings={3} />}
-    {!works(run) && !asks && !run.result && <p role="status">{run.error || tr(stateLabel(run))}</p>}
+    {!works(run) && !asks && !run.result && <p role="status">{tr(run.error || stateLabel(run))}</p>}
     {run.task && <div className="ch-lumenacts">
       {active(run) && <button type="button" className="ch-quiet" onClick={() => void api(`/tasks/${run.task}/cancel`, {}).then(changed, failed)}>{tr("Stoppen")}</button>}
       {run.result && take && <button type="button" className="secondary" onClick={() => take(run.result!)}>{tr("Übernehmen")}</button>}

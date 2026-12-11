@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, storageName } from "./i18n";
 import type { Storage, Target } from "./storage";
 
 type Location = { endpoint: string; bucket: string; prefix: string; region: string; root: string };
@@ -43,7 +43,7 @@ export function StorageEditor({ target, storage, close, changed }: {
   const field = (name: string, label: string, value: number, min: number, max: number, step: string) =>
     <label>{tr(label)}<input name={name} type="number" required defaultValue={value} min={min} max={max} step={step} /></label>;
   return <dialog ref={dialog} className="storage-wizard storage-editor" aria-labelledby="storage-editor-title" onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
-    <header><div><small>{target.name}</small><h2 id="storage-editor-title">{tr("Lumen Speicher bearbeiten")}</h2></div><button type="button" className="secondary" aria-label={tr("Schließen")} onClick={close} disabled={busy}><X size={20}/></button></header>
+    <header><div><small>{storageName(target.name)}</small><h2 id="storage-editor-title">{tr("Lumen Speicher bearbeiten")}</h2></div><button type="button" className="secondary" aria-label={tr("Schließen")} onClick={close} disabled={busy}><X size={20}/></button></header>
     <form onSubmit={save}>
       <div className="storage-wizard-body">
         {saved ? <p role="status">{tr("Einstellungen gespeichert. Die Übersicht konnte noch nicht neu geladen werden.")}</p> : <fieldset disabled={busy}>

@@ -4,10 +4,11 @@ import type { Entry } from "./code-library";
 import { api, states } from "./api";
 import { AutomationBudget } from "./automation-budget";
 import { clockLabel } from "./code-clock-editor";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { RoutineDetail } from "./routine-detail";
 import { RoutineEditor } from "./routine-editor";
+import { useChats, watchText } from "./routine-chat";
 import { isWake, Wakes } from "./routine-wakes";
 
 export type Action = (fn: () => Promise<unknown>) => Promise<void>;
@@ -15,6 +16,10 @@ export type Routine = {
   id: string; name: string; prompt: string; trigger: string; interval_minutes: number; cron: string;
   timezone: string; source_ids: string[]; service_refs: { id: string }[];
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean; only_new?: boolean;
+  /** Pieces of the sender line: of a start on new mail, only mail from one of them starts the run. */
+  senders?: string[];
+  /** For a start on a chat message: the one chat it watches, and words of the message it is narrowed to. */
+  chat_id?: string | null; words?: string[];
   code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
@@ -45,7 +50,7 @@ export const eventOutcomes: Record<string, string> = {
 export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
 /** A start on something new (a note, a file, a mail): it has no time of its own, its next_run only paces the look. */
-export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received"].includes(routine.trigger);
+export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received", "chat.message"].includes(routine.trigger);
 
 export function startLabel(routine: Routine): [string, string] {
   const [kind, text] = begins(routine);
@@ -56,7 +61,8 @@ function begins(routine: Routine): [string, string] {
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
   if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
-  if (routine.trigger === "mail.received") return [tr("Änderung"), tr("Bei neuer Mail")];
+  if (routine.trigger === "mail.received") return [tr("Änderung"), routine.senders?.length ? tr("Bei neuer Mail von {0}").replace("{0}", routine.senders.join(", ")) : tr("Bei neuer Mail")];
+  if (routine.trigger === "chat.message") return [tr("Änderung"), watchText(routine)];
   if (routine.trigger !== "schedule") return [tr("Regelmäßig"), tr("Alle ") + routine.interval_minutes + tr(" Minuten")];
   if (routine.cron === daytime) return [tr("Zeitplan"), tr("Stündlich · 8 bis 21 Uhr")];
   const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
@@ -71,9 +77,12 @@ type View = typeof views[number][0];
 const inView = (routine: Routine, view: View) =>
   view === "all" || (view === "paused" ? !routine.enabled : view === "event" ? isEvent(routine) : !isEvent(routine));
 
-export function Routines({ canCreate, action, openCode, openConversation, ask, onDirty }: {
+export function Routines({ canCreate, action, openCode, openConversation, ask, onDirty, me, chat, chatSeen }: {
   canCreate: boolean; action: Action; openCode?: (id: string) => void; openConversation?: (id: string) => void; ask?: (text: string) => void; onDirty: (dirty: boolean) => void;
+  /** The person, for the names of her chats; `chat`: the chat whose menu asked for a routine on its messages, `chatSeen` once it is taken. */
+  me: string; chat?: string; chatSeen?: () => void;
 }) {
+  const chats = useChats(me);
   const [rows, setRows] = useState<Routine[]>([]);
   const [codeRows, setCodeRows] = useState<Entry[]>([]);
   const [nextPage, setNextPage] = useState<number | null>(null);
@@ -91,13 +100,14 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
   }
   useEffect(() => { if (openCode) void action(() => loadCode(0)); }, []);
   const [view, setView] = useState<View>("all");
-  const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string } | { kind: "detail"; id: string }>({ kind: "list" });
+  const [page, setPage] = useState<{ kind: "list" } | { kind: "edit"; id?: string; chat?: string } | { kind: "detail"; id: string }>(chat ? { kind: "edit", chat } : { kind: "list" });
+  useEffect(() => { if (chat) chatSeen?.(); }, []);
   const load = async () => setRows(await api<Routine[]>("/routines"));
   useEffect(() => { void action(load); }, []);
   useEffect(() => () => onDirty(false), [onDirty]);
 
   if (page.kind === "edit")
-    return <RoutineEditor action={action} routine={rows.find(row => row.id === page.id)} ask={ask} onDirty={onDirty}
+    return <RoutineEditor action={action} routine={rows.find(row => row.id === page.id)} ask={ask} onDirty={onDirty} chats={chats} chat={page.chat}
       onClose={id => { onDirty(false); void action(load); setPage(id ? { kind: "detail", id } : { kind: "list" }); }} />;
   const shown = rows.find(row => page.kind === "detail" && row.id === page.id);
   if (shown)
@@ -144,8 +154,8 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
                         <td>{start}<small>{detail}</small></td>
                         <td>
                           {event ? tr(eventOutcomes[event.outcome] || event.outcome) : r.last_run ? tr(states[r.last_run.state] || r.last_run.state) : tr(isEvent(r) ? "Noch kein Ereignis" : "Noch kein Lauf")}
-                          <small>{event ? new Date(event.at).toLocaleString() : r.last_run ? new Date(r.last_run.created).toLocaleString()
-                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : ""}</small>
+                          <small>{event ? new Date(event.at).toLocaleString(locale()) : r.last_run ? new Date(r.last_run.created).toLocaleString(locale())
+                            : ""}{!isEvent(r) && !onNews(r) && r.enabled && !r.schedule_invalid && r.next_run ? (r.last_run ? " · " : "") + tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString(locale()) : ""}</small>
                         </td>
                         <td><span className="routine-status" data-on={r.enabled && !waiting && !r.schedule_invalid}>{tr(waiting ? "Nicht verbunden" : r.enabled && r.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren" : r.enabled ? (isEvent(r) ? "Aktiv · wartet" : "Aktiv") : "Pausiert")}</span></td>
                         <td>

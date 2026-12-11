@@ -167,7 +167,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   }
   async function contentBlob(url:string,signal:AbortSignal) {
     const response=await fetch(url,{signal,cache:"no-store"});
-    if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(typeof detail?.detail==="string"?detail.detail:tr("Foto konnte nicht geladen werden."));}
+    if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string"?detail.detail:"Foto konnte nicht geladen werden."));}
     return response.blob();
   }
   async function moveIn() {
@@ -189,7 +189,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
           transfer={id,encrypted,sha256:file.sha256};transfers.current.set(photo.id,transfer);
         }
         const response=await fetch(`/api${path}/assets/${transfer.id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:transfer.encrypted});
-        if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(typeof detail?.detail==="string"?detail.detail:tr("Geschütztes Foto konnte nicht gespeichert werden."));}
+        if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string"?detail.detail:"Geschütztes Foto konnte nicht gespeichert werden."));}
         const stored=await contentBlob(`/api${path}/assets/${transfer.id}/content`,signal);
         if(await digest(stored)!==await digest(transfer.encrypted))throw Error(tr("Übertragungsprüfung fehlgeschlagen."));
         signal.throwIfAborted();
@@ -262,7 +262,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     </>}
     {progress&&<p role="status">{progress}</p>}
     {notice&&<p role="status">{notice}</p>}
-    {busy&&!progress&&<p role="status">{tr("Wird geladen …")}</p>}{error&&<p className="error" role="alert">{error}</p>}
+    {busy&&!progress&&<p role="status">{tr("Wird geladen …")}</p>}{error&&<p className="error" role="alert">{tr(error)}</p>}
     <dialog className="photo-locked-dialog" ref={dialog} onClose={closePhoto} aria-label={opened?.meta.name}><header><h2>{opened?.meta.name}</h2><button onClick={closePhoto} aria-label={tr("Foto schließen")}><X size={20}/></button></header>{opened&&<><img src={opened.url} alt={opened.meta.name}/><a href={opened.url} download={opened.meta.name}>{tr("Entschlüsselte Kopie herunterladen")}</a></>}</dialog>
   </section>;
 }

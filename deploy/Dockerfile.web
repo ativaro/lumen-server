@@ -3,7 +3,7 @@ WORKDIR /build
 COPY web/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
-COPY deploy/code-execution.md /deploy/code-execution.md
+COPY deploy/code-execution.md deploy/code-execution.en.md /deploy/
 COPY server/lumen_about.json /server/lumen_about.json
 RUN npm run build && npm run build:diagnostics
 # License texts that Alpine's packages and Caddy's image do not bring: Debian's verbatim copies.

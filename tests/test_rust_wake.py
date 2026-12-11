@@ -448,6 +448,30 @@ def receipt_of(task, name, result=None, state="completed"):
                    (uuid4(), task["id"], task["data_owner"], task["actor_id"], name, Jsonb(result or {}), state))
 
 
+def test_a_woken_turn_speaks_the_language_of_the_request_it_came_from(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    seen = []
+    monkeypatch.setattr("native_worker.respond", lambda task, *args: seen.append(task["_system"]) or "Ok.")
+
+    def woken(asked):
+        client, user = account()
+        client.put("/api/sync-preferences",
+                   json={"revision": 0, "enabled": False, "profile": {"language": "en", "appearance": "glass"}}).raise_for_status()
+        turn = conversation(client, user)
+        with connection() as db:
+            db.execute("UPDATE tasks SET prompt='Sag mir nachher, ob die Pakete da sind.',asked=%s WHERE id=%s", (asked, turn["id"]))
+        made = wake(turn, at=stamp(10))
+        finish(turn["id"])
+        assert tick(datetime.now(timezone.utc) + timedelta(minutes=11)) == 1
+        execute(str(tasks_of(made["id"])[0]["id"]))
+        return seen[-1]
+
+    asked = woken(True)
+    assert 'Their own words are: "Sag mir nachher, ob die Pakete da sind."' in asked and "use English." in asked
+    # Lumen began that conversation itself: no words of the person stand behind the wake, their setting decides.
+    assert "Language: this person uses Lumen in English" in woken(False)
+
+
 def run_now(task_id, tools=True):
     """The woken turn as a running task of the run (what the engine's tools are checked against)."""
     with connection() as db:

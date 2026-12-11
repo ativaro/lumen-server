@@ -72,9 +72,13 @@ const NOT_OWN: ApiError = ApiError(
     "Das geht nur bei eigenen Nachrichten.",
 );
 const WITHDRAWN: ApiError = ApiError(StatusCode::CONFLICT, "Diese Nachricht ist zurückgenommen.");
+const FORWARDED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Weitergeleitete Nachrichten lassen sich nicht ändern.",
+);
 
 /// One message as the member may see it: a quoted text from before they joined stays away.
-const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'lumen',m.lumen,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'edited',m.edited IS NOT NULL,'withdrawn',m.withdrawn IS NOT NULL,'mentions',m.mentions,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'lumen',q.lumen,'text',left(q.body,200),'file',q.file-'id','voice',q.voice,'withdrawn',q.withdrawn IS NOT NULL) END,'key',CASE WHEN m.sender_id=lumen_uid() THEN m.client_key END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
+const MESSAGE: &str = "SELECT jsonb_build_object('id',m.id,'seq',m.seq,'lumen',m.lumen,'sender',m.sender_id,'text',m.body,'note',m.note,'about',m.about,'created',m.created,'file',m.file-'id','voice',m.voice,'edited',m.edited IS NOT NULL,'withdrawn',m.withdrawn IS NOT NULL,'mentions',m.mentions,'forwarded',CASE WHEN m.withdrawn IS NULL THEN m.forwarded END,'reply',m.reply_to,'quote',CASE WHEN q.id IS NOT NULL THEN jsonb_build_object('sender',q.sender_id,'lumen',q.lumen,'text',left(q.body,200),'file',q.file-'id','voice',q.voice,'withdrawn',q.withdrawn IS NOT NULL) END,'key',CASE WHEN m.sender_id=lumen_uid() THEN m.client_key END) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to WHERE m.chat_id=$1";
 
 pub(crate) async fn begin(
     db: &Database,
@@ -103,7 +107,7 @@ pub(crate) async fn input<T: DeserializeOwned>(
     ))
 }
 
-async fn lock(tx: &mut RequestTransaction, key: &str) -> Result<(), ApiError> {
+pub(crate) async fn lock(tx: &mut RequestTransaction, key: &str) -> Result<(), ApiError> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-chat:'||$1,0))")
         .bind(key)
         .execute(tx.connection())
@@ -473,9 +477,14 @@ pub(crate) async fn show(
             .iter()
             .map(|row| &row.0["id"])
             .chain(messages.iter().chain(&changed).flat_map(|row| {
-                [&row.0["sender"], &row.0["about"], &row.0["quote"]["sender"]]
-                    .into_iter()
-                    .chain(row.0["mentions"].as_array().into_iter().flatten())
+                [
+                    &row.0["sender"],
+                    &row.0["about"],
+                    &row.0["quote"]["sender"],
+                    &row.0["forwarded"]["sender"],
+                ]
+                .into_iter()
+                .chain(row.0["mentions"].as_array().into_iter().flatten())
             }))
             .chain(
                 reactions
@@ -1052,11 +1061,13 @@ struct Own {
     /// A file or references: it may then have no words.
     carries: bool,
     withdrawn: bool,
+    /// Others' words under the sender's name: not hers to reword.
+    forwarded: bool,
     mentions: Vec<Uuid>,
 }
 
 async fn own(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<Own, ApiError> {
-    let (mine, seq, text, voice, carries, withdrawn, mentions): (bool, i64, String, bool, bool, bool, Vec<Uuid>) = sqlx::query_as("SELECT sender_id=lumen_uid(),seq,body,voice IS NOT NULL,file IS NOT NULL OR links>0,withdrawn IS NOT NULL,mentions FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL")
+    let (mine, seq, text, voice, carries, withdrawn, forwarded, mentions): (bool, i64, String, bool, bool, bool, bool, Vec<Uuid>) = sqlx::query_as("SELECT sender_id=lumen_uid(),seq,body,voice IS NOT NULL,file IS NOT NULL OR links>0,withdrawn IS NOT NULL,forwarded IS NOT NULL,mentions FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL")
         .bind(message)
         .bind(chat)
         .fetch_optional(tx.connection())
@@ -1071,6 +1082,7 @@ async fn own(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<O
         voice,
         carries,
         withdrawn,
+        forwarded,
         mentions,
     })
 }
@@ -1086,6 +1098,9 @@ async fn rewrite(
     let old = own(tx, chat, message).await?;
     if old.withdrawn {
         return Err(WITHDRAWN);
+    }
+    if old.forwarded {
+        return Err(FORWARDED);
     }
     // A voice message goes alone, without words.
     if old.voice {
@@ -1249,20 +1264,59 @@ pub(crate) async fn send(
     let known = names(&mut tx).await?;
     // Everyone who is in the chat now can read what is written now.
     let named = addressed(&mut tx, chat, i64::MAX, &text, &known).await?;
-    let (message, seq): (Uuid, i64) = sqlx::query_as("INSERT INTO chat_messages(chat_id,sender_id,body,reply_to,client_key,file,voice,links,mentions) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8) RETURNING id,seq")
+    let draft = Draft {
+        text,
+        reply_to: body.reply_to,
+        key: body.key,
+        file,
+        voice: body.voice,
+        links,
+        forwarded: None,
+    };
+    let ask = body.lumen.map(|prompt| (prompt, db.origin()));
+    let seq = store(&mut tx, chat, draft, &named, &known, ask).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"seq": seq})))
+}
+
+/// One new message as its sender made it up: what `send` takes from a page and `chat_forward` takes from another chat.
+pub(crate) struct Draft {
+    pub(crate) text: String,
+    pub(crate) reply_to: Option<Uuid>,
+    pub(crate) key: Uuid,
+    pub(crate) file: Option<SqlJson<Value>>,
+    pub(crate) voice: Option<i32>,
+    pub(crate) links: Vec<chat_links::Key>,
+    /// Whose words these are, when they were forwarded: `{sender, chat, lumen}`.
+    pub(crate) forwarded: Option<SqlJson<Value>>,
+}
+
+/// Stores a new message of the caller in a chat that is locked and that the caller is in, and does what goes with it:
+/// its references, the question to Lumen it asks (`ask`: the task's text and the origin), that the caller has read up to
+/// it, the Mitteilungen and the news to the open pages. Answers its `seq`.
+pub(crate) async fn store(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    draft: Draft,
+    named: &[Uuid],
+    known: &HashMap<Uuid, String>,
+    ask: Option<(String, &str)>,
+) -> Result<i64, ApiError> {
+    let (message, seq): (Uuid, i64) = sqlx::query_as("INSERT INTO chat_messages(chat_id,sender_id,body,reply_to,client_key,file,voice,links,mentions,forwarded) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,seq")
         .bind(chat)
-        .bind(text)
-        .bind(body.reply_to)
-        .bind(body.key)
-        .bind(file)
-        .bind(body.voice)
-        .bind(links.len() as i16)
-        .bind(&named)
+        .bind(&draft.text)
+        .bind(draft.reply_to)
+        .bind(draft.key)
+        .bind(draft.file)
+        .bind(draft.voice)
+        .bind(draft.links.len() as i16)
+        .bind(named)
+        .bind(draft.forwarded)
         .fetch_one(tx.connection())
         .await?;
-    chat_links::attach(&mut tx, chat, message, &links).await?;
-    if let Some(prompt) = body.lumen {
-        run(&mut tx, chat, body.key, prompt, Some(message), db.origin()).await?;
+    chat_links::attach(tx, chat, message, &draft.links).await?;
+    if let Some((prompt, origin)) = ask {
+        run(tx, chat, draft.key, prompt, Some(message), origin).await?;
     }
     // Writing means having read what was there.
     sqlx::query("UPDATE chat_members SET read=$2 WHERE chat_id=$1 AND user_id=lumen_uid()")
@@ -1270,11 +1324,12 @@ pub(crate) async fn send(
         .bind(seq)
         .execute(tx.connection())
         .await?;
-    settle(&mut tx, chat, false).await?;
-    notify(&mut tx, chat, (message, seq), &named, true, &known).await?;
+    settle(tx, chat, false).await?;
+    notify(tx, chat, (message, seq), named, true, known).await?;
     tx.chat_announce(chat, None).await?;
-    tx.commit().await?;
-    Ok(Json(json!({"seq": seq})))
+    // Routines and wakes that watch this chat (`routine_jobs::ARRIVALS`).
+    tx.chat_message(chat, seq, &draft.text).await?;
+    Ok(seq)
 }
 
 #[derive(Deserialize)]

@@ -14,7 +14,7 @@ export function FolderSource({value,change,onPending}:{value:Record<string,any>;
  async function checked(file:File,signal:AbortSignal){
   const ref={kind:'file' as const,id:file.id,revision:file.version,mode:'reference' as const};
   const [fresh,cap]=await Promise.all([api<File>('/files/'+file.id,undefined,undefined,signal),sourceCapability({...ref,title:file.name},signal)]);
-  if(!cap.supported)throw Error(cap.reason||tr('Diese Quelle kann nicht gelesen werden.'));
+  if(!cap.supported)throw Error(tr(cap.reason||'Diese Quelle kann nicht gelesen werden.'));
   if(fresh.current!==true||fresh.purpose!=='user'||fresh.trashed!==false||fresh.folder_id!==folder||fresh.version!==ref.revision||cap.id!==ref.id||cap.kind!=='file'||cap.revision!==ref.revision||cap.mode!==ref.mode)throw Error(tr('Die Testdatei wurde geändert oder verschoben. Bitte erneut auswählen.'));
   return ref;
  }

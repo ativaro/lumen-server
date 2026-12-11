@@ -18,6 +18,8 @@ async page => {
   const chatReads = [];
   await page.route('**/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname;
+    // The page keeps the chosen language in the account, also while nothing is synchronised.
+    if (path === '/api/sync-preferences') return route.fulfill({json:{enabled:false,revision:1,profile:{language:'de'}}});
     if (!['GET','HEAD'].includes(request.method())) { writes.push(path); return route.fulfill({status:500,json:{detail:'No fixture writes'}}); }
     if (path === '/api/me') return route.fulfill({json:{user:{id:'folder-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'fixture',admin:true},can_create:true}});
     if (path === '/api/chats/linked') { chatReads.push(new URL(request.url()).search); return route.fulfill({json:{places:[],chats:[],names:{}}}); }
@@ -27,7 +29,6 @@ async page => {
     if (path === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if (path === '/api/notifications') return route.fulfill({json:{items:[],unread:0,next:null}});
     if (path === '/api/conversations') return route.fulfill({json:{items:[],next:null}});
-    if (path === '/api/sync-preferences') return route.fulfill({json:{enabled:false,revision:1,profile:{}}});
     if (path === '/api/persona') return route.fulfill({json:{presets:[],profile:{}}});
     return route.fulfill({json:[]});
   });

@@ -145,7 +145,7 @@ export function Household({
   return (
     <>
       <PageTitle
-        eyebrow="LUMEN HAUSHALT"
+        eyebrow={tr("LUMEN HAUSHALT")}
         title={tr("Alles Wichtige für dein Zuhause.")}
       />
       <div className="inbox-toolbar">

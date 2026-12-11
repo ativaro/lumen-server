@@ -43,11 +43,20 @@ async page => {
   assert(calls.length===before,'Pre-aborted request reached fetch');
   assert((await window.__api('/success')).ok===true&&timers.size===0,'Successful request failed or leaked its deadline');
   await window.__api('/denied').then(()=>{throw Error('Authority error lost');},error=>assert(error.status===403,'403 was changed'));
-  const form=new FormData();form.append('file',new Blob(['x']),'synthetic.txt');
+  // The one explicit option: no clock of its own (the server and the caller's signal end it), and nothing else changes.
+ const stop=new AbortController(),untimed=window.__api('/untimed',{idempotency_key:'once'},'POST',stop.signal,{untimed:true}).then(()=>null,error=>error);
+ const untimedRead=window.__api('/untimed-read',undefined,undefined,stop.signal,{untimed:true}).then(()=>null,error=>error);
+ await Promise.resolve();await Promise.resolve();
+ assert(timers.size===0,'An untimed request set a clock');
+ stop.abort();assert((await untimed)?.name==='AbortError'&&(await untimedRead)?.name==='AbortError','The caller could not end an untimed request');
+ assert((await window.__api('/success',{x:1},'POST',undefined,{untimed:true})).ok===true&&timers.size===0,'An untimed request lost its answer or leaked a clock');
+ await window.__api('/denied',{x:1},'POST',undefined,{untimed:true}).then(()=>{throw Error('Untimed refusal lost');},error=>assert(error.status===403,'Untimed 403 was changed'));
+ const timed=window.__api('/still-timed',{x:1}).then(()=>null,error=>error);await expire(30000);assert((await timed)?.name==='TimeoutError','Default requests lost their clock');
+ const form=new FormData();form.append('file',new Blob(['x']),'synthetic.txt');
   const transfer=window.__api('/upload',form).then(()=>null,error=>error);await expire(180000);
   assert((await transfer)?.name==='TimeoutError','Transfer lacks finite timeout');
   assert(calls.every(c=>c.headers['X-Lumen-CSRF']==='synthetic-csrf'),'CSRF binding changed');
   assert(timers.size===0,'Request cleanup leaked timers');
-  return {passed:true,fetchDeadline:true,bodyDeadline:true,noMutationReplay:true,callerAbort:true,preAbort:true,finiteTransferDeadline:true,csrfRetained:true};
+  return {passed:true,untimedOption:true,fetchDeadline:true,bodyDeadline:true,noMutationReplay:true,callerAbort:true,preAbort:true,finiteTransferDeadline:true,csrfRetained:true};
  });
 }

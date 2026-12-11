@@ -36,15 +36,17 @@ def seed(request, monkeypatch, tmp_path):
 def test_native_message_edits_are_exact_private_and_revision_bound(request, monkeypatch, tmp_path):
     owner, _, _, native, rows = seed(request, monkeypatch, tmp_path)
     path = '/api/inbox/messages/' + str(rows[0]['reference_id'])
-    body = dict(revision=rows[0]['reference_revision'], labels=[' Finanzen ', 'Français'], favorite=True,
+    body = dict(revision=rows[0]['reference_revision'], labels=[' Finanzen ', 'Français'],
                 snoozed_until='2027-01-15T09:00:00+01:00', followup_at='2027-01-16T11:00:00Z', wait_for_reply=True)
     saved = native.patch(path, headers=auth(owner), json=body)
     assert saved.status_code == 200, saved.text
     value = saved.json()
     assert value == owner.get(path + '/reference').json()
     assert value['labels'] == ['Finanzen','Français'] and value['wait_for_reply']
+    # The star is the mailbox's (mail_change star), never set by this private organization: it stays what the mailbox said.
+    assert value['favorite'] is True
     assert native.patch(path, headers=auth(owner), json=body).status_code == 409
-    for fields in ({}, {'labels':['Straße','STRASSE']}, {'favorite':None},
+    for fields in ({}, {'labels':['Straße','STRASSE']}, {'favorite':None}, {'favorite':True}, {'favorite':False},
                    {'followup_at':'2027-01-15T09:00:00'}, {'unknown':1}):
         assert native.patch(path, headers=auth(owner), json=dict(revision=value['reference_revision'], **fields)).status_code == 422
     assert native.patch(path, headers={**auth(owner),'X-Lumen-CSRF':'wrong'}, json=body).status_code == 403

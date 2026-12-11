@@ -14,7 +14,7 @@ import '@fontsource/dm-sans/500.css';
 const id='9b294c71-6151-4620-9310-c1a8dbca2e72', account='6295ca30-4a42-4721-9899-0617db30a381';
 const params=new URLSearchParams(location.search),width=Number(params.get('width'))||1280;
 if(params.has('offline')){
- const cleanup=document.createElement('button');cleanup.textContent='Synthetische Offlinekopien bereinigen';cleanup.onclick=async()=>{await forgetInboxOffline('inbox-offline-synthetic');await forgetInboxOffline('inbox-offline-other-synthetic');const registration=await navigator.serviceWorker?.getRegistration('/');if(registration?.active?.scriptURL===location.origin+'/inbox-offline-sw.js')await registration.unregister();await caches.delete('lumen-inbox-static-v1');cleanup.textContent='Synthetische Offlinekopien entfernt';};document.body.append(cleanup);
+ const cleanup=document.createElement('button');cleanup.textContent='Synthetische Offlinekopien bereinigen';cleanup.onclick=async()=>{await forgetInboxOffline('inbox-offline-synthetic');await forgetInboxOffline('inbox-offline-other-synthetic');const registration=await navigator.serviceWorker?.getRegistration('/');if(registration?.active?.scriptURL===location.origin+'/sw.js')await registration.unregister();await caches.delete('lumen-app-v1');cleanup.textContent='Synthetische Offlinekopien entfernt';};document.body.append(cleanup);
  const button=document.createElement('button');button.textContent='Synthetische Offlinekopie prüfen';button.onclick=async()=>{const user='inbox-offline-synthetic',other='inbox-offline-other-synthetic',pass='Only synthetic offline passphrase';const output=document.createElement('output');document.body.append(output);try{
   await forgetInboxOffline(user);await forgetInboxOffline(other);
   await createInboxOffline(user,[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}],pass);
@@ -63,7 +63,7 @@ if(params.has('deny-sync')){const reconnect=document.createElement('button');rec
 const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'+41 31 555 01 02',note:'Rückfrage zum Angebot.\n\nDen Termin gemeinsam abstimmen.',favorite:false,trashed:false}];
 const nativeFetch=window.fetch.bind(window),automations=new Map();
 const todos=params.has('task-automation')?[{id:'b8dd0c5c-407b-4d7a-af38-43cf3169d127',operation_id:'b8dd0c5c-407b-4d7a-af38-43cf3169d128',title:'Unterlagen für Freitag vorbereiten',due:'2026-11-06',body:params.has('long-task')?'Lang 📝\n\n'.repeat(1200):'Prüfe die offenen Punkte.\n\nStelle die nächsten Schritte zusammen.',done:false,trashed:false,state:'ready',revision:1,source_id:null}]:[];
-const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false,mailboxReads=0;
+const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 let contactSource={connected:params.has('contacts-connected'),revision:1,pending:false,scanned:0,synced:null,error:''};
@@ -79,7 +79,6 @@ window.fetch=async(url,options={})=>{
   if(path.endsWith('/sync')&&method==='GET')return response({revision:1,folders_total:1,folders_done:1,complete:true,limited:false,error:'',validity:'1',stale:false,checked_at:'2026-10-29T08:00:00+00:00',gone:[],messages:params.has('nothing-stored')?[]:rows});
   if(path===`/api/inbox/accounts/${account}/messages`){
    await new Promise(resolve=>setTimeout(resolve,Number(params.get('mailbox'))||0));
-   if(++mailboxReads<=Number(params.get('busy')||0))return refuse(429,'Eine Postfachanfrage läuft bereits.');
    if(params.has('broken')&&!window.mailboxRepaired)return refuse(502,'Das Postfach konnte nicht gelesen werden. Prüfe Anmeldedaten, TLS und Erreichbarkeit.');
    return response({messages:[{...rows[0],reference_id:'11111111-1111-4111-8111-111111111111',uid:9000,subject:'Eben angekommen'},...rows.slice(params.has('gone')?1:0)],before:null});
   }

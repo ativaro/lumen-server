@@ -1,7 +1,7 @@
 import { ActionPanel, actionOperation } from "./action-panel";
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 const operations: Record<string, string> = {
   services: "Dienste prüfen",
   "restart-watch": "Lumen-Wächter neu starten",
@@ -353,8 +353,8 @@ export function DeviceManagement({ refreshKey }: { refreshKey: string }) {
               <small>
                 {tr(s.enabled ? "Nächster Lauf" : "Pausiert")}:{" "}
                 {s.enabled
-                  ? new Date(s.next_run).toLocaleString()
-                  : s.last_error}
+                  ? new Date(s.next_run).toLocaleString(locale())
+                  : tr(s.last_error)}
               </small>
               <small>
                 {tr(operations[s.request.operation])} ·{" "}

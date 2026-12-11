@@ -36,7 +36,13 @@ def test_normal_tools_search_thread_labels_and_exact_reply(imap_server, monkeypa
     assert SECRET not in str(thread)
     original = client.patch('/api/inbox/messages/'+str(reference), json=dict(revision=row['reference_revision'], followup_at='2027-01-15T09:00:00Z', wait_for_reply=True)).json()
     row['reference_revision'] = original['reference_revision']
-    args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=['Angebot'], favorite=True))
+    # The star is the mailbox's (lumen_inbox_change star); the private organization has no favorite any more.
+    with pytest.raises(HTTPException) as gone:
+        args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], favorite=True))
+        tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
+    assert gone.value.status_code in (400, 422)
+    assert 'favorite' not in str(tools.TOOLS['lumen_inbox_organize']['inputSchema'])
+    args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=['Angebot']))
     changed = tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
     assert changed['labels'] == ['Angebot']
     assert changed['wait_for_reply'] and changed['followup_at'] == original['followup_at']

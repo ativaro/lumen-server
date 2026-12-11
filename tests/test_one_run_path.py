@@ -32,13 +32,19 @@ def test_one_limit_rule_and_no_time_per_kind_of_run():
     everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
     assert re.findall(r"const (\w+): Limits\b", everything) == ["LIMITS"], HINT
     assert re.findall(r"Progress::new\(([^)]*)\)", everything) == ["LIMITS"], HINT
-    # Wer außer dem Lauf eines Auftrags die Antwortschleife der Engine selbst fährt, mit eigener Frist:
-    # die Bildauswertung (im selben Modul) und die Testanfrage an ein Modell.
+    # Die Antwortschleife der Engine fährt nur der Lauf eines Auftrags und `taskexec_engine::ask`. Die Bildauswertung und die
+    # Testanfragen an ein Modell (Verbindung, Bildmodell) gehen durch `ask`: dieselbe Grenzregel, keine eigene Frist.
     drivers = {str(path.relative_to(RUST)) for path in RUST.rglob("*.rs")
                if re.search(r"engine_response::(exchange|response)\(", production(str(path.relative_to(RUST))))}
-    assert drivers == {"taskexec_engine.rs", "provider_models.rs"}, HINT
-    # Der Code-Zug spricht seine Engine über den Runner und ist noch nicht an die Grenzregel angeschlossen.
-    assert "No deadline of its own" in production("taskexec/code.rs") and "Progress" not in production("taskexec/code.rs"), HINT
+    assert drivers == {"taskexec_engine.rs"}, HINT
+    assert not re.search(r"deadline|Instant::now\(\)\s*\+", engine + production("provider_models.rs")), HINT
+    assert len(re.findall(r"engine_response::(?:exchange|response)\(", engine)) == 2, HINT  # der Lauf und `ask`
+    assert len(re.findall(r"taskexec_engine::ask\(", production("provider_models.rs"))) == 2, HINT
+    # Der Code-Zug spricht seine Engine über den Runner und nicht über die Antwortschleife. Er hält sich an dieselbe Grenzregel:
+    # Er liest die Nachrichten seiner Sitzung und füttert `Progress::default()`; eine Frist oder Dauer eigener Art hat er nicht.
+    code = production("taskexec/code.rs")
+    assert code.count("Progress::default()") == 1 and "Progress::new" not in code, HINT
+    assert not re.search(r"deadline|Instant::now\(\)\s*\+|const \w+: Duration", code), HINT
     # Der Lernlauf hat keine Lease: Die Uhr des Workers gibt ihn nach fünf Minuten als fehlgeschlagen auf.
     # Das ist die letzte Wanduhr eines Laufs; sie geht, wenn das Lernen im Lauf aufgeht (Zielbild, Punkt 7).
     clocks = re.findall(r"memory_learning='failed' WHERE memory_learning='running'[^\"]*interval '([^']+)'", production("worker/clock.rs"))
@@ -162,26 +168,55 @@ def test_tool_rules_by_kind_of_run():
     """Was ein Werkzeugaufruf nach der Art des Laufs entscheidet statt nach den Rechten der Person.
 
     Stufe 2, Werkzeugkatalog: Ein Lauf hat drei Eigenschaften (Rechte der Person in `permitted`, `watched`,
-    ob jemand zuschaut, und ob er Fremdes gelesen hat, `outflow.rs`). Übrig bleiben zwei gespeicherte
-    Freigaben und die Code-Turn-Grenze: `policy` ist, was die Person für einen Automationsschritt gespeichert hat;
-    `code` trennt Shell und private Daten, bis der Arbeitsrechner ein Werkzeug jedes Laufs wird (Stufe 6).
+    ob jemand zuschaut, und ob er Fremdes gelesen hat, `outflow.rs`). Übrig bleibt eine gespeicherte
+    Freigabe: `policy` ist, was die Person für einen Automationsschritt gespeichert hat (und „nur lesen“ für
+    ein Planen im Code-Zug). Die Code-Turn-Grenze (`code`, eine feste Liste von sieben Werkzeugen) ist mit B1
+    des Code-Zugs gefallen: Der Code-Zug hat den einen Katalog nach den Rechten der Person.
     """
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
     general = {"task", "db", "owner", "generation", "device", "mobile", "watched", "member"}  # wer ruft, ob jemand zuschaut, wer fragt
-    assert set(re.findall(r"self\.(\w+)", permitted)) - general == {"code", "policy"}, HINT
+    assert set(re.findall(r"self\.(\w+)", permitted)) - general == {"policy"}, HINT
     # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` und `OUTSIDE` sind nur Fehlertexte.
     assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED", "infrastructure::OUTSIDE"} == set(), HINT
     fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
-    # `limit` ist die Meldung der einen Grenzregel, die den Lauf beendet hat (`taskexec_engine::LIMITS`; im Code-Zug werden Ergebnisse ganz
-    # gezeigt). Das Feld stand schon in `Tools`, bevor diese Prüfung geschrieben wurde, und gehört zu keiner Art von Lauf: kein neuer
-    # Sonderweg. Wie `code` eine geführte Ausnahme (dem Nutzer gemeldet).
+    # `limit` ist die Meldung der einen Grenzregel, die den Lauf beendet hat (`taskexec_engine::LIMITS`). Das Feld stand schon in `Tools`,
+    # bevor diese Prüfung geschrieben wurde, und gehört zu keiner Art von Lauf: kein neuer Sonderweg.
     # `waiting` merkt sich, dass eine Anfrage dieses Laufs auf die Antwort der Person wartet (Leitplanke „ein Ja je Plan“, für jeden
     # Lauf gleich; kam mit „Fortsetzen und Warten“). Kein Sonderweg; als allgemeines Feld eingetragen mit dem Ja des Nutzers vom 01.12.2026.
     caller = {"db", "task", "actor", "generation", "owner", "identity", "check", "failed", "limit", "waiting", "remote", "device", "mobile"}
-    assert fields - caller == {"policy", "watched", "member", "code"}, HINT
+    assert fields - caller == {"policy", "watched", "member"}, HINT
     # Der Vertrag kennt keine Werkzeuglisten je Lauf-Art; Eigenschaften stehen am Werkzeug selbst.
     assert set(json.loads((ROOT / "server/tool_contract.json").read_text())) == {"version", "tools"}, HINT
     assert "TOOLS" not in production("infrastructure.rs") and "RECORDING" not in production("infrastructure.rs"), HINT
+
+
+# Zwei Zwischeneinträge bis B3 des Code-Zugs (Entscheidung des Nutzers vom 09.12.2026): Wecken und Teilaufträge setzen den Lauf nach
+# einem Warten in seiner eigenen Sitzung fort; der Code-Zug tut das noch nicht und hat sie darum noch nicht (`needs: resumable`).
+# Nur B3 darf diese Menge leeren. Länger darf sie nicht werden.
+UNTIL_B3 = {"lumen_wake", "lumen_subtask"}
+
+
+def test_the_code_turn_has_the_one_catalogue_and_two_named_interim_entries():
+    """Code-Zug B1: Der Code-Zug hat keine feste Werkzeugliste, kein Feld in `Tools`, keinen Sonderfall im Abfluss und keine Zeile
+    „alles erlaubt“ für die Engine. Die sieben Projektwerkzeuge hängen mit `needs: code` am Lauf eines Code-Projekts, wie die der Dienste am
+    Auftrag; das Planen ist die vorhandene Regel „nur lesen“; die Engine bekommt nur, was ein Lauf braucht, und kein eigenes Web."""
+    dispatch = production("tool_dispatch.rs")
+    assert not re.search(r"CODE_TOOLS|\bstruct Code\b|Option<Code>|self\.code\b|STDIO_RESULTS|fn keepalive", dispatch), HINT
+    assert "code: bool" not in production("outflow.rs") and "code: Option" not in production("taskexec.rs"), HINT
+    # Die Befehle des Ausführungsziels gehören dem Zug selbst (`Commands`), nicht dem allgemeinen Werkzeugverteiler.
+    assert "stdio" not in dispatch, HINT
+    contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    assert {name for name, spec in contract.items() if spec.get("needs") == "code"} == {
+        "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_process_start",
+        "lumen_code_process_status", "lumen_code_process_stop", "lumen_code_result"}, HINT
+    # Zwei benannte Zwischeneinträge bis B3, nicht mehr.
+    assert {name for name, spec in contract.items() if spec.get("needs") == "resumable"} == UNTIL_B3, HINT
+    assert "B3" in dispatch, HINT  # der Verweis steht im Quelltext an der Stelle
+    # Die Engine des Zugs: nichts ist erlaubt außer dem Aufgezählten, und OpenCodes eigenes Web (`webfetch`, `websearch`, `codesearch`) steht nicht darunter.
+    code = production("taskexec/code.rs")
+    permission = block(code, "fn permission(", "\n}\n")
+    assert '"*":"deny"' in permission and '"*":"allow"' not in code, HINT
+    assert not re.search(r"web|codesearch", permission), HINT
 
 
 def test_no_decision_is_made_at_the_key_of_a_task():

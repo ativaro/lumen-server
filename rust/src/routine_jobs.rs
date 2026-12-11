@@ -17,10 +17,28 @@ use uuid::Uuid;
 
 pub(crate) static PUBLICATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// How many due routines the clock takes together.
+const GROUP: usize = 20;
+
 /// The starts on something new in the person's material, named like the kind of the event (`events.kind`), for a
 /// routine of hers and a wake alike. The run is told what came, as ids; what it means is the model's to judge.
 /// Another source is one more entry here, with its words for the person and its value in the tool contract.
-pub(crate) const ARRIVALS: [&str; 3] = ["document.changed", "file.created", "mail.received"];
+pub(crate) const ARRIVALS: [&str; 4] = [
+    "document.changed",
+    "file.created",
+    "mail.received",
+    "chat.message",
+];
+
+/// The mail of event `e` (`mail.received`, its subject is the mail's reference) has one of the pieces in parameter `$n`
+/// in the sender line as the mail server showed it, letters of any case.
+// the sender line is what the mail says, not who sent it. Compare the checked sender of the mail
+// server (SPF, DKIM) if this ever has to keep out mail that pretends.
+macro_rules! from_senders {
+    ($n:literal) => {
+        concat!("EXISTS(SELECT 1 FROM inbox_message_states m, unnest($", $n, "::text[]) piece WHERE m.id::text=e.subject AND strpos(lower(coalesce(m.metadata->>'sender','')),lower(piece))>0)")
+    };
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -136,19 +154,23 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
         return Ok(0);
     };
     let mut count = 0;
-    // What the wakes wait for is looked up before any wake is taken and all at once: Lumen's computer is asked over
-    // the network, and a hanging one costs this tick its few seconds once, not once for every waiting wake.
-    let happened =
-        futures_util::future::join_all(schedule.rows.iter().map(crate::wake::happened)).await;
-    for (seed, happened) in schedule.rows.iter().zip(happened) {
-        // One routine's failure (a withdrawn project role, a broken stored row) must not stop the clock
-        // for every other account; it stays due and is reported once per tick.
-        match due(db, seed, now, happened).await {
-            Ok(queued) => count += queued,
-            Err(error) => eprintln!(
-                "{}",
-                json!({"event":"routine.tick_failed","routine":seed["id"],"status":error.0.as_u16(),"detail":error.1})
-            ),
+    // Every due routine, a group at a time. What the wakes of a group wait for is looked up before any of them is
+    // taken and all at once: Lumen's computer is asked over the network, and a hanging one costs the group its few
+    // seconds once, not once for every waiting wake.
+    // the request ends after 270 s; what is left then stays due and comes first the next time.
+    for group in schedule.rows.chunks(GROUP) {
+        let happened =
+            futures_util::future::join_all(group.iter().map(crate::wake::happened)).await;
+        for (seed, happened) in group.iter().zip(happened) {
+            // One routine's failure (a withdrawn project role, a broken stored row) must not stop the clock
+            // for every other account; it stays due and is reported once per tick.
+            match due(db, seed, now, happened).await {
+                Ok(queued) => count += queued,
+                Err(error) => eprintln!(
+                    "{}",
+                    json!({"event":"routine.tick_failed","routine":seed["id"],"status":error.0.as_u16(),"detail":error.1})
+                ),
+            }
         }
     }
     // Ended wakes stay two days for the budget of the last 24 hours, then they go.
@@ -323,13 +345,35 @@ async fn ordinary(
     }
     let scheduled = !waiting.is_empty() || matches!(trigger, "interval" | "schedule");
     // Only the events after the last one seen: this is asked every few seconds.
-    let latest: i64 =
-        sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1 AND id>$2")
-            .bind(trigger)
-            .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
-            .fetch_one(tx.connection())
-            .await?;
+    // An event of a chat belongs to the one routine whose watching it came from (`chat_message`): the narrowing of
+    // another routine of the same person on the same chat is not this one's.
+    let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1 AND id>$2 AND (kind<>'chat.message' OR payload->>'routine'=$3)")
+        .bind(trigger)
+        .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
+        .bind(id.to_string())
+        .fetch_one(tx.connection())
+        .await?;
     if !scheduled && !awaiting && latest == 0 {
+        return Ok(false);
+    }
+    // „Nur Mail von …“: a precondition of a start on mail, without a model run and without a place of the budget.
+    // None of the new mail is from those senders: all of it is seen, and it starts nothing.
+    let narrowed = narrowed(row);
+    if latest > 0
+        && trigger == "mail.received"
+        && !narrowed.is_empty()
+        && !sqlx::query_scalar::<_, bool>(concat!("SELECT EXISTS(SELECT 1 FROM events e WHERE kind='mail.received' AND id>$1 AND id<=$2 AND ", from_senders!("3"), ")"))
+            .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
+            .bind(latest)
+            .bind(&narrowed)
+            .fetch_one(tx.connection())
+            .await?
+    {
+        sqlx::query("UPDATE routines SET last_event=$2 WHERE id=$1")
+            .bind(id)
+            .bind(latest)
+            .execute(tx.connection())
+            .await?;
         return Ok(false);
     }
     // A wake of Lumen's own: end date, quiet time, distance between starts and a busy conversation.
@@ -401,7 +445,7 @@ async fn ordinary(
 
 /// The events that are news for a routine: what changed in notes, files, projects and calendars, and mail that
 /// arrived (`inbox_sync_job`). The person's row rules decide which of them she sees.
-const NEWS: [&str; 6] = [
+pub(crate) const NEWS: [&str; 6] = [
     "document.changed",
     "file.created",
     "file.updated",
@@ -442,6 +486,16 @@ async fn news(
     })
 }
 
+/// The pieces of the sender line a start on mail is narrowed to; none: all mail counts.
+pub(crate) fn narrowed(row: &Value) -> Vec<String> {
+    row["senders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// What came after the event the routine saw last, up to `until`, as data below its text; `None` for nothing.
 /// What Lumen remembers about the person is no news, and neither is what this routine caused itself.
 async fn arrived(
@@ -453,8 +507,8 @@ async fn arrived(
     let own = policy::origin(&[], tx.session.id, policy::id(row, "id")?)
         .map_err(|_| invalid())?
         .concat();
-    let new: Vec<(Json<Value>, i64)> = sqlx::query_as("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account')),count(*) OVER() FROM events WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5")
-        .bind(row["last_event"].as_i64().ok_or_else(invalid)?).bind(until).bind(kinds).bind(own).bind(TOLD)
+    let new: Vec<(Json<Value>, i64)> = sqlx::query_as(concat!("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account','ab',min(CASE WHEN kind='chat.message' THEN (payload->>'seq')::bigint END),'bis',max(CASE WHEN kind='chat.message' THEN (payload->>'seq')::bigint END))),count(*) OVER() FROM events e WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) AND (kind<>'chat.message' OR payload->>'routine'=$7) AND (kind<>'mail.received' OR cardinality($6::text[])=0 OR ", from_senders!("6"), ") GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5"))
+        .bind(row["last_event"].as_i64().ok_or_else(invalid)?).bind(until).bind(kinds).bind(own).bind(TOLD).bind(narrowed(row)).bind(policy::id(row, "id")?.to_string())
         .fetch_all(tx.connection()).await?;
     let Some(total) = new.first().map(|v| v.1) else {
         return Ok(None);

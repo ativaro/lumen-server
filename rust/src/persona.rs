@@ -102,7 +102,8 @@ pub(crate) async fn save(
 }
 
 // taskexec: the conversation style appended to a model run's system text.
-/// The stored profile with an optional per-task preset; never an error for stale stored data.
+/// The stored profile with an optional per-task preset; never an error for stale stored data. It carries the person's
+/// language, `"en"` when they set Lumen to English.
 pub(crate) async fn load(
     tx: &mut RequestTransaction,
     user: uuid::Uuid,
@@ -113,5 +114,9 @@ pub(crate) async fn load(
             .bind(user)
             .fetch_optional(tx.connection())
             .await?;
-    Ok(chosen(&raw.map_or(json!({}), |raw| raw.0), choice))
+    let mut persona = chosen(&raw.map_or(json!({}), |raw| raw.0), choice);
+    if crate::english::chosen(tx).await? {
+        persona["language"] = json!("en");
+    }
+    Ok(persona)
 }

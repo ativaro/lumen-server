@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
-import {tr} from './i18n';
+import {tr,locale} from './i18n';
 import type {Notice} from './notifications';
 type Review={revision:number;call:{id:string;title:string;origin:string;state:string;method:string;path:string;body:unknown;expires:string;can_approve:boolean;unlocked:boolean;current:boolean}};
 export function NotificationDecision({notice,close,changed}:{notice:Notice;close:()=>void;changed:(row:Notice)=>void}) {
@@ -18,7 +18,7 @@ export function NotificationDecision({notice,close,changed}:{notice:Notice;close
     <span className="eyebrow">Lumen Notification</span><h2 id="notification-review-title">{tr('Konkrete Anfrage prüfen')}</h2>
     {review&&<><h3>{review.call.title}</h3><p className="muted">{review.call.origin}</p>
       {review.call.current?<><p className="notification-request"><strong>{review.call.method}</strong> {review.call.path}</p><pre>{JSON.stringify(review.call.body,null,2)}</pre></>:<p>{tr('Der Dienst wurde geändert. Diese Anfrage kann nicht mehr ausgeführt werden.')}</p>}
-      <p className="muted">{tr('Gültig bis')} {new Date(review.call.expires).toLocaleString()}</p>
+      <p className="muted">{tr('Gültig bis')} {new Date(review.call.expires).toLocaleString(locale())}</p>
       {!review.call.unlocked&&<p>{tr('Der Dienstzugang ist gesperrt. Du kannst ihn in den Einstellungen entsperren oder die Anfrage ablehnen.')}</p>}
       {!review.call.can_approve&&<p>{tr('Diese Anfrage ist bereits übernommen, abgelaufen oder nicht mehr ausführbar.')}</p>}
     </>}

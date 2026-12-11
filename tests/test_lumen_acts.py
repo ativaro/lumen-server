@@ -121,25 +121,39 @@ def test_no_changes_nothing_and_a_changed_target_keeps_the_newer_state(monkeypat
         message = uuid5(row["id"], "INBOX:1:7")
         db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,7,%s,false)",
                    (message, user["id"], row["id"], Jsonb({"subject": "Zählertausch", "sender": "verwaltung@example.test", "labels": ["Haus"]})))
-    sort = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Haus", "Hausverwaltung"], favorite=True)))
+    sort = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Haus", "Hausverwaltung"], wait_for_reply=True)))
     assert owner.post(f"/api/acts/{sort}/decision", json=dict(allow=True)).json()["state"] == "done"
     sorted_mail = owner.get(f"/api/inbox/messages/{message}/reference").json()
-    assert sorted_mail["labels"] == ["Haus", "Hausverwaltung"] and sorted_mail["favorite"] is True
+    assert sorted_mail["labels"] == ["Haus", "Hausverwaltung"] and sorted_mail["wait_for_reply"] is True
     assert owner.post(f"/api/acts/{sort}/undo").json()["state"] == "undone"
     restored = owner.get(f"/api/inbox/messages/{message}/reference").json()
-    assert restored["labels"] == ["Haus"] and restored["favorite"] is False
+    assert restored["labels"] == ["Haus"] and restored["wait_for_reply"] is False
 
     again = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Haus", "Später"])))
     assert owner.post(f"/api/acts/{again}/decision", json=dict(allow=True)).json()["state"] == "done"
     current = owner.get(f"/api/inbox/messages/{message}/reference").json()
     # The person changes the mail afterwards: taking the step back would overwrite that.
-    owner.patch(f"/api/inbox/messages/{message}", json=dict(revision=current["reference_revision"], favorite=True)).raise_for_status()
+    owner.patch(f"/api/inbox/messages/{message}", json=dict(revision=current["reference_revision"], wait_for_reply=True)).raise_for_status()
     refused = owner.post(f"/api/acts/{again}/undo")
     assert refused.status_code == 409 and "Inzwischen geändert" in refused.json()["detail"]
     kept = owner.get(f"/api/inbox/messages/{message}/reference").json()
-    assert kept["labels"] == ["Haus", "Später"] and kept["favorite"] is True
+    assert kept["labels"] == ["Haus", "Später"] and kept["wait_for_reply"] is True
     with connection() as db:
         assert db.execute("SELECT state FROM acts WHERE id=%s", (again,)).fetchone()["state"] == "done"
+
+    # A step stored before the star left Lumen's own order still carries a favorite the organization no longer
+    # knows: a yes fails it and nothing of the mail changes; a done one cannot be taken back and stays as it is.
+    old_step = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Alt"], favorite=True)))
+    failed = owner.post(f"/api/acts/{old_step}/decision", json=dict(allow=True))
+    assert failed.json()["state"] == "failed", failed.text
+    assert owner.get(f"/api/inbox/messages/{message}/reference").json()["labels"] == ["Haus", "Später"]
+    old_done = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Alt"])), state="done", asked=False)
+    revision = owner.get(f"/api/inbox/messages/{message}/reference").json()["reference_revision"]
+    with connection() as db:
+        db.execute("UPDATE acts SET undo=%s WHERE id=%s", (Jsonb(dict(message=str(message), revision=revision, before=dict(favorite=False))), old_done))
+    assert owner.post(f"/api/acts/{old_done}/undo").status_code == 409
+    with connection() as db:
+        assert db.execute("SELECT state FROM acts WHERE id=%s", (old_done,)).fetchone()["state"] == "done"
 
 
 # The house: a synthetic remote MCP service on a non-loopback address, with the tools a Home

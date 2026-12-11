@@ -127,6 +127,19 @@ fn render(text: &str, title: &str, now: DateTime) -> Result<Value, ApiError> {
     Ok(json!({"title":title,"body":body}))
 }
 
+/// The templates Lumen brings along, in the person's language.
+fn template(builtin: &str, english: bool) -> Option<&'static str> {
+    Some(match (builtin, english) {
+        ("project", false) => "## Ziel\n\n\n## Nächste Schritte\n\n- [ ] \n\n## Quellen\n\n",
+        ("project", true) => "## Goal\n\n\n## Next steps\n\n- [ ] \n\n## Sources\n\n",
+        ("meeting", false) => {
+            "Datum: {{date}} · {{time}}\n\n## Ergebnisse\n\n\n## Aufgaben\n\n- [ ] \n"
+        }
+        ("meeting", true) => "Date: {{date}} · {{time}}\n\n## Results\n\n\n## Tasks\n\n- [ ] \n",
+        _ => return None,
+    })
+}
+
 pub(crate) async fn draft(
     State(db): State<Database>,
     request: Request,
@@ -142,12 +155,12 @@ pub(crate) async fn draft(
     }
     let now = local_time(&draft.now)?;
     let text = if let Some(builtin) = draft.builtin.as_deref() {
-        match builtin {
-            "project" => "## Ziel\n\n\n## Nächste Schritte\n\n- [ ] \n\n## Quellen\n\n".to_owned(),
-            "meeting" => "Datum: {{date}} · {{time}}\n\n## Ergebnisse\n\n\n## Aufgaben\n\n- [ ] \n"
-                .to_owned(),
-            _ => return Err(invalid()),
-        }
+        let mut tx = db
+            .begin(&headers, &Method::POST, Scope::Area("notes"))
+            .await?;
+        let english = crate::english::chosen(&mut tx).await?;
+        tx.commit().await?;
+        template(builtin, english).ok_or_else(invalid)?.to_owned()
     } else {
         let mut tx = db
             .begin(&headers, &Method::POST, Scope::Area("notes"))
@@ -236,8 +249,13 @@ pub(crate) async fn daily(
     let mut row = if let Some(row) = existing {
         row.0
     } else {
+        let english = crate::english::chosen(&mut tx).await?;
+        let body = crate::english::say(
+            english,
+            &format!("# {day}\n\n## Heute wichtig\n\n- [ ] \n\n## Notizen\n\n"),
+        );
         let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path) VALUES($1,$2::text::lumen_data_owner,$3,'note',$4,$5,$6) RETURNING to_jsonb(documents)")
-            .bind(Uuid::new_v4()).bind(owner.sql()).bind(tx.session.id).bind(&day).bind(format!("# {day}\n\n## Heute wichtig\n\n- [ ] \n\n## Notizen\n\n")).bind(&path).fetch_one(tx.connection()).await?;
+            .bind(Uuid::new_v4()).bind(owner.sql()).bind(tx.session.id).bind(&day).bind(body).bind(&path).fetch_one(tx.connection()).await?;
         crate::notes::document_event(&mut tx, &owner, "document.changed", &row.0).await?;
         row.0
     };

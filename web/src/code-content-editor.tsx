@@ -24,7 +24,7 @@ export function ContentEditor({value,change,disabled,entryId,revision,summary,pl
   const c=new AbortController();setPreview(null);setPreviewError('');
   if(!value.length){setPreviewing(false);summaryRef.current([]);return()=>c.abort();}
   setPreviewing(true);
-  const timer=setTimeout(()=>void api<ContentPreview>('/code-library/content/preview',{blocks:value,timezone,...(entryId&&!dirty?{entry_id:entryId,revision}:{})},'POST',c.signal).then(data=>{if(c.signal.aborted)return;setPreview({...data,stamp});summaryRef.current(value.map((b,i)=>contentPhrase(b,data.groups[i])+(b.project_id?' '+tr('aus dem Projekt')+' „'+(data.projects[b.project_id]?.title||tr('Lumen-Projekt'))+'“':'')));}).catch(e=>{if(!c.signal.aborted){setPreviewError(e.message);summaryRef.current(value.map(contentTitle));}}).finally(()=>{if(!c.signal.aborted)setPreviewing(false);}),180);
+  const timer=setTimeout(()=>void api<ContentPreview>('/code-library/content/preview',{blocks:value,timezone,...(entryId&&!dirty?{entry_id:entryId,revision}:{})},'POST',c.signal).then(data=>{if(c.signal.aborted)return;setPreview({...data,stamp});summaryRef.current(value.map((b,i)=>contentPhrase(b,data.groups[i],tr)+(b.project_id?' '+tr('aus dem Projekt')+' „'+(data.projects[b.project_id]?.title||tr('Lumen-Projekt'))+'“':'')));}).catch(e=>{if(!c.signal.aborted){setPreviewError(e.message);summaryRef.current(value.map(b=>tr(contentTitle(b))));}}).finally(()=>{if(!c.signal.aborted)setPreviewing(false);}),180);
   return()=>{clearTimeout(timer);c.abort();};
  },[stamp,retry]);
  const kind=selection?.block?.kind,pid=selection?.project_id;

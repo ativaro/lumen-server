@@ -1,0 +1,350 @@
+//! English outside the web interface: the person's language, and what the iPhone app shows as the server sends it.
+//! The dictionary is the one of the web interface (`web/src/en.json`, the German text is the key), read the way
+//! `web/src/i18n.tsx` reads it.
+use crate::access::RequestTransaction;
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{HeaderMap, header},
+    middleware::Next,
+    response::Response,
+};
+use serde_json::Value;
+use std::{collections::HashMap, sync::LazyLock};
+
+/// Whether the person set Lumen to English. The web interface stores the choice (`web/src/sync-preferences.tsx`).
+pub(crate) async fn chosen(tx: &mut RequestTransaction) -> Result<bool, sqlx::Error> {
+    let english: Option<bool> = sqlx::query_scalar(
+        "SELECT coalesce(profile->>'language'='en',false) FROM sync_preferences WHERE user_id=lumen_uid()",
+    )
+    .fetch_optional(tx.connection())
+    .await?;
+    Ok(english.unwrap_or(false))
+}
+
+/// A text of the program in the person's language.
+pub(crate) fn say(english: bool, german: &str) -> String {
+    if english {
+        tr(german)
+    } else {
+        german.to_owned()
+    }
+}
+
+/// A text with changing parts: „Ordner „{0}“ fehlt.“ matches any name.
+struct Pattern {
+    fixed: Vec<&'static str>,
+    numbers: Vec<&'static str>,
+    english: &'static str,
+    weak: bool,
+}
+
+static TEXTS: LazyLock<(HashMap<String, String>, Vec<Pattern>)> = LazyLock::new(|| {
+    let exact: HashMap<String, String> =
+        serde_json::from_str(include_str!("../../web/src/en.json")).expect("embedded dictionary");
+    let mut patterns: Vec<Pattern> = exact
+        .iter()
+        .filter_map(|(german, english)| {
+            // The dictionary lives as long as the program; its patterns borrow from a copy of that length.
+            let mut rest: &'static str = german.clone().leak();
+            let (mut fixed, mut numbers) = (Vec::new(), Vec::new());
+            let mut from = 0;
+            while let Some(open) = rest[from..].find('{').map(|at| at + from) {
+                let close = rest[open..].find('}').map(|at| at + open);
+                match close.map(|close| (&rest[open + 1..close], close)) {
+                    Some((number, close))
+                        if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        fixed.push(&rest[..open]);
+                        numbers.push(number);
+                        rest = &rest[close + 1..];
+                        from = 0;
+                    }
+                    _ => from = open + 1,
+                }
+            }
+            fixed.push(rest);
+            let letters = fixed
+                .iter()
+                .flat_map(|part| part.chars())
+                .filter(|c| c.is_alphabetic())
+                .count();
+            (!numbers.is_empty()).then(|| Pattern {
+                fixed,
+                numbers,
+                english: english.clone().leak(),
+                weak: letters < 8,
+            })
+        })
+        .collect();
+    patterns.sort_by_key(|p| {
+        (
+            std::cmp::Reverse(p.fixed.iter().map(|part| part.len()).sum::<usize>()),
+            p.fixed.clone(),
+        )
+    });
+    (exact, patterns)
+});
+
+/// The English of a text of the program; any other text stays as it is.
+pub(crate) fn tr(text: &str) -> String {
+    let key = text.trim();
+    match TEXTS.0.get(key).cloned().or_else(|| filled(key)) {
+        Some(found) if !key.is_empty() => text.replacen(key, &found, 1),
+        _ => text.to_owned(),
+    }
+}
+
+/// What stands in the gaps, if the key has the pattern's fixed parts in their order.
+fn gaps<'a>(fixed: &[&str], key: &'a str) -> Option<Vec<&'a str>> {
+    let mut rest = key.strip_prefix(fixed[0])?;
+    let (last, middle) = fixed[1..].split_last()?;
+    let mut found = Vec::new();
+    for part in middle {
+        let at = rest.find(part)?;
+        found.push(&rest[..at]);
+        rest = &rest[at + part.len()..];
+    }
+    found.push(rest.strip_suffix(last)?);
+    Some(found)
+}
+
+fn filled(key: &str) -> Option<String> {
+    for pattern in &TEXTS.1 {
+        let Some(found) = gaps(&pattern.fixed, key) else {
+            continue;
+        };
+        let part = |number: &str| {
+            pattern
+                .numbers
+                .iter()
+                .position(|n| *n == number)
+                .map(|at| found[at])
+        };
+        // With hardly any fixed words, a person's own text could look the same. Then a gap takes only a number, or,
+        // where the English text asks for {t…}, a text the program is known to write.
+        if pattern.weak {
+            let program: Vec<&str> = pattern
+                .english
+                .split("{t")
+                .skip(1)
+                .filter_map(|rest| rest.split_once('}').map(|(number, _)| number))
+                .collect();
+            let fits = pattern.numbers.iter().zip(&found).all(|(number, found)| {
+                found.starts_with(|c: char| c.is_ascii_digit())
+                    && found
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ".,’' ".contains(c))
+                    || !program.is_empty() && (!program.contains(number) || tr(found) != *found)
+            });
+            if !fits {
+                continue;
+            }
+        }
+        // {0} is what stood there, {t0} the same translated, {l0} a list of such texts, {o0} the person's own words
+        // joined by „oder“.
+        let mut out = String::new();
+        let mut rest = pattern.english;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            rest = &rest[open..];
+            let filled = rest.find('}').and_then(|close| {
+                let inside = &rest[1..close];
+                let number = inside.trim_start_matches(['t', 'l', 'o']);
+                let found = part(number)?;
+                let text = match &inside[..inside.len() - number.len()] {
+                    "t" => tr(found),
+                    "l" => found.split(", ").map(tr).collect::<Vec<_>>().join(", "),
+                    "o" => found.replace(" oder ", " or "),
+                    _ => found.to_owned(),
+                };
+                Some((text, close))
+            });
+            match filled {
+                Some((text, close)) => {
+                    out.push_str(&text);
+                    rest = &rest[close + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.push_str(rest);
+        return Some(out);
+    }
+    None
+}
+
+/// The iPhone app, on a device that is not German (the app's own rule). The web interface translates itself.
+fn app_in_english(headers: &HeaderMap) -> bool {
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("")
+    };
+    let language = text(header::ACCEPT_LANGUAGE);
+    text(header::USER_AGENT).contains("CFNetwork")
+        && !language.is_empty()
+        && !language.starts_with("de")
+}
+
+/// The fields of an answer that hold texts of the program: of the notices as listed or opened (`/api/notifications`,
+/// `…/feed`, `…/{id}`), and why a task stopped or what it does just now.
+fn shown(path: &str) -> &'static [&'static str] {
+    if let Some(rest) = path.strip_prefix("/api/notifications") {
+        let listed = match rest.strip_prefix('/') {
+            Some(rest) => rest == "feed" || rest.bytes().all(|b| b.is_ascii_digit()),
+            None => rest.is_empty(),
+        };
+        if listed { &["title", "body"] } else { &[] }
+    } else if path.starts_with("/api/tasks") || path.starts_with("/api/conversations") {
+        &["error", "progress"]
+    } else {
+        &[]
+    }
+}
+
+fn translate(value: &mut Value, keys: &[&str]) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| translate(item, keys)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match value {
+                    Value::String(text) if keys.contains(&name.as_str()) => *text = tr(text),
+                    _ => translate(value, keys),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Error messages, notices and the state of tasks reach the iPhone app in the language of the device.
+pub(crate) async fn for_the_app(request: Request, next: Next) -> Response {
+    if !app_in_english(request.headers()) {
+        return next.run(request).await;
+    }
+    let listed = shown(request.uri().path());
+    let response = next.run(request).await;
+    let failed = response.status().is_client_error() || response.status().is_server_error();
+    let json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind == "application/json");
+    if !json || !failed && listed.is_empty() {
+        return response;
+    }
+    let (mut parts, body) = response.into_parts();
+    // The server wrote this body itself, a moment ago, into memory.
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        parts.status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        return Response::from_parts(parts, Body::empty());
+    };
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    translate(&mut value, if failed { &["detail"] } else { listed });
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from(value.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_and_composed_sentences_come_out_in_english() {
+        assert_eq!(
+            tr("Lumen: Neue Mitteilungen warten auf dich."),
+            "Lumen: New notifications are waiting for you."
+        );
+        // The description of a wake, and the days of a standing approval.
+        assert_eq!(
+            tr("wenn eine neue Mail von anna@x.ch oder Rechnung ankommt"),
+            "when a new mail from anna@x.ch or Rechnung arrives"
+        );
+        assert_eq!(
+            tr("wenn in einem Chat geschrieben wird, nur von Ben oder Anna, nur mit Termin"),
+            "when someone writes in a chat, only from Ben or Anna, only with Termin"
+        );
+        assert_eq!(
+            tr("montags, dienstags von 2 bis 4 Uhr"),
+            "on Mondays, on Tuesdays 2:00 to 4:00"
+        );
+        // What the server newly writes into the person's things.
+        assert_eq!(tr("Einladung: "), "Invitation: ");
+        assert_eq!(tr("Absage: "), "Cancelled: ");
+        assert_eq!(
+            tr("# 2026-12-10\n\n## Heute wichtig\n\n- [ ] \n\n## Notizen\n\n"),
+            "# 2026-12-10\n\n## Important today\n\n- [ ] \n\n## Notes\n\n"
+        );
+        assert_eq!(
+            tr("Aus der Aufnahme [„Plan“](?app=audio) vom 30.11.2026\n\nJa\n"),
+            "From the recording [“Plan”](?app=audio) of 30.11.2026\n\nJa\n"
+        );
+        let photo = tr(
+            "Brot\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo=7) · Dateiversion 1\n\nLokal erkannt am: heute · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n",
+        );
+        assert!(
+            photo.starts_with(
+                "Brot\n\n---\n\nSource: [Open photo in Lumen Photos](?app=photos&photo=7)"
+            ),
+            "{photo}"
+        );
+        assert_eq!(tr("Treffen – Zusammenfassung"), "Treffen – Summary");
+        // A text of the person stays.
+        assert_eq!(tr("Brot kaufen"), "Brot kaufen");
+        assert_eq!(tr(""), "");
+    }
+
+    #[test]
+    fn only_the_app_on_a_device_that_is_not_german_is_translated() {
+        let headers = |agent: &str, language: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::USER_AGENT, agent.parse().unwrap());
+            headers.insert(header::ACCEPT_LANGUAGE, language.parse().unwrap());
+            headers
+        };
+        let app = "LumenMobile/53 CFNetwork/1600 Darwin/25.0";
+        assert!(app_in_english(&headers(app, "en-GB,en;q=0.9")));
+        assert!(!app_in_english(&headers(app, "de-CH,de;q=0.9")));
+        assert!(!app_in_english(&headers("Mozilla/5.0", "en-GB")));
+        for path in [
+            "/api/notifications",
+            "/api/notifications/feed",
+            "/api/notifications/7",
+        ] {
+            assert_eq!(shown(path), ["title", "body"], "{path}");
+        }
+        assert!(shown("/api/notifications/7/context").is_empty() && shown("/api/notes").is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_app_gets_an_error_in_english_and_the_browser_as_before() {
+        use tower_service::Service;
+        let mut router = axum::Router::new()
+            .route("/x", axum::routing::get(|| async { crate::api::invalid() }))
+            .layer(axum::middleware::from_fn(for_the_app));
+        for (agent, expected) in [
+            ("LumenMobile/53 CFNetwork/1600", "Please check your input."),
+            ("Mozilla/5.0", "Bitte prüfe deine Eingaben."),
+        ] {
+            let request = Request::builder()
+                .uri("/x")
+                .header(header::USER_AGENT, agent)
+                .header(header::ACCEPT_LANGUAGE, "en-US")
+                .body(Body::empty())
+                .unwrap();
+            let response = router.call(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["detail"], expected);
+        }
+    }
+}

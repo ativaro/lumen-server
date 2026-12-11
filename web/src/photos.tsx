@@ -67,7 +67,7 @@ function PhotoTaskDialog({ task: initial, close }: { task: Task; close: () => vo
   return <dialog ref={dialog} className="photo-material-dialog" aria-label={tr("Photos-Auftrag")} onClose={close}>
     <header><h2>{tr("Photos-Auftrag")}</h2><button type="button" aria-label={tr("Schließen")} onClick={() => dialog.current?.close()}><X/></button></header>
     {task && <><h3>{task.title}</h3><p role="status">{tr(states[task.state] ?? task.state)}</p>
-      {task.result && <Answer text={task.result}/>}{task.error && <p role="alert">{task.error}</p>}</>}
+      {task.result && <Answer text={task.result}/>}{task.error && <p role="alert">{tr(task.error)}</p>}</>}
     {error && <p role="alert">{error}</p>}
   </dialog>;
 }
@@ -433,7 +433,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
         {imageError && <p role="alert">{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p>}
         {!selected.ready && !selected.trashed && <p>{tr("Erstelle eine Vorschau auf deinem Server. Dabei werden Bildgröße und vorhandene Aufnahmedaten gelesen.")}</p>}
         {detailError && <p className="error" role="alert">{detailError}</p>}
-        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{tr("Vorschauauftrag")}: {states[selected.task.state] ?? selected.task.state}</span>
+        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{tr("Vorschauauftrag")}: {tr(states[selected.task.state] ?? selected.task.state)}</span>
           <button onClick={async () => { try { openTask(await api<Task>("/tasks/" + selected.task!.id)); } catch (e) { setDetailError((e as Error).message); } }}>{tr("Auftrag öffnen")}</button>
           {selected.task.error && <p className="error">{tr(selected.task.error)}</p>}
         </div>}

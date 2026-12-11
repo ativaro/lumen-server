@@ -170,9 +170,17 @@ pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError>
         spec["capability"].as_str(),
         Some("inbox" | "projects" | "drive" | "artifacts")
     );
+    // `lumen_conversation_read` reads on a result the one limit cut (`answer`): without it that hint leads nowhere. What
+    // a Code turn that only plans reads of its project (`needs: code`: no other run has them) is named here as well.
     let read = matches!(
         name,
-        "lumen_notes_search" | "lumen_notes_read" | "lumen_tool_read" | "lumen_wait"
+        "lumen_notes_search"
+            | "lumen_notes_read"
+            | "lumen_tool_read"
+            | "lumen_wait"
+            | "lumen_conversation_read"
+            | "lumen_code_material_read"
+            | "lumen_code_process_status"
     );
     Ok(matches!(policy, "read" | "inbox_tasks")
         && (spec["writes"] == false && (local || read)
@@ -287,6 +295,73 @@ mod policy_tests {
             super::permits_policy("unknown", "lumen_inbox_tasks"),
             Ok(false)
         ));
+    }
+
+    #[test]
+    fn a_turn_that_only_plans_reads_its_project_and_nothing_else_of_it() {
+        // The tools of a Code project exist in its turn (`needs: code`); planning is the policy „nur lesen“.
+        let mut project: Vec<&str> = super::all()
+            .iter()
+            .filter(|(_, spec)| spec["needs"] == "code")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        project.sort_unstable();
+        assert_eq!(
+            project,
+            [
+                "lumen_code_git",
+                "lumen_code_material_read",
+                "lumen_code_ports",
+                "lumen_code_process_start",
+                "lumen_code_process_status",
+                "lumen_code_process_stop",
+                "lumen_code_result",
+            ]
+        );
+        // A cut result can be read on under the policy too.
+        assert_eq!(
+            super::permits_policy("read", "lumen_conversation_read").ok(),
+            Some(true)
+        );
+        for name in project {
+            let reads = matches!(
+                name,
+                "lumen_code_material_read" | "lumen_code_process_status"
+            );
+            assert_eq!(
+                super::permits_policy("read", name).ok(),
+                Some(reads),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_tool_that_works_on_the_execution_target_is_external_and_repeats_freely() {
+        // A command, a process or a Git call on the target is no write inside Lumen: the same call may be made again
+        // (`git inspect` after a change) and is not carried over a continuation as written.
+        for name in [
+            "lumen_code_git",
+            "lumen_code_process_start",
+            "lumen_code_process_stop",
+        ] {
+            let spec = &super::all()[name];
+            assert!(spec["writes"] == true && spec["external"] == true, "{name}");
+        }
+        // A port granted to the project is a change of the project in Lumen: written once for the same arguments.
+        assert_eq!(super::all()["lumen_code_ports"]["external"], false);
+    }
+
+    #[test]
+    fn two_tools_wait_for_the_code_turn_to_continue_in_its_own_session() {
+        // Interim until B3 of the Code turn: only B3 may empty this list (`tests/test_one_run_path.py`).
+        let mut resumable: Vec<&str> = super::all()
+            .iter()
+            .filter(|(_, spec)| spec["needs"] == "resumable")
+            .map(|(name, _)| name.as_str())
+            .collect();
+        resumable.sort_unstable();
+        assert_eq!(resumable, ["lumen_subtask", "lumen_wake"]);
     }
 
     #[test]

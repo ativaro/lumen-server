@@ -9,11 +9,17 @@ import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { Answer } from "./answer";
 
-export type Notice = { id:number; task_id:string|null; title:string; body:string;
+export type Notice = { id:number; task_id:string|null; title:string; body:string; source_key?:string|null;
   created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
 export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'|'chat'; id:string; item_id?:string;item_ref?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
   // A Mitteilung of a Bestand someone shares with the person: whose it is.
   owner?:string };
+// What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
+const ownTitle=/^(infrastructure|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|wake\.)/;
+const ownBody=/^(infrastructure|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:)/;
+const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')||/^Zurückgenommen: /.test(row.title)&&row.source_key?.startsWith('act:')?tr(row.title):row.title;
+// A chat's or meeting's body is „Von <name>“: too short for a pattern, so only its word is translated.
+const bodySaid=(row:Notice)=>/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {
@@ -139,7 +145,7 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
             <time dateTime={row.updated??row.created}>{new Date(row.updated??row.created).toLocaleString(locale())}</time>
             <button aria-label={tr(row.archived?'Wiederherstellen':'Meldung schließen')} disabled={busy} onClick={()=>void change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button>
           </div>
-          <h2>{row.title}</h2>{row.body&&<Answer text={row.body}/>}{row.source_current===false&&<p className="muted">{tr("Die ursprünglichen Inhalte werden nicht mehr angezeigt.")}</p>}
+          <h2>{titleSaid(row)}</h2>{row.body&&<Answer text={bodySaid(row)}/>}{row.source_current===false&&<p className="muted">{tr("Die ursprünglichen Inhalte werden nicht mehr angezeigt.")}</p>}
           <div className="notification-actions">
             {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}

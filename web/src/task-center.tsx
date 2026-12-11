@@ -11,7 +11,7 @@ import {
   Plus,
   ArrowUpRight,
 } from "lucide-react";
-import { tr, locale } from "./i18n";
+import { tr, locale, order } from "./i18n";
 import { api, states, stateLabel, waitsForPart, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote } from "./conversations";
@@ -526,7 +526,7 @@ export function TaskCenter({
             <details className="task-input">
               <summary>{tr("Auftrag und verwendeter Kontext")}</summary>
               <ConversationHistory task={selected} />
-              <div className="user-message">{selected.prompt}</div>
+              <div className="user-message">{order(selected.prompt)}</div>
               {selected.attachments?.map((a, i) => (
                 <p key={i} className="muted">
                   {a.title} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}{" "}

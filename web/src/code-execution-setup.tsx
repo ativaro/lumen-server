@@ -1,9 +1,10 @@
 import {useEffect,useState,type RefObject} from 'react';
 import {RefreshCw,X} from 'lucide-react';
 import {Answer} from './answer';
-import {tr} from './i18n';
+import {tr,useLanguage} from './i18n';
 import {api} from './api';
-import guide from '../../deploy/code-execution.md?raw';
+import guideGerman from '../../deploy/code-execution.md?raw';
+import guideEnglish from '../../deploy/code-execution.en.md?raw';
 
 type Probe={target:string;ready:boolean;checks:Record<string,boolean>;free_bytes:number;tools:string[]};
 export const codeTargetChecks:Record<string,string>={system:'Linux auf x86_64 oder ARM64',shell:'Shell verfügbar',directory:'Buildordner vorhanden',owner:'Buildordner gehört dem SSH-Konto',private:'Buildordner ist privat',writable:'Buildordner ist beschreibbar'};
@@ -11,6 +12,7 @@ const help:Record<string,string>={system:'Lumen braucht einen Buildrechner mit L
 export function CodeExecutionSetup({dialog,reload,base,items}:{dialog:RefObject<HTMLDialogElement|null>;reload:()=>Promise<void>;base:string;items:{id:string;title:string}[]}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[target,setTarget]=useState(''),[probe,setProbe]=useState<Probe|null>(null);
  const [manage,setManage]=useState(false);
+ const guide=useLanguage()==='en'?guideEnglish:guideGerman;
  useEffect(()=>{void api<{user:{admin:boolean}}>('/me').then(value=>setManage(value.user.admin)).catch(()=>{});},[]);
  const selected=items.some(item=>item.id===target)?target:items[0]?.id||'';
  return <dialog ref={dialog} className="cs-dialog cs-execution-guide" aria-labelledby="cs-execution-title">

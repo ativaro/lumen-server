@@ -50,7 +50,9 @@ name in your result what would be done.
 - Take a step only when it clearly helps and follows from what you saw: a task
   for what the person has to do (what she calls a task is a step of kind `task`,
   not a reminder), a note that collects what a mail asks for, a reminder for a deadline, a label or a
-  follow-up for a mail that waits for an answer, a copy of a file in the folder
+  follow-up for a mail that waits for an answer, a mail marked read or starred or moved to its folder
+  (`mail_change`), a mail or a file put in a project (`project_link`), a checkbox in a project (`project_task`), a project's
+  title or notes set in full (`project_update`: keep what stands there, add what was asked), a copy of a file in the folder
   where it belongs (a step only where you cannot copy it directly), switching
   something in the house that obviously should not stay as it is (a window open
   in the cold). One step per matter, never a series of guesses. When in doubt,

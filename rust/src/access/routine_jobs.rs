@@ -88,14 +88,11 @@ impl Database {
         &self,
         now: &str,
     ) -> Result<Option<RoutineSchedule>, Error> {
-        let mut guard = self.transaction().await?;
-        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86249003)")
-            .fetch_one(&mut *guard)
-            .await?;
-        if !acquired {
+        // The lock holds while every due routine is served, however long that takes.
+        let Some(mut guard) = self.worker_lock(86249003).await? else {
             return Ok(None);
-        }
-        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor') AND r.next_run<=$1::text::timestamptz ORDER BY r.next_run,r.id LIMIT 20")
+        };
+        let rows:Vec<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor') AND r.next_run<=$1::text::timestamptz ORDER BY r.next_run,r.id")
             .bind(now).fetch_all(&mut *guard).await?;
         Ok(Some(RoutineSchedule {
             _guard: guard,

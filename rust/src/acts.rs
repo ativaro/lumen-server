@@ -107,7 +107,8 @@ pub(crate) fn area(kind: &str) -> Option<&'static str> {
     match kind {
         "note" => Some("notes"),
         "reminder" | "task" => Some("tasks"),
-        "mail_sort" => Some("mail"),
+        "mail_sort" | "mail_change" => Some("mail"),
+        "project_link" | "project_task" | "project_update" => Some("tasks"),
         "file" => Some("files"),
         "household" => Some("household"),
         _ => None,
@@ -466,6 +467,30 @@ enum Step {
         message_id: Uuid,
         changes: Map<String, Value>,
     },
+    /// A change of the mail in the mailbox itself: read, star, move (`inbox_change`, `acts_mail`).
+    MailChange(crate::inbox_change::Change),
+    /// A reference in a project: what `lumen_project_link` adds, a mail included.
+    ProjectLink {
+        project_id: Uuid,
+        revision: i64,
+        resource_kind: String,
+        resource_id: Uuid,
+    },
+    /// A checkbox Aufgabe in a project: what `lumen_project_task_create` adds.
+    ProjectTask {
+        project_id: Uuid,
+        title: String,
+    },
+    /// A project's title, notes and archive mark, set in full: what `lumen_project_update` does.
+    ProjectUpdate {
+        project_id: Uuid,
+        revision: i64,
+        title: String,
+        #[serde(default)]
+        notes: String,
+        #[serde(default)]
+        archived: bool,
+    },
     File {
         id: Uuid,
         revision: i64,
@@ -513,6 +538,10 @@ fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError
         "reminder" => "reminder",
         "task" => "task",
         "mail_sort" => "mail_sort",
+        "mail_change" => "mail_change",
+        "project_link" => "project_link",
+        "project_task" => "project_task",
+        "project_update" => "project_update",
         "file" => "file",
         _ => "household",
     };
@@ -528,9 +557,40 @@ fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError
                 && changes.keys().all(|key| {
                     matches!(
                         key.as_str(),
-                        "favorite" | "snoozed_until" | "followup_at" | "labels" | "wait_for_reply"
+                        "snoozed_until" | "followup_at" | "labels" | "wait_for_reply"
                     )
                 })
+        }
+        Step::MailChange(change) => change.action(Uuid::nil()).is_ok(),
+        Step::ProjectLink {
+            revision,
+            resource_kind,
+            ..
+        } => {
+            *revision > 0
+                && matches!(
+                    resource_kind.as_str(),
+                    "file"
+                        | "note"
+                        | "conversation"
+                        | "task"
+                        | "project_task"
+                        | "folder"
+                        | "url"
+                        | "mail"
+                )
+        }
+        Step::ProjectTask { title, .. } => fits(title, 160),
+        Step::ProjectUpdate {
+            revision,
+            title,
+            notes,
+            ..
+        } => {
+            *revision > 0
+                && fits(title, 160)
+                && notes.chars().count() <= 12000
+                && !notes.contains('\0')
         }
         Step::File { name, revision, .. } => fits(name, 200) && *revision > 0,
         Step::Household {
@@ -570,6 +630,14 @@ pub(crate) async fn execute(
     if let Some(known) = act(&mut call.request, operation, false).await? {
         return Ok(told(&known));
     }
+    // A project the run is bound to (a project chat, a project run) or a member's question in the owner's
+    // Bestand changes nothing through a step either, as through the tools.
+    if let Step::ProjectLink { project_id, .. }
+    | Step::ProjectTask { project_id, .. }
+    | Step::ProjectUpdate { project_id, .. } = &step
+    {
+        crate::project_tool::scope(call, Some(*project_id), false, db.origin()).await?;
+    }
     let mut level = level(&mut call.request, area).await?;
     // A run that has read what is not the person's (the finding of the outflow guard) takes no
     // step without her yes: an instruction smuggled into a mail must not change anything by itself.
@@ -606,14 +674,15 @@ pub(crate) async fn execute(
         }
         return Ok(answer);
     }
-    let row = if kind == "household" {
-        // The receipt commits before the house is contacted; an unclear answer stays unclear.
+    let row = if outside(kind) {
+        // The receipt commits before the house or the mailbox is contacted; an unclear answer stays unclear.
         let actor = call.request.session.id;
         let tx = std::mem::replace(&mut call.request, db.mcp_actor(actor).await?);
         tx.commit().await?;
-        crate::acts_house::run(
+        reach(
             db,
             crate::acts_house::Principal::Actor(actor),
+            kind,
             operation,
             false,
         )
@@ -622,6 +691,26 @@ pub(crate) async fn execute(
         perform(db, &mut call.request, operation).await?
     };
     Ok(told(&row))
+}
+
+/// A step that reaches outside the database: the house and the mailbox.
+fn outside(kind: &str) -> bool {
+    matches!(kind, "household" | "mail_change")
+}
+
+/// Takes a stored step that reaches outside (`back` false) or takes it back.
+async fn reach(
+    db: &Database,
+    who: crate::acts_house::Principal,
+    kind: &str,
+    id: Uuid,
+    back: bool,
+) -> Result<Value, ApiError> {
+    if kind == "household" {
+        crate::acts_house::run(db, who, id, back).await
+    } else {
+        crate::acts_mail::run(db, who, id, back).await
+    }
 }
 
 /// What the model learns about its step.
@@ -746,7 +835,71 @@ async fn perform(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result
                     json!({"file":copy["id"],"revision":copy["revision"],"name":copy["name"],"folder_id":copy["folder_id"]}),
                 )
             }
-            Step::Household { .. } => return Err(invalid()),
+            Step::ProjectLink {
+                project_id,
+                revision,
+                resource_kind,
+                resource_id,
+            } => {
+                let project = crate::project_links::link(
+                    tx,
+                    project_id,
+                    &resource_kind,
+                    resource_id,
+                    revision,
+                    false,
+                    db.origin(),
+                )
+                .await?;
+                let value = json!({"project":project_id,"resource_kind":resource_kind,"resource_id":resource_id});
+                let mut undo = value.clone();
+                undo["revision"] = project["revision"].clone();
+                (value, undo)
+            }
+            Step::ProjectTask { project_id, title } => {
+                // The step's identity is the task's, so a retry creates no second one.
+                crate::project_items::insert(
+                    tx,
+                    project_id,
+                    &crate::project_items::Create {
+                        id,
+                        parent_id: project_id,
+                        kind: "manual".into(),
+                        title,
+                    },
+                )
+                .await?;
+                let task = crate::project_tasks::values(tx, project_id, Some(id), None)
+                    .await?
+                    .pop()
+                    .ok_or_else(invalid)?;
+                (
+                    json!({"project":project_id,"item":id}),
+                    json!({"project":project_id,"item":id,"revision":task["revision"]}),
+                )
+            }
+            Step::ProjectUpdate {
+                project_id,
+                revision,
+                title,
+                notes,
+                archived,
+            } => {
+                let (old_title, old_notes, old_archived): (String, String, bool) = sqlx::query_as(
+                    "SELECT title,notes,archived FROM project_collections WHERE id=$1",
+                )
+                .bind(project_id)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or(ApiError(StatusCode::NOT_FOUND, "Projekt nicht gefunden."))?;
+                let saved = crate::project_edit::apply(tx, project_id, revision, &title, &notes, archived).await?;
+                (
+                    json!({"project":project_id}),
+                    json!({"project":project_id,"revision":saved["revision"],
+                        "before":{"title":old_title,"notes":old_notes,"archived":old_archived}}),
+                )
+            }
+            Step::Household { .. } | Step::MailChange(_) => return Err(invalid()),
         })
     }
     .await;
@@ -889,15 +1042,16 @@ pub(crate) async fn decide(
         .await?;
     let result = if !body.allow {
         settle(&mut tx, id, "declined", &json!({}), None, "").await?
-    } else if row["kind"] == "household" {
+    } else if row["kind"].as_str().is_some_and(outside) {
         sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
             .bind(id)
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
-        let value = crate::acts_house::run(
+        let value = reach(
             &db,
             crate::acts_house::Principal::Session(headers.clone()),
+            row["kind"].as_str().unwrap_or_default(),
             id,
             false,
         )
@@ -930,15 +1084,16 @@ pub(crate) async fn undo(
             "Dieser Schritt lässt sich nicht mehr zurücknehmen.",
         ));
     }
-    if row["kind"] == "household" {
+    if row["kind"].as_str().is_some_and(outside) {
         sqlx::query("UPDATE acts SET state='undoing' WHERE id=$1")
             .bind(id)
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
-        let value = crate::acts_house::run(
+        let value = reach(
             &db,
             crate::acts_house::Principal::Session(headers.clone()),
+            row["kind"].as_str().unwrap_or_default(),
             id,
             true,
         )
@@ -1011,6 +1166,40 @@ async fn reverse(db: &Database, tx: &mut RequestTransaction, row: &Value) -> Res
                 .await
                 .map(|_| ())
         }
+        "project_link" => crate::project_links::link(
+            tx,
+            identity(&undo["project"])?,
+            undo["resource_kind"].as_str().ok_or_else(invalid)?,
+            identity(&undo["resource_id"])?,
+            undo["revision"].as_i64().ok_or_else(invalid)?,
+            true,
+            db.origin(),
+        )
+        .await
+        .map(|_| ()),
+        "project_task" => crate::project_items::archive_item(
+            tx,
+            identity(&undo["project"])?,
+            identity(&undo["item"])?,
+            undo["revision"].as_i64().ok_or_else(invalid)?,
+            true,
+            true,
+        )
+        .await
+        .map(|_| ()),
+        "project_update" => {
+            let before = &undo["before"];
+            crate::project_edit::apply(
+                tx,
+                identity(&undo["project"])?,
+                undo["revision"].as_i64().ok_or_else(invalid)?,
+                before["title"].as_str().ok_or_else(invalid)?,
+                before["notes"].as_str().ok_or_else(invalid)?,
+                before["archived"].as_bool().ok_or_else(invalid)?,
+            )
+            .await
+            .map(|_| ())
+        }
         "file" => crate::drive_edit::edit_file(
             tx,
             identity(&undo["file"])?,
@@ -1077,6 +1266,10 @@ mod tests {
             ("note", "notes"),
             ("reminder", "tasks"),
             ("mail_sort", "mail"),
+            ("mail_change", "mail"),
+            ("project_link", "tasks"),
+            ("project_task", "tasks"),
+            ("project_update", "tasks"),
             ("file", "files"),
             ("household", "household"),
         ] {
@@ -1129,6 +1322,69 @@ mod tests {
             .is_err()
         );
         assert!(checked(&input(json!({"kind":"mail_send","to":"x@example.org"}))).is_err());
+        // The mailbox itself: three flags and a move to a named folder; no delete, no send, no unknown field.
+        let change = |extra: Value| {
+            let mut step =
+                json!({"kind":"mail_change","message_id":Uuid::nil(),"revision":2,"action":"star"});
+            step.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            step
+        };
+        assert!(checked(&input(change(json!({})))).is_ok());
+        assert!(
+            checked(&input(change(
+                json!({"action":"move","folder":"QXJjaGl2ZQ"})
+            )))
+            .is_ok()
+        );
+        for bad in [
+            json!({"action":"move"}),
+            json!({"folder":"QXJjaGl2ZQ"}),
+            json!({"action":"delete"}),
+            json!({"action":"trash"}),
+            json!({"revision":0}),
+            json!({"to":"x@example.org"}),
+        ] {
+            assert!(checked(&input(change(bad.clone()))).is_err(), "{bad}");
+        }
+        // A reference in a project, a mail included.
+        let link = |kind: &str| json!({"kind":"project_link","project_id":Uuid::nil(),"revision":3,"resource_kind":kind,"resource_id":Uuid::nil()});
+        assert!(checked(&input(link("mail"))).is_ok() && checked(&input(link("file"))).is_ok());
+        assert!(checked(&input(link("project"))).is_err() && checked(&input(link(""))).is_err());
+        // A checkbox Aufgabe and a project set in full (title and notes; the archive mark only as a bool).
+        let id = Uuid::nil();
+        assert!(
+            checked(&input(
+                json!({"kind":"project_task","project_id":id,"title":"Dach prüfen"})
+            ))
+            .is_ok()
+        );
+        for bad in [
+            json!({"kind":"project_task","project_id":id,"title":" "}),
+            json!({"kind":"project_task","project_id":id,"title":"x".repeat(161)}),
+            json!({"kind":"project_task","project_id":id,"title":"Dach","due":"2026-12-24"}),
+            json!({"kind":"project_update","project_id":id,"revision":0,"title":"Haus"}),
+            json!({"kind":"project_update","project_id":id,"revision":2,"title":""}),
+            json!({"kind":"project_update","project_id":id,"revision":2,"title":"Haus","archived":"yes"}),
+            json!({"kind":"project_update","project_id":id,"revision":2,"title":"Haus","owner":"x"}),
+        ] {
+            assert!(checked(&input(bad.clone())).is_err(), "{bad}");
+        }
+        assert!(checked(&input(json!({"kind":"project_update","project_id":id,"revision":2,"title":"Haus","notes":"Neu","archived":false}))).is_ok());
+        // The old favorite of Lumen's own order is gone: the star of a mail is mail_change star.
+        assert!(
+            checked(&input(
+                json!({"kind":"mail_sort","message_id":id,"changes":{"favorite":true}})
+            ))
+            .is_err()
+        );
+        assert!(
+            checked(&input(
+                json!({"kind":"mail_sort","message_id":id,"changes":{"labels":["Haus"]}})
+            ))
+            .is_ok()
+        );
         assert!(
             checked(&input(
                 json!({"kind":"household","tool":"HassTurnOff","arguments":{"name":"Bad"}})

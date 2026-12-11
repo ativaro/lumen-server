@@ -151,7 +151,9 @@ nach dem Speichern Adresse und Schlüssel; Vorlagen sind vorausgefüllte Anweisu
 je Routine eine Seite mit Ereignissen, Läufen und Verbindung (`routine-detail.tsx`).
 „In einem Satz beschreiben“ auf der Vorlagen-Seite übergibt den Satz an ein Gespräch mit Lumen;
 dort bereitet das Werkzeug `lumen_routine_prepare` die Routine pausiert vor. Es kennt dafür
-neben `schedule` auch `external`, `document.changed`, `file.created` und `mail.received` (`trigger`). Eine so
+neben `schedule` auch `external`, `document.changed`, `file.created`, `mail.received` und `chat.message` (`trigger`; bei `mail.received`
+mit `senders` nur für Mail von diesen Absendern, bei `chat.message` mit `chat_id` für einen Chat der Person und optional `senders`
+und `words`, siehe `code-automation.md`). Eine so
 vorbereitete Ereignis-Routine hat noch keinen Schlüssel; der Besitzer erzeugt ihn auf der Seite
 der Routine.
 

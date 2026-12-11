@@ -945,12 +945,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat::mute),
         )
         .route(
+            "/api/chats/{chat}/typing",
+            get(crate::chat_typing::watch)
+                .post(crate::chat_typing::write)
+                .head(not_allowed),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/reactions",
             axum::routing::post(crate::chat::react),
         )
         .route(
             "/api/chats/{chat}/messages/{message}/pin",
             axum::routing::post(crate::chat::pin),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/forward",
+            axum::routing::post(crate::chat_forward::forward),
         )
         .route(
             "/api/chats/{chat}/messages/{message}/file",
@@ -3118,6 +3128,7 @@ pub fn router(database: Database) -> Router {
             get(crate::file_content::download).head(not_allowed),
         )
         // devices2: end
+        .layer(middleware::from_fn(crate::english::for_the_app))
         .layer(middleware::from_fn(boundaries))
         // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
         .layer(middleware::from_fn_with_state(

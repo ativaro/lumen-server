@@ -54,17 +54,6 @@ const WAITING: &str = "Not executed: this run waits for the person's answer to a
 const SUBTASK: &str = "lumen_subtask";
 const SOURCES_DOWN: &str = "Die native Quellenprüfung ist vorübergehend nicht erreichbar.";
 const COMPUTER_DOWN: &str = "Der Weg zum Rechner ist gerade nicht verfügbar. Ob ein eben gesendeter Befehl gestartet ist, zeigt lumen_computer_status mit computer. Wiederhole nichts blind.";
-/// Tools of a Code turn; any other task never sees them.
-const CODE_TOOLS: [&str; 7] = [
-    "lumen_code_material_read",
-    "lumen_code_ports",
-    "lumen_code_process_start",
-    "lumen_code_process_status",
-    "lumen_code_process_stop",
-    "lumen_code_result",
-    "lumen_code_git",
-];
-
 /// The body's live guard: lease, grants and every source the run relies on.
 pub(crate) type Check =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), Failure>> + Send>> + Send + Sync>;
@@ -103,27 +92,18 @@ pub(crate) struct Tools {
     /// Whether a member started this run in someone's shared Bestand: it works with the owner's
     /// rights, but the person who asked is another (`initiator_id` is not the `actor`).
     pub member: bool,
-    /// The Code turn this run belongs to: only the project's own capabilities exist.
-    pub code: Option<Code>,
 }
 
-/// A Code turn: its project, whether it builds or only plans, and the MCP commands of the
-/// explicitly selected execution target with the fingerprint they were granted under.
-pub(crate) struct Code {
-    pub entry: Uuid,
-    pub build: bool,
-    pub stdio: Option<Value>,
-    pub kept: std::sync::Mutex<Option<std::time::Instant>>,
+/// Whether the task is the turn of a Code project (`code_native_turns`): a property of the task like its
+/// conversation or its project, which the tools of a Code project (`needs: code`) ask for.
+async fn coding(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=$1)")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?,
+    )
 }
-const STDIO_RESULTS: [(&str, &str); 7] = [
-    ("tools/list", "tools"),
-    ("tools/call", "content"),
-    ("resources/list", "resources"),
-    ("resources/templates/list", "resourceTemplates"),
-    ("resources/read", "contents"),
-    ("prompts/list", "prompts"),
-    ("prompts/get", "messages"),
-];
 
 /// Whether a member started this task in someone's shared Bestand (`Tools::member`).
 pub(crate) fn asked_by_member(task: &Value, actor: Uuid) -> bool {
@@ -350,93 +330,9 @@ impl Tools {
             }
             ENDED
         })?;
-        self.connections().await?;
-        self.keepalive().await
+        self.connections().await
     }
 
-    /// One runtime call of this turn's project under its saved head.
-    async fn runtime(
-        &self,
-        entry: Uuid,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, ApiError> {
-        let mut tx = self.actor().await?;
-        let head = crate::code_preview::head(&mut tx, entry).await?;
-        tx.commit().await?;
-        crate::code_runtime::tool(self.actor, entry, &head, method, path, body).await
-    }
-
-    /// The granted MCP commands stay bound to the selected execution target; a changed
-    /// target ends the connection. Asked at most every five seconds.
-    async fn keepalive(&self) -> Result<(), ApiError> {
-        let Some(code) = &self.code else {
-            return Ok(());
-        };
-        let Some(stdio) = code.stdio.as_ref().filter(|stdio| {
-            stdio["names"]
-                .as_array()
-                .is_some_and(|names| !names.is_empty())
-        }) else {
-            return Ok(());
-        };
-        let due = code
-            .kept
-            .lock()
-            .map(|kept| kept.is_none_or(|at| at.elapsed() > Duration::from_secs(5)))
-            .unwrap_or(true);
-        if !due {
-            return Ok(());
-        }
-        let current = self
-            .runtime(
-                code.entry,
-                reqwest::Method::POST,
-                &format!("stdio/{}/keepalive", self.identity),
-                Some(json!({"fingerprint":stdio["fingerprint"]})),
-            )
-            .await?;
-        if &current != stdio {
-            return Err(ENDED);
-        }
-        if let Ok(mut kept) = code.kept.lock() {
-            *kept = Some(std::time::Instant::now());
-        }
-        Ok(())
-    }
-
-    /// One request to a granted MCP command on the execution target.
-    async fn stdio(&self, data: &Value) -> Result<Value, ApiError> {
-        self.validate().await?;
-        let code = self.code.as_ref().ok_or(ENDED)?;
-        let stdio = code.stdio.as_ref().ok_or(ENDED)?;
-        let (name, method) = (
-            data["name"].as_str().ok_or(ENDED)?,
-            data["method"].as_str().ok_or(ENDED)?,
-        );
-        let field = STDIO_RESULTS.iter().find(|(known, _)| *known == method);
-        let granted = stdio["names"]
-            .as_array()
-            .is_some_and(|names| names.iter().any(|granted| granted == name));
-        let (Some((_, field)), true) = (field, granted) else {
-            return Err(ENDED);
-        };
-        let result = self
-            .runtime(
-                code.entry,
-                reqwest::Method::POST,
-                &format!("stdio/{}/{name}", self.identity),
-                Some(json!({"fingerprint":stdio["fingerprint"],"method":method,"params":data["params"]})),
-            )
-            .await?;
-        self.validate().await?;
-        // Only a result of the asked kind passes; anything else ends the connection.
-        if !result[*field].is_array() {
-            return Err(ENDED);
-        }
-        Ok(result)
-    }
     /// The tool connection is intact and every offered remote connection still stands.
     pub(crate) async fn connections(&self) -> Result<(), ApiError> {
         if !self.open() {
@@ -461,22 +357,6 @@ impl Tools {
         let spec = tool_contract::get(name)?;
         // What a subtask may not do is a property of the tool (`parent_only`), not a list of tools.
         crate::subtask::allowed(tx, self.task, name).await?;
-        if let Some(code) = &self.code {
-            // A Code turn has its project's capabilities and the bounded wait; planning only reads.
-            let refused = |text| Err(ApiError(StatusCode::FORBIDDEN, text));
-            if name != "lumen_wait" && !CODE_TOOLS.contains(&name) {
-                return refused("Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.");
-            } else if !code.build
-                && !matches!(
-                    name,
-                    "lumen_code_material_read" | "lumen_code_process_status"
-                )
-            {
-                return refused(
-                    "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
-                );
-            }
-        }
         // A member who asks in someone's shared Bestand started this run; it works with the owner's
         // rights. It gets what belongs to both, the tools of the shared context and those the contract names
         // for members (`members`; the notes tools of a draft, held to a system's collection by the guard of the
@@ -507,6 +387,18 @@ impl Tools {
             Some("output") => {
                 output_schema(tx, self.task).await?;
             }
+            // The tools of a Code project exist in the turn of that project and nowhere else.
+            Some("code") if !coding(tx, self.task).await? => {
+                return Err(crate::access::Error::Scope.into());
+            }
+            // Interim, until B3 of the Code turn: waking and subtasks continue a run in its own session after a
+            // wait, which a Code turn does not do yet. Only B3 may take this away (`tests/test_one_run_path.py`).
+            Some("resumable") if coding(tx, self.task).await? => {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Ein Code-Auftrag setzt sich nach einem Warten nicht in einer eigenen Sitzung fort: Wecken und Teilaufträge gibt es hier noch nicht.",
+                ));
+            }
             Some("services") if !crate::service_jobs::delegated_to(tx, self.task).await? => {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
@@ -514,9 +406,6 @@ impl Tools {
                 ));
             }
             _ => {}
-        }
-        if CODE_TOOLS.contains(&name) && self.code.is_none() {
-            return Err(crate::access::Error::Scope.into());
         }
         // What the person saved for this step (automation policy) replaces the level of an area.
         if self.policy.is_empty() {
@@ -762,16 +651,6 @@ impl Tools {
         Ok(tool_lazy::answer(tools, unavailable, more))
     }
 
-    /// What the model reads of a stored result (`answer`). A Code turn has no
-    /// `lumen_conversation_read` to read on with and gets its results whole.
-    fn shown(&self, call: Uuid, arguments: &Value, result: Value) -> Value {
-        if self.code.is_some() {
-            result
-        } else {
-            answer(call, arguments, &result)
-        }
-    }
-
     /// The stored result of one call as its tool answered it: a sealed conversation read opened.
     fn opened(name: &str, mut result: Value) -> Result<Value, ApiError> {
         if name == "lumen_conversation_read"
@@ -813,7 +692,7 @@ impl Tools {
                 return Err(ENDED);
             }
             let (id, result) = (uuid(&row["id"])?, row["result"].take());
-            row["result"] = self.shown(id, &row["arguments"], result);
+            row["result"] = answer(id, &row["arguments"], &result);
             calls.push(row);
         }
         Ok(calls)
@@ -867,7 +746,7 @@ impl Tools {
                 .await?;
         tx.commit().await?;
         let result = Self::opened(name, result.ok_or(ENDED)?.0)?;
-        Ok(self.shown(call, arguments, result))
+        Ok(answer(call, arguments, &result))
     }
 
     /// Run the tool itself under its committed receipt.
@@ -876,7 +755,7 @@ impl Tools {
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, name).await?;
         // Every run alike: after foreign content only seen addresses and short searches go out.
-        crate::outflow::guard(&mut tx, self.task, name, arguments, self.code.is_some()).await?;
+        crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
         tx.commit().await?;
         if let Err(why) = crate::mcp_schema::check(&spec["inputSchema"], arguments) {
             return Err(Fault::Told(
@@ -1316,7 +1195,7 @@ impl Tools {
         }
         tx.commit().await?;
         self.validate().await?;
-        Ok(whole.unwrap_or_else(|| self.shown(call, arguments, result)))
+        Ok(whole.unwrap_or_else(|| answer(call, arguments, &result)))
     }
 
     async fn changed(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
@@ -1356,8 +1235,7 @@ impl Tools {
         }
         tx.commit().await?;
         let call = Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
-        // A Code turn repeats its own project steps freely; the project is its only target.
-        let internal = spec["writes"] == true && spec["external"] != true && self.code.is_none();
+        let internal = spec["writes"] == true && spec["external"] != true;
         // A write outside Lumen (a command on its computer, say) that was carried out while the engine
         // that asked never saw its result is not made again after a continuation.
         let carried = if spec["writes"] == true && spec["external"] == true {
@@ -1466,8 +1344,6 @@ impl Tools {
                 }
                 listed
             }
-            // A refused or failed command is an error of that one request, not of the run.
-            "stdio" => self.stdio(&data).await,
             "call" => Ok(match tool_lazy::unpack(&data) {
                 // A malformed `lumen_tool_call` runs nothing; the model reads why.
                 Err(error) => {

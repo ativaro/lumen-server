@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { ArrowLeft, Check, ChevronDown, Clock, Download, ExternalLink, Forward, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
 import { api, csrf } from "./api";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import {InboxMailBody} from "./inbox-mail-body";
 import {PhotoThumbnailCache} from "./photo-thumbnail-cache";
 import { InboxRecipient } from "./inbox-recipient";
@@ -109,7 +109,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     try{let value=await flush();for(const item of items){
       const response=await fetch("/api/inbox/drafts/"+value.id+"/attachments/"+item.id+"?"+new URLSearchParams({revision:String(value.revision),name:item.file.name,size:String(item.file.size),inline:String(item.inline)}),{
         method:"POST",headers:{"Content-Type":"application/octet-stream",...(csrf?{"X-Lumen-CSRF":csrf}:{})},body:item.file,signal:c.signal});
-      const data=await response.json();if(!response.ok)throw Error(typeof data.detail==="string"?data.detail:tr("Anhang konnte nicht gespeichert werden."));value=accept(data);if(item.inline)textEditor.current?.image(item.id,item.file.name);setQueue(old=>old.filter(v=>v.id!==item.id));
+      const data=await response.json();if(!response.ok)throw Error(tr(typeof data.detail==="string"?data.detail:"Anhang konnte nicht gespeichert werden."));value=accept(data);if(item.inline)textEditor.current?.image(item.id,item.file.name);setQueue(old=>old.filter(v=>v.id!==item.id));
     }}catch(e){if(c.signal.aborted)throw Error(tr("Upload unterbrochen. Bereits gespeicherte Anhänge bleiben erhalten."));throw e;}finally{abort.current=null;setUploading(false);}
   }
   function attachLocal(files:File[],inline=false){
@@ -138,7 +138,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
   return <section className={"li-compose"+(inline?" li-compose-inline":" li-compose-focus")+(original?" li-compose-forward":"")} aria-label={tr("Nachricht schreiben")} aria-disabled={!canCreate} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault();}} onDrop={e=>{const files=Array.from(e.dataTransfer.files);if(files.length){e.preventDefault();attachLocal(files);}}}>
     {!inline&&<header className="li-pagehead"><div><h2>{title}</h2>{editing&&saveStatus}</div>{editing&&<div className="li-compose-top-actions">{sendControls}{closeButton}</div>}</header>}
     {sourcePicker&&<Suspense fallback={<p role="status">{tr("Dateiauswahl wird geöffnet …")}</p>}><InboxFilePicker busy={busy} error={error} onLocal={attachLocal} onDrive={attachDrive} onLink={linkDrive} close={()=>setSourcePicker(false)}/></Suspense>}
-    {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{error}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
+    {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{tr(error)}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
     {offlineError&&<p role="status" className="li-notice">{offlineError}</p>}
     {editing?<>{inline&&<header className="li-compose-head"><div>{initial.mode==="forward"?<Forward size={17}/>:<Reply size={17}/>}<span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
       <fieldset disabled={blocked}><div className="li-compose-fields">
@@ -162,7 +162,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
       </fieldset>
       <footer className="li-compose-footer">{inline&&sendControls}<span>{tr("Nicht gesendet? Bleibt als Entwurf.")}</span>{uploading?<button type="button" onClick={()=>abort.current?.abort()}>{tr("Hochladen abbrechen")}</button>:<button type="button" disabled={blocked} aria-label={tr("Entwurf in den Papierkorb")} onClick={()=>void act(async()=>{const value=await flush();accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/decline",{revision:value.revision}));})}><Trash2 size={17}/></button>}</footer>
     </>:<div className="li-compose-result" role="status"><h3>{tr(draftStatus[state]||state)}</h3><p>{draft?.recipients.join(", ")} · {draft?.subject}</p>{draft?.detail&&<p>{tr(draft.detail)}</p>}
-      {state==="scheduled"&&draft?.scheduled_at&&<p><Clock size={16}/> {new Date(draft.scheduled_at).toLocaleString()}</p>}
+      {state==="scheduled"&&draft?.scheduled_at&&<p><Clock size={16}/> {new Date(draft.scheduled_at).toLocaleString(locale())}</p>}
       {["queued","scheduled","declined"].includes(state)&&<button disabled={busy||!canCreate} onClick={()=>void act(async()=>{const value=await api<MailDraft>("/inbox/drafts/"+draft!.id+(state==="declined"?"/restore":"/cancel"),{revision:draft!.revision});sendIntent.current=null;accept(value);})}>{tr(state==="declined"?"Wiederherstellen":state==="queued"?"Rückgängig":"Zurück zum Entwurf")}</button>}
       <button disabled={busy} onClick={()=>callbacks.current.onClose()}><ArrowLeft size={16}/>{tr(inline?"Zur Nachricht":"Zur Post")}</button>
     </div>}

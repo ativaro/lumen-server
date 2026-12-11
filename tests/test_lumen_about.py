@@ -46,6 +46,15 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     assert len({entry["stage"] for entry in ABOUT["news"]}) == len(ABOUT["news"])  # the page keys its list by stage
 
 
+def test_every_tile_of_all_apps_has_one_short_sentence_in_both_languages():
+    """A long description belongs in `detail`: in `text` it pulls the grid of „Alle Apps“ apart, and without
+    an English entry the English interface shows it in German."""
+    english = json.loads((WEB / "en.json").read_text())
+    for key in ABOUT["catalog"] + ABOUT["catalog_full"]:
+        text = next(app for app in ABOUT["apps"] if app["id"] == key)["text"]
+        assert len(text) <= 90 and text in english and len(english[text]) <= 90, key
+
+
 def section(task, name):
     return tool(task, "lumen_about", {"section": name})
 
@@ -73,6 +82,7 @@ def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_databa
     apps = section(task, "apps")["apps"]
     assert [row["name"] for row in apps] == [app["name"] for app in ABOUT["apps"]]
     assert next(row for row in apps if row["name"] == "Inbox")["url"].endswith("/?app=inbox")
+    assert [row["text"] for row in apps] == [app.get("detail", app["text"]) for app in ABOUT["apps"]]  # the whole description
     titles = [row["title"] for row in section(task, "settings")["sections"]]
     assert "Gedächtnis & Lernen" in titles and "Updates" not in titles  # no administrator
     version = section(task, "version")

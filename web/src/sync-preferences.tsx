@@ -9,24 +9,31 @@ export function useAccountPreferences(user?: string) {
     if (!user) return;
     const controller = new AbortController();
     let busy = false;
-    async function refresh() {
+    // The server writes to the person too (Lumen's answers, mail subjects, the phone), so it keeps the language even
+    // while nothing is synchronised between the devices: the one chosen last.
+    const keep = (state: Preferences, language: string) =>
+      api('/sync-preferences', { ...state, profile: { ...state.profile, language } }, 'PUT', controller.signal);
+    async function refresh(opened = false) {
       if (busy) return;
       try {
         const state = await api<Preferences>('/sync-preferences', undefined, undefined, controller.signal);
-        if (state.enabled && !controller.signal.aborted) choose(state.profile.language, false);
+        if (controller.signal.aborted) return;
+        if (state.enabled) { choose(state.profile.language, false); return; }
+        const mine = opened ? localStorage.getItem('lumen-language') : null;
+        if (mine && mine !== state.profile.language) await keep(state, mine);
       } catch { /* Offline: retain the browser's last choice. */ }
     }
     async function changed(event: Event) {
       busy = true;
       try {
         const state = await api<Preferences>('/sync-preferences', undefined, undefined, controller.signal);
-        if (state.enabled) await api('/sync-preferences', { ...state, profile: { ...state.profile, language: (event as CustomEvent).detail } }, 'PUT', controller.signal);
+        await keep(state, (event as CustomEvent).detail);
       } catch {
         if (!controller.signal.aborted) window.dispatchEvent(new Event('lumen-preference-conflict'));
       } finally { busy = false; }
     }
-    void refresh();
-    const interval = setInterval(refresh, 60000);
+    void refresh(true);
+    const interval = setInterval(() => void refresh(), 60000);
     window.addEventListener('lumen-language-change', changed);
     return () => { controller.abort(); clearInterval(interval); window.removeEventListener('lumen-language-change', changed); };
   }, [user]);

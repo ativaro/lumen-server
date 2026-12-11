@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArchiveRestore, ArrowLeft, ArrowRight, Bookmark, BookmarkCheck, Check, ChevronLeft, ChevronRight, Copy, Info, KeyRound, LockKeyhole, Monitor, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, X } from "lucide-react";
-import { locale, tr } from "./i18n";
+import { locale, tr, storageName } from "./i18n";
 import { api } from "./api";
 import { Empty, PageTitle } from "./ui";
 import "./backups.css";
@@ -338,7 +338,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
 <ShieldCheck size={18}/>
 <span>
 <strong>{tr(operation[item.operation] || item.operation)}{item.operation === "check" ? tr(item.full_check ? " · vollständig" : " · Struktur") : ""}</strong>
-<small>{item.device_name}{item.target_name ? " → " + item.target_name : ""} · {date(item.started)}</small>
+<small>{item.device_name}{item.target_name ? " → " + storageName(item.target_name) : ""} · {date(item.started)}</small>
 <small>{tr("Letzte Meldung:")} {date(item.updated)}</small>
 </span>
 <span>{tr(item.reporting_stale ? "Keine aktuelle Statusmeldung" : states[item.state] || item.state)}</span>

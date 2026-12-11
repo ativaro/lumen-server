@@ -137,7 +137,7 @@ async fn selected(call: &mut ToolCall, args: &Arguments) -> Result<Material, Api
     let reference = reference
         .ok_or(ApiError(
             StatusCode::FORBIDDEN,
-            "Dieses Material wurde für den Code-Auftrag nicht ausgewählt.",
+            "Dieses Material wurde für den Code-Auftrag nicht ausgewählt. Was nicht gewählt ist, liest das gewöhnliche Werkzeug: Notizen lumen_notes_read, Dateien lumen_files_read.",
         ))?
         .0;
     let offset = usize::try_from(args.offset).unwrap_or(usize::MAX);

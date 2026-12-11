@@ -34,7 +34,7 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
       body: file.slice(state.offset, end),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.detail || tr("Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."));
+    if (!response.ok) throw new Error(tr(result.detail || "Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."));
     if (result.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
     state = result;
   }

@@ -1,3 +1,4 @@
+import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { Check, CircleHelp, FileText, RefreshCw, ShieldCheck, Unplug } from "lucide-react";
 import { api } from "./api";
@@ -23,9 +24,9 @@ const messages: Record<string, string> = {
 };
 
 export function reportText(report: DiagnosticReport) {
-  return ["Lumen · Technische Diagnose", new Date(report.checked_at * 1000).toLocaleString(), "",
-    ...report.checks.map(row => `${names[row.id] ?? "Komponente"}: ${states[row.status]} · ${messages[row.code] ?? "Kein eindeutiger Befund."} (Quelle: ${row.source}; ${row.elapsed_ms} ms)`),
-    "", "Keine Gesprächs-, Datei- oder Zugangsdaten enthalten. Kein pauschaler Nachweis aller Lumen-Funktionen."].join("\n");
+  return [tr("Lumen · Technische Diagnose"), new Date(report.checked_at * 1000).toLocaleString(locale()), "",
+    ...report.checks.map(row => `${tr(names[row.id] ?? "Komponente")}: ${tr(states[row.status])} · ${tr(messages[row.code] ?? "Kein eindeutiger Befund.")} (${tr("Quelle: ")}${row.source}; ${row.elapsed_ms} ms)`),
+    "", tr("Keine Gesprächs-, Datei- oder Zugangsdaten enthalten. Kein pauschaler Nachweis aller Lumen-Funktionen.")].join("\n");
 }
 
 export function ReportView({report, busy, onCheck}: {report: DiagnosticReport | null; busy: boolean; onCheck: () => void}) {
@@ -33,21 +34,21 @@ export function ReportView({report, busy, onCheck}: {report: DiagnosticReport | 
   const failed = report?.checks.find(row => row.status === "failed");
   const unavailable = report?.checks.find(row => row.id === "api" && row.status === "unavailable");
   return <section className="diagnostic" aria-busy={busy}>
-    <header className="diagnostic-heading"><div><p className="diagnostic-eyebrow">LUMEN · HILFE & DIAGNOSE</p><h1>Was funktioniert gerade?</h1><p>Klare Prüfungen und passende nächste Schritte. Auch ohne KI.</p></div>
-      <button className="diagnostic-primary" disabled={busy} onClick={onCheck}><RefreshCw size={16}/>{busy ? "Wird geprüft …" : report ? "Erneut prüfen" : "Prüfung starten"}</button></header>
-    <div className="diagnostic-summary" role="status" aria-live="polite"><ShieldCheck size={24}/><div><h2>{busy ? "Die Grundlagen werden geprüft." : unavailable ? "Der Lumen-Server antwortet nicht." : failed?.id === "model" ? "Es ist keine KI-Verbindung eingerichtet." : failed ? "Eine Komponente braucht Aufmerksamkeit." : report ? "Die verfügbaren Prüfungen sind abgeschlossen." : "Bereit, wenn etwas nicht funktioniert."}</h2>
-      <p>{unavailable ? "Solange kein aktueller Hostbefund vorliegt, bleibt der Zustand seiner Dienste unbekannt." : "Du siehst je Komponente, was tatsächlich geprüft wurde. Fehlende Prüfwege werden ausdrücklich ausgewiesen."}</p></div></div>
+    <header className="diagnostic-heading"><div><p className="diagnostic-eyebrow">{tr("LUMEN · HILFE & DIAGNOSE")}</p><h1>{tr("Was funktioniert gerade?")}</h1><p>{tr("Klare Prüfungen und passende nächste Schritte. Auch ohne KI.")}</p></div>
+      <button className="diagnostic-primary" disabled={busy} onClick={onCheck}><RefreshCw size={16}/>{busy ? tr("Wird geprüft …") : report ? tr("Erneut prüfen") : tr("Prüfung starten")}</button></header>
+    <div className="diagnostic-summary" role="status" aria-live="polite"><ShieldCheck size={24}/><div><h2>{busy ? tr("Die Grundlagen werden geprüft.") : unavailable ? tr("Der Lumen-Server antwortet nicht.") : failed?.id === "model" ? tr("Es ist keine KI-Verbindung eingerichtet.") : failed ? tr("Eine Komponente braucht Aufmerksamkeit.") : report ? tr("Die verfügbaren Prüfungen sind abgeschlossen.") : tr("Bereit, wenn etwas nicht funktioniert.")}</h2>
+      <p>{unavailable ? tr("Solange kein aktueller Hostbefund vorliegt, bleibt der Zustand seiner Dienste unbekannt.") : tr("Du siehst je Komponente, was tatsächlich geprüft wurde. Fehlende Prüfwege werden ausdrücklich ausgewiesen.")}</p></div></div>
     <div className="diagnostic-rows">{report ? report.checks.map(row => <div className="diagnostic-row" key={row.id}>
-      <div><strong>{names[row.id] ?? "Serverkomponente"}</strong><p>{messages[row.code] ?? "Kein eindeutiger Befund."}</p>{details && <small>Quelle: {row.source} · {new Date(row.checked_at * 1000).toLocaleTimeString()} · {row.elapsed_ms} ms</small>}</div>
-      <span className="diagnostic-state" data-state={row.status}>{row.status === "passed" ? <Check size={16}/> : row.status === "failed" ? <Unplug size={16}/> : <CircleHelp size={16}/>} {states[row.status]}</span>
-    </div>) : <p className="diagnostic-empty">Eine Prüfung liest technische Zustände. Sie ändert keine Einstellungen und sendet keinen Modellauftrag.</p>}</div>
-    {report && <footer className="diagnostic-actions"><button onClick={() => setDetails(value => !value)} aria-expanded={details}>{details ? "Details ausblenden" : "Quelle & Zeitpunkt"}</button>
-      <button onClick={() => { const url = URL.createObjectURL(new Blob([reportText(report)], {type:"text/plain;charset=utf-8"})); const a = document.createElement("a"); a.href = url; a.download = "lumen-diagnose.txt"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }}><FileText size={16}/>Prüfbericht speichern</button></footer>}
+      <div><strong>{tr(names[row.id] ?? "Serverkomponente")}</strong><p>{tr(messages[row.code] ?? "Kein eindeutiger Befund.")}</p>{details && <small>{tr("Quelle: ")}{row.source} · {new Date(row.checked_at * 1000).toLocaleTimeString(locale())} · {row.elapsed_ms} ms</small>}</div>
+      <span className="diagnostic-state" data-state={row.status}>{row.status === "passed" ? <Check size={16}/> : row.status === "failed" ? <Unplug size={16}/> : <CircleHelp size={16}/>} {tr(states[row.status])}</span>
+    </div>) : <p className="diagnostic-empty">{tr("Eine Prüfung liest technische Zustände. Sie ändert keine Einstellungen und sendet keinen Modellauftrag.")}</p>}</div>
+    {report && <footer className="diagnostic-actions"><button onClick={() => setDetails(value => !value)} aria-expanded={details}>{details ? tr("Details ausblenden") : tr("Quelle & Zeitpunkt")}</button>
+      <button onClick={() => { const url = URL.createObjectURL(new Blob([reportText(report)], {type:"text/plain;charset=utf-8"})); const a = document.createElement("a"); a.href = url; a.download = "lumen-diagnose.txt"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }}><FileText size={16}/>{tr("Prüfbericht speichern")}</button></footer>}
   </section>;
 }
 
 export function OfflineHelp() {
-  return <details className="diagnostic-help"><summary>Wenn der ganze Server nicht antwortet</summary><ol><li>Gespeicherte Serveradresse, Internet und gegebenenfalls VPN prüfen.</li><li>Den Server über ein anderes erreichbares Gerät oder Netz öffnen.</li><li>Als Betreiber den Host oder die VM über den getrennt eingerichteten Zugang prüfen.</li></ol><p>Ein vollständiger Hostausfall kann auch den Diagnosezugang treffen. Von hier wird dann kein Containerzustand behauptet und kein Neustart ausgelöst.</p></details>;
+  return <details className="diagnostic-help"><summary>{tr("Wenn der ganze Server nicht antwortet")}</summary><ol><li>{tr("Gespeicherte Serveradresse, Internet und gegebenenfalls VPN prüfen.")}</li><li>{tr("Den Server über ein anderes erreichbares Gerät oder Netz öffnen.")}</li><li>{tr("Als Betreiber den Host oder die VM über den getrennt eingerichteten Zugang prüfen.")}</li></ol><p>{tr("Ein vollständiger Hostausfall kann auch den Diagnosezugang treffen. Von hier wird dann kein Containerzustand behauptet und kein Neustart ausgelöst.")}</p></details>;
 }
 
 export function DiagnosticsSettings() {
@@ -66,7 +67,7 @@ export function DiagnosticsSettings() {
     catch { if (!controller.current.signal.aborted) setError("Die normale Lumen-Anmeldung oder API antwortet nicht. Nutze den separat eingerichteten Diagnosezugang oder die Hilfe unten."); }
     finally { pending.current = false; setBusy(false); }
   }
-  return <div className="diagnostic-settings"><ReportView report={report} busy={busy} onCheck={() => void check()}/>{error && <p className="diagnostic-error" role="alert">{error}</p>}
-    <section className="diagnostic-access"><h2>Unabhängiger Diagnosezugang</h2><p>Arbeitet außerhalb der Lumen-App mit eigener Betreiberanmeldung. Merke Dir die Adresse auch für einen Ausfall.</p>
-      {origin ? <a className="diagnostic-link" href={origin} target="_blank" rel="noopener noreferrer">Diagnosezugang öffnen · {new URL(origin).host}</a> : <p className="diagnostic-muted">Die Adresse wird bei der Prüfung angezeigt, sofern der Betreiber einen Zugang eingerichtet hat.</p>}</section><OfflineHelp/></div>;
+  return <div className="diagnostic-settings"><ReportView report={report} busy={busy} onCheck={() => void check()}/>{error && <p className="diagnostic-error" role="alert">{tr(error)}</p>}
+    <section className="diagnostic-access"><h2>{tr("Unabhängiger Diagnosezugang")}</h2><p>{tr("Arbeitet außerhalb der Lumen-App mit eigener Betreiberanmeldung. Merke Dir die Adresse auch für einen Ausfall.")}</p>
+      {origin ? <a className="diagnostic-link" href={origin} target="_blank" rel="noopener noreferrer">{tr("Diagnosezugang öffnen · ")}{new URL(origin).host}</a> : <p className="diagnostic-muted">{tr("Die Adresse wird bei der Prüfung angezeigt, sofern der Betreiber einen Zugang eingerichtet hat.")}</p>}</section><OfflineHelp/></div>;
 }

@@ -6,6 +6,7 @@ import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { Face, mmss, stamp } from "./chat-face";
 import { cardTitle, openPage, type Card } from "./chat-links";
+import { plain } from "./chat-words";
 import { tr } from "./i18n";
 import "./search.css";
 
@@ -145,7 +146,7 @@ export function Search({ me }: { me: string }) {
     </>;
     const title = hit.group ? hit.name : nameOf(hit.peer!);
     const sender = hit.lumen ? "Lumen" : hit.sender === me ? tr("Du") : nameOf(hit.sender);
-    const line = hit.text || (hit.voice ? say("Sprachnachricht {0}", mmss(hit.voice)) : hit.link ? cardTitle(hit.link) : "");
+    const line = plain(hit.text) || (hit.voice ? say("Sprachnachricht {0}", mmss(hit.voice)) : hit.link ? cardTitle(hit.link) : "");
     const file = hit.voice ? "" : hit.file?.name ?? "";
     return <>
       <Face group={hit.group} icon={hit.icon} person={hit.peer ?? undefined} name={title} />

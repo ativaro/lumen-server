@@ -388,6 +388,45 @@ pub(crate) async fn apply(
     Ok(crate::file_read::public(row))
 }
 
+/// What `lumen_project_link` and the step `project_link` add or take away. A mail is filed as a web link to it in
+/// the Inbox: its subject and address, never its text, and the same mail in the same project is the same link.
+pub(crate) async fn link(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    kind: &str,
+    resource: Uuid,
+    revision: i64,
+    remove: bool,
+    origin: &str,
+) -> Result<Value, ApiError> {
+    if kind != "mail" {
+        return apply(tx, id, kind, resource, revision, remove).await;
+    }
+    let link = Uuid::new_v5(&resource, id.as_bytes());
+    if remove {
+        return apply(tx, id, "url", link, revision, true).await;
+    }
+    let row = crate::inbox_messages::reference(tx, resource, false).await?;
+    let subject: String = row["metadata"]["subject"]
+        .as_str()
+        .unwrap_or("")
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let title = match subject.trim() {
+        "" => "Mail aus Lumen Inbox",
+        subject => subject,
+    }
+    .chars()
+    .take(200)
+    .collect::<String>();
+    let url = format!(
+        "{}/?app=inbox&mail={resource}",
+        origin.trim_end_matches('/')
+    );
+    save_web_link(tx, id, link, revision, &title, &url).await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FolderFile {

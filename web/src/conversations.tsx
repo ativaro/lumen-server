@@ -1,4 +1,4 @@
-import { tr, locale } from "./i18n";
+import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
@@ -16,7 +16,7 @@ export function ConversationMessages({ task, children, result, resend }: { task:
   const time = date && !Number.isNaN(date.getTime()) ? <time dateTime={task.created} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time> : null;
   return <>
     <div className="conversation-message-row conversation-message-row--user">
-      <div className="conversation-message conversation-message--user user-message">{task.prompt}</div>
+      <div className="conversation-message conversation-message--user user-message">{order(task.prompt)}</div>
       {time}
     </div>
     <SaidMessages task={task} resend={resend}/>
@@ -105,7 +105,7 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{row.prompt}</div><SaidMessages task={row}/><Answer text={row.result || ""}/></>}
+          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{order(row.prompt)}</div><SaidMessages task={row}/><Answer text={row.result || ""}/></>}
         </div>
       ))}
     </>

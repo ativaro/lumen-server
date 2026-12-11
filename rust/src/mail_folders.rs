@@ -10,6 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::time::Duration;
 use uuid::Uuid;
 
 // Leave database capacity for the authority check after network I/O.
@@ -198,27 +199,41 @@ pub(crate) async fn request_as(
     let tx = principal.begin(db).await?;
     let actor = tx.session.id;
     tx.commit().await?;
-    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), PROVIDER_IO.acquire())
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die Postfächer sind gerade ausgelastet. Bitte erneut versuchen.",
-            )
-        })?
-        .map_err(|_| invalid())?;
-    let mut tx = principal.begin(db).await?;
-    let (row, cfg, target) = state(&mut tx, id).await?;
-    tx.commit().await?;
     let channel = if matches!(&operation, Read::Attachment(_)) {
         "mail-attachment"
     } else {
         "mail"
     };
-    let _guard = db.source_read_guard(channel, actor).await?.ok_or(ApiError(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Eine Postfachanfrage läuft bereits.",
-    ))?;
+    // One mailbox request per person at a time. What they ask for in the app waits its turn behind the background
+    // sync or their previous click, as long as one read may take; tools, jobs and a second download hear it at once.
+    let waits =
+        channel == "mail" && matches!(principal, Principal::Inbox(_) | Principal::InboxProject(..));
+    let until = tokio::time::Instant::now() + Duration::from_secs(if waits { 30 } else { 0 });
+    let (_slot, _guard, row, cfg, target) = loop {
+        let slot = tokio::time::timeout(Duration::from_secs(5), PROVIDER_IO.acquire())
+            .await
+            .map_err(|_| {
+                ApiError(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Die Postfächer sind gerade ausgelastet. Bitte erneut versuchen.",
+                )
+            })?
+            .map_err(|_| invalid())?;
+        let mut tx = principal.begin(db).await?;
+        let (row, cfg, target) = state(&mut tx, id).await?;
+        tx.commit().await?;
+        if let Some(guard) = db.source_read_guard(channel, actor).await? {
+            break (slot, guard, row, cfg, target);
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Eine Postfachanfrage läuft bereits.",
+            ));
+        }
+        drop(slot);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
     let provider = cfg["auth_provider"].as_str().unwrap_or("");
     let password = if provider.is_empty() {
         cfg["password"].as_str().ok_or_else(invalid)?.to_owned()

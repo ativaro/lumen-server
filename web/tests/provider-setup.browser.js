@@ -69,6 +69,74 @@ async page => {
   sent=(await state()).calls.find(call=>call.path==='/api/provider/setup').body;
   assert(sent.provider==='ollama'&&sent.base_url==='https://local-models.test/v1'&&sent.api_key===''&&sent.model==='ollama/fixture-local','Local connection is preserved without forced provider changes');
 
+  // The check on saving: the person can end it ("Abbrechen"), and the browser sets no clock of its own on it.
+  const apply=form.locator('button.primary[type=submit]'),cancel=setup.getByRole('button',{name:'Abbrechen',exact:true});
+  const slow=(ms,first=false)=>page.evaluate(([ms,first])=>window.providerFixture.slow(ms,first),[ms,first]);
+  await select('paid');
+  await form.getByRole('option',{name:'Fixture model · zero cost',exact:true}).waitFor({state:'attached'});
+  assert(await cancel.count()===0,'No "Abbrechen" while nothing is being checked');
+  let aborted=(await state()).aborted;
+  await slow(600000);
+  await apply.click();
+  await cancel.waitFor();
+  assert(await apply.isDisabled()&&await form.getByRole('combobox',{name:'Anbieter',exact:true}).isDisabled(),'The form stays locked while the check runs');
+  assert((await setup.innerText()).includes('Bei einem langsamen Modell kann das länger dauern; mit „Abbrechen“ brichst du ab.')&&!(await setup.innerText()).includes('etwa eine Minute'),'The wait text names the slow model and "Abbrechen"');
+  for(const theme of ['glass','graphite','atelier','midnight']){
+    await page.getByRole('combobox',{name:'Darstellung',exact:true}).selectOption(theme);
+    await page.evaluate(()=>document.fonts.ready);
+    await page.getByRole('combobox',{name:'Darstellung',exact:true}).blur();
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)&&await cancel.isVisible(),`${theme}: the check in progress does not overflow and shows "Abbrechen"`);
+    await page.locator('.settings-layout').screenshot({animations:'disabled',path:`output/playwright/provider-setup/check-${theme}-wide.png`});
+  }
+  await page.setViewportSize({width:390,height:844});
+  for(const theme of ['glass','graphite','atelier','midnight']){
+    await page.getByRole('combobox',{name:'Darstellung',exact:true}).selectOption(theme);
+    await page.evaluate(()=>document.fonts.ready);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)&&await cancel.isVisible(),`${theme}: narrow, the check in progress does not overflow and shows "Abbrechen"`);
+    await page.screenshot({animations:'disabled',path:`output/playwright/provider-setup/check-${theme}-narrow.png`,fullPage:true});
+  }
+  await page.setViewportSize({width:1280,height:1000});
+  await cancel.click();
+  await setup.getByText('Abgebrochen.',{exact:true}).waitFor();
+  assert((await state()).aborted===aborted+1&&await cancel.count()===0,'"Abbrechen" ends the request in the browser and goes away');
+  await page.locator('.settings-layout').screenshot({animations:'disabled',path:'output/playwright/provider-setup/cancelled-wide.png'});
+  assert(await apply.isEnabled()&&await form.getByRole('combobox',{name:'Anbieter',exact:true}).isEnabled(),'The form is free again');
+  assert(await apply.evaluate(node=>node===document.activeElement),'Focus returns to the button that started the check');
+  assert(await setup.getByRole('alert').count()===0&&(await state()).current.verified_at==='2026-11-04T12:00:00Z'&&await setup.locator('.connection-badge').innerText()==='Antwort geprüft','Nothing was saved or reported as an error');
+  assert((await state()).calls.at(-1).method==='GET'&&(await state()).calls.at(-1).path==='/api/provider','After "Abbrechen" the page reads the state of the connection once');
+  await slow(0);
+  await apply.click();
+  await setup.getByText('Bereit. Fixture model hat geantwortet.',{exact:true}).waitFor();
+  assert((await state()).current.verified_at==='2026-11-04T12:01:00Z'&&!(await setup.innerText()).includes('Abgebrochen.'),'After "Abbrechen" the same form checks and saves again');
+  aborted=(await state()).aborted;
+  await slow(600000);
+  await apply.click();
+  await cancel.waitFor();
+  await select('legacy');
+  assert((await state()).aborted===aborted+1,'Leaving the form ends a running check');
+  // "Abbrechen" at the moment the server has saved already: the page shows the saved state, not "Abgebrochen.".
+  await select('paid');
+  await form.getByRole('option',{name:'Fixture model · zero cost',exact:true}).waitFor({state:'attached'});
+  await slow(600000,true);
+  await apply.click();
+  await cancel.waitFor();
+  await cancel.click();
+  await setup.getByText('Bereit. Fixture model hat geantwortet.',{exact:true}).waitFor();
+  assert(!(await setup.innerText()).includes('Abgebrochen.')&&await setup.getByRole('alert').count()===0&&(await state()).current.verified_at==='2026-11-04T12:01:00Z','Cancelled after the server saved: the page says it is saved, not "Abgebrochen."');
+  assert((await state()).verified.at(-1)===true&&await setup.locator('.connection-badge').innerText()==='Antwort geprüft'&&await apply.isEnabled(),'The state shown is the saved one and the form is free');
+  await slow(36000);
+  await select('paid');
+  await form.getByRole('option',{name:'Fixture model · zero cost',exact:true}).waitFor({state:'attached'});
+  aborted=(await state()).aborted;
+  const started=Date.now();
+  await apply.click();
+  await cancel.waitFor();
+  await page.waitForTimeout(31500);
+  assert(await cancel.isVisible()&&(await state()).aborted===aborted&&await setup.getByRole('alert').count()===0,'At 31 s, past the old 30 s clock of the browser, the check still runs');
+  await setup.getByText('Bereit. Fixture model hat geantwortet.',{exact:true}).waitFor({timeout:10000});
+  assert(Date.now()-started>=36000&&!(await setup.innerText()).includes('Die Anfrage dauert zu lange')&&(await state()).current.verified_at==='2026-11-04T12:01:00Z','A model that answers after 36 s passes the check');
+  await slow(0);
+
   await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
   await select('legacy');
   await setup.getByText('Not connected',{exact:true}).waitFor();
@@ -76,6 +144,15 @@ async page => {
   await form.getByRole('button',{name:'Load models',exact:true}).click();
   await setup.getByText('Anonymous OpenCode access is currently disabled.',{exact:false}).waitFor();
   assert(!(await state()).verified.some(Boolean),'Disabled anonymous preview never reports a verified connection');
+  await select('paid');
+  await slow(600000);
+  await form.getByRole('button',{name:'Apply selection and test',exact:true}).click();
+  await setup.getByRole('button',{name:'Cancel',exact:true}).waitFor();
+  assert((await setup.innerText()).includes('A slow model can take longer; use “Cancel” to stop.'),'The wait text is translated into English');
+  await setup.getByRole('button',{name:'Cancel',exact:true}).click();
+  await setup.getByText('Cancelled.',{exact:true}).waitFor();
+  await slow(0);
+  await select('legacy');
   await page.setViewportSize({width:390,height:844});
   for(const theme of ['glass','graphite','atelier','midnight']){
     await page.getByRole('combobox',{name:'Appearance',exact:true}).selectOption(theme);

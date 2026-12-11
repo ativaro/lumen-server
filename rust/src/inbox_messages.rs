@@ -44,12 +44,7 @@ pub(crate) async fn organize_in(
         || fields.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "revision"
-                    | "favorite"
-                    | "snoozed_until"
-                    | "followup_at"
-                    | "labels"
-                    | "wait_for_reply"
+                "revision" | "snoozed_until" | "followup_at" | "labels" | "wait_for_reply"
             )
         })
     {
@@ -59,10 +54,8 @@ pub(crate) async fn organize_in(
         .as_i64()
         .filter(|v| *v > 0)
         .ok_or_else(invalid)?;
-    for key in ["favorite", "wait_for_reply"] {
-        if value.get(key).is_some_and(|v| !v.is_boolean()) {
-            return Err(invalid());
-        }
+    if value.get("wait_for_reply").is_some_and(|v| !v.is_boolean()) {
+        return Err(invalid());
     }
     for key in ["snoozed_until", "followup_at"] {
         if let Some(v) = value.get(key).filter(|v| !v.is_null()) {
@@ -96,8 +89,8 @@ pub(crate) async fn organize_in(
     }
     let old = reference(tx, id, true).await?;
     let select = |key: &str| value.get(key).unwrap_or(&old[key]).clone();
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE inbox_message_states SET favorite=$3,snoozed_until=$4::text::timestamptz,followup_at=$5::text::timestamptz,wait_for_reply=$6,metadata=metadata||$7,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 RETURNING to_jsonb(inbox_message_states)")
-        .bind(id).bind(revision).bind(select("favorite").as_bool().ok_or_else(invalid)?)
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE inbox_message_states SET snoozed_until=$3::text::timestamptz,followup_at=$4::text::timestamptz,wait_for_reply=$5,metadata=metadata||$6,revision=revision+1,updated=now() WHERE id=$1 AND revision=$2 RETURNING to_jsonb(inbox_message_states)")
+        .bind(id).bind(revision)
         .bind(select("snoozed_until").as_str().map(str::to_owned)).bind(select("followup_at").as_str().map(str::to_owned))
         .bind(select("wait_for_reply").as_bool().ok_or_else(invalid)?)
         .bind(SqlJson(value.get("labels").map_or_else(||json!({}), |labels|json!({"labels":labels}))))

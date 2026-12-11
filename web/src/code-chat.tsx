@@ -80,7 +80,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
     {children}
    </div>
   </div>
-  <div className="cs-run-status" role="status">{copyError&&<span>{copyError}</span>}<span>{runStatus}{queued?' · '+queued+' '+tr('vorgemerkt'):''}</span>{error&&<span>{error}</span>}</div>
+  <div className="cs-run-status" role="status">{copyError&&<span>{copyError}</span>}<span>{runStatus}{queued?' · '+queued+' '+tr('vorgemerkt'):''}</span>{error&&<span>{tr(error)}</span>}</div>
   {below&&<button className="cs-latest" onClick={latest}><ArrowDown size={16}/>{tr('Zur neuesten Nachricht')}</button>}
  </div>;
 }

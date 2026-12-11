@@ -82,7 +82,7 @@ export function ComposePdf({ canCreate, mode, language, style, setLanguage, setS
       {error && <p role="alert" className="error">{error}</p>}
       {job ? <>
         <div className="compose-pdf-status" role="status">{active(job) && <LoaderCircle size={18} className="spin" aria-hidden="true"/>}
-          <span>{active(job) ? job.result || tr(states[job.state]) : tr(states[job.state])}</span>
+          <span>{tr(active(job) ? job.result || states[job.state] : states[job.state])}</span>
           {active(job) && <button type="button" className="secondary" onClick={async () => { try { setJob(await api<PdfTask>('/translate/pdf/' + job.id + '/cancel', {})); } catch (e) { fail(e); } }}><X size={16}/>{tr('Abbrechen')}</button>}
           {job.result_url && <a className="secondary" href={job.result_url} download><Download size={16}/>{tr('Neue PDF herunterladen')}</a>}
         </div>

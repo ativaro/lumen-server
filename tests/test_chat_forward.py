@@ -1,0 +1,239 @@
+"""„Weiterleiten“ (`rust/src/chat_forward.rs`, migration 310): a message of one chat becomes a new message of the forwarder
+in another one, with a note whose words they are.
+
+No new right: reading the source is being in its chat, writing the new message is being in the other, as for any
+message. The server copies the words and the file; the page sends neither. Always over the API, as people would.
+"""
+import json
+import uuid
+
+import pytest
+
+import tool_dispatch
+from database import connection
+from native_worker import running_task
+from test_chat import CHATS, attach, changed, cursor, drive, edit, group, last, listed, mitteilungen, ok, send, show, texts, withdraw
+from test_chat_lumen import person
+from test_chat_links import links, note, post, ref, share
+
+
+@pytest.fixture
+def people():
+    return person("Anna"), person("Ben"), person("Cleo")
+
+
+def forward(who, chat, message, to, key=None):
+    return who.client.post(f"{CHATS}/{chat}/messages/{message}/forward", json=dict(to=to, key=key or str(uuid.uuid4())))
+
+
+def drive_names(who):
+    return sorted(row["name"] for row in ok(who.client.get("/api/files")))
+
+
+def test_a_forwarded_message_is_a_new_one_of_the_forwarder_and_says_whose_words_they_are(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    ok(send(anna, planning, "Bring Brot mit, @Cleo, und Butter"))
+    source = last(ben, planning)
+    start = cursor(anna)
+
+    key = str(uuid.uuid4())
+    seq = ok(forward(ben, planning, source["id"], kitchen, key))["seq"]
+    row = last(cleo, kitchen)
+    # His message, her words: the text is the server's copy, and it says whose it is.
+    assert (row["seq"], row["sender"], row["text"], row["lumen"]) == (seq, ben.id, "Bring Brot mit, @Cleo, und Butter", False)
+    assert row["forwarded"] == dict(sender=anna.id, chat=planning, lumen=False)
+    assert show(cleo, kitchen)["names"][anna.id] == "Anna"
+    assert row["reply"] is None and row["edited"] is False
+    # The name in the words names nobody here: nobody is told they were called, only that there is something new.
+    assert row["mentions"] == []
+    assert [(n["title"], n["body"]) for n in mitteilungen(cleo)] == [("Neue Nachricht in „Küche“", "Von Ben")]
+    assert listed(cleo)[kitchen]["last"]["text"] == "Bring Brot mit, @Cleo, und Butter"
+    # It is in the search like any other message, and each finds only what is in their own chats.
+    def found(who):
+        groups = ok(who.client.get("/api/search", params=dict(q="Butter")))["groups"]
+        return {(row["chat"], row["sender"]) for row in next(g["hits"] for g in groups if g["app"] == "chat")}
+    assert found(cleo) == {(kitchen, ben.id)} and found(anna) == {(planning, anna.id)}
+    # Where it came from is untouched, and nobody there is told anything.
+    assert texts(anna, planning) == ["Bring Brot mit, @Cleo, und Butter"]
+    assert [m["forwarded"] for m in show(anna, planning)["messages"]] == [None, None]
+    assert changed(anna, start) == []
+    # Ben's own page sees it as his, so that it can recognise the one it sent.
+    assert last(ben, kitchen)["key"] == key
+    # The same key again answers the same message and writes nothing twice.
+    assert ok(forward(ben, planning, source["id"], kitchen, key))["seq"] == seq
+    assert texts(cleo, kitchen).count("Bring Brot mit, @Cleo, und Butter") == 1
+    # One may also forward into the chat it is in, and one's own message.
+    ok(forward(ben, planning, source["id"], planning))
+    assert last(anna, planning)["forwarded"]["sender"] == anna.id and last(anna, planning)["sender"] == ben.id
+    own = ok(send(ben, planning, "Von mir")) and last(ben, planning)
+    ok(forward(ben, planning, own["id"], kitchen))
+    assert last(cleo, kitchen)["forwarded"] == dict(sender=ben.id, chat=planning, lumen=False)
+
+
+def test_forwarding_is_reading_the_message_and_writing_in_the_other_chat_and_nothing_more(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    ok(send(anna, planning, "Alt"))
+    old = last(ben, planning)["id"]
+    ok(anna.client.post(f"{CHATS}/{planning}/members", json=dict(people=[cleo.id])))
+    ok(send(anna, planning, "Neu"))
+    new = last(cleo, planning)["id"]
+    ok(send(ben, planning, "Zurück"))
+    taken = last(ben, planning)["id"]
+    ok(withdraw(ben, planning, taken))
+    created = show(anna, planning)["messages"][0]
+    assert created["note"] == "created"
+    before = texts(cleo, kitchen)
+
+    absent = [
+        # Not in the chat to write in.
+        forward(anna, planning, new, kitchen), forward(anna, planning, new, str(uuid.uuid4())),
+        # Not in the chat it is read in, or the message is from before one joined, or it is taken back, or none.
+        forward(cleo, kitchen, old, planning), forward(cleo, planning, old, kitchen),
+        forward(ben, planning, taken, kitchen), forward(ben, planning, str(uuid.uuid4()), kitchen),
+        # Something that happened to the group says nothing to forward.
+        forward(ben, planning, created["id"], kitchen),
+    ]
+    assert [r.status_code for r in absent] == [404] * 7
+    # The page names nothing but the chat and a key.
+    for body in (dict(to=kitchen, key=str(uuid.uuid4()), text="Mehr"), dict(to=kitchen), dict(key=str(uuid.uuid4()))):
+        assert ben.client.post(f"{CHATS}/{planning}/messages/{old}/forward", json=body).status_code in (400, 422), body
+    assert texts(cleo, kitchen) == before
+    # Without the page's token nothing is written.
+    token = ben.client.headers.pop("X-Lumen-CSRF")
+    assert forward(ben, planning, new, kitchen).status_code == 403
+    ben.client.headers["X-Lumen-CSRF"] = token
+    # Removed from the chat it was read in: no more.
+    ok(anna.client.delete(f"{CHATS}/{planning}/members/{ben.id}"))
+    assert forward(ben, planning, new, kitchen).status_code == 404
+    assert texts(cleo, kitchen) == before
+
+
+def test_a_forwarded_message_cannot_be_reworded_and_taken_back_it_names_nobody(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    ok(send(anna, planning, "Immer donnerstags"))
+    ok(forward(ben, planning, last(ben, planning)["id"], kitchen))
+    row = last(cleo, kitchen)
+    assert edit(ben, kitchen, row["id"], "Immer freitags").status_code == 409
+    assert last(cleo, kitchen)["text"] == "Immer donnerstags"
+    # Sending its key again with other words does not reword it either.
+    again = ben.client.post(f"{CHATS}/{kitchen}/messages", json=dict(text="Immer freitags", reply_to=None, key=last(ben, kitchen)["key"], changed=True))
+    assert again.status_code == 409 and last(cleo, kitchen)["text"] == "Immer donnerstags"
+    # Taken back, nothing of it stays, and it no longer says whose words they were.
+    ok(withdraw(ben, kitchen, row["id"]))
+    gone = last(cleo, kitchen)
+    assert gone["withdrawn"] and gone["text"] == "" and gone["forwarded"] is None
+    assert forward(cleo, kitchen, row["id"], kitchen).status_code == 404
+    # The first words are not touched.
+    assert texts(anna, planning) == ["Immer donnerstags"]
+
+
+def test_a_file_goes_as_a_copy_of_the_forwarder_that_opens_with_her_rights(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    plan = drive(anna, "plan.txt", b"Der Plan")
+    ok(attach(anna, planning, plan["id"], text="Hier"))
+    source = last(ben, planning)
+    assert drive_names(ben) == []
+
+    seq = ok(forward(ben, planning, source["id"], kitchen))["seq"]
+    row = last(cleo, kitchen)
+    assert (row["seq"], row["text"], row["file"]) == (seq, "Hier", dict(name="plan.txt", mime="text/plain", size=8))
+    assert row["sender"] == ben.id and row["forwarded"]["sender"] == anna.id
+    got = cleo.client.get(f"{CHATS}/{kitchen}/messages/{row['id']}/file")
+    assert got.status_code == 200 and got.content == b"Der Plan", got.text
+    assert got.headers["cache-control"] == "no-store"
+    # It is Ben's own file now, in his Drive, and says where it was copied from; Anna's is where it was.
+    assert drive_names(ben) == ["plan.txt"] and drive_names(anna) == ["plan.txt"]
+    with connection() as db:
+        copy = db.execute("SELECT f.author_id::text AS author,f.saved_from::text AS src,f.purpose,f.folder_id FROM files f "
+                          "WHERE f.data_owner=ROW(%s::uuid,NULL)::lumen_data_owner", (ben.id,)).fetchone()
+    assert (copy["author"], copy["src"], copy["purpose"], copy["folder_id"]) == (ben.id, plan["id"], "user", None)
+    # Anna takes hers back to the trash: her chat no longer opens it, the copy in the other still does.
+    ok(anna.client.patch(f"/api/files/{plan['id']}", json=dict(name="plan.txt", revision=plan["revision"], trashed=True)))
+    assert ben.client.get(f"{CHATS}/{planning}/messages/{source['id']}/file").status_code == 404
+    assert cleo.client.get(f"{CHATS}/{kitchen}/messages/{row['id']}/file").content == b"Der Plan"
+    # And with Anna's file gone there is nothing left to forward.
+    names = drive_names(ben)
+    assert forward(ben, planning, source["id"], kitchen).status_code == 404
+    assert drive_names(ben) == names and len(texts(cleo, kitchen)) == 1
+    # Ben takes his copy away from his Drive: the message in the kitchen has no file any more, as any such message.
+    with connection() as db:
+        db.execute("UPDATE files SET trashed=true WHERE data_owner=ROW(%s::uuid,NULL)::lumen_data_owner", (ben.id,))
+    assert cleo.client.get(f"{CHATS}/{kitchen}/messages/{row['id']}/file").status_code == 404
+
+
+def test_a_file_that_is_there_twice_keeps_its_name_with_a_mark_and_a_voice_message_stays_one(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    ok(attach(anna, planning, drive(anna, "plan.txt", b"Der Plan")["id"]))
+    first = last(ben, planning)["id"]
+    ok(forward(ben, planning, first, kitchen))
+    ok(forward(ben, planning, first, planning))
+    names = drive_names(ben)
+    assert len(names) == 2 and "plan.txt" in names and any(n.startswith("plan · ") and n.endswith(".txt") for n in names), names
+    assert [cleo.client.get(f"{CHATS}/{kitchen}/messages/{m['id']}/file").content
+            for m in show(cleo, kitchen)["messages"] if m["file"]] == [b"Der Plan"]
+
+    take = drive(anna, "Sprachnachricht.wav", b"RIFF0000WAVEfmt ", "audio/wav")
+    ok(attach(anna, planning, take["id"], voice=14))
+    ok(forward(ben, planning, last(ben, planning)["id"], kitchen))
+    row = last(cleo, kitchen)
+    assert row["voice"] == 14 and row["file"]["mime"] == "audio/wav"
+    played = cleo.client.get(f"{CHATS}/{kitchen}/messages/{row['id']}/file", params=dict(preview=1), headers=dict(range="bytes=0-3"))
+    assert (played.status_code, played.content, played.headers["content-type"]) == (206, b"RIFF", "audio/wav")
+
+
+def test_references_go_on_as_far_as_the_forwarder_sees_them_and_give_nobody_a_right(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    offer = drive(anna, "Angebot.txt", b"Dach: 12000")
+    share(anna, offer, ben)
+    private = note(anna, "Materialliste geheim")
+    ok(post(anna, planning, ref("file", offer), ref("note", private), text="Dazu"))
+    ok(post(anna, planning, ref("note", private)))
+    mixed, bare = [m["id"] for m in show(ben, planning)["messages"][-2:]]
+
+    ok(forward(ben, planning, mixed, kitchen))
+    message = last(cleo, kitchen)
+    # Of the two, Ben sees one; Cleo, who has no right to it, sees that there is one and nothing of it.
+    assert message["text"] == "Dazu" and [(row["kind"], row["title"]) for row in links(ben, kitchen)] == [("file", "Angebot.txt")]
+    assert links(cleo, kitchen) == [dict(locked=True, message=message["id"], how="shared")]
+    assert cleo.client.get(f"/api/files/{offer['id']}/content").status_code in (403, 404)
+    assert "Materialliste" not in json.dumps([show(cleo, kitchen), listed(cleo)])
+    # Nothing Ben can see of it: nothing to forward.
+    assert forward(ben, planning, bare, kitchen).status_code == 409
+    assert len(show(cleo, kitchen)["messages"]) == 2
+
+
+def test_forwarded_words_keep_their_first_origin_and_are_taken_for_the_first_senders_words(people):
+    anna, ben, cleo = people
+    planning, kitchen, garden = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche"), group(cleo, anna, name="Garten")
+    ok(send(anna, planning, "Der Schlüssel liegt unter dem Topf"))
+    ok(forward(ben, planning, last(ben, planning)["id"], kitchen))
+    ok(forward(cleo, kitchen, last(cleo, kitchen)["id"], garden))
+    row = last(anna, garden)
+    assert row["sender"] == cleo.id and row["forwarded"] == dict(sender=anna.id, chat=planning, lumen=False)
+
+    # Whoever makes a note of such a message holds Anna's words, although the message is her own.
+    mine = ok(send(ben, planning, "Meine Worte")) and last(ben, planning)["id"]
+    ok(forward(ben, planning, mine, kitchen))
+    theirs = ok(ben.client.post("/api/documents", json=dict(kind="note", title="Fremd", body="Meine Worte",
+                                                            operation_id=str(uuid.uuid4()), from_message=last(ben, kitchen)["id"])))
+    own = ok(ben.client.post("/api/documents", json=dict(kind="note", title="Eigen", body="Meine Worte",
+                                                         operation_id=str(uuid.uuid4()), from_message=mine)))
+    with connection(ben.id) as db:
+        taken = [db.execute("SELECT lumen_chat_taken(%s) AS yes", (thing["id"],)).fetchone()["yes"] for thing in (theirs, own)]
+    assert taken == [True, False]
+
+
+def test_lumen_reads_whose_words_a_forwarded_message_holds(people):
+    anna, ben, cleo = people
+    planning, kitchen = group(anna, ben, name="Planung"), group(ben, cleo, name="Küche")
+    ok(send(anna, planning, "Der Termin steht"))
+    ok(forward(ben, planning, last(ben, planning)["id"], kitchen))
+    heard = tool_dispatch.invoke(running_task(cleo.account, tools_enabled=True), "lumen_chat_read", dict(chat=kitchen))["messages"]
+    forwarded = [row for row in heard if row.get("text") == "Der Termin steht"]
+    assert [(row["from"], row["forwarded_from"]) for row in forwarded] == [("Ben", "Anna")]

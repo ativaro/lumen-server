@@ -5,7 +5,7 @@ use crate::{
     access::Database,
     api::ApiError,
     engine_process::{Engine, Native, Runtime},
-    engine_response::Observer,
+    engine_response::{Observer, TIMEOUT},
     engine_session::Setup,
     file_upload::{python_ascii, python_json},
 };
@@ -98,6 +98,15 @@ pub(crate) struct Run<'a> {
     pub native: Option<&'a Binding>,
 }
 impl Run<'_> {
+    /// The account's connection with the model this run asks for, which need not be the account's own: an engine is
+    /// started for the model it will be asked for.
+    fn connection(&self, cfg: &Value) -> Value {
+        let mut own = cfg.clone();
+        if let Some(model) = self.model.filter(|model| !model.is_empty()) {
+            own["model"] = json!(model);
+        }
+        own
+    }
     fn learning(&self) -> bool {
         self.native.is_some_and(|native| native.learning)
     }
@@ -119,6 +128,48 @@ pub(crate) fn contract() -> &'static Value {
 /// Zielbild, Punkt 7: what the general instruction of a run adds, at its end, while the person lets Lumen learn
 /// guides and the run can propose one. The run proposes in its own turn; no further run follows it.
 const GUIDES: &str = "\n\nGuides: this person lets Lumen learn them, so saving one is part of your work. Whenever this run did a task that took several tool steps and it succeeded, found the way after a dead end, or the person corrected how you did it, then before your final answer propose a guide with lumen_memory_propose (kind \"solution\") for that kind of task, without being asked; the person only has to allow it. The same steps for another topic, folder or person are the same kind of task, so a task done once already counts. Where a guide you were given fits, change that one by its id and revision instead. Leave it out only after a mere question, after an answer without such steps, or for something that cannot come again.";
+
+/// The language where no text of the person stands behind a task and they set Lumen to English: many of Lumen's own
+/// texts are German whoever reads the answer.
+const IN_ENGLISH: &str = "\n\nLanguage: this person uses Lumen in English, and Lumen wrote the text of this task itself, with no words of theirs behind it (a button, a notice, an internal job), often in German. Always write your reply in English, also when that text is in German: the person expects English back. Everything you create for them (titles, headings, notifications, notes, proposals) is in English too; where the task text asks for German headings or wording, write the English ones. Use another language only where the task says which one (a translation, a text that keeps its own language, the language of the chosen sources) or for a message to someone else who writes in it.";
+
+/// The language where words of the person stand behind the task, whatever their setting.
+const OWN_WORDS: &str = "\n\nLanguage: the person's own words stand behind this task, and they decide the language, not the language Lumen is set to: write your reply, and everything you create for them (titles, headings, notifications, notes, proposals), in the language they wrote in. Notes Lumen put around their words, material, sources, guides and these instructions do not count, whatever their language. A language they ask for (a translation, a message to someone who writes in another language) always goes first.";
+
+/// The one place for the language of an answer, at the end of every run's instruction. What the person wrote
+/// themselves decides it (`persona["words"]`, `outflow::own_words`); their setting (`persona["language"]`) only where
+/// no words of theirs stand behind the task.
+fn language(persona: &Value, prompt: &str) -> String {
+    let english = persona["language"] == "en";
+    let words = persona["words"].as_str().unwrap_or("").trim();
+    if words.is_empty() {
+        let setting = if english { IN_ENGLISH } else { "" };
+        return setting.to_owned();
+    }
+    let setting = if english { "English" } else { "German" };
+    let mut text = format!(
+        "{OWN_WORDS} Only where their words show no language at all (a name, a link, a number), use {setting}."
+    );
+    // Where Lumen wrote more around their words than they did (or this turn is its notice), name them.
+    if words != prompt.trim() {
+        let excerpt: String = words.chars().take(500).collect();
+        text += &format!(" Their own words are: {}", json!(excerpt));
+    }
+    text
+}
+
+/// What the instruction of a run needs to know about its person: style and setting, and which words of the task
+/// they wrote themselves. A learning run reads a finished task; its own text is Lumen's.
+async fn person(db: &Database, run: &Run<'_>) -> Result<Value, Failure> {
+    let mut tx = db.mcp_actor(run.actor).await?;
+    let mut persona = crate::persona::load(&mut tx, run.actor, run.persona_choice)
+        .await
+        .map_err(|_| Failure::Other)?;
+    if !run.learning() {
+        persona["words"] = json!(crate::outflow::own_words(&mut tx, run.task).await?);
+    }
+    Ok(persona)
+}
 
 /// The exact request body of one model turn.
 pub(crate) fn payload(
@@ -155,6 +206,7 @@ pub(crate) fn payload(
     if run.native.is_some_and(|native| native.guides) {
         system += GUIDES;
     }
+    system += &language(persona, run.prompt);
     let mut payload = json!({
         "model": {"providerID": provider, "modelID": model},
         "system": system,
@@ -305,7 +357,8 @@ async fn engine(
         guard.check().await?;
     }
     origin(db, run.actor, cfg).await?;
-    let digest = Sha256::digest(serde_json::to_vec(cfg).map_err(|_| Failure::Other)?);
+    let own = run.connection(cfg);
+    let digest = Sha256::digest(serde_json::to_vec(&own).map_err(|_| Failure::Other)?);
     let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let key: Key = (
         run.actor,
@@ -359,7 +412,7 @@ async fn engine(
             }),
             vision,
         };
-        let mut engine = placed(guard, || Engine::start_runtime(run.actor, cfg, &runtime)).await?;
+        let mut engine = placed(guard, || Engine::start_runtime(run.actor, &own, &runtime)).await?;
         let ready = async {
             guard.check().await?;
             engine.ready().await.map_err(shown)?;
@@ -627,6 +680,12 @@ pub(crate) struct Progress {
     used: HashMap<String, (usize, u64)>,
     /// Steps and tokens the other runs of its family used already (`lumen_spent`); they count against the same rule.
     shared: (usize, u64),
+}
+/// The one rule of every run: `Progress::default()` is how a run, and anything else that waits for the engine's reply, starts.
+impl Default for Progress {
+    fn default() -> Self {
+        Progress::new(LIMITS)
+    }
 }
 impl Progress {
     pub(crate) fn new(limits: Limits) -> Self {
@@ -1116,7 +1175,7 @@ pub(crate) async fn respond(
     guard: &impl Guard,
 ) -> Result<String, Failure> {
     // The one rule of every run, for the run and what its family used already.
-    let mut progress = Progress::new(LIMITS);
+    let mut progress = Progress::default();
     progress.share(family(db, run).await?);
     #[cfg(debug_assertions)]
     if let Some(socket) = std::env::var_os("LUMEN_TEST_ENGINE") {
@@ -1186,15 +1245,10 @@ async fn scripted(
             "learning": native.learning, "remote_mcp": native.remote_mcp, "remote_ports": native.remote_ports})
     });
     // The system instruction an engine would receive, persona included.
-    let system = {
-        let mut tx = db.mcp_actor(run.actor).await?;
-        let persona = crate::persona::load(&mut tx, run.actor, run.persona_choice)
-            .await
-            .map_err(|_| Failure::Other)?;
-        payload(run, context, "test/model", &persona)
-            .ok()
-            .map(|body| body["system"].clone())
-    };
+    let persona = person(db, run).await?;
+    let system = payload(run, context, "test/model", &persona)
+        .ok()
+        .map(|body| body["system"].clone());
     let mut message = json!({"task": run.task, "actor": run.actor, "generation": run.generation,
         "system": system,
         "title": run.title, "prompt": run.prompt, "model": run.model, "context": context,
@@ -1285,12 +1339,7 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     }
     let slot = engine(db, run, cfg, session.guard, false).await?;
     session.mark("engine_ready");
-    let persona = {
-        let mut tx = db.mcp_actor(run.actor).await?;
-        crate::persona::load(&mut tx, run.actor, run.persona_choice)
-            .await
-            .map_err(|_| Failure::Other)?
-    };
+    let persona = person(db, run).await?;
     let mut body = payload(run, session.context, model, &persona)?;
     let resume = run.native.and_then(|native| native.resume.clone());
     if let Some(earlier) = &resume {
@@ -1350,6 +1399,65 @@ async fn exchange<G: Guard>(session: &Session<'_, G>) -> Result<String, Failure>
     }
     session.mark("response_complete");
     Ok(text)
+}
+
+/// An exchange outside any task (the image expert's answer, the check of a model connection) has no time of its own: it
+/// ends by the one rule of every run (`LIMITS`) and by the caller's own guard, which sees every poll.
+struct Bounded<'a, O> {
+    inner: &'a O,
+    progress: Mutex<Progress>,
+}
+impl<O: Observer<Error = ApiError>> Observer for Bounded<'_, O> {
+    type Error = ApiError;
+    async fn check(&self) -> Result<(), ApiError> {
+        self.inner.check().await?;
+        let standing = self.progress.lock().map(|progress| progress.check());
+        standing.map_err(|_| TIMEOUT)?.map_err(|_| TIMEOUT)
+    }
+    async fn text(&self, text: &str) -> Result<(), ApiError> {
+        if let Ok(mut progress) = self.progress.lock() {
+            progress.moved();
+        }
+        self.inner.text(text).await
+    }
+    async fn messages(&self, messages: &Value) -> Result<(), ApiError> {
+        let counted = self
+            .progress
+            .lock()
+            .map(|mut progress| progress.messages(messages));
+        counted.map_err(|_| TIMEOUT)?.map_err(|_| TIMEOUT)?;
+        self.inner.messages(messages).await
+    }
+    async fn phase(&self, name: &str) -> Result<(), ApiError> {
+        self.inner.phase(name).await
+    }
+    async fn session(&self, id: &str) -> Result<(), ApiError> {
+        self.inner.session(id).await
+    }
+    async fn usage(&self, session: &str, usage: Option<Value>) -> Result<(), ApiError> {
+        self.inner.usage(session, usage).await
+    }
+    async fn waiting(&self) -> Result<bool, ApiError> {
+        self.inner.waiting().await
+    }
+    fn abandoned(&self, said: Option<&str>) -> ApiError {
+        self.inner.abandoned(said)
+    }
+}
+
+/// One question to a session of an engine that serves no task, with no time of its own: the one rule of every run
+/// (`LIMITS`) and the caller's guard end it. The only way besides a task's run (`respond`) to drive the engine's reply.
+pub(crate) async fn ask(
+    engine: &Engine,
+    setup: &Setup,
+    payload: Value,
+    observer: &impl Observer<Error = ApiError>,
+) -> Result<Value, ApiError> {
+    let rule = Bounded {
+        inner: observer,
+        progress: Mutex::new(Progress::default()),
+    };
+    crate::engine_response::exchange(engine, setup, payload, None, &rule).await
 }
 
 /// The observer of one image analysis: only the caller's live guard matters; its token usage
@@ -1464,11 +1572,10 @@ pub(crate) async fn describe(
     let body = json!({"agent":"lumen-image","model":{"providerID":provider,"modelID":name},
         "parts":[{"type":"text","text":question},
             {"type":"file","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{data}")}]});
-    let message = crate::engine_response::exchange(
+    let message = ask(
         &slot.engine,
         &setup,
         body,
-        Instant::now() + Duration::from_secs(90),
         &Vision {
             guard,
             db,
@@ -1505,6 +1612,24 @@ pub(crate) async fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_of_a_run_is_started_for_the_model_the_run_asks_for() {
+        let account = json!({"provider":"openai","model":"openai/own","api_key":"k"});
+        let asked = |model| {
+            let run = Run {
+                model,
+                ..Default::default()
+            };
+            run.connection(&account)
+        };
+        assert_eq!(asked(None), account);
+        assert_eq!(asked(Some("")), account);
+        assert_eq!(
+            asked(Some("openai/gpt-from-tomorrow")),
+            json!({"provider":"openai","model":"openai/gpt-from-tomorrow","api_key":"k"})
+        );
+    }
 
     #[test]
     fn a_full_pool_makes_room_with_the_engine_no_run_holds_that_rested_longest() {
@@ -1615,6 +1740,74 @@ mod tests {
         );
     }
 
+    /// The caller's own guard, as the image expert's and the connection check's observers are: it ends the exchange when
+    /// the person withdrew what it relies on.
+    struct Guarded(std::sync::atomic::AtomicBool);
+    impl Observer for Guarded {
+        type Error = ApiError;
+        async fn check(&self) -> Result<(), ApiError> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                Err(IMAGE_CHANGED)
+            } else {
+                Ok(())
+            }
+        }
+        async fn text(&self, _text: &str) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exchange_without_a_task_has_the_one_rule_and_no_time_of_its_own() {
+        let timed_out = |result: Result<(), ApiError>| {
+            matches!(result, Err(ApiError(StatusCode::GATEWAY_TIMEOUT, _)))
+        };
+        let limits = Limits {
+            stall: Duration::from_millis(800),
+            steps: 1,
+            tokens: 100,
+            writes: 5,
+        };
+        let guard = Guarded(false.into());
+        let rule = Bounded {
+            inner: &guard,
+            progress: Mutex::new(Progress::new(limits)),
+        };
+        // Standstill ends it; model output and a changed session are movement.
+        assert!(rule.check().await.is_ok());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(rule.text("Teil").await.is_ok());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(rule.check().await.is_ok(), "output moved the exchange");
+        let step = |id: &str| json!([{"info":{"id":id,"role":"assistant","tokens":{"input":1,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}},"parts":[{"type":"step-start"},{"type":"text","text":"x"}]}]);
+        assert!(rule.messages(&step("a")).await.is_ok());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(rule.check().await.is_ok(), "a changed session moved it");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(timed_out(rule.check().await));
+        // Its steps count against the one rule, as a task's do.
+        let rule = Bounded {
+            inner: &guard,
+            progress: Mutex::new(Progress::new(limits)),
+        };
+        assert!(rule.messages(&step("a")).await.is_ok());
+        assert!(timed_out(
+            rule.messages(&json!([step("a")[0].clone(), step("b")[0].clone()]))
+                .await
+        ));
+        // The guard of the caller ends it first, with its own words.
+        let rule = Bounded {
+            inner: &guard,
+            progress: Mutex::new(Progress::default()),
+        };
+        assert!(rule.check().await.is_ok());
+        guard.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            rule.check().await,
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+    }
+
     #[test]
     fn the_one_rule_counts_what_the_family_used_before_and_the_trace_keeps_what_a_run_used() {
         let limits = Limits {
@@ -1661,6 +1854,49 @@ mod tests {
             trace(&rows, "fixture/one")["spent"],
             json!({"steps":2,"tokens":65})
         );
+    }
+
+    #[test]
+    fn the_persons_words_decide_the_language_and_the_setting_only_lumens_texts() {
+        let binding = |learning| Binding {
+            learning,
+            ..Default::default()
+        };
+        let (own, learning) = (binding(false), binding(true));
+        let prompt = "Fasse die Mail knapp zusammen.";
+        for native in [None, Some(&own), Some(&learning)] {
+            let run = Run {
+                prompt,
+                native,
+                ..Default::default()
+            };
+            let system = |english: bool, words: &str| {
+                let mut persona = crate::persona::chosen(&json!({}), "");
+                if english {
+                    persona["language"] = json!("en");
+                }
+                persona["words"] = json!(words);
+                payload(&run, "", "fixture/one", &persona).unwrap()["system"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            let plain = system(false, "");
+            // Lumen wrote the text: only the setting speaks, and German adds nothing.
+            assert!(!plain.contains("Language:"));
+            assert_eq!(system(true, ""), plain.clone() + IN_ENGLISH);
+            // The person wrote it: their words decide, whatever the setting.
+            for (english, setting) in [(false, "use German."), (true, "use English.")] {
+                let told = system(english, prompt);
+                assert!(told.starts_with(&(plain.clone() + OWN_WORDS)));
+                assert!(told.ends_with(setting), "{told}");
+            }
+            // Lumen wrote around their words: those are named.
+            assert!(
+                system(true, "Nur das Budget.")
+                    .ends_with("Their own words are: \"Nur das Budget.\"")
+            );
+        }
     }
 
     #[test]

@@ -39,7 +39,9 @@ configuration, executable bits and empty folders stream into a private copy;
 there is no whole-project JSON or fixed file/count/project-size admission cap.
 Actual disk space, server capacity and the selected model's context remain finite.
 
-OpenCode uses its normal file/shell tools and persistent sessions. Choose Plan
+OpenCode uses its normal file/shell tools and persistent sessions. Beside them it has the tools Lumen offers every run by the
+person's rights (the one catalogue) and its project's own tools; its own web tools are off, so the network runs only through
+Lumen's tools. Choose Plan
 for read-only files or Build for edits and commands. The file editor shares the
 same private files. Save local editor changes before a model turn. Review the
 actual diff and explicitly Apply that exact tree; a changed tree requires a new
@@ -139,7 +141,7 @@ origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')
 Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
 (`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Benachrichtigungen; kein Abstand
 im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `mail.received`,
-`external`, `computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
+`chat.message`, `external`, `computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
 und unsichtbare Zeichen werden abgelehnt), `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
 Gesprächs. Die Antwort nennt in Worten, wann sich Lumen wieder meldet. Das Werkzeug gibt es nur in
 persönlichen Gesprächen.
@@ -205,6 +207,57 @@ Lauf; solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für d
 dazu Ruhezeit, 15 Minuten Abstand je Gespräch und der halbe Tagesanteil; eine Routine der Person kennt davon nur
 das Tagesbudget und den Burst-Schutz. Der Lauf ist ein gewöhnlicher Lauf ohne Zuschauer: Ändern kann er nur über
 `lumen_act`, und nach gelesener Mail wartet jeder Schritt auf das Ja.
+
+## Nur Mail von … (09.12.2026)
+
+Ein Start auf `mail.received` kann auf Absender eingegrenzt werden: `routines.senders` (Migration 308, Liste von
+Texten; leer heißt jede Mail). Eine Routine der Person (`senders`, Web: „Nur Mail von“; `lumen_routine_prepare`) und
+ein Wecken (`senders` zu `on: mail.received`, `change` ersetzt die Liste, eine leere nimmt sie weg) laufen durch
+dieselbe Stelle (`routine_jobs::ordinary`). Ein Stück der Absenderzeile genügt (Adresse, `@firma.de`, Name; Groß- und
+Kleinschreibung gilt nicht; höchstens 10 Stücke zu je 100 Zeichen). Vor dem Start fragt der Server ohne Modelllauf,
+ob eine der neuen Mails dazu passt; passt keine, startet nichts, kein Platz im Budget wird belegt, und die Mails
+gelten als gesehen (`last_event` rückt vor). Passt eine, steht unter dem Auftragstext nur, was passt. Die Absenderzeile
+ist, was die Mail angibt, nicht beglaubigt. Der Filter gehört zu `mail.received` und zu keinem anderen Start; wer den
+Start wechselt, verliert die Liste. Einen Ordner gibt es nicht: `mail.received` meldet nur den Eingang
+(`inbox_sync_job::arrived`).
+
+## Lumen reagiert auf Nachrichten im Chat (09.12.2026)
+
+Der Start „Wenn in einem Chat geschrieben wird“ (`chat.message`) ist ein weiterer Eintrag in `routine_jobs::ARRIVALS`, kein
+eigener Weg: Eine Routine der Person (Web: Start „Wenn in einem Chat geschrieben wird“ im Editor oder **Lumen achtet hier auf
+Nachrichten** in der Info des Chats; `lumen_routine_prepare`) und ein Wecken (`on: chat.message`) laufen durch dieselbe
+Stelle wie Mail. Neu sind nur die zwei Spalten `routines.chat_id` (der eine Chat) und `routines.words` (Stücke der
+Nachricht), Migration 312, rein ergänzend; `senders` gilt hier als Stück des Namens der schreibenden Person.
+
+* **Rechte.** Beobachten kann nur, wer selbst im Chat ist (`chat::room`, sonst 404 wie für einen Chat, den es nicht gibt; bei
+  Routine, Wecken und `lumen_routine_prepare` gleich). Der Lauf hat die Rechte der Person, die ihn eingerichtet hat,
+  nie die der schreibenden. Was andere schreiben, steht als Daten unter dem Auftragstext (nur Chat und Nummern, nie der
+  Wortlaut); liest der Lauf den Chat (`lumen_chat_read`, „Fremdes gelesen“), wartet jeder weitere ändernde Schritt auf das Ja.
+* **Wer weckt.** `chat::store` (Nachricht einer Person, auch Weiterleitung) schreibt für jede aktive Routine oder jedes Wecken, die diesen
+  Chat beobachten, dessen Person Mitglied ist und die Nachricht lesen darf (`chat_members.since`), und die nicht selbst
+  geschrieben hat, genau ein Ereignis `chat.message` mit `{id: Chat, seq, routine}` (Zugriff wie `chat_announce` über
+  `RESET ROLE`, siehe `access/share.rs::chat_message`). Die Eingrenzung (Name, Stichworte; ohne Groß-/Kleinschreibung) wird
+  dort geprüft: Passt eine Nachricht nicht, entsteht kein Ereignis, kein Lauf und kein Platz im Budget. Ein Chat, den niemand
+  beobachtet, kostet eine Abfrage eines Index. Was Lumen nach dem Ja einer Person sendet (`chat::deliver`), schreibt kein
+  Ereignis: Kein Lumen weckt über einen Chat ein anderes oder sich selbst.
+* **Wie oft.** Ab dem Ereignis gelten die Regeln der gemeinsamen Stelle unverändert: Takt von 15 Sekunden, Verschmelzen
+  (solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden; unter dem Auftragstext stehen je
+  Chat die Nummern `ab` und `bis` und die Anzahl), Burst-Schutz, Tagesbudget, für ein Wecken Ruhezeit und 15 Minuten
+  Abstand je Gespräch. Ein Chat mit Dauerverkehr gibt also nie einen Lauf je Nachricht.
+* **Lücken (gemeldet, nicht geschlossen).** Eine Routine der Person hat keinen Mindestabstand: Bei Dauerverkehr folgen ihre
+  Läufe aufeinander (Verschmelzen, Burst-Schutz von 6 in 5 Minuten, Tagesbudget).
+* **Chat verlassen.** Die Routine (oder das Wecken) bleibt bestehen und bekommt keine Ereignisse mehr. Liste und Detail
+  zeigen dann „Chat nicht mehr erreichbar“ (beim Lesen berechnet, `routines::list_value`, nichts gespeichert); der Editor
+  zeigt „Ein Chat, in dem du nicht mehr bist“.
+
+## Alte Ereignisse (10.12.2026)
+
+Verarbeitete Ereignisse der Tabelle `events` werden nach 14 Tagen gelöscht (`worker/clock.rs::forget_events`), und nur
+sie; keine andere Tabelle. Verarbeitet heißt: Keine eingeschaltete Routine hat das Ereignis noch vor sich
+(`routines.last_event`; Einschalten beginnt beim Stand dieses Moments). Betroffen sind nur die Arten, die bloß melden, dass
+etwas geschah (`PASSING`: Chat, Mail-Eingang, Kalender, Benachrichtigungen, Fotos). Was später noch gelesen wird, bleibt:
+Verlauf von Dateien und Läufen, Abgleich von Dateien und Gedächtnis, Projekte, Notizen. Das neueste Ereignis jedes
+Kontos bleibt. Der Durchlauf beginnt stündlich und nimmt je Takt (2 s) höchstens 2000 Zeilen.
 
 ## Nur wenn es Neues gibt (05.12.2026)
 

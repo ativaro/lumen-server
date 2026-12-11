@@ -1,6 +1,6 @@
 import {useEffect, useState, type ReactNode} from 'react';
 import {api} from './api';
-import {tr} from './i18n';
+import {tr,locale} from './i18n';
 
 type Finding = {kind:string;title:string;evidence:string;next:string;sources:number[]};
 type Criterion = {title:string;weight:number};
@@ -17,7 +17,7 @@ export type OutputActions = {
 type Sources = (indices:number[],quote?:string)=>ReactNode;
 type Calculation = {value?:number;scores?:(number|null)[]};
 const labels:Record<string,string>={finding:'Erkenntnis',new:'Neu',contradiction:'Widerspruch',review:'Entscheidung prüfen',question:'Rückfrage',research:'Recherche',task:'Aufgabe',milestone:'Meilenstein',reminder:'Erinnerung'};
-const numeric=(value:number)=>value.toLocaleString(undefined,{maximumFractionDigits:4,maximumSignificantDigits:9});
+const numeric=(value:number)=>value.toLocaleString(locale(),{maximumFractionDigits:4,maximumSignificantDigits:9});
 
 export function ReadDialogue({sections,language}:{sections:{heading:string;text:string}[];language:string}){
   const [voices,setVoices]=useState<SpeechSynthesisVoice[]>([]),[active,setActive]=useState(false),[error,setError]=useState('');

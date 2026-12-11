@@ -15,7 +15,7 @@ export function GoalEntry({goal,change,accept,manual}:{goal:string;change:(v:str
   const c=new AbortController();let loading=false;const poll=async()=>{if(loading)return;loading=true;try{
    const t=await api<Task>('/tasks/'+task.id,undefined,undefined,c.signal);if(c.signal.aborted)return;setTask(t);
    if(t.state==='completed'){const p=await api<Recommendation>('/code-library/creation-plan/'+t.id,undefined,undefined,c.signal);if(!c.signal.aborted)setPlan(p);}
-   else if(terminal.has(t.state)){intent.current={goal:'',key:''};setError(t.error||tr('Kein Vorschlag erstellt. Dein Ziel bleibt erhalten.'));}
+   else if(terminal.has(t.state)){intent.current={goal:'',key:''};setError(tr(t.error||'Kein Vorschlag erstellt. Dein Ziel bleibt erhalten.'));}
   }catch(e){if(!c.signal.aborted){setError((e as Error).message);intent.current={goal:'',key:''};setTask(null);}}finally{loading=false;}};
   void poll();const timer=setInterval(()=>{if(!terminal.has(task.state))void poll();},1000);return()=>{c.abort();clearInterval(timer);};
  },[task?.id,task?.state]);

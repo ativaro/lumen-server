@@ -10,6 +10,7 @@ COPY server/media_models.json server/tool_contract.json server/native_skills.jso
     server/inbox_templates.json server/code_capabilities.json server/engine_contract.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
+COPY web/src/en.json ./web/src/en.json
 # The engine's model list, compiled into the server too (rust/src/engine_process.rs).
 COPY deploy/engine/models.dev-api.json.gz ./deploy/engine/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \

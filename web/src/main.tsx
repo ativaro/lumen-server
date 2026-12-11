@@ -48,7 +48,9 @@ import {
   ArrowUp,
   Square,
 } from "lucide-react";
-import { api, setCsrf, setPerson, Profile, Task } from "./api";
+import { api, csrf, setCsrf, setPerson, Profile, Task } from "./api";
+import { keepApp } from "./app-offline";
+import { endSignedOut, forgetSignIn, noAnswer, remember, remembered, signingOut } from "./signed-in";
 import { PersonaChoice } from "./persona";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
@@ -330,6 +332,8 @@ function App() {
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [unsaved, setUnsaved] = useState(false),
+    // The chat whose menu asked for a routine on its messages, until the routines page has taken it.
+    [watching, setWatching] = useState(""),
     [connected, setConnected] = useState(true),
     [mobileLive, setMobileLive] = useState<"connecting" | "connected" | "disconnected">("connecting"),
     [workerReady, setWorkerReady] = useState(true),
@@ -416,6 +420,18 @@ function App() {
     idle(next);
     return () => { stopped = true; };
   }, [signedIn, desktop, mobile]);
+  // Lumen's own files go to the device, so that it opens without a connection; once the page has settled.
+  useEffect(() => {
+    if (!signedIn || desktop || mobile) return;
+    const timer = setTimeout(() => void keepApp().catch(() => undefined), 3000);
+    return () => clearTimeout(timer);
+  }, [signedIn, desktop, mobile]);
+  // Signed out in another tab without a connection: this one is signed out too.
+  useEffect(() => {
+    const left = (event: StorageEvent) => { if (event.key === signingOut && event.newValue) { setCsrf(""); setProfile(null); } };
+    window.addEventListener("storage", left);
+    return () => window.removeEventListener("storage", left);
+  }, []);
   const linkedConversation = page === "conversations" && jump?.kind === "conversation" ? jump.id : undefined;
   const [failedConversationLink, setFailedConversationLink] = useState<string>();
   useEffect(() => {
@@ -456,9 +472,20 @@ function App() {
   // What was written in Chat without a connection goes once Lumen is open again, whichever app shows.
   useEffect(()=>{if(profile&&!desktop&&!mobile)void import("./chat").then(chat=>chat.resume(profile.user.id));},[profile?.user.id]);
   const [inboxOfflineFallback,setInboxOfflineFallback]=useState(false);
+  // The server says this person is not signed in here any more: what was kept to open without a connection goes.
+  async function dropKept(owner = remembered()?.user.id) {
+    if (!owner || desktop || mobile) return;
+    // The copy first: cut off by a reload, the next look at the sign-in does this again.
+    await (await import("./chat")).forgetCopy(owner);
+    forgetSignIn(owner);
+  }
   async function load() {
+    // Only a browser opens without a connection; the desktop and the phone host this page their own way.
+    const keeps = !desktop && !mobile;
     try {
-      const p = await api<AppProfile>("/me");
+      if (keeps) await endSignedOut();
+      // With something to show meanwhile, a server that does not answer is not waited for long.
+      const p = await api<AppProfile>("/me", undefined, undefined, keeps && remembered() ? AbortSignal.timeout(4000) : undefined);
       if (desktop && (!p.user.desktop_app || p.user.desktop_app !== desktopSessionApp(readAppRoute().page))) {
         setProfile(null); setCsrf(""); return;
       }
@@ -466,6 +493,7 @@ function App() {
       setCsrf(p.user.csrf);
       setPerson(p.user.id);
       setProfile(p);
+      if (keeps && !p.installation_pending) remember(p);
       if (desktop) return;
       const requestedTask=new URLSearchParams(location.search).get("task");
       const requestedDocument=new URLSearchParams(location.search).get("document");
@@ -484,6 +512,15 @@ function App() {
         } catch(e) {setError((e as Error).message);}
       }
     } catch(e) {
+      const last = keeps && noAnswer(e) && !localStorage.getItem(signingOut) ? remembered<AppProfile>() : null;
+      if (last) {
+        // Without a connection Lumen opens as whoever is signed in here, with what Chat keeps on this device.
+        await import("./chat").then(chat => chat.fromDevice(last.user.id)).catch(() => undefined);
+        setCsrf(last.user.csrf); setPerson(last.user.id); setConnected(false); setProfile(last);
+        if (["conversations", "home"].includes(readAppRoute().page)) { setPage("chat"); setJump(null); }
+        return;
+      }
+      if ((e as {status?:number}).status === 401) await dropKept().catch(() => undefined);
       setInboxOfflineFallback(![401,403].includes((e as {status?:number}).status||0));
       setProfile(null);
     } finally {
@@ -596,6 +633,7 @@ function App() {
       controller.abort(); events.close(); clearTimeout(photoTimer);
       updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
       setConnected(false); setProfile(null); setCsrf("");
+      void dropKept(profile.user.id).catch(() => undefined);
     };
     const failed = (e: {status?: number}) => {
       if (!active) return;
@@ -623,6 +661,7 @@ function App() {
             if (updatedProfile.user.id !== profile.user.id) { ended(); return; }
             setCsrf(updatedProfile.user.csrf);
             setProfile(updatedProfile);
+            if (!updatedProfile.installation_pending) remember(updatedProfile);
           }).catch(e => { failed(e); throw e; }),
       ];
       return Promise.all(requests).then(() => { if (active) setConnected(true); }).catch(failed)
@@ -704,7 +743,7 @@ function App() {
   useEffect(() => {
     if (desktop || mobile || !profile || chatting) return;
     // One read for what comes together: the first at once, then at most two a second.
-    const receive = refreshQueue(() => api("/chats").then(() => undefined, () => undefined), 500);
+    const receive = refreshQueue(() => import("./chat").then(chat => chat.receive(profile.user.id)).catch(() => undefined), 500);
     receive.request();
     const stop = liveRefresh(receive.request, 60000, kind => kind.startsWith("chat."));
     return () => { stop(); receive.dispose(); };
@@ -786,8 +825,14 @@ function App() {
   const signOut = async (owner: string) => {
     const chat = desktop || mobile ? null : await import("./chat");
     if (chat && await chat.unsentCount(owner) && !confirm(tr("In Chat & Meet wartet noch etwas auf das Senden. Beim Abmelden wird es verworfen. Trotzdem abmelden?"))) return;
-    await api("/auth/logout", {});
+    try { await api("/auth/logout", {}); }
+    catch (e) {
+      // Without a connection the device is cleared now; the session ends with the server's next answer.
+      if (!chat || !noAnswer(e)) throw e;
+      localStorage.setItem(signingOut, csrf);
+    }
     await chat?.signedOut(owner);
+    forgetSignIn(owner);
     clearCodeDrafts(owner);
     setCsrf("");
     setProfile(null);
@@ -829,15 +874,15 @@ function App() {
     return (
       <div className="loading">
         <Logo />
-        <Loading label="Lumen wird geladen …"/>
+        <Loading label={tr("Lumen wird geladen …")}/>
       </div>
     );
   if ((desktop || mobile) && (!profile || desktop && (!isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page)))) return <main className="auth"><section className="auth-form">
     <Logo /><h1>Lumen</h1>
     <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
-    {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}{inboxOfflineFallback&&<a href="/inbox-offline.html">Eigene Offline-Inbox öffnen</a>}
+    {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}{inboxOfflineFallback&&<a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a>}
   </section></main>;
-  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">Eigene Offline-Inbox öffnen</a></p>}</>;
+  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></p>}</>;
   if (!desktop && profile.installation_pending) return <InstallationSetup done={() => void load()} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
@@ -946,6 +991,7 @@ function App() {
           {!connected && (
             <div className="notice" role="status">
               {tr("Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.")}
+              {page === "inbox" && !desktop && !mobile && <> <a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></>}
             </div>
           )}
           {error && (
@@ -1158,7 +1204,7 @@ function App() {
               }}
             />
           </div>}
-          {page === "photos" && <React.Suspense fallback={<Loading label="Fotos werden geladen …"/>}>
+          {page === "photos" && <React.Suspense fallback={<Loading label={tr("Fotos werden geladen …")}/>}>
             <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
@@ -1167,7 +1213,7 @@ function App() {
           </React.Suspense>}
           {page === "reader" && <div>
             <React.Suspense
-              fallback={<Loading label="Reader wird geladen …"/>}
+              fallback={<Loading label={tr("Reader wird geladen …")}/>}
             >
               <Reader
                 key={profile.user.id}
@@ -1264,7 +1310,7 @@ function App() {
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} jump={jump?.kind === "bookmark" ? jump.id : undefined} />}
-          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} />}
+          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} watch={id => { if (go("routines")) setWatching(id); }} />}
           {page === "vault" && (
             <VaultPage
               onUnlockChange={setUnlockedVault}
@@ -1288,6 +1334,9 @@ function App() {
               onDirty={setUnsaved}
               canCreate={canCreate}
               action={action}
+              me={profile.user.id}
+              chat={watching || undefined}
+              chatSeen={() => setWatching("")}
             />
           )}
           {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }} jump={jump?.kind === "system" || jump?.kind === "incident" ? jump : undefined}/>}

@@ -8,22 +8,25 @@ export function setCsrf(value: string) {
   if (value !== csrf) invalidateReads(true);
   csrf = value;
 }
+/** `untimed`: the request has no clock of its own here; only the server and the caller's `signal` end it. */
 export async function api<T = any>(
   path: string,
   body?: unknown,
   method?: string,
   signal?: AbortSignal,
+  options?: { untimed?: boolean },
 ): Promise<T> {
   const verb = (method ?? (body === undefined ? "GET" : "POST")).toUpperCase();
+  const untimed = options?.untimed;
   if (verb === "GET" && body === undefined)
-    return readRequest(path, shared => request<T>(path, body, verb, shared), signal);
+    return readRequest(path, shared => request<T>(path, body, verb, shared, untimed), signal);
   // Any other write may have removed something: no kept list may bring it back.
   const changed = () => { invalidateReads(); if (!quiet.test(path)) forgetReads(); };
   changed();
-  try { return await request<T>(path, body, verb, signal); }
+  try { return await request<T>(path, body, verb, signal, untimed); }
   finally { changed(); }
 }
-async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal): Promise<T> {
+async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean): Promise<T> {
   signal?.throwIfAborted();
   const controller = new AbortController();
   const cancel = () => controller.abort(signal?.reason);
@@ -32,7 +35,7 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
     const rejectAbort = () => reject(controller.signal.reason);
     controller.signal.addEventListener("abort", rejectAbort, { once: true });
   });
-  const timer = setTimeout(() => controller.abort(new DOMException(
+  const timer = untimed ? undefined : setTimeout(() => controller.abort(new DOMException(
     tr("Die Anfrage dauert zu lange. Bitte prüfe den Status, bevor du sie erneut ausführst."), "TimeoutError")), body instanceof FormData ? 180000 : 30000);
   try {
     return await Promise.race([requestBody<T>(path, body, method, controller.signal), interrupted]);
@@ -171,6 +174,8 @@ export function setPerson(id: string) {
 export const takesWords = (task: Task) =>
   task.kind === "assistant" && task.target === "server" && task.actor_id === person && !task.delegated_by &&
   ["queued", "running", "waiting_approval"].includes(task.state);
+/** The server's label of an automation step: its own words come first, behind the „·“ stands the person's. */
+export const stepLabel = (label = "") => label.replace(/^(In Ordner verschieben|Label hinzufügen|Wichtig markieren|Als gelesen markieren|Als ungelesen markieren|Später vorlegen|Antwortentwurf vorbereiten|Anhänge in Drive ablegen|Im Projekt verknüpfen|Persönliche Dateien|Persönliche Lumen-Benachrichtigungen)(?= ·|$)/, part => tr(part));
 /** The state of a run in words (the key of `states`, or of the wait for a subtask). */
 export const stateLabel = (task: Pick<Task, "state" | "waits_for_part">) =>
   waitsForPart(task) ? "Wartet auf Teilaufträge" : states[task.state] ?? task.state;

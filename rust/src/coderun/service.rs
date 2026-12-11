@@ -845,7 +845,6 @@ async fn project(
                     "model_port",
                     "passive",
                     "session_id",
-                    "new_profile",
                 ];
                 if fields.keys().any(|name| !known.contains(&name.as_str())) {
                     return Err(Failure::value("Unknown open setting"));
@@ -867,46 +866,12 @@ async fn project(
                                 model_port: port("model_port"),
                                 passive: false,
                                 session_id: request["session_id"].as_str().map(str::to_owned),
-                                new_profile: request["new_profile"] == true,
+                                new_profile: false,
                             },
                         )?
                         .preview_port
                 };
                 Ok(json!({"head":repo.head()?,"preview_port":preview}))
-            })?;
-            Ok(reply(200, &value))
-        }
-        "model-info" if post => {
-            let request = payload(body, None).await?;
-            let value = work!(move |projects: &Arc<Projects>, repo: &Arc<Repository>| {
-                let (model, provider) = (text(&request, "model")?, text(&request, "provider")?);
-                let engine = projects.start(
-                    repo,
-                    Opening {
-                        configuration: json!({"model":model,"provider":{provider:{"options":{"apiKey":"lumen-metadata-only"}}}}),
-                        mode: Some(text(&request, "mode")?.to_owned()),
-                        ..Opening::default()
-                    },
-                )?;
-                let catalogue = projects.engine_json(
-                    &engine,
-                    reqwest::Method::GET,
-                    "/config/providers",
-                    None,
-                    std::time::Duration::from_secs(30),
-                )?;
-                let short = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
-                catalogue["providers"]
-                    .as_array()
-                    .and_then(|providers| providers.iter().find(|item| item["id"] == provider))
-                    .and_then(|item| item["models"].get(short))
-                    .map(|model| model["api"].clone())
-                    .ok_or_else(|| {
-                        http(
-                            422,
-                            "Dieses Modell ist für die Anbieteranbindung nicht bekannt.",
-                        )
-                    })
             })?;
             Ok(reply(200, &value))
         }
@@ -1070,6 +1035,16 @@ fn upstream(
     request
 }
 
+/// The engine of a new conversation, held since its start (`Projects::start`). Dropping this frees it, however the
+/// creation ends, also when the asker left in the middle.
+struct Starting(Arc<Engine>);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::SeqCst);
+    }
+}
+
 async fn engine(
     projects: Arc<Projects>,
     method: &Method,
@@ -1172,16 +1147,15 @@ async fn engine(
                 ));
             }
             let (projects2, repo2) = (projects.clone(), repo.clone());
-            let engine = blocking(move || {
-                projects2.start(
-                    &repo2,
-                    Opening {
-                        new_profile: true,
-                        ..Opening::default()
-                    },
-                )
+            let starting = blocking(move || {
+                let opening = Opening {
+                    new_profile: true,
+                    ..Opening::default()
+                };
+                projects2.start(&repo2, opening).map(Starting)
             })
             .await?;
+            let engine = starting.0.clone();
             let body = if raw.is_empty() {
                 Bytes::from_static(b"{}")
             } else {

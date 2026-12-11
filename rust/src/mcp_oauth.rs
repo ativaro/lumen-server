@@ -624,5 +624,5 @@ pub(crate) async fn callback(
         }
     }
     flow.wake.notify_waiters();
-    Ok(([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'")],Html("<!doctype html><html lang=\"de\"><title>Lumen Anmeldung</title><p>Die Anmeldung wird geprüft. Du kannst dieses Fenster schließen.</p><a href=\"/?app=settings&amp;section=connections\">Zurück zu Lumen</a></html>")).into_response())
+    Ok(([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'")],Html(if crate::inbox_oauth::english(&headers) { "<!doctype html><html lang=\"en\"><title>Lumen sign-in</title><p>The sign-in is being checked. You can close this window.</p><a href=\"/?app=settings&amp;section=connections\">Back to Lumen</a></html>" } else { "<!doctype html><html lang=\"de\"><title>Lumen Anmeldung</title><p>Die Anmeldung wird geprüft. Du kannst dieses Fenster schließen.</p><a href=\"/?app=settings&amp;section=connections\">Zurück zu Lumen</a></html>" })).into_response())
 }

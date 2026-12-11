@@ -337,9 +337,21 @@ Termine bleiben Vorschläge.
 
 Was ein Schritt sein kann (`lumen_act`), ist fest: eine Notiz in der Sammlung „Von Lumen“, eine
 Erinnerung, eine Aufgabe der Inbox (Bereich Aufgaben, mit der Mail, aus der sie kommt; „Zurücknehmen“ legt sie
-in den Papierkorb), das Sortieren einer Mail (Labels, Favorit, Nachfassen, Zurückstellen, Warten auf
-Antwort), die Kopie einer Drive-Datei in einen Ordner, ein Aufruf eines Werkzeugs des Hauses.
-Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie.
+in den Papierkorb), das Sortieren einer Mail (Labels, Nachfassen, Zurückstellen, Warten auf
+Antwort: Lumens eigene Ordnung, das Postfach beim Anbieter bleibt, wie es ist), die Änderung der Mail im
+Postfach selbst (`mail_change`: gelesen, ungelesen, Favorit-Stern setzen oder aufheben, in einen anderen Ordner
+verschieben; Bereich Mail; „Zurücknehmen“ stellt den vorherigen Stand her, solange die Mail nicht inzwischen
+anders geändert wurde), ein Verweis in einem Projekt (`project_link`, auch eine Mail als Link auf sie;
+Bereich Aufgaben; „Zurücknehmen“ löst den Verweis), eine Häkchen-Aufgabe in einem Projekt (`project_task`;
+„Zurücknehmen“ archiviert sie), Titel und Notizen eines Projekts, in voller Fassung gesetzt (`project_update`; „Zurücknehmen“
+stellt Titel, Notizen und Archivmarke von vorher her, solange das Projekt nicht inzwischen anders geändert wurde), die Kopie einer Drive-Datei in einen Ordner, ein Aufruf
+eines Werkzeugs des Hauses. Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie.
+
+`mail_change` und der Haus-Schritt sind die zwei Schritte, die außerhalb der Datenbank etwas tun: Der Beleg
+wird vor der Anfrage an das Postfach geschrieben (Zustand „wird ausgeführt“); ein unklarer Ausgang wird nie
+wiederholt. In einem Gespräch tut dasselbe das Werkzeug `lumen_inbox_change` sofort, mit demselben Beleg
+des Postfachs (`inbox_mail_operations`). Ob ein Ordner der Papierkorb ist, weiß der Server nicht: Eine Mail in
+einen Ordner zu verschieben, den die Person „Papierkorb“ nennt, ist ein Verschieben wie jedes andere.
 
 ## Was ein Lauf ohne Zuschauer angeboten bekommt
 

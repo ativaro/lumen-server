@@ -24,7 +24,7 @@ def test_messages_read_ahead_share_one_mailbox_session(imap_server,request,monke
     found=ahead.json()['messages']
     assert sorted(row['subject'] for row in found)==['First','Second']
     assert {row['reference_id'] for row in found}==set(ids) and all(row['body']==body.decode() for row in found)
-    assert imap_server['logins']==logins+1
+    assert imap_server['logins']==logins,'the session of the list is used again'
     assert b'STORE' not in imap_server['verbs'][verbs:]
     alone=native.get('/api/inbox/messages/'+ids[0],headers=auth(owner))
     assert alone.status_code==200,alone.text

@@ -221,6 +221,19 @@ nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angel
 eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Ja nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
 Termin bekommt noch keinen Besprechungslink.
 
+„Weiterleiten“ im Menü einer Nachricht legt sie als neue Nachricht der weiterleitenden Person in einen anderen ihrer Chats
+(Migration 310, `POST /api/chats/{chat}/messages/{id}/forward` mit `to` und `key`; auch in denselben Chat). Gelesen wird mit der
+Mitgliedschaft im Quellchat, geschrieben mit der im Zielchat: Es gibt kein neues Recht. Der Server kopiert den Text, nie die
+Seite. Darüber steht „Weitergeleitet von <Person> aus „<Chat>““ (der Chat nur für eine Gruppe, die die lesende Person selbst in
+der Liste hat; eigene Worte „von dir“, von Lumen geschriebene „von Lumen“); wird eine weitergeleitete Nachricht weitergeleitet,
+bleibt die erste Herkunft. Ein Anhang wird eine eigene Datei im Drive der weiterleitenden Person (oben im Drive, mit
+Namenszusatz, wenn der Name dort schon steht) und öffnet sich im Zielchat mit ihren Rechten, nicht mit denen der Person, von
+der die Datei kam. Verweise („Aus Lumen“) gehen mit, soweit die weiterleitende Person sie selbst sieht; jede lesende Person
+sieht sie mit ihren eigenen Rechten. Namen im Text („@Name“) erhalten keine Mitteilung, ein Chat mit Lumen-Lauf entsteht
+nicht, und eine weitergeleitete Nachricht lässt sich nicht ändern, nur zurücknehmen. Eine Nachricht, aus der etwas angelegt
+wird, gilt als fremder Inhalt, wenn die Worte weitergeleitet sind (`lumen_chat_taken`, Migration 310). Eine Nachricht geht an
+einen Chat: Niemand außerhalb des Zielchats wird berührt.
+
 Die eigene Nachricht lässt sich ohne Zeitgrenze ändern und zurücknehmen (Migration 288,
 `PATCH` und `DELETE /api/chats/{chat}/messages/{id}`). „Ändern“ im Menü der Nachricht (oder die Pfeiltaste nach oben im
 leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Solange
@@ -246,6 +259,15 @@ Wortlaut), auch bei stumm geschalteter Gruppe, und sieht in der Chatliste ein �
 angeheftet haben. Die Zeile zeigt die zuletzt angeheftete; aufgeklappt stehen alle da, und Antippen führt zur
 Nachricht, auch weit zurück. Eine zurückgenommene Nachricht verliert ihren Platz. Wer später dazukommt, sieht
 Angeheftetes aus der Zeit vor seinem Beitritt nicht.
+
+„schreibt …“: Unter dem Namen des offenen Chats steht „Anna schreibt …“ (zwei: „Anna und Ben schreiben …“, drei und
+mehr: „3 Personen schreiben …“; im Einzelchat „schreibt …“), solange jemand schreibt. Die Seite meldet es mit Text im
+Eingabefeld höchstens alle drei Sekunden (`POST /api/chats/{chat}/typing`) und hört es über einen eigenen Strom je
+offenem Chat (`GET /api/chats/{chat}/typing`, nur solange die Seite sichtbar ist); nach sechs Sekunden ohne Meldung oder
+mit der nächsten Nachricht der Person verschwindet es. Nichts davon wird gespeichert: keine Tabelle, kein Ereignis, kein
+Wecken anderer Ströme; die Meldung geht im Serverprozess an die offenen Ansichten dieses Chats (ein Replikat, mehr
+bräuchten PostgreSQL-Benachrichtigungen). Wer nicht im Chat ist, kann weder melden noch zuhören; ein Strom prüft alle
+zehn Sekunden, ob seine Person noch im Chat ist, und endet mit `revoked`. Es gibt keinen Schalter zum Abschalten.
 
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum

@@ -364,3 +364,151 @@ def test_what_a_run_started_by_mail_may_do(inbox_target, imap_server, clock, mon
     back = owner.post("/api/acts/" + step["act"] + "/undo")
     assert back.status_code == 200 and back.json()["state"] == "undone", back.text
     assert aufgaben() == [dict(made, trashed=True)]
+
+
+# „Nur Mail von …“: the sender line is a precondition of the start on mail, without a model run and without a place
+# of the budget (`routine_jobs::ordinary`). One place for a routine of the person and a wake of Lumen's.
+BILLING = "Buchhaltung <Rechnung@Rechnung.example>"
+SPAM = "Werbung <angebot@spam.example>"
+
+
+def arrive_from(imap_server, owner, cfg, count, **senders):
+    """The inbox now holds `count` mails; the ones named by number (`m5="…"`) have this sender line, the others the usual."""
+    messages(imap_server, count)
+    for name, sender in senders.items():
+        number = int(name[1:])
+        imap_server["messages"][number] = (
+            f"Subject: Nachricht {number}\r\nFrom: {sender}\r\nTo: Reader <reader@example.test>\r\nDate: Fri, 6 Nov 2026 09:30:00 +0100\r\n"
+            f"Message-ID: <message-{number}@example.test>\r\n\r\n").encode()
+    sync(owner, "/api/inbox/accounts/" + cfg["id"] + "/sync", cfg)
+
+
+def asking(turn, **arguments):
+    """The turn that set the wake asks again (it runs for that), then it ends."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s", (turn["id"],))
+    try:
+        return invoke(turn, "lumen_wake", arguments)
+    finally:
+        finish(turn["id"])
+
+
+def newest_event():
+    """The newest mail event: what the routine has seen up to when nothing of it fits."""
+    with connection() as db:
+        return db.execute("SELECT coalesce(max(id),0) n FROM events WHERE kind='mail.received'").fetchone()["n"]
+
+
+def test_mail_from_other_senders_starts_nothing_and_costs_no_budget(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received", senders=[" @RECHNUNG.example ", ""])
+    # Written as trimmed pieces, and listed with them.
+    assert row["senders"] == ["@RECHNUNG.example"]
+    assert next(r for r in owner.get("/api/routines").json() if r["id"] == str(row["id"]))["senders"] == ["@RECHNUNG.example"]
+    budget = owner.get("/api/automation-budget").json()["remaining"]
+    arrive_from(imap_server, owner, cfg, 5, m4=SPAM, m5=SPAM)
+    assert len(received()) == 2
+    # Nothing starts, nothing of the budget is used, and the two mails are seen: they are not made up for later.
+    assert tick(clock, row) is None
+    assert owner.get("/api/automation-budget").json()["remaining"] == budget
+    with connection() as db:
+        assert db.execute("SELECT last_event FROM routines WHERE id=%s", (row["id"],)).fetchone()["last_event"] == newest_event()
+    # One that fits starts it with that mail alone, whatever else came with it.
+    arrive_from(imap_server, owner, cfg, 8, m6=SPAM, m7=BILLING, m8=SPAM)
+    first = tick(clock, row)
+    assert news(first) == [dict(art="mail.received", id=reference(user, cfg, 7), konto=cfg["id"])]
+    assert "weitere" not in below(first)
+    end(first)
+    assert tick(clock, row) is None
+    assert owner.get("/api/automation-budget").json()["remaining"] == budget - 1
+
+
+def test_a_hundred_mails_of_the_senders_are_still_one_run_and_the_others_are_not_counted(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received", senders=["rechnung@rechnung.example", "paypal"])
+    # Fifty-five mails from the right senders and forty from others: the run is told the newest fifty of its own.
+    numbers = {f"m{n}": (BILLING if n % 2 else "PayPal <service@paypal.test>") for n in range(4, 59)}
+    numbers.update({f"m{n}": SPAM for n in range(59, 100)})
+    arrive_from(imap_server, owner, cfg, 99, **numbers)
+    data = below(tick(clock, row))
+    assert len(data["neu"]) == 50 and data["weitere"] == 5
+    assert data["neu"][0]["id"] == reference(user, cfg, 58)
+    assert reference(user, cfg, 99) not in json.dumps(data)
+
+
+def test_the_routine_keeps_its_senders_unless_it_is_changed_and_they_belong_to_mail_alone(drive_tools):
+    owner, user = account()
+    body = dict(name="Rechnungen", prompt="Sieh nach.", trigger="mail.received")
+    made = owner.post("/api/routines", json=dict(body, senders=["@firma.example"]))
+    assert made.status_code == 200 and made.json()["senders"] == ["@firma.example"], made.text
+    path = "/api/routines/" + made.json()["id"]
+    # A phone or desktop that does not know the field saves everything else: the pieces stay.
+    kept = owner.put(path, json=dict(body, name="Post", revision=made.json()["revision"]))
+    assert kept.status_code == 200 and kept.json()["senders"] == ["@firma.example"], kept.text
+    changed = owner.put(path, json=dict(body, senders=["a@b.example", "c@d.example"], revision=kept.json()["revision"]))
+    assert changed.json()["senders"] == ["a@b.example", "c@d.example"]
+    # An empty list takes them away: all mail counts again.
+    cleared = owner.put(path, json=dict(body, senders=[], revision=changed.json()["revision"]))
+    assert cleared.status_code == 200 and cleared.json()["senders"] == []
+    again = owner.put(path, json=dict(body, senders=["a@b.example"], revision=cleared.json()["revision"]))
+    # Another start ends the narrowing, also when the program does not say so.
+    other = owner.put(path, json=dict(body, trigger="schedule", revision=again.json()["revision"]))
+    assert other.status_code == 200 and other.json()["senders"] == []
+    # Never for another start, never too many or too long, never a text.
+    for bad in (dict(body, trigger="schedule", senders=["a@b.example"]), dict(body, senders=["x"] * 11), dict(body, senders=["x" * 101]),
+                dict(body, senders="a@b.example"), dict(body, senders=["a\nb"])):
+        refused = owner.post("/api/routines", json=bad)
+        assert refused.status_code == 422, (bad, refused.text)
+    # Lumen prepares the paused routine with them.
+    task = running(owner, user)
+    prepared = invoke(task, "lumen_routine_prepare", dict(body, senders=["@firma.example"]))
+    assert prepared["senders"] == ["@firma.example"] and prepared["enabled"] is False
+    with pytest.raises(HTTPException) as refused:
+        invoke(task, "lumen_routine_prepare", dict(body, trigger="schedule", senders=["@firma.example"]))
+    assert refused.value.status_code == 422
+
+
+def test_a_wake_on_mail_from_senders_is_woken_by_those_alone_and_says_so(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    turn = conversation(owner, user)
+    made = wake(turn, on="mail.received", senders=["@rechnung.example", "paypal"], auftrag="Wenn eine Rechnung kommt, leg eine Aufgabe an.")
+    assert "wenn eine neue Mail von @rechnung.example oder paypal ankommt" in made["text"], made
+    assert stored(made["id"])["senders"] == ["@rechnung.example", "paypal"]
+    # The list shows the same words as the answer of the tool.
+    listed = next(r for r in owner.get("/api/routines").json() if r["id"] == made["id"])
+    assert listed["senders"] == ["@rechnung.example", "paypal"] and listed["origin"] == "lumen"
+    finish(turn["id"])
+    base = datetime.now(timezone.utc)
+    assert clock(base + timedelta(minutes=16)) == 0
+    arrive_from(imap_server, owner, cfg, 5, m4=SPAM, m5=SPAM)
+    assert clock(base + timedelta(minutes=32)) == 0 and tasks_of(made["id"]) == []
+    assert stored(made["id"])["last_event"] == newest_event()
+    arrive_from(imap_server, owner, cfg, 7, m6=SPAM, m7="PayPal <service@paypal.test>")
+    assert clock(base + timedelta(minutes=48)) == 1
+    run = tasks_of(made["id"])[0]
+    assert reference(user, cfg, 7) in run["prompt"] and reference(user, cfg, 6) not in run["prompt"] and reference(user, cfg, 5) not in run["prompt"]
+    finish(run["id"])
+    # The pieces are changed, and taken away with an empty list: then every mail wakes it.
+    changed = asking(turn, action="change", id=made["id"], senders=["@firma.example"])
+    assert "wenn eine neue Mail von @firma.example ankommt" in changed["text"], changed
+    arrive_from(imap_server, owner, cfg, 8, m8=BILLING)
+    assert clock(base + timedelta(minutes=64)) == 0
+    asking(turn, action="change", id=made["id"], senders=[])
+    assert stored(made["id"])["senders"] == []
+    arrive_from(imap_server, owner, cfg, 9, m9=SPAM)
+    assert clock(base + timedelta(minutes=80)) == 1
+    finish(tasks_of(made["id"])[-1]["id"])
+    # Another start ends the narrowing; asking for one with another start is refused, and so are too many.
+    asking(turn, action="change", id=made["id"], senders=["@firma.example"])
+    asking(turn, action="change", id=made["id"], on="document.changed")
+    assert stored(made["id"])["senders"] == [] and stored(made["id"])["trigger"] == "document.changed"
+    for arguments in (dict(action="change", id=made["id"], senders=["@firma.example"]),
+                      dict(action="change", id=made["id"], on="file.created", senders=["@firma.example"]),
+                      dict(action="set", on="document.changed", senders=["@firma.example"]),
+                      dict(action="set", every=dict(minutes=60), senders=["@firma.example"]),
+                      dict(action="set", on="mail.received", senders=["x"] * 11),
+                      dict(action="set", on="mail.received", senders=["x" * 101])):
+        arguments = {"titel": "Noch eins", "auftrag": "Sieh nach.", **arguments}
+        with pytest.raises(HTTPException) as refused:
+            asking(turn, **arguments)
+        assert refused.value.status_code in (409, 422), (arguments, refused.value.detail)

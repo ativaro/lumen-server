@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, states } from "./api";
 import { Answer } from "./answer";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { eventOutcomes, isEvent, onNews, startLabel, type Action, type Routine } from "./routines";
 
 type Event = { id: number; at: string; event: string; outcome: string; data: unknown; task_state: string | null; task_error: string | null };
@@ -53,7 +53,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
           <p role="status"><span className="routine-status" data-on={routine.enabled && !waiting}>
             {tr(waiting ? "Nicht verbunden: ohne Schlüssel kommt kein Ereignis an" : !routine.enabled ? (event ? "Pausiert · Ereignisse werden abgelehnt" : "Pausiert")
               : event ? "Aktiv · wartet auf das nächste Ereignis" : "Aktiv")}</span>
-            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString() : ""}</p>
+            {!event && !onNews(routine) && routine.enabled && routine.next_run ? " · " + tr("Nächster Lauf: ") + new Date(routine.next_run).toLocaleString(locale()) : ""}</p>
           {routine.project_error && <p role="status">{tr(routine.project_error)}</p>}
         </div>
         <div className="routine-detail-actions">
@@ -83,10 +83,10 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
                 {shown.map(row => (
                   <article key={row.id}>
                     <div>
-                      <time dateTime={row.at}>{new Date(row.at).toLocaleString()}</time>
+                      <time dateTime={row.at}>{new Date(row.at).toLocaleString(locale())}</time>
                       <span>
                         <strong>{tr(eventOutcomes[row.outcome] || row.outcome)}{row.task_state ? " · " + tr(states[row.task_state] || row.task_state) : ""}</strong>
-                        {row.task_error && <small>{row.task_error}</small>}
+                        {row.task_error && <small>{tr(row.task_error)}</small>}
                         <code>{row.event || tr("Ereignis ohne Namen")}</code>
                       </span>
                       {row.data !== null && <button type="button" className="secondary" aria-expanded={open.has(row.id)}
@@ -106,8 +106,8 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
             <div className="routine-events">
               {runs.map(run => (
                 <article key={run.id}><div>
-                  <time dateTime={run.created}>{new Date(run.created).toLocaleString()}</time>
-                  <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{run.error}</small>}</span>
+                  <time dateTime={run.created}>{new Date(run.created).toLocaleString(locale())}</time>
+                  <span><strong>{tr(states[run.state] || run.state)}</strong>{run.error && <small>{tr(run.error)}</small>}</span>
                   {run.artifact_id && <a href={"/api/files/" + run.artifact_id + "/content"}>{tr("Ergebnis")}</a>}
                 </div>
                 {run.result && <section className="routine-answer"><Answer headings={3} text={run.result_cut ? run.result + " …" : run.result} /></section>}

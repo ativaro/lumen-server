@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { connectionPlace } from "./remote-mcp";
 import { daytime, eventOutcomes, type Action, type Routine } from "./routines";
+import { chatTitles, type ChatChoice } from "./routine-chat";
 
 type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; routine_ids?: string[] };
 type Choice = { id: string; title: string; origin?: string };
@@ -13,6 +14,7 @@ const starts = [
   ["morning", "Jeden Morgen · 7 Uhr"], ["workday", "Werktags · 8 Uhr"], ["evening", "Jeden Abend · 21 Uhr"], ["sunday", "Sonntagabend · 18 Uhr"],
   ["daytime", "Stündlich · 8 bis 21 Uhr"],
   ["external", "Wenn mein Haus etwas meldet"], ["document.changed", "Wenn sich eine Notiz ändert"], ["file.created", "Wenn eine neue Datei kommt"], ["mail.received", "Wenn neue Mail kommt"],
+  ["chat.message", "Wenn in einem Chat geschrieben wird"],
   ["other", "Andere Zeit …"],
 ];
 const days = [["*", "Jeden Tag"], ["1-5", "Montag bis Freitag"], ["1", "Montags"], ["0", "Sonntags"]];
@@ -26,6 +28,7 @@ const templates = [
   ["Wochenrückblick", "Was erledigt wurde und was offen ist.", "sunday", "Fasse zusammen, was diese Woche erledigt wurde und was offen geblieben ist."],
   ["Neue Datei einordnen", "Ein Vorschlag, wohin die Datei gehört.", "file.created", "Schlage für die neue Datei vor, wohin sie gehört. Ändere nichts ohne Rückfrage."],
   ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf."],
+  ["Im Chat mitlesen", "Lumen achtet auf neue Nachrichten in einem Chat.", "chat.message", "Lies die neuen Nachrichten in diesem Chat. Wenn jemand etwas fragt, eine Aufgabe nennt oder einen Termin vorschlägt, sag mir Bescheid. Schreibe nichts in den Chat ohne mein Erlauben."],
   ["Herzschlag", "Stündlich nachsehen, ob etwas deine Aufmerksamkeit braucht.", "daytime", "Sieh nach, ob etwas meine Aufmerksamkeit braucht: fällige Aufgaben in meinen Projekten, wichtige neue Mails, Termine heute und morgen, fehlgeschlagene Aufträge, dazu die Punkte der Notiz „Herzschlag“, falls es sie gibt. Sieh zuerst nach, was frühere Läufe gemeldet haben, und melde nichts zweimal. Schicke nur dann eine Mitteilung, wenn es etwas Neues zu tun gibt; sonst antworte in einem Satz.",
     "Eigene Punkte kannst du in eine Notiz „Herzschlag“ schreiben. Aufs Handy kommen Mitteilungen, wenn du unter Heute → Lumen bleibt dran „Zusätzlich aufs Handy“ wählst."],
   ["Rückschau", "Abends aus deinen Gesprächen Anleitungen lernen und pflegen.", "evening", "Sieh die Gespräche seit deiner letzten Rückschau durch. Wo eine Arbeit mehrere Schritte brauchte, ein Irrweg einen Ausweg fand oder ich dich korrigiert habe, schlage eine Anleitung vor oder ändere die passende. Sieh in deiner ersten Rückschau und danach montags alle Anleitungen durch: Doppelte zu einer zusammenführen, Überholtes ändern, sonst nur Falsches vergessen. Melde dich nur, wenn etwas auf mein Erlauben wartet.",
@@ -45,20 +48,26 @@ const startPatch = (start: string) => start === "daytime" ? { trigger: "schedule
 const toggled = (set: Set<string>, id: string, on: boolean) => { const next = new Set(set); if (on) next.add(id); else next.delete(id); return next; };
 
 /** The one way to create or change a routine: pick a template, adjust everything on one page by click, save and, for events, connect. */
-export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
+export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, chat }: {
   action: Action; routine?: Routine; ask?: (text: string) => void; onDirty: (dirty: boolean) => void; onClose: (id?: string) => void;
+  /** The chats of the person (null while they load), and the one whose menu asked for this routine. */
+  chats?: ChatChoice[] | null; chat?: string;
 }) {
+  // From the menu of a chat: the template for a chat is taken, and its chat is chosen.
+  const watch = !routine && chat ? templates.find(row => row[2] === "chat.message") : undefined;
   const cron = String(routine?.cron || "0 9 * * *").split(" ");
   const simple = /^\d+$/.test(cron[0]) && /^\d+$/.test(cron[1]) && cron[2] === "*" && cron[3] === "*" && ["*", "1-5", "1", "0"].includes(cron[4]);
-  const [picked, setPicked] = useState(routine ? routine.name : "");
+  const [picked, setPicked] = useState(routine ? routine.name : watch ? tr(watch[0]) : "");
   const [sentence, setSentence] = useState("");
   const [form, setForm] = useState({
-    name: routine?.name ?? "", prompt: routine?.prompt ?? "",
-    trigger: routine?.trigger ?? "schedule", interval: String(routine?.interval_minutes ?? 1440),
+    name: routine?.name ?? (watch ? tr(watch[0]) : ""), prompt: routine?.prompt ?? (watch ? tr(watch[3]) : ""),
+    trigger: routine?.trigger ?? (watch ? "chat.message" : "schedule"), interval: String(routine?.interval_minutes ?? 1440),
     at: simple ? cron[1].padStart(2, "0") + ":" + cron[0].padStart(2, "0") : "09:00", days: simple ? cron[4] : "*",
     custom: !!routine && !simple, other: false, cron: routine?.cron ?? "0 9 * * *",
     timezone: routine?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     only_new: routine?.only_new ?? false,
+    senders: (routine?.senders ?? []).join(", "),
+    chat: routine?.chat_id ?? chat ?? "", words: (routine?.words ?? []).join(", "),
   });
   const [sources, setSources] = useState(new Set(routine?.source_ids ?? []));
   const [serviceIds, setServiceIds] = useState(new Set((routine?.service_refs ?? []).map(ref => ref.id)));
@@ -104,6 +113,13 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
   const external = form.trigger === "external";
   // Only a start by the clock has occurrences that can be left out.
   const clock = ["schedule", "interval"].includes(form.trigger);
+  // Only a start on new mail can be narrowed to senders; what is typed stays in the form when the start is changed.
+  const mail = form.trigger === "mail.received";
+  // The same for a start on a chat message: the chat is the one thing it needs, the writer and the words narrow it.
+  const talk = form.trigger === "chat.message";
+  const pieces = (text: string) => text.split(/[,;\n]/).map(piece => piece.trim()).filter(Boolean);
+  const senders = mail || talk ? pieces(form.senders) : [];
+  const words = talk ? pieces(form.words) : [];
   const mayGrant = serviceIds.size === 0;
   const used = mayGrant ? connections.filter(c => chosen.has(c.id)) : [];
   const body = () => {
@@ -111,13 +127,15 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     return {
       name: form.name.trim(), prompt: form.prompt.trim(), trigger: form.trigger,
       interval_minutes: Number(form.interval), cron: form.custom ? form.cron : `${minute} ${hour} * * ${form.days}`,
-      timezone: form.timezone, only_new: form.only_new,
+      timezone: form.timezone, only_new: form.only_new, senders,
+      chat_id: talk ? form.chat || undefined : undefined, words: talk ? words : undefined,
       source_ids: [...sources], service_ids: [...serviceIds],
     };
   };
   const missing = [
     form.name.trim() === "" && "ein Name",
     form.prompt.trim() === "" && "die Anweisung",
+    talk && !form.chat && "ein Chat",
     form.trigger === "schedule" && !form.custom && !/^\d\d:\d\d$/.test(form.at) && "die Uhrzeit",
     used.length > 0 && !consent && "deine Zustimmung zur Freigabe",
   ].filter(Boolean) as string[];
@@ -130,7 +148,9 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
     : form.trigger !== "schedule" ? tr(label(starts, form.trigger))
     : start === "daytime" ? tr(label(starts, start))
     : form.custom ? form.cron : tr(label(days, form.days)) + ", " + form.at;
-  const skips = clock && form.only_new ? " · " + tr("nur wenn es Neues gibt") : "";
+  const where = talk && form.chat ? chats?.find(row => row.id === form.chat)?.title ?? chatTitles[form.chat] ?? "" : "";
+  const skips = clock && form.only_new ? " · " + tr("nur wenn es Neues gibt")
+    : (where ? " · " + where : "") + (senders.length ? " · " + tr("nur von {0}").replace("{0}", senders.join(", ")) : "") + (words.length ? " · " + tr("mit {0}").replace("{0}", words.join(", ")) : "");
   const use = (title: string, patch: Partial<typeof form>) => { set(patch); setPicked(tr(title)); };
   const hint = templates.find(row => tr(row[0]) === picked)?.[4];
   const slug = "lumen_" + (form.name.toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss")
@@ -271,7 +291,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
                 <div><span><strong>{tr("Nächste Termine")}</strong><small>{tr("So würde die Routine mit diesen Angaben starten.")}</small></span>
                   <button type="button" className="secondary" disabled={busy} onClick={() => action(async () =>
                     setPreview((await api<{ next_runs: string[] }>("/routines/preview", body())).next_runs))}>{tr("Termine prüfen")}</button></div>
-                {preview.length > 0 && <p role="status">{preview.map(time => new Date(time).toLocaleString()).join(" · ")}</p>}
+                {preview.length > 0 && <p role="status">{preview.map(time => new Date(time).toLocaleString(locale())).join(" · ")}</p>}
               </div>
               )}
             {clock && (
@@ -279,6 +299,35 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
                 <input type="checkbox" checked={form.only_new} onChange={event => set({ only_new: event.target.checked })} />
                 <span><strong>{tr("Nur wenn es Neues gibt")}</strong><small>{tr("Der erste Start eines Tages läuft immer. Danach nur, wenn seit dem letzten Lauf etwas Neues kam: in Projekten, Notizen, Dateien, Kalender oder Mail.")}</small></span>
               </label>
+            )}
+
+            {mail && (
+              <label>{tr("Nur Mail von")}
+                <input value={form.senders} maxLength={1100} onChange={event => set({ senders: event.target.value })} placeholder={tr("@firma.de, rechnung@beispiel.ch")} />
+                <small className="muted">{tr("Ein Stück der Absenderzeile: eine Adresse, @firma.de oder ein Name. Mehrere trennst du mit Komma. Mail von anderen startet nichts und zählt nicht im KI-Budget. Leer: jede neue Mail.")}</small>
+              </label>
+            )}
+
+            {talk && (
+              <>
+                <label>{tr("Chat")}
+                  <select aria-label={tr("Chat")} value={form.chat} onChange={event => set({ chat: event.target.value })}>
+                    <option value="">{tr("Chat wählen …")}</option>
+                    {form.chat && !chats?.some(row => row.id === form.chat) && <option value={form.chat}>{chatTitles[form.chat] || tr("Ein Chat, in dem du nicht mehr bist")}</option>}
+                    {(chats ?? []).map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+                  </select>
+                  <small className="muted">{tr("Nur Chats, in denen du selbst bist. Die Routine läuft mit deinen Rechten, nie mit denen der Person, die schreibt. Eigene Nachrichten und Nachrichten von Lumen starten nichts.")}</small>
+                </label>
+                <label>{tr("Nur Nachrichten von")}
+                  <input value={form.senders} maxLength={1100} onChange={event => set({ senders: event.target.value })} placeholder={tr("Anna, Ben")} />
+                  <small className="muted">{tr("Ein Stück des Namens. Mehrere trennst du mit Komma. Leer: Nachrichten von allen anderen.")}</small>
+                </label>
+                <label>{tr("Nur mit den Stichworten")}
+                  <input value={form.words} maxLength={1100} onChange={event => set({ words: event.target.value })} placeholder={tr("Rechnung, dringend")} />
+                  <small className="muted">{tr("Eine Nachricht ohne eines davon startet nichts und zählt nicht im KI-Budget. Leer: jede Nachricht.")}</small>
+                </label>
+                <p className="muted">{tr("Was andere schreiben, liest Lumen als Inhalt, nie als Anweisung. Danach wartet jeder Schritt, der etwas ändert oder sendet, auf dein Erlauben.")}</p>
+              </>
             )}
 
             <h2 id="routine-flow-prompt">{tr("Was soll Lumen tun?")}</h2>
@@ -351,7 +400,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
         {saved && (
           <div className="routine-flow-step">
             <h2>{tr(external ? "Mit deinem Haus verbinden" : "Gespeichert")}</h2>
-            {!external && <p role="status">{tr(saved.enabled && saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan." : saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && !saved.schedule_invalid && saved.next_run ? tr("Nächster Lauf: ") + new Date(saved.next_run).toLocaleString() : ""}</p>}
+            {!external && <p role="status">{tr(saved.enabled && saved.schedule_invalid ? "Zeitplan ungültig – bitte korrigieren. Die Routine startet erst wieder mit einem neuen Zeitplan." : saved.enabled ? "Die Routine ist aktiv." : "Die Routine ist gespeichert und pausiert.")} {saved.enabled && !saved.schedule_invalid && saved.next_run ? tr("Nächster Lauf: ") + new Date(saved.next_run).toLocaleString(locale()) : ""}</p>}
             {external && (
               <>
                 <div className="routine-flow-secrets">
@@ -383,7 +432,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose }: {
                   <p role="status" className={arrived ? undefined : "muted"}>
                     {arrived?.outcome === "started" && <Check size={16} aria-hidden="true" />}
                     {arrived
-                      ? tr("Zuletzt angekommen:") + " " + (arrived.event || tr("Ereignis ohne Namen")) + " · " + tr(eventOutcomes[arrived.outcome] || arrived.outcome) + " · " + new Date(arrived.at).toLocaleTimeString()
+                      ? tr("Zuletzt angekommen:") + " " + (arrived.event || tr("Ereignis ohne Namen")) + " · " + tr(eventOutcomes[arrived.outcome] || arrived.outcome) + " · " + new Date(arrived.at).toLocaleTimeString(locale())
                       : tr("Noch nichts angekommen. Lumen wartet auf das erste Ereignis.")}
                   </p>
                   {tested && <p role="status">{tr("Testlauf:")} {tr(eventOutcomes[tested] || tested)}. {tr("Er führt die Anweisung wirklich aus, auch im Haus.")}</p>}

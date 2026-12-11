@@ -371,6 +371,11 @@ pub(crate) async fn execute_with(
                 .await
                 .map(|value| (value, limit));
         }
+        "lumen_inbox_change" => {
+            return crate::inbox_change::tool(database, call, operation, input)
+                .await
+                .map(|value| (value, limit));
+        }
         "lumen_house_read" => {
             return crate::acts_house::read(database, call, input)
                 .await

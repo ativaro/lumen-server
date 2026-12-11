@@ -90,8 +90,10 @@ def test_selected_material_is_read_at_its_exact_revision(isolated_database, fake
     for refused in (dict(id=long['id'], kind='note', revision=long['revision'], page=1),  # a copy has no page images
                     dict(id=note['id'], kind='note', revision=note['revision'] + 1),  # not the selected revision
                     dict(id=str(uuid4()), kind='note', revision=1)):  # never selected
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as no:
             read(**refused)
+    # The refusal says what reads the rest: without it a real run asked the person to select the note and stopped.
+    assert 'lumen_notes_read' in no.value.detail
     client.patch('/api/documents/' + note['id'], json={'title': note['title'], 'body': 'Edited', 'revision': note['revision']}).raise_for_status()
     with pytest.raises(HTTPException):
         read(id=note['id'], kind='note', revision=note['revision'])

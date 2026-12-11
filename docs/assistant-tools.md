@@ -20,7 +20,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget (at most half for all wakes), quiet time, spacing, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
 | Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads and thinks, its run acts: nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. Called several times in one step, the subtasks run side by side. A subtask has the sources the person gave the conversation. The run waits like for a Yes and continues in its own session with only the answer texts (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
-| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read, for members or in Code turns. With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
+| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it is Lumen's own computer with its own folder, not the project's folder (that follows with B2 of the Code turn). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
 | Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file; each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#neues-in-drive)), her computer by the rules of `lumen_computer_run` (see [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a tile without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 tiles, writes the one sentence on a tile and names the Infrastructure system a tile stands for (the page then shows its Messwerte); deleting from the trash for good is the person's own on the page. A run nobody watches only writes sentences. See [Bookmarks](apps.md#bookmarks) |
@@ -85,8 +85,16 @@ source text or records unused token counters. A run of a task has no time limit:
 one rule for every run (`LIMITS` in `rust/src/taskexec_engine.rs`) ends it after
 ten minutes without model output or a tool step, after 500 model steps or after
 5 million tokens, each with its own message on the task, and the person may stop
-it at any moment. Only the image analysis of a tool call and
- the test request of the provider setup keep a deadline of their own. The client and the reply loop are
+it at any moment. The image analysis of a tool call and the test requests of the
+provider setup (connection, image model) belong to no task; they go through
+`taskexec_engine::ask` and end by the same rule and by the caller's own guard, with
+no time of their own. A Code turn (`rust/src/taskexec/code.rs`) drives its engine in the
+project runtime and keeps to the same rule: every five seconds it reads the messages of its
+session through the runtime proxy (those of earlier turns of the conversation do not count),
+and the same `Progress` ends it with the same messages; the session is aborted and the
+project files stay as they are. A read that fails is no movement and no end.
+
+The client and the reply loop are
 the engine crate shared with the desktop (`rust/shared/engine`, a pinned copy of
 the desktop's `native/engine`): it sends each prompt once, never retries an HTTP
 request, and reopens a lost event stream without repeating the prompt.
@@ -261,9 +269,16 @@ declares in the contract what it needs and what it may do:
   for EVERY tool (true when in doubt; false only for the web, weather, waiting, server counters, the time
   preview and `lumen_act`); a test fails for a tool without it.
 
-Two guardrails remain run-specific by decision: a Code turn has only its project's capabilities
-(shell and private data stay apart until the work computer is a tool of every run), and an
-Infrastructure run is offered its systems' connections and no other.
+One guardrail remains run-specific by decision: an Infrastructure run is offered its systems' connections and no
+other. A Code turn is no kind of run: it has the one catalogue by the person's rights, with the seven tools of its
+project (`lumen_code_*`, `needs: code`, in no other run) added, and may read and change her private data like any run.
+While it only plans it has the policy „nur lesen“ of the automation steps (`permits_policy`; of the project it reads
+with `lumen_code_material_read` and `lumen_code_process_status`). Until B3 of the Code turn `lumen_wake` and
+`lumen_subtask` (`needs: resumable`) are not offered to it, because it does not continue in its own session after a wait yet.
+OpenCode's own web (`webfetch`, `websearch`, `codesearch`) is off in a Code turn: the engine is allowed its files, helpers,
+skills, the tools Lumen offers it and the person's connected services (`permission` in `rust/src/taskexec/code.rs`), so the
+network runs only through Lumen's tools with their guardrails. What OpenCode reads in the project's files is not
+„read foreign content“ for the outflow guard below.
 
 Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
 overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
@@ -334,7 +349,8 @@ One rule for every tool and every run (`tool_dispatch.rs` `answer` and `kept`, s
 - Sealed receipts read the same way, and nothing is kept in the clear that was sealed: results of
   `lumen_conversation_read` stay `_conversation_cipher`; a remote service's answer keeps its own
   seal and bound (`content_cipher`, 64 KiB, `mcp_receipts.rs`) and needs the current grant to be read.
-- A Code turn is offered no `lumen_conversation_read` and keeps getting results whole.
+- A Code turn gets results as every run does, and while it only plans (policy „nur lesen“, which reads on with
+  `lumen_conversation_read` like every other run) too.
 - The checks of a new call (`earlier`) read the task's receipts without their results: state, name,
   whether the outcome is `uncertain`, and the arguments only of a call by the same name or of the
   same request. A retried request reads back its own result alone. A remote receipt's grant is
@@ -414,8 +430,7 @@ From then on, for a `carries_out` tool, every address in an argument `url` or `q
   a part of a word), shown to the model by a tool with `from_outside`, or a page the text of a
   button names that an earlier run had read on the web (a Herstellermeldung, the sources of a plan
   taken over as a task; `engine_trace.web`). What the model was shown is what it
-  got of the answer (all of it up to the result limit, else its beginning; in a Code turn all of
-  it) and a part of it that it read on with `lumen_conversation_read`; of a part read on only
+  got of the answer (all of it up to the result limit, else its beginning) and a part of it that it read on with `lumen_conversation_read`; of a part read on only
   the result of a completed receipt counts, never the arguments that open its text (Lumen wrote
   them, a refused address included). An address in the part never shown is not seen. Excluded
   stays an address Lumen itself wrote into the arguments of a call before (a tool that repeats or
@@ -493,7 +508,8 @@ Not covered, by decision or still open:
 - Encrypted receipts of remote MCP answers are not searched for addresses: a link in one does not
   count as seen. A part read with `lumen_conversation_read` counts when the receipt it reads is the
   answer of a tool from outside.
-- A Code turn's own shell and network are outside this guard.
+- A Code turn's own file and shell tools (OpenCode's, on the project's copy and the execution target) are outside this guard;
+  its own web is off, so its network runs through Lumen's tools, which this guard holds.
 
 ## Vault discovery and service decisions
 

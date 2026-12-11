@@ -99,7 +99,7 @@ export function VaultTargetApproval({row,refresh}:{row:VaultUseRequest;refresh:(
           .catch(e=>mounted.current&&setError(e.message)).finally(()=>mounted.current&&setBusy(false));
       }}>{tr(busy?"Ziel wird geprüft …":"Dieses Dienstziel zulassen")}</button>
     </>:<p>{tr("Öffne Lumen Server im Browser mit einem Administrationskonto und prüfe diese Anfrage. Eine gekoppelte App erhält dadurch keine Verwaltungsrechte.")}</p>}
-    {error&&<p role="alert">{error}</p>}
+    {error&&<p role="alert">{tr(error)}</p>}
   </section>;
 }
 
@@ -175,7 +175,7 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     </>:<p>{tr("Nach dem Entsperren werden die sichtbaren Einträge automatisch aktualisiert.")}</p>}
     <p>{tr("Einzelne Einträge kannst du unter Bearbeiten mit „Für Lumen nicht freigeben“ vollständig ausblenden.")}</p>
     <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und bestätigst den angefragten Zugriff im Tresor.")}</small></details>}
-    {error&&<p className="vault-notice error" role="alert">{error}</p>}
+    {error&&<p className="vault-notice error" role="alert">{tr(error)}</p>}
     {requests.filter(row=>!requestId||row.id===requestId).map(row=><article key={row.id} className="vault-use-request">
       <VaultRequestPlan row={row}/>
       {row.state==="pending"&&!row.expired?<>

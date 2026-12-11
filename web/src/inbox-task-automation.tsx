@@ -3,7 +3,7 @@ import {ArrowLeft,ExternalLink,Plus,Workflow} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 import {BlockEditor,type BlockDraft} from './code-block-editor';
-import {SentenceBuilder,sentenceError,sentenceValue,type SentencePlan} from './code-sentence-editor';
+import {SentenceBuilder,newSentence,sentenceError,sentenceValue,type SentencePlan} from './code-sentence-editor';
 import {makeNode} from './code-sentence-plan';
 import {FirstProposal} from './code-first-proposal';
 import type {Entry,Project} from './code-library';
@@ -16,7 +16,7 @@ function startingPlan(task:Task):SentencePlan{
  return {version:3,nodes:[start]};
 }
 export function InboxTaskAutomation({task,template,canCreate,onDirty,close}:{task?:Task;template?:string;canCreate:boolean;onDirty:(value:boolean)=>void;close:()=>void}){
- const [plan,setPlan]=useState(()=>task?startingPlan(task):{version:3,nodes:[makeNode('manual')]} as SentencePlan),[name,setName]=useState(Array.from(task?.title||'').slice(0,160).join('')),[request,setRequest]=useState('');
+ const [plan,setPlan]=useState(()=>task?startingPlan(task):newSentence()),[name,setName]=useState(Array.from(task?.title||'').slice(0,160).join('')),[request,setRequest]=useState('');
  const [entry,setEntry]=useState<Entry|null>(null),[projects,setProjects]=useState<Project[]>([]),[choices,setChoices]=useState<Entry[]|null>(null),[next,setNext]=useState<number|null>(null);
  const [busy,setBusy]=useState(!!template),[error,setError]=useState(''),[review,setReview]=useState(false),[dirty,setDirty]=useState(false);
  const sourceTooLong=Array.from(plan.nodes[0].config).length>12000;

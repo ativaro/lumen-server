@@ -58,7 +58,7 @@ pub(crate) struct Thing {
     id: Uuid,
 }
 
-type Key = (String, Uuid);
+pub(crate) type Key = (String, Uuid);
 
 /// What the caller may see of these things, as cards; one they may not see is not in the answer.
 async fn cards(tx: &mut RequestTransaction, keys: &[Key]) -> Result<HashMap<Key, Value>, ApiError> {
@@ -128,6 +128,19 @@ pub(crate) async fn chosen(
         return Err(NOT_VISIBLE);
     }
     Ok(keys)
+}
+
+/// Of these things those the caller may see; the others they cannot pass on (a reference of someone else's message,
+/// forwarded, keeps only what its forwarder sees).
+pub(crate) async fn visible(
+    tx: &mut RequestTransaction,
+    keys: Vec<Key>,
+) -> Result<Vec<Key>, ApiError> {
+    let seen = cards(tx, &keys).await?;
+    Ok(keys
+        .into_iter()
+        .filter(|key| seen.contains_key(key))
+        .collect())
 }
 
 /// Stores the references a new message carries.

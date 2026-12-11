@@ -253,7 +253,7 @@ pub(crate) fn when_said(row: &Value) -> (String, String) {
     };
     (
         format!(
-            "{named} {} bis {} Uhr",
+            "{named} von {} bis {} Uhr",
             row["from"].as_i64().unwrap_or_default(),
             row["to"].as_i64().unwrap_or_default()
         ),
@@ -1063,13 +1063,13 @@ mod tests {
         assert_eq!(
             when_said(&row),
             (
-                "sonntags 2 bis 4 Uhr".into(),
+                "sonntags von 2 bis 4 Uhr".into(),
                 "ein System zur Zeit, höchstens 5 je Fenster".into()
             )
         );
         assert_eq!(
             when_said(&json!({"days":[5,1,2,3,4],"from":19,"to":23,"most":1})).0,
-            "werktags 19 bis 23 Uhr"
+            "werktags von 19 bis 23 Uhr"
         );
         assert_eq!(
             when_said(&json!({"incident":true})).1,

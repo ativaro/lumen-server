@@ -22,6 +22,6 @@ export function InboxSync({account,folder,visible,canCreate,apply,failed,generat
   void update();const stopLive=liveRefresh(()=>void update(),5000,kind=>/^(inbox|calendar)\./.test(kind)||kind==="reset");document.addEventListener('visibilitychange',update);
   return()=>{c.abort();stopLive();document.removeEventListener('visibilitychange',update);};
  },[account,folder,generation]);
- const title=error||state?.error||(state?.limited?tr('Ein Teil der Ordner konnte noch nicht erfasst werden.'):state?.complete?(live?tr('Aktuell'):''):state?.folders_total?`${state.folders_done}/${state.folders_total} ${tr('Ordner abgeglichen')}`:tr('Noch nicht abgeglichen'));
+ const title=tr(error||state?.error)||(state?.limited?tr('Ein Teil der Ordner konnte noch nicht erfasst werden.'):state?.complete?(live?tr('Aktuell'):''):state?.folders_total?`${state.folders_done}/${state.folders_total} ${tr('Ordner abgeglichen')}`:tr('Noch nicht abgeglichen'));
  return <div className="li-sync"><span role="status" data-current={live&&!error&&!state?.error&&!state?.limited&&!!state?.complete} title={live&&!error&&state?.complete?tr('Nachrichtenübersicht aktuell'):undefined} className={error||state?.error?'error':'muted'}>{title}</span></div>;
 }

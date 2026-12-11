@@ -180,6 +180,11 @@ pub(crate) async fn note(
         &content,
         marks,
     );
+    let english = crate::english::chosen(&mut tx).await?;
+    let (name, text) = (
+        crate::english::say(english, &name),
+        crate::english::say(english, &text),
+    );
     let write = Write::parse(
         json!({"operation_id":Uuid::new_v5(&id, body.request_id.as_bytes()),"kind":"note","title":name,"body":text,"collection":body.collection}),
         true,

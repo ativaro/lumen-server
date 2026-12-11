@@ -656,14 +656,15 @@ impl Body {
             let body = body.clone();
             Box::pin(async move { Body::check(&body).await })
         });
-        self.dispatcher_for(remote, None, check).await
+        self.dispatcher_for(remote, false, check).await
     }
 
-    /// `code` narrows the run to a Code turn; `check` is the live guard its tools recheck.
+    /// `check` is the live guard the tools recheck. A turn that only plans (`reading`) has the tool policy „nur lesen“
+    /// of the person's automation steps (`permits_policy`); every other run has the one the person saved, if any.
     async fn dispatcher_for(
         self: &Arc<Self>,
         remote: Vec<Value>,
-        code: Option<crate::tool_dispatch::Code>,
+        reading: bool,
         check: crate::tool_dispatch::Check,
     ) -> Result<Arc<Tools>, Failure> {
         let task = self.row();
@@ -680,6 +681,7 @@ impl Body {
                 tx.commit().await?;
                 policy
             }
+            None if reading => "read".to_owned(),
             None => String::new(),
         };
         let tools = Arc::new(Tools {
@@ -698,7 +700,6 @@ impl Body {
             mobile,
             watched: Self::watched(&task),
             member: crate::tool_dispatch::asked_by_member(&task, self.actor),
-            code,
             policy,
         });
         Ok(tools)

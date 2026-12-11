@@ -132,15 +132,78 @@ fn ticket(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
-fn page(message: &'static str) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    ([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'")],
-        axum::response::Html(format!("<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Lumen Inbox</title><main><h1>Lumen Inbox</h1><p>{message}</p><p>In der Desktop- oder Mobil-App öffne Lumen Inbox → Konten.</p><a href=\"/?app=inbox&amp;area=accounts&amp;oauth=review\">Lumen Inbox im Browser öffnen</a></main></html>"))).into_response()
+/// The language chosen in the web interface (cookie `lumen-language`), for the pages the server writes itself: a
+/// sign-in elsewhere returns to them outside the app.
+pub(crate) fn english(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| {
+            value
+                .split(';')
+                .any(|part| part.trim() == "lumen-language=en")
+        })
 }
-pub(crate) async fn returned() -> axum::response::Response {
-    page(
+const IN_ENGLISH: [(&str, &str); 6] = [
+    (
         "Der Anbieter hat die Anmeldung bestätigt. Schließe diesen Browser-Tab. In deiner Lumen-App steht unter Konten die Bestätigung für die erkannte Adresse bereit.",
-    )
+        "The provider has confirmed the sign-in. Close this browser tab. In your Lumen app, the confirmation for the recognised address is waiting under Accounts.",
+    ),
+    (
+        FAILED,
+        "Sign-in not completed. Return to Lumen Inbox and start it again.",
+    ),
+    (
+        BUSY,
+        "A sign-in is being processed. Return to Lumen Inbox and try again.",
+    ),
+    (
+        NO_CONTACTS,
+        "Contact access is missing. Start the contact connection again and allow read access to Google Contacts.",
+    ),
+    (
+        NO_CALENDAR,
+        "Calendar access is missing. Start the calendar connection again and check the calendar permission at the provider.",
+    ),
+    (
+        NO_MAIL,
+        "Mailbox access is missing. Start the sign-in in Lumen Inbox again and allow the provider to give access to your email.",
+    ),
+];
+const FAILED: &str =
+    "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.";
+const BUSY: &str =
+    "Eine Anmeldung wird gerade verarbeitet. Kehre zu Lumen Inbox zurück und versuche es erneut.";
+const NO_CONTACTS: &str = "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte.";
+const NO_CALENDAR: &str = "Kalenderzugriff fehlt. Kalenderverbindung erneut starten und die Kalenderfreigabe beim Anbieter prüfen.";
+const NO_MAIL: &str = "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails.";
+fn page(english: bool, message: &'static str) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (language, message, hint, open) = if english {
+        let message = IN_ENGLISH
+            .iter()
+            .find(|(german, _)| *german == message)
+            .map_or(message, |(_, text)| text);
+        (
+            "en",
+            message,
+            "In the desktop or mobile app, open Lumen Inbox → Accounts.",
+            "Open Lumen Inbox in the browser",
+        )
+    } else {
+        (
+            "de",
+            message,
+            "In der Desktop- oder Mobil-App öffne Lumen Inbox → Konten.",
+            "Lumen Inbox im Browser öffnen",
+        )
+    };
+    ([("cache-control","no-store"),("referrer-policy","no-referrer"),("content-security-policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'")],
+        axum::response::Html(format!("<!doctype html><html lang={language}><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Lumen Inbox</title><main><h1>Lumen Inbox</h1><p>{message}</p><p>{hint}</p><a href=\"/?app=inbox&amp;area=accounts&amp;oauth=review\">{open}</a></main></html>"))).into_response()
+}
+pub(crate) async fn returned(headers: HeaderMap) -> axum::response::Response {
+    page(english(&headers), IN_ENGLISH[0].0)
 }
 pub(crate) async fn launch(
     State(db): State<Database>,
@@ -279,60 +342,55 @@ pub(crate) async fn callback_return(
     Path(provider): Path<String>,
     request: Request,
 ) -> axum::response::Response {
+    let english = english(request.headers());
     let query = request.uri().query().unwrap_or("");
     if query.len() > 20000 {
-        return page(
-            "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.",
-        );
+        return page(english, FAILED);
     }
     let query = form_urlencoded::parse(query.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect::<Vec<_>>();
-    crate::telemetry::owned_request(async move { Ok(callback_with(&db, &provider, &query).await) })
-        .await
-        .unwrap_or_else(|_| {
-            page(
-                "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.",
-            )
-        })
+    crate::telemetry::owned_request(async move {
+        Ok(callback_with(&db, &provider, &query, english).await)
+    })
+    .await
+    .unwrap_or_else(|_| page(english, FAILED))
 }
 
 async fn callback_with(
     db: &Database,
     provider: &str,
     query: &[(String, String)],
+    english: bool,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     static RETURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
     let Ok(_slot) = RETURNS.try_acquire() else {
-        return page(
-            "Eine Anmeldung wird gerade verarbeitet. Kehre zu Lumen Inbox zurück und versuche es erneut.",
-        );
+        return page(english, BUSY);
     };
     let state = query
         .iter()
         .find(|(k, _)| k == "state")
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
-    let failure =
-        "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.";
+    let failure = FAILED;
     if !ticket(state) || scope(provider, "mail").is_err() {
-        return page(failure);
+        return page(english, failure);
     }
     let Ok(Some((mut tx, row))) = db
         .inbox_oauth_return(&hash(state), "launched", Some(provider))
         .await
     else {
-        return page(failure);
+        return page(english, failure);
     };
     let id = row["id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
     let Some(id) = id else {
-        return page(failure);
+        return page(english, failure);
     };
     match finish(db, &row, query).await {
         Ok(result) => {
             let Ok(cipher) = crate::service_config::encrypt(&result["credentials"]) else {
-                return page(failure);
+                return page(english, failure);
             };
             if sqlx::query(
                 "UPDATE inbox_oauth_flows SET state='ready',config_cipher=$1 WHERE id=$2",
@@ -344,7 +402,7 @@ async fn callback_with(
             .is_err()
                 || tx.commit().await.is_err()
             {
-                return page(failure);
+                return page(english, failure);
             }
             let destination = if result["app_return"] == true {
                 "/api/inbox/oauth/returned"
@@ -369,15 +427,9 @@ async fn callback_with(
                         .ok()
                         .and_then(|v| v["purpose"].as_str().map(str::to_owned));
                 match purpose.as_deref() {
-                    Some("contacts") => {
-                        "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte."
-                    }
-                    Some("calendar") => {
-                        "Kalenderzugriff fehlt. Kalenderverbindung erneut starten und die Kalenderfreigabe beim Anbieter prüfen."
-                    }
-                    _ => {
-                        "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
-                    }
+                    Some("contacts") => NO_CONTACTS,
+                    Some("calendar") => NO_CALENDAR,
+                    _ => NO_MAIL,
                 }
             } else {
                 failure
@@ -392,7 +444,7 @@ async fn callback_with(
             {
                 let _ = tx.commit().await;
             }
-            page(failure)
+            page(english, failure)
         }
     }
 }

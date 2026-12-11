@@ -1,6 +1,6 @@
 // node --experimental-strip-types tests/chat-outbox.test.ts
 import assert from "node:assert/strict";
-import { back, createOutbox, leave, pickedStore, read, write as keep, type Outgoing } from "../src/chat-outbox.ts";
+import { back, createOutbox, leave, chatStore, read, write as keep, type Outgoing } from "../src/chat-outbox.ts";
 
 const calls: string[] = [];
 let answer: (seq: number | Error) => void = () => undefined;
@@ -120,7 +120,7 @@ keep("draft", "ich", "1", "Doch noch");
 leave("ich");
 assert.deepEqual([...stored.keys()].sort(), ["lumen:andere", "lumen:chat-draft:du:1"]);
 keep("draft", "ich", "1", "zu spät");
-await pickedStore().put("ich", "1", { name: "zu spät" });
+await chatStore().put("ich", "1", { name: "zu spät" });
 assert.equal(read("draft", "ich", "1"), null, "a page still open writes nothing back");
 back("ich");
 keep("draft", "ich", "1", "wieder da");

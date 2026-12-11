@@ -4,15 +4,21 @@
 //! and the turn has just its project's capabilities.
 use super::{Body, hidden, shown};
 use crate::{
+    api::ApiError,
     code_runtime::{turn_call, turn_materials, turn_origin},
     file_upload::python_json,
-    taskexec_engine::{self as engine, Failure, Guard},
-    tool_dispatch::Code,
+    taskexec_engine::{self as engine, Failure, Guard, Progress},
+    tool_dispatch::Tools,
     tool_host::{Listener, Provider},
 };
+use axum::http::StatusCode;
 use reqwest::Method;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const AGENT: &str = "Build and maintain real applications using the project files and normal OpenCode tools. Work only in this private working copy. Only the user applies reviewed changes. Load lumen-code for the project workflow and use other applicable skills. Use only tools exposed in this session and verify their actual results. Give short public progress updates at meaningful milestones in the user's language, without disclosing private reasoning. Finish with a concise final answer describing the actual changes, verified results and any remaining limits. Tool activity alone is not a final answer.";
@@ -35,6 +41,40 @@ fn sdk_address(package: &str) -> Option<&'static str> {
         "@ai-sdk/cohere" => "https://api.cohere.com/v2",
         _ => return None,
     })
+}
+
+/// What the engine of a turn may use: the project's files, its own helpers and skills, and the tools Lumen offers it
+/// (the one catalogue, the commands of the execution target and the person's connected services, `services` by the
+/// name of their connection). Nothing else: OpenCode's own web (`webfetch`, `websearch`, `codesearch`) is not among
+/// them, so the network is reached through Lumen's tools only, with their guardrails (decision of 09.12.2026). Only
+/// a Build turn edits files, and only with an execution target runs commands.
+fn permission(build: bool, available: bool, services: &[String]) -> Value {
+    let mut permission = json!({"*":"deny","external_directory":"deny","lumen_*":"allow"});
+    for name in [
+        "read",
+        "glob",
+        "grep",
+        "list",
+        "lsp",
+        "skill",
+        "task",
+        "todowrite",
+        "question",
+        // The engine asks before the same call is made again and again; polling a process is no loop.
+        "doom_loop",
+    ] {
+        permission[name] = json!("allow");
+    }
+    for service in services {
+        permission[format!("{service}_*").as_str()] = json!("allow");
+    }
+    if build {
+        permission["edit"] = json!("allow");
+        if available {
+            permission["bash"] = json!("allow");
+        }
+    }
+    permission
 }
 
 /// The final answer of a finished turn; tool activity alone is none.
@@ -62,6 +102,201 @@ fn answer(reply: &Value) -> Result<String, Failure> {
 
 fn truthy(value: &Value) -> bool {
     !matches!(value, Value::Null | Value::Bool(false))
+}
+
+/// The messages of the turn's session, read through the project runtime as the app reads them.
+struct Messages<'a> {
+    client: &'a reqwest::Client,
+    url: String,
+    token: &'a str,
+}
+
+impl Messages<'_> {
+    /// The whole list; `None` when it cannot be read (the runtime says no, or does not answer). That is no movement of the
+    /// turn and no end of it.
+    async fn list(&self) -> Option<Vec<Value>> {
+        let response = self
+            .client
+            .get(&self.url)
+            .bearer_auth(self.token)
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        match serde_json::from_slice(&response.bytes().await.ok()?).ok()? {
+            Value::Array(list) => Some(list),
+            _ => None,
+        }
+    }
+
+    /// The ids of the messages the session holds now.
+    async fn ids(&self) -> Option<HashSet<String>> {
+        let list = self.list().await?;
+        Some(
+            list.iter()
+                .filter_map(|message| message_id(message).map(str::to_owned))
+                .collect(),
+        )
+    }
+}
+
+fn message_id(message: &Value) -> Option<&str> {
+    message["info"]["id"].as_str()
+}
+
+/// The turn's hold on the one rule of every run (`LIMITS`), the same as for any run: ten minutes without a change of the
+/// session, 500 model steps or 5 million tokens end it with the rule's own text. It returns only then. A session keeps
+/// the turns before this one, so `earlier`, the ids of its messages when the turn began, do not count; without them
+/// nothing can be told apart and only the standstill ends the turn. The turn's own answer ends the exchange.
+async fn limit_reached(
+    messages: &Messages<'_>,
+    earlier: Option<HashSet<String>>,
+    progress: Progress,
+    every: Duration,
+) -> Failure {
+    let rule = Mutex::new(progress);
+    // Every message counts once by its id however often the list is read; an unchanged list is no movement.
+    let reading = async {
+        loop {
+            tokio::time::sleep(every).await;
+            let (Some(earlier), Some(list)) = (&earlier, messages.list().await) else {
+                continue;
+            };
+            let new = list
+                .into_iter()
+                .filter(|message| !message_id(message).is_some_and(|id| earlier.contains(id)))
+                .collect();
+            if let Ok(Err(text)) = rule
+                .lock()
+                .map(|mut rule| rule.messages(&Value::Array(new)))
+            {
+                return shown(text);
+            }
+        }
+    };
+    // Looked at on its own, so that a read that does not answer does not hold the standstill back.
+    let standing = async {
+        loop {
+            tokio::time::sleep(every).await;
+            if let Ok(Err(text)) = rule.lock().map(|rule| rule.check()) {
+                return shown(text);
+            }
+        }
+    };
+    tokio::select! {
+        failure = reading => failure,
+        failure = standing => failure,
+    }
+}
+
+/// What the engine may ask of a granted MCP command on the execution target, by its result field.
+const STDIO_RESULTS: [(&str, &str); 7] = [
+    ("tools/list", "tools"),
+    ("tools/call", "content"),
+    ("resources/list", "resources"),
+    ("resources/templates/list", "resourceTemplates"),
+    ("resources/read", "contents"),
+    ("prompts/list", "prompts"),
+    ("prompts/get", "messages"),
+];
+/// A command that was refused or ended: the engine reads the connection as ended.
+const ENDED: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die Werkzeugverbindung ist beendet.",
+);
+
+/// The MCP commands of the explicitly selected execution target with the fingerprint they were granted under. They are
+/// the turn's own connection to its project's target, next to the tools of the one catalogue (`Tools`): the grant stays
+/// bound to the target, and a changed target ends the turn.
+struct Commands {
+    body: Arc<Body>,
+    entry: Uuid,
+    /// The relay of this turn at the runtime; its end closes the commands.
+    identity: Uuid,
+    stdio: Value,
+    kept: Mutex<Option<Instant>>,
+}
+
+impl Commands {
+    /// One runtime call of this turn's project under its saved head.
+    async fn runtime(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        let mut tx = self.body.db.mcp_actor(self.body.actor).await?;
+        let head = crate::code_preview::head(&mut tx, self.entry).await?;
+        tx.commit().await?;
+        crate::code_runtime::tool(self.body.actor, self.entry, &head, method, path, body).await
+    }
+
+    /// The granted commands stay bound to the selected execution target; a changed target ends the turn.
+    /// Asked at most every five seconds.
+    async fn keepalive(&self) -> Result<(), Failure> {
+        if !self.stdio["names"]
+            .as_array()
+            .is_some_and(|names| !names.is_empty())
+        {
+            return Ok(());
+        }
+        let due = self
+            .kept
+            .lock()
+            .map(|kept| kept.is_none_or(|at| at.elapsed() > Duration::from_secs(5)))
+            .unwrap_or(true);
+        if !due {
+            return Ok(());
+        }
+        let current = self
+            .runtime(
+                Method::POST,
+                &format!("stdio/{}/keepalive", self.identity),
+                Some(json!({"fingerprint":self.stdio["fingerprint"]})),
+            )
+            .await
+            .map_err(hidden)?;
+        if current != self.stdio {
+            return Err(shown(
+                "Die Ausführungsumgebung wurde geändert. Bitte erneut senden.",
+            ));
+        }
+        if let Ok(mut kept) = self.kept.lock() {
+            *kept = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// One request to a granted command on the execution target, while the turn's guard holds.
+    async fn relay(&self, tools: &Tools, data: &Value) -> Result<Value, ApiError> {
+        tools.validate().await?;
+        let (name, method) = (
+            data["name"].as_str().ok_or(ENDED)?,
+            data["method"].as_str().ok_or(ENDED)?,
+        );
+        let field = STDIO_RESULTS.iter().find(|(known, _)| *known == method);
+        let granted = self.stdio["names"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|granted| granted == name));
+        let (Some((_, field)), true) = (field, granted) else {
+            return Err(ENDED);
+        };
+        let result = self
+            .runtime(
+                Method::POST,
+                &format!("stdio/{}/{name}", self.identity),
+                Some(json!({"fingerprint":self.stdio["fingerprint"],"method":method,"params":data["params"]})),
+            )
+            .await?;
+        tools.validate().await?;
+        // Only a result of the asked kind passes; anything else ends the connection.
+        if !result[*field].is_array() {
+            return Err(ENDED);
+        }
+        Ok(result)
+    }
 }
 
 /// The turn's stored binding and what stays proven while it runs.
@@ -180,26 +415,20 @@ impl Body {
                 .await
                 .map_err(hidden)
         };
-        let (mut package, mut address) = (
-            "@ai-sdk/openai-compatible".to_owned(),
-            text("base_url").to_owned(),
-        );
+        // Without an address of the person's own, the engine's model list says how the model is reached. The project
+        // runtime is not asked: that started an engine there, which a read of the conversation stopped meanwhile.
+        let (package, mut address) = match text("base_url") {
+            "" => crate::engine_process::model_api(provider, name).ok_or_else(|| {
+                shown("Dieses Modell ist für die Anbieteranbindung nicht bekannt.")
+            })?,
+            url => ("@ai-sdk/openai-compatible".to_owned(), url.to_owned()),
+        };
         if address.is_empty() {
-            let info = call(
-                Method::POST,
-                "model-info",
-                Some(json!({"provider":provider,"model":model,"mode":mode})),
-            )
-            .await?;
-            package = info["npm"].as_str().ok_or(Failure::Other)?.to_owned();
-            address = match info["url"].as_str().filter(|url| !url.is_empty()) {
-                Some(url) => url.to_owned(),
-                None => sdk_address(&package)
-                    .ok_or_else(|| {
-                        shown("Bitte die Basisadresse dieser Anbieteranbindung in Lumen ergänzen.")
-                    })?
-                    .to_owned(),
-            };
+            address = sdk_address(&package)
+                .ok_or_else(|| {
+                    shown("Bitte die Basisadresse dieser Anbieteranbindung in Lumen ergänzen.")
+                })?
+                .to_owned();
         }
         if !address.starts_with("https://") {
             return Err(shown(
@@ -227,22 +456,35 @@ impl Body {
         )
         .await
         .map_err(hidden)?;
-        let code = Code {
-            entry,
-            build,
-            stdio,
-            kept: Default::default(),
-        };
-        let guard = turn.clone();
-        let check: crate::tool_dispatch::Check = Arc::new(move || {
-            let guard = guard.clone();
-            Box::pin(async move { guard.check().await })
+        // The commands of the execution target are bound to this turn and checked with every guard of its tools.
+        let commands = stdio.map(|stdio| {
+            Arc::new(Commands {
+                body: self.clone(),
+                entry,
+                identity: Uuid::new_v4(),
+                stdio,
+                kept: Default::default(),
+            })
         });
+        let guard = turn.clone();
+        let bound = commands.clone();
+        let check: crate::tool_dispatch::Check = Arc::new(move || {
+            let (guard, bound) = (guard.clone(), bound.clone());
+            Box::pin(async move {
+                guard.check().await?;
+                match bound {
+                    Some(commands) => commands.keepalive().await,
+                    None => Ok(()),
+                }
+            })
+        });
+        // A turn that only plans has the tool policy „nur lesen“; every other has the catalogue by the person's rights.
         let tools = self
-            .dispatcher_for(std::mem::take(&mut remote.refs), Some(code), check)
+            .dispatcher_for(std::mem::take(&mut remote.refs), !build, check)
             .await?;
         tools.validate().await.map_err(hidden)?;
         let hook = tools.clone();
+        let relay = commands.clone();
         let listener = Listener::start_with(
             token.clone(),
             std::mem::take(&mut remote.relays),
@@ -252,8 +494,15 @@ impl Body {
                 api_key: text("api_key").to_owned(),
             }),
             Arc::new(move |operation, data| {
-                let tools = hook.clone();
-                Box::pin(async move { tools.dispatch(&operation, data).await })
+                let (tools, commands) = (hook.clone(), relay.clone());
+                Box::pin(async move {
+                    match (operation.as_str(), commands) {
+                        // A refused or failed command is an error of that one request, not of the run.
+                        ("stdio", Some(commands)) => commands.relay(&tools, &data).await,
+                        ("stdio", None) => Err(ENDED),
+                        _ => tools.dispatch(&operation, data).await,
+                    }
+                })
             }),
         )
         .await
@@ -265,14 +514,17 @@ impl Body {
             "lumen".into(),
             json!({"type":"remote","url":format!("http://127.0.0.1:{port}/mcp"),"enabled":true,"oauth":false,"headers":bearer}),
         );
+        let mut services = vec![];
         for (alias, mut entry) in remote.entries {
             let id = entry["url"].as_str().and_then(|url| url.split_once(':'));
             let id = id.map(|(_, id)| id.to_owned()).ok_or(Failure::Other)?;
             entry["url"] = json!(format!("http://127.0.0.1:{port}/remote/{id}"));
             entry["headers"] = bearer.clone();
+            services.push(alias.clone());
             servers.insert(alias, entry);
         }
         for name in &names {
+            services.push(format!("s_{name}"));
             servers.insert(
                 format!("s_{name}"),
                 json!({"type":"remote","url":format!("http://127.0.0.1:{port}/stdio/{name}"),"headers":bearer,"enabled":true,"oauth":false}),
@@ -281,13 +533,7 @@ impl Body {
         let run = async {
             let execution = call(Method::GET, "execution", None).await?;
             let available = truthy(&execution["available"]);
-            let mut permission = json!({"*":"allow","external_directory":"deny","lumen_*":"allow"});
-            if !build {
-                permission["edit"] = json!("deny");
-            }
-            if !available {
-                permission["bash"] = json!("deny");
-            }
+            let permission = permission(build, available, &services);
             let options = json!({
                 "skills":{"paths":["/runner/skills/lumen-code","/runner/skills/lumen-service-access"]},
                 "permission":permission,
@@ -298,6 +544,9 @@ impl Body {
                 "mcp":servers,
                 "agent":{"lumen-code":{"mode":"primary","description":"Lumen Code",
                     "prompt":format!("{AGENT}{}", if available { TARGET } else { NO_TARGET })}}});
+            turn.check().await?;
+            turn.progress("OpenCode arbeitet in deiner privaten Projektfassung.").await?;
+            // From here the engine is held for this turn, until the abort below: no `?` in between.
             call(
                 Method::POST,
                 "open",
@@ -310,34 +559,49 @@ impl Body {
                     "Selected Lumen material references. Read the relevant source portions with the material tool:\n{}",
                     python_json(&json!(materials)))}));
             }
-            turn.check().await?;
-            turn.progress("OpenCode arbeitet in deiner privaten Projektfassung.").await?;
             let engine_url = crate::code_preview::runtime_url(&format!(
                 "{}/session/{session}",
                 crate::code_preview::endpoint(self.actor, entry, "engine")
             ));
             let client = crate::code_preview::runtime_client();
             let runtime_token = crate::code_preview::runtime_token();
+            let session_messages = Messages {
+                client,
+                url: format!("{engine_url}/message"),
+                token: &runtime_token,
+            };
+            // The session keeps the turns before this one: what it holds now is not this turn's to count.
+            let earlier = session_messages.ids().await;
             let message = client
                 .post(format!("{engine_url}/message"))
                 .bearer_auth(&runtime_token)
                 .header("content-type", "application/json")
-                .body(
-                    serde_json::to_vec(&json!({"agent":"lumen-code","model":{"providerID":provider,"modelID":name},"parts":parts}))
-                        .map_err(|_| Failure::Other)?,
-                )
+                .body(json!({"agent":"lumen-code","model":{"providerID":provider,"modelID":name},"parts":parts}).to_string())
                 .send();
             tokio::pin!(message);
+            // The rule looks at the session every five seconds: how often it looks, no time of the turn.
+            let reached = limit_reached(
+                &session_messages,
+                earlier,
+                Progress::default(),
+                Duration::from_secs(5),
+            );
+            tokio::pin!(reached);
             let answered: Result<reqwest::Response, Failure> = async {
                 loop {
-                    // No deadline of its own: the turn lasts as long as its consent does.
+                    // The turn lasts as long as its consent does and the one rule of every run lets it.
                     let intact = || shown("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.");
                     tools.validate().await.map_err(|_| intact())?;
                     engine::origin(&self.db, self.actor, &turn.configuration).await?;
-                    if let Ok(response) = tokio::time::timeout(Duration::from_secs(1), &mut message).await {
-                        // An answer counts only while the tool connection is still intact.
-                        tools.validate().await.map_err(|_| intact())?;
-                        break response.map_err(|_| Failure::Other);
+                    tokio::select! {
+                        biased;
+                        response = &mut message => {
+                            // An answer counts only while the tool connection is still intact.
+                            tools.validate().await.map_err(|_| intact())?;
+                            break response.map_err(|_| Failure::Other);
+                        }
+                        failure = &mut reached => break Err(failure),
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                     }
                 }
             }
@@ -384,9 +648,9 @@ impl Body {
             Ok(())
         }
         .await;
-        if !names.is_empty() {
+        if let Some(commands) = commands.filter(|_| !names.is_empty()) {
             // The commands of this turn end with it; a lost request only leaves a short lease.
-            let path = format!("stdio/{}", tools.identity);
+            let path = format!("stdio/{}", commands.identity);
             let head = async {
                 let mut tx = self.actor().await.ok()?;
                 let head = crate::code_preview::head(&mut tx, entry).await.ok()?;
@@ -416,6 +680,52 @@ impl Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::taskexec_engine::{Limits, STALLED, STEPS, TOKENS};
+    use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, routing::get};
+    use std::{
+        pin::pin,
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Instant,
+    };
+
+    #[test]
+    fn the_engine_of_a_turn_has_its_files_the_tools_lumen_offers_and_no_web_of_its_own() {
+        let services = vec!["s_echo".to_owned(), "m_0a1b2c3d4e5f".to_owned()];
+        let plan = permission(false, true, &services);
+        let build = permission(true, false, &services);
+        let target = permission(true, true, &services);
+        for permission in [&plan, &build, &target] {
+            // Nothing is allowed that is not named; the web of the engine is not named.
+            assert_eq!(permission["*"], "deny");
+            assert_eq!(permission["external_directory"], "deny");
+            for name in ["webfetch", "websearch", "codesearch"] {
+                assert!(permission.get(name).is_none(), "{name}");
+            }
+            for name in [
+                "read",
+                "grep",
+                "glob",
+                "skill",
+                "task",
+                "question",
+                "doom_loop",
+            ] {
+                assert_eq!(permission[name], "allow", "{name}");
+            }
+            // The tools of Lumen, its commands on the target and the person's services, each by its connection.
+            for name in ["lumen_*", "s_echo_*", "m_0a1b2c3d4e5f_*"] {
+                assert_eq!(permission[name], "allow", "{name}");
+            }
+        }
+        // Only a Build turn edits files, and only with a target runs commands.
+        assert!(plan.get("edit").is_none() && plan.get("bash").is_none());
+        assert_eq!(build["edit"], "allow");
+        assert!(build.get("bash").is_none());
+        assert_eq!(
+            (&target["edit"], &target["bash"]),
+            (&json!("allow"), &json!("allow"))
+        );
+    }
 
     #[test]
     fn only_real_final_text_is_an_answer() {
@@ -433,5 +743,246 @@ mod tests {
             Some("https://api.groq.com/openai/v1")
         );
         assert_eq!(sdk_address("@ai-sdk/openai-compatible"), None);
+    }
+
+    /// The project runtime's proxy as a turn reads its session: the list of messages, or a refusal (`None`).
+    struct Runtime {
+        list: Mutex<Option<Value>>,
+        reads: AtomicUsize,
+        unauthorized: AtomicUsize,
+    }
+    async fn read(
+        State(runtime): State<Arc<Runtime>>,
+        headers: HeaderMap,
+    ) -> (StatusCode, Json<Value>) {
+        runtime.reads.fetch_add(1, Ordering::SeqCst);
+        if headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            != Some("Bearer runtime")
+        {
+            runtime.unauthorized.fetch_add(1, Ordering::SeqCst);
+        }
+        match &*runtime.list.lock().unwrap() {
+            Some(list) => (StatusCode::OK, Json(list.clone())),
+            None => (
+                StatusCode::CONFLICT,
+                Json(json!({"detail":"OpenCode arbeitet noch in einem anderen Gespräch."})),
+            ),
+        }
+    }
+    async fn runtime(list: Option<Value>) -> (Arc<Runtime>, String) {
+        let runtime = Arc::new(Runtime {
+            list: Mutex::new(list),
+            reads: AtomicUsize::new(0),
+            unauthorized: AtomicUsize::new(0),
+        });
+        let router = Router::new()
+            .route("/session/ses_turn/message", get(read))
+            .with_state(runtime.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/session/ses_turn/message",
+            listener.local_addr().unwrap()
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (runtime, url)
+    }
+    fn set(runtime: &Runtime, list: Option<Value>) {
+        *runtime.list.lock().unwrap() = list;
+    }
+    fn step(id: &str, tokens: u64) -> Value {
+        json!({"info":{"id":id,"role":"assistant","tokens":{"input":tokens,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}},"parts":[{"type":"step-start"},{"type":"text","text":"x"}]})
+    }
+    fn user(id: &str) -> Value {
+        json!({"info":{"id":id,"role":"user"},"parts":[{"type":"text","text":"Auftrag"}]})
+    }
+    const EVERY: Duration = Duration::from_millis(40);
+    fn limits(stall: Duration) -> Limits {
+        Limits {
+            stall,
+            steps: 3,
+            tokens: 100,
+            writes: 5,
+        }
+    }
+    fn messages(url: String) -> Messages<'static> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Messages {
+            client: crate::code_preview::runtime_client(),
+            url,
+            token: "runtime",
+        }
+    }
+    /// What the turn is told within `within`, if anything.
+    async fn ended(
+        reached: &mut (impl std::future::Future<Output = Failure> + Unpin),
+        within: Duration,
+    ) -> Option<Failure> {
+        tokio::time::timeout(within, reached).await.ok()
+    }
+
+    #[tokio::test]
+    async fn a_turn_ends_by_its_steps_and_tokens_counted_once_and_not_those_of_earlier_turns() {
+        // The session holds earlier turns: four steps and 180 tokens, above both limits of the rule.
+        let before = json!([
+            user("u0"),
+            step("o1", 90),
+            step("o2", 90),
+            step("o3", 0),
+            step("o4", 0)
+        ]);
+        let (runtime, url) = runtime(Some(before.clone())).await;
+        let session = messages(url);
+        let earlier = session.ids().await;
+        assert_eq!(earlier.as_ref().map(HashSet::len), Some(5));
+        let mut reached = pin!(limit_reached(
+            &session,
+            earlier,
+            Progress::new(limits(Duration::from_secs(60))),
+            EVERY
+        ));
+        // Nothing of this turn yet; the same list read again and again counts nothing.
+        assert!(
+            ended(&mut reached, Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+        assert!(
+            runtime.reads.load(Ordering::SeqCst) >= 4,
+            "the list was read again and again"
+        );
+        // Its own three steps and 90 tokens are within the rule, however often they are read.
+        let now = |rows: &[Value]| {
+            Some(json!(
+                [before.as_array().unwrap().clone(), rows.to_vec()].concat()
+            ))
+        };
+        set(
+            &runtime,
+            now(&[user("u1"), step("a", 30), step("b", 30), step("c", 30)]),
+        );
+        assert!(
+            ended(&mut reached, Duration::from_millis(400))
+                .await
+                .is_none()
+        );
+        // A fourth step is one too many: the rule's own text.
+        set(
+            &runtime,
+            now(&[
+                user("u1"),
+                step("a", 30),
+                step("b", 30),
+                step("c", 30),
+                step("d", 0),
+            ]),
+        );
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(5)).await,
+            Some(Failure::Shown(STEPS.into()))
+        );
+        // Tokens: 101 over two messages, one step each.
+        let mut reached = pin!(limit_reached(
+            &session,
+            Some(HashSet::new()),
+            Progress::new(limits(Duration::from_secs(60))),
+            EVERY
+        ));
+        set(&runtime, Some(json!([step("a", 60), step("b", 41)])));
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(5)).await,
+            Some(Failure::Shown(TOKENS.into()))
+        );
+        assert_eq!(
+            runtime.unauthorized.load(Ordering::SeqCst),
+            0,
+            "every read carried the runtime's token"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_stands_still_ends_and_what_cannot_be_read_is_no_movement() {
+        let stall = Duration::from_millis(1000);
+        // An unchanged session, read again and again, is a standstill.
+        let (runtime, url) = runtime(Some(json!([step("o", 1)]))).await;
+        let session = messages(url);
+        let earlier = session.ids().await;
+        let started = Instant::now();
+        let mut reached = pin!(limit_reached(
+            &session,
+            earlier.clone(),
+            Progress::new(limits(stall)),
+            EVERY
+        ));
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(10)).await,
+            Some(Failure::Shown(STALLED.into()))
+        );
+        assert!(
+            started.elapsed() >= stall,
+            "ended by the standstill and not before it"
+        );
+        assert!(runtime.reads.load(Ordering::SeqCst) > 3);
+        // A change of the session is movement: a new step 600 ms in puts the end back by as much.
+        set(&runtime, Some(json!([step("o", 1)])));
+        let started = Instant::now();
+        let mut reached = pin!(limit_reached(
+            &session,
+            earlier.clone(),
+            Progress::new(limits(stall)),
+            EVERY
+        ));
+        assert!(
+            ended(&mut reached, Duration::from_millis(600))
+                .await
+                .is_none()
+        );
+        set(&runtime, Some(json!([step("o", 1), step("new", 1)])));
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(10)).await,
+            Some(Failure::Shown(STALLED.into()))
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(1400),
+            "a changed session moved the turn"
+        );
+        // A list that cannot be read neither moves the turn nor ends it by steps, however many it would show: only the
+        // standstill ends it.
+        set(&runtime, None);
+        let mut reached = pin!(limit_reached(
+            &session,
+            earlier,
+            Progress::new(limits(stall)),
+            EVERY
+        ));
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(10)).await,
+            Some(Failure::Shown(STALLED.into()))
+        );
+        // Without the ids of the earlier turns nothing can be told apart: the same.
+        set(
+            &runtime,
+            Some(json!([
+                step("a", 0),
+                step("b", 0),
+                step("c", 0),
+                step("d", 0),
+                step("e", 0)
+            ])),
+        );
+        assert!(session.ids().await.is_some());
+        let mut reached = pin!(limit_reached(
+            &session,
+            None,
+            Progress::new(limits(stall)),
+            EVERY
+        ));
+        assert_eq!(
+            ended(&mut reached, Duration::from_secs(10)).await,
+            Some(Failure::Shown(STALLED.into()))
+        );
+        set(&runtime, None);
+        assert!(session.ids().await.is_none());
     }
 }

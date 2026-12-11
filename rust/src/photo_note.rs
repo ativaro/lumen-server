@@ -131,6 +131,7 @@ pub(crate) async fn save(
         text.trim_end(),
         timestamp["updated"].as_str().ok_or(Error::Database)?
     );
+    let content = crate::english::say(crate::english::chosen(&mut tx).await?, &content);
     let previous=sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(d)||jsonb_build_object('can_write',lumen_data_role(data_owner) IN ('manager','editor')) FROM documents d WHERE id=$1").bind(id).fetch_optional(tx.connection()).await?;
     let row = if let Some(row) = previous {
         if row.0["body"] != content

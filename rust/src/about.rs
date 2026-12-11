@@ -42,7 +42,8 @@ fn apps() -> Value {
         .into_iter()
         .flatten()
         .map(|app| {
-            json!({"name":app["name"],"text":app["text"],"way":app["way"],
+            // `text` is the one short sentence of the app's tile; an app that needs more has `detail`.
+            json!({"name":app["name"],"text":app.get("detail").unwrap_or(&app["text"]),"way":app["way"],
                 "url":format!("{origin}/?app={}", app["id"].as_str().unwrap_or_default())})
         })
         .collect();

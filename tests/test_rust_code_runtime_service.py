@@ -384,14 +384,67 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     replied = runtime.post(f"{base}/engine/permission/perm1/reply", params={"session": session}, json={"response": "once"})
     assert replied.json()["body"] == {"response": "once"}
     assert runtime.post(f"{base}/engine/permission/perm9/reply", params={"session": session}, json={}).status_code == 404
-    info = runtime.post(base + "/model-info", json={"model": "prov/m1", "provider": "prov", "mode": "plan"})
-    assert info.json() == {"id": "m1", "npm": "pkg"}
-    assert runtime.post(base + "/model-info", json={"model": "prov/none", "provider": "prov", "mode": "plan"}).status_code == 422
     # A second conversation gets its own private profile.
     other = runtime.post(base + "/engine/session", json={}).json()["id"]
     second = runtime.post(f"{base}/engine/session/{other}/message", json={"parts": []}).json()
     assert second["env"]["HOME"] != answer["env"]["HOME"]
     assert len(runtime.get(base + "/engine/session", params={"limit": 1}).json()) == 1
+
+
+def test_reading_a_conversation_never_takes_the_engine_from_a_starting_turn(runtime):
+    """Staging, 10.12.2026: the page reads while a turn starts. The engine the turn opened stays until its answer."""
+    from concurrent.futures import ThreadPoolExecutor
+    base, _ = project(runtime)
+    mine = runtime.post(base + "/engine/session", json={}).json()["id"]
+    other = runtime.post(base + "/engine/session", json={"title": "second"}).json()["id"]
+    assert mine != other
+    held = (409, "OpenCode arbeitet noch in einem anderen Gespräch.")
+
+    def read(session):
+        reply = runtime.get(f"{base}/engine/session/{session}/message")
+        return reply.status_code, reply.json().get("detail")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        opening = pool.submit(runtime.post, base + "/open", json={
+            "configuration": {"model": "prov/turn", "start_seconds": 1.5}, "session_id": mine})
+        time.sleep(0.5)  # the engine is starting
+        assert read(other) == held
+        read(mine)  # answered or not yet, but by the same engine
+        assert opening.result(timeout=20).status_code == 200
+    assert read(other) == held, "and until its prompt arrives"
+    read(mine)
+    answer = runtime.post(f"{base}/engine/session/{mine}/message", json={"parts": []}).json()
+    assert answer["config"]["model"] == "prov/turn", "the prompt reaches the engine the turn opened"
+    assert read(other) != held, "with the answer the engine is free again"
+
+
+def test_reading_the_open_conversation_never_ends_a_new_one(runtime):
+    """„Neues Gespräch“: the page keeps reading the open conversation until the new one is there."""
+    from concurrent.futures import ThreadPoolExecutor
+    base, _ = project(runtime)
+    old = runtime.post(base + "/engine/session", json={}).json()["id"]
+    held = (409, "OpenCode arbeitet noch in einem anderen Gespräch.")
+
+    def read():
+        reply = runtime.get(f"{base}/engine/session/{old}/message")
+        return reply.status_code, reply.json().get("detail")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        creating = pool.submit(runtime.post, base + "/engine/session", json={"title": "second, slowly"})
+        time.sleep(0.7)  # the new conversation's engine runs, the conversation is not there yet
+        meanwhile = read()
+        created = creating.result(timeout=20)
+        assert (created.status_code, created.json().get("id")) == (200, "ses_second"), created.text
+        assert meanwhile == held
+    assert read() != held, "with the new conversation the engine is free again"
+
+    # Also when the asker leaves in the middle (the page is closed): nothing stays held.
+    with pytest.raises(httpx.ReadTimeout):
+        runtime.post(base + "/engine/session", json={"title": "second, slowly"}, timeout=0.7)
+    deadline = time.monotonic() + 10
+    while read() == held:
+        assert time.monotonic() < deadline, "the engine stayed held after the asker left"
+        time.sleep(0.2)
 
 
 from test_code_external_execution import AGENTS, ssh_target as ssh_target  # noqa: E402  a real loopback sshd

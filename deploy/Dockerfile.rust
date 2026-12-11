@@ -24,6 +24,8 @@ COPY server/lumen_about.json ./server/lumen_about.json
 COPY server/infrastructure_orders.json ./server/infrastructure_orders.json
 COPY server/audio_orders.json ./server/audio_orders.json
 COPY server/migrations ./server/migrations
+# The web interface's dictionary, for the texts the iPhone app shows as sent (rust/src/english.rs).
+COPY web/src/en.json ./web/src/en.json
 # The engine's model list, compiled into the server too (rust/src/engine_process.rs).
 COPY deploy/engine/models.dev-api.json.gz ./deploy/engine/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \

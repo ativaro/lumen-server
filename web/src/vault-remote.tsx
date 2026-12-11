@@ -67,7 +67,7 @@ export function VaultRemoteUnlock({userId, versionId, accept}: {
       <output className="vault-verification">{pending.verification_code}</output>
       <button type="button" onClick={() => { cancel(); setPending(null); setBusy(false); }}><X size={16}/>{tr("Anfrage abbrechen")}</button>
     </div>}
-    {message && <p role="alert">{message}</p>}
+    {message && <p role="alert">{tr(message)}</p>}
   </div>;
 }
 
@@ -120,6 +120,6 @@ export function VaultRemoteApprovals({userId, enrolled, busy, approve, unlocked}
       </div>
       {!enrolled && !unlocked && <small>{tr("Entsperre deinen Tresor unten mit der Masterpassphrase. Danach kannst du diese Anfrage freigeben.")}</small>}
     </section>)}
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{tr(error)}</p>}
   </div>;
 }

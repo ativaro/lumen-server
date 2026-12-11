@@ -1,21 +1,28 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { flushSync } from "react-dom";
-import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, FileText, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, X } from "lucide-react";
+import { BellOff, Check, CheckCheck, ChevronDown, ChevronLeft, Clock, FileText, Forward, Mic, MoreHorizontal, PanelRight, Pause, Pin, Play, Plus, SendHorizontal, X } from "lucide-react";
 import { api, csrf } from "./api";
 import { AppIcon } from "./app-icon";
 import { recordAudio } from "./audio";
 import { ago, clock, Face, mmss, stamp, tint } from "./chat-face";
+import { added, dropped, moment, pasted } from "./chat-files";
+import { WaitingFiles } from "./chat-files-view";
+import { ForwardDialog } from "./chat-forward";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
-import { back, createOutbox, deviceStore, leave, pickedStore, read, write as keepOn, type Outgoing } from "./chat-outbox";
+import { back, chatStore, createOutbox, deviceStore, leave, read, write as keepOn, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { active, asksLumen, LumenRun, lumenPrompt, settled, type Run } from "./chat-lumen";
+import { plain } from "./chat-words";
+import { Words } from "./chat-words-view";
+import { useWriting } from "./chat-writing";
 import { uploadDrive } from "./drive-upload";
 import { locale, tr, useLanguage } from "./i18n";
 import { openSearch } from "./search";
 import { liveConnected, liveRefresh } from "./live-refresh";
 import { LumenHalo } from "./lumen-halo";
 import { refreshQueue } from "./refresh-queue";
+import { noAnswer } from "./signed-in";
 import "./chat.css";
 
 type Member = { id: string; admin?: boolean; since: number; read: number; delivered: number };
@@ -32,6 +39,8 @@ type Message = Carried & {
   edited?: boolean; withdrawn?: boolean;
   /** Whom its words name, as the server worked it out. */
   mentions?: string[];
+  /** Put here by its sender from another chat: whose words they are, and where from (`lumen`: Lumen wrote them for that person). */
+  forwarded?: { sender: string; chat: string; lumen?: boolean } | null;
   /** In the chat list: the first reference of a last message that is nothing but references. */
   link?: Card;
   /** On one's own message: what it was sent with, to recognise it as the entry that is on its way. */
@@ -53,8 +62,9 @@ type Room = {
   pins: (Carried & { id: string; sender: string; text: string; link?: Card })[];
 };
 type Person = { id: string; name: string };
+type List = { chats: Row[]; names: Record<string, string> };
 /** A file or recording that waits to be sent; once in the Drive, its id there. */
-type Waiting = { file: File; voice?: number; upload?: string };
+export type Waiting = { file: File; voice?: number; upload?: string; /** The files picked along with it. */ more?: File[] };
 
 const signs = ["👍", "❤️", "😄", "🙏"];
 // The longest recording of one voice message, in seconds.
@@ -70,9 +80,7 @@ function day(value: string) {
 }
 // What a message says in one line: its words, else what it carries or points at.
 const snippet = (message: Carried & { text: string; withdrawn?: boolean }, link?: Card) =>
-  message.withdrawn ? tr("Nachricht zurückgenommen") : message.text || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
-// The time of day as part of a file name, so that two sendings never collide in the Drive.
-const moment = () => new Date().toLocaleString("sv-SE").replaceAll(":", ".");
+  message.withdrawn ? tr("Nachricht zurückgenommen") : plain(message.text) || (message.voice ? say("Sprachnachricht {0}", mmss(message.voice)) : message.file?.name ?? (link ? cardTitle(link) : ""));
 /** What a read of newer messages brings to what the page holds. */
 function merged(old: Room, next: Room): Room {
   const added = next.messages.filter(message => !old.messages.some(row => row.seq === message.seq));
@@ -111,7 +119,9 @@ type Sending = Outgoing & {
 type Editing = { text: string; bare: boolean; message?: Message; entry?: Sending };
 /** A change of a sent message that is on its way (`said` empty) or did not save. */
 type Unsaved = { key: string; chat: string; attempt: Editing; said: string };
-const device = deviceStore<Sending>(), pickedFiles = pickedStore<Waiting>();
+const device = deviceStore<Sending>(), pickedFiles = chatStore<Waiting>();
+// The device's copy, so that Chat also opens without a connection: the list (under "") and each chat's latest messages.
+const copies = chatStore<List | Room>("lumen-chat-copy");
 // The changes this page has on their way; one on the device that is not among them was cut off by a reload.
 const flying = new Set<string>();
 const sending = createOutbox<Sending>(
@@ -147,8 +157,8 @@ const sending = createOutbox<Sending>(
   },
   device,
 );
-/** Sends what this person wrote in a page that is gone and that did not leave it. */
-export const resume = (owner: string) => { back(owner); return sending.restore(owner); };
+/** Sends what this person wrote in a page that is gone and that did not leave it, and takes up the device's copy. */
+export const resume = (owner: string) => { back(owner); void fromDevice(owner); return sending.restore(owner); };
 // "Abmelden": nothing of the account stays on this device, in this page and in every other one that is open.
 const stops = new Set<(owner: string) => void>();
 function discard(owner: string) {
@@ -168,12 +178,53 @@ export const unsentCount = async (owner: string) => new Set([
 export async function signedOut(owner: string) {
   discard(owner);
   channel?.postMessage(owner);
-  await Promise.all([device.forget(owner), pickedFiles.forget(owner)]);
+  await Promise.all([device.forget(owner), pickedFiles.forget(owner), copies.forget(owner)]);
 }
-/** What this page has read, per account: a chat opened before shows at once, also without a connection.
- *  the tab's memory only; a copy on the device is worth it once Lumen itself starts without a network. */
+/** The sign-in ended elsewhere: the copy for reading goes. What has not been sent stays on the device. */
+export const forgetCopy = (owner: string) => { toKeep = null; seen.delete(owner); return copies.forget(owner); };
+/** What this page has read, per account: a chat opened before shows at once, also without a connection. */
 const seen = new Map<string, { chats: Row[] | null; names: Record<string, string>; rooms: Map<string, Room> }>();
 const seenBy = (me: string) => seen.get(me) ?? seen.set(me, { chats: null, names: {}, rooms: new Map() }).get(me)!;
+
+const lastSeq = (room: Room) => room.messages.at(-1)?.seq ?? 0;
+// the last 100 messages of a chat; more once someone misses older ones without a connection.
+const keepRoom = (owner: string, room: Room) =>
+  copies.put(owner, room.id, room.messages.length > 100 ? { ...room, messages: room.messages.slice(-100), older: true } : room);
+/** The list goes to the device, and with it every chat that has something the device does not. `open` is read, and
+ *  kept, by the page itself. the 50 chats with the newest messages. */
+async function keepList(owner: string, page: List, open: string) {
+  // What is not a chat list does not go to the device: it would be in the way at every later start.
+  if (!Array.isArray(page.chats)) return;
+  const mine = seenBy(owner);
+  await copies.put(owner, "", { chats: page.chats, names: page.names });
+  await copies.only(owner, ["", ...page.chats.map(chat => chat.id)]);
+  for (const chat of page.chats.slice(0, 50)) {
+    if (chat.id === open) continue;
+    const have = mine.rooms.get(chat.id) ?? await copies.get(owner, chat.id) as Room | undefined;
+    if (have && lastSeq(have) >= (chat.last?.seq ?? 0)) continue;
+    const room = await api<Room>("/chats/" + chat.id);
+    // Signed out meanwhile: nothing more is written.
+    if (seen.get(owner) !== mine) return;
+    mine.rooms.set(room.id, room);
+    await keepRoom(owner, room);
+  }
+}
+// One after the other with a rest between: in a busy house the copy may be a few seconds behind.
+let toKeep: Parameters<typeof keepList> | null = null;
+const keeping = refreshQueue(async () => { if (toKeep) await keepList(...toKeep).catch(() => undefined); }, 5000);
+function keep(...next: Parameters<typeof keepList>) { toKeep = next; keeping.request(); }
+/** Reads the list while another app is open: that tells the others their messages arrived, and keeps the copy. */
+export const receive = (owner: string) => api<List>("/chats").then(page => keep(owner, page, ""));
+/** The device's copy into the page, where the page holds nothing yet. */
+export async function fromDevice(owner: string) {
+  const list = await copies.get(owner, "") as List | undefined;
+  if (!list) return;
+  const rooms = await Promise.all(list.chats.map(chat => copies.get(owner, chat.id) as Promise<Room | undefined>));
+  const kept = seenBy(owner);
+  kept.chats ??= list.chats;
+  kept.names = { ...list.names, ...kept.names };
+  for (const room of rooms) if (room && !kept.rooms.has(room.id)) kept.rooms.set(room.id, room);
+}
 
 type Arrival = "sent" | "delivered" | "read";
 /** How far a message got with everyone who is in the chat, has an account and could see it. With nobody left of those
@@ -191,10 +242,17 @@ function Ticks({ state }: { state: Arrival | null }) {
   const label = state === "sent" ? tr("gesendet") : state === "delivered" ? tr("angekommen") : tr("gelesen");
   return <span className={"ch-ticks " + state} role="img" aria-label={label}><Icon size={15} aria-hidden="true" /></span>;
 }
+/** A file that did not load: gone, or only out of reach for want of a connection. Then it is tried again with one. */
+function useGone() {
+  const [gone, setGone] = useState(false);
+  useEffect(() => gone ? liveRefresh(() => setGone(false), 60000, () => false) : undefined, [gone]);
+  const said = gone && <span className="ch-gone">{tr(navigator.onLine && liveConnected() ? "Diese Datei ist nicht mehr verfügbar." : "Ohne Verbindung nicht verfügbar.")}</span>;
+  return [said, () => setGone(true)] as const;
+}
 function Voice({ src, seconds }: { src: string; seconds: number }) {
   const audio = useRef<HTMLAudioElement>(null);
-  const [playing, setPlaying] = useState(false), [at, setAt] = useState(0), [gone, setGone] = useState(false);
-  if (gone) return <span className="ch-gone">{tr("Diese Datei ist nicht mehr verfügbar.")}</span>;
+  const [playing, setPlaying] = useState(false), [at, setAt] = useState(0), [gone, missing] = useGone();
+  if (gone) return gone;
   return <div className="ch-voice">
     <button type="button" aria-label={playing ? say("Sprachnachricht {0} anhalten", mmss(seconds)) : say("Sprachnachricht {0} anhören", mmss(seconds))}
       onClick={() => { const player = audio.current!; if (player.paused) void player.play().catch(() => setPlaying(false)); else player.pause(); }}>
@@ -203,14 +261,14 @@ function Voice({ src, seconds }: { src: string; seconds: number }) {
     <span className="ch-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, bar) => <i key={bar} className={bar < at * 24 ? "on" : undefined} />)}</span>
     <small>{mmss(seconds)}</small>
     <audio ref={audio} src={src} preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setAt(0)}
-      onTimeUpdate={event => setAt(event.currentTarget.currentTime / seconds)} onError={() => setGone(true)} />
+      onTimeUpdate={event => setAt(event.currentTarget.currentTime / seconds)} onError={missing} />
   </div>;
 }
 function Attached({ src, file }: { src: string; file: NonNullable<Carried["file"]> }) {
-  const [gone, setGone] = useState(false);
-  if (gone) return <span className="ch-gone">{tr("Diese Datei ist nicht mehr verfügbar.")}</span>;
+  const [gone, missing] = useGone();
+  if (gone) return gone;
   if (/^image\/(png|jpeg|webp|gif)$/.test(file.mime)) return <a className="ch-picture" href={src + "?preview=1"} target="_blank" rel="noreferrer">
-    <img src={src + "?preview=1"} alt={file.name} loading="lazy" onError={() => setGone(true)} />
+    <img src={src + "?preview=1"} alt={file.name} loading="lazy" onError={missing} />
   </a>;
   return <a className="ch-file" href={src} download={file.name}><FileText size={22} aria-hidden="true" /><span><b>{file.name}</b><small>{bytes(file.size)}</small></span></a>;
 }
@@ -222,7 +280,7 @@ function Pictures({ value, pick }: { value: string; pick: (icon: string) => void
   </div>;
 }
 
-export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: string } }) {
+export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; task?: string }; watch?: (chat: string) => void }) {
   useLanguage();
   const kept = seenBy(me);
   const [chats, setChats] = useState<Row[] | null>(kept.chats);
@@ -245,6 +303,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [withdrawing, setWithdrawing] = useState<Message | null>(null);
+  const [forwarding, setForwarding] = useState<Message | null>(null);
   // Changes that did not save, until the input of their chat is free to take them back; on the device too.
   const lost = () => (read<Unsaved[]>("unsaved", me) ?? []).map(row => row.said || flying.has(row.key) ? row : { ...row, said: tr("Nicht gespeichert.") });
   const [unsaved, setUnsaved] = useState<Unsaved[]>(lost);
@@ -267,6 +326,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const [recording, setRecording] = useState<number | null>(null);
   const take = useRef<{ chat: string; stop: AbortController; then: "" | "send" | "keep" | "drop" } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  // Something of the page itself being dragged, such as a picture of a message: that is no new file.
+  const ownDrag = useRef(false);
   const current = useRef("");
   const shown = useRef<Room | null>(null);
   // The file or recording picked for a chat waits there like its words, also over a reload (`pick`). `looked` is the
@@ -290,12 +351,14 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   // A read that works again takes back only what a failed read said, never why sending or sharing did not work.
   const unread = useRef("");
   const readFailed = useCallback((e: unknown) => { unread.current = (e as Error).message; failed(e); }, [failed]);
+  // A read the page does by itself says nothing while the connection is gone: Lumen says that above the chat.
+  const behind = useCallback((e: unknown) => { if (!noAnswer(e) || liveConnected()) readFailed(e); }, [readFailed]);
   const named = useCallback((more: Record<string, string>) => setNames(old => ({ ...old, ...more })), []);
   const nameOf = (id: string) => names[id] ?? tr("Abgeschaltetes Konto");
 
   const loadList = useCallback(async () => {
-    const page = await api<{ chats: Row[]; names: Record<string, string> }>("/chats");
-    named(page.names); setChats(page.chats);
+    const page = await api<List>("/chats");
+    named(page.names); setChats(page.chats); keep(me, page, current.current);
   }, [named]);
 
   // The open chat: all of its latest page at first, afterwards only what came after the newest one shown. A stretch from
@@ -310,7 +373,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if (current.current !== id || turn.current !== at) return;
       // Removed and added again meanwhile: what the page still holds from before the new joining goes.
       if (have && have.messages[0]?.seq <= (next.members.find(member => member.id === me)?.since ?? 0)) {
-        kept.rooms.delete(id); shown.current = null; setRoom(null); queue.current?.request();
+        kept.rooms.delete(id); void copies.put(me, id, null); shown.current = null; setRoom(null); queue.current?.request();
         return;
       }
       const element = stream.current;
@@ -325,13 +388,13 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
       if ((e as { status?: number }).status === 404) {
         setOpen(""); setRoom(null); setSide(""); setDialog(""); setEditing(null); setStatus(tr("Du gehörst nicht mehr zu diesem Chat."));
         forget(id);
-      } else readFailed(e);
+      } else behind(e);
     }
-  }, [named, readFailed]);
+  }, [named, behind]);
 
   useEffect(() => {
     // A short rest: a message that follows another one at once should not wait a quarter of a second to show.
-    const updates = refreshQueue(() => Promise.all([loadList().catch(readFailed), loadRoom()]).then(() => undefined), 50);
+    const updates = refreshQueue(() => Promise.all([loadList().catch(behind), loadRoom()]).then(() => undefined), 50);
     queue.current = updates;
     updates.request();
     const back = () => { if (document.visibilityState === "visible") updates.request(); };
@@ -340,7 +403,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     // While she waits for Lumen here, its progress counts too.
     const stop = liveRefresh(updates.request, 15000, kind => kind.startsWith("chat.") || kind.startsWith("task.") && !!shown.current?.runs?.some(active), true);
     return () => { stop(); updates.dispose(); queue.current = null; document.removeEventListener("visibilitychange", back); };
-  }, [loadList, loadRoom, readFailed]);
+  }, [loadList, loadRoom, behind]);
 
   useLayoutEffect(() => {
     const element = stream.current, at = place.current;
@@ -394,6 +457,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   useEffect(() => { if (!dialog) setError(""); }, [dialog]);
 
   useEffect(() => { kept.chats = chats; kept.names = names; if (room && !room.detached) kept.rooms.set(room.id, room); }, [chats, names, room]);
+  useEffect(() => { if (room && !room.detached) void keepRoom(me, room); }, [room]);
   // The words being written and what goes with them stay on this device until sent or emptied, also over a reload.
   useEffect(() => { if (open) keepOn("draft", me, open, text); }, [open, text]);
   useEffect(() => {
@@ -412,7 +476,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   }
   function forget(id: string) {
     if (take.current?.chat === id) stopRecording("drop");
-    keepOn("draft", me, id, ""); keepOn("with", me, id, null); pick(id, null); kept.rooms.delete(id);
+    keepOn("draft", me, id, ""); keepOn("with", me, id, null); pick(id, null); kept.rooms.delete(id); void copies.put(me, id, null);
     sending.drop(entry => entry.chat === id); keepUnsaved(old => old.filter(row => row.chat !== id));
   }
   /** `at`: the message this chat is opened at, wherever it stands. */
@@ -522,7 +586,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     setError(""); setMadeSaid("");
     // What she says now stands at the end: the page goes there.
     if (shown.current?.id === id && shown.current.detached) void seek(id);
-    sending.add({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf, created: new Date().toISOString(), text: value, reply, links: things, attached, ask });
+    const now = Date.now(), entry = () => ({ key: crypto.randomUUID(), chat: id, owner: me, session: csrf });
+    sending.add({ ...entry(), created: new Date(now).toISOString(), text: value, reply, links: things, attached: attached && { ...attached, more: undefined }, ask });
+    // Each further file is a message of its own; a later time each keeps their order over a reload.
+    attached?.more?.forEach((file, at) => sending.add({ ...entry(), created: new Date(now + at + 1).toISOString(), text: "", reply: null, links: [], attached: { file } }));
     // Only once the outbox has it.
     if (attached) pick(id, null);
     field.current?.focus();
@@ -566,8 +633,8 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     if (ended) element!.scrollTop = element!.scrollHeight;
     const input = field.current; input?.focus(); input?.setSelectionRange(input.value.length, input.value.length);
   }
-  // What Lumen wrote is not hers to reword under Lumen's name; she can take it back.
-  const changeable = (message: Message) => message.sender === me && !message.note && !message.withdrawn && !message.voice && !message.lumen;
+  // What Lumen wrote, and what others said, is not hers to reword under their name; she can take it back.
+  const changeable = (message: Message) => message.sender === me && !message.note && !message.withdrawn && !message.voice && !message.lumen && !message.forwarded;
   const editSent = (message: Message) => edit({ message, text: message.text, bare: !!message.file || linked(message.id).length > 0 });
   const editUnsent = (entry: Sending) => edit({ entry, text: entry.text, bare: !!entry.attached || entry.links.length > 0 });
   function save() {
@@ -610,6 +677,15 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const aside = () => { if (matchMedia("(max-width: 760px)").matches) setSide(""); field.current?.focus(); };
   function addThing(card: Card) {
     setPending(old => old.some(row => row.kind === card.kind && row.id === card.id) || old.length >= 10 ? old : [...old, card]);
+    aside();
+  }
+  /** Files from the device: they wait above the input, after what waits there already. */
+  function attach(found: File[]) {
+    if (!found.length) return;
+    if (editing) return setError(tr("Beim Ändern einer Nachricht lässt sich nichts anhängen."));
+    if (!view || recording !== null) return;
+    setError("");
+    pick(open, added(files.current.get(open), found));
     aside();
   }
   async function record() {
@@ -690,9 +766,19 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
   const meet = useMeetings(open, head ? titleOf(head) : "", me, nameOf, () => setSide(""));
   const members = view?.members ?? [];
   const messages = view?.messages ?? [];
+  // Who writes here now: in the header, where a chat names its members; the others hear that one writes while one does.
+  const writing = useWriting(open, messages.at(-1));
+  const writers = writing.who.filter(id => id !== me && members.some(member => member.id === id)).map(nameOf);
+  const writes = !writers.length ? "" : !group ? tr("schreibt …") : writers.length === 1 ? say("{0} schreibt …", writers[0])
+    : writers.length === 2 ? say("{0} und {1} schreiben …", writers[0], writers[1]) : say("{0} Personen schreiben …", String(writers.length));
   const absent = people.filter(person => !members.some(member => member.id === person.id));
   const quoteName = (id: string) => id === me ? tr("Du") : nameOf(id);
   const author = (row: { sender: string; lumen?: boolean }) => row.lumen ? "Lumen" : quoteName(row.sender);
+  /** Whose words a forwarded message holds, and from which group; the group only for who is in it too. */
+  const origin = (from: NonNullable<Message["forwarded"]>) => {
+    const who = from.lumen ? "Lumen" : from.sender === me ? tr("dir") : nameOf(from.sender), place = chats?.find(row => row.id === from.chat);
+    return place?.kind === "group" ? say("Weitergeleitet von {0} aus „{1}“", who, place.name) : say("Weitergeleitet von {0}", who);
+  };
   const outgoing = queued.filter(entry => entry.owner === me);
   const stored = new Set(messages.map(message => message.key));
   // An entry leaves once the chat itself shows its message.
@@ -848,9 +934,23 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     </nav>
 
     <section className={"ch-stage" + (dropping ? " drop" : "")} aria-label={head ? titleOf(head) : tr("Chat")}
-      onDragOver={event => { if (view && !editing && event.dataTransfer.types.includes("text/lumen")) { event.preventDefault(); setDropping(true); } }}
+      onPaste={event => { const found = pasted(event.clipboardData, tr("Bild")); if (found.length) { event.preventDefault(); attach(found); } }}
+      onDragStart={() => { ownDrag.current = true; }} onDragEnd={() => { ownDrag.current = false; }}
+      onDragOver={event => {
+        const types = event.dataTransfer.types;
+        // A file is taken also where nothing can be attached right now: else the browser opens it and leaves Lumen.
+        if (!ownDrag.current && types.includes("Files") || view && !editing && types.includes("text/lumen")) { event.preventDefault(); setDropping(!!view && !editing); }
+      }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }}
-      onDrop={event => { const dropped = event.dataTransfer.getData("text/lumen"); setDropping(false); if (!dropped) return; event.preventDefault(); addThing(JSON.parse(dropped) as Card); }}>
+      onDrop={event => {
+        setDropping(false);
+        const thing = event.dataTransfer.getData("text/lumen");
+        if (thing) { event.preventDefault(); addThing(JSON.parse(thing) as Card); return; }
+        if (ownDrag.current || !event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        const found = dropped(event.dataTransfer);
+        if (found.length) attach(found); else setError(tr("Ein Ordner lässt sich nicht senden, nur einzelne Dateien."));
+      }}>
       {!head && <p className="ch-empty">{open ? tr("Wird geladen …") : tr("Wähle links einen Chat.")}</p>}
       {head && <>
         <header className="ch-head">
@@ -859,7 +959,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             {face(head)}
             <span className="ch-title">
               <h2>{titleOf(head)}</h2>
-              <small>{group ? head.members.map(member => member.id === me ? tr("du") : nameOf(member.id)).join(", ") : tr("Info")}</small>
+              <small className={writes ? "ch-writing" : undefined}>{writes || (group ? head.members.map(member => member.id === me ? tr("du") : nameOf(member.id)).join(", ") : tr("Info"))}</small>
             </span>
           </button>
           {meet.head}
@@ -909,11 +1009,12 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                     <div className="ch-bubble">
                       {message.lumen ? <span className="ch-sender ch-by"><LumenHalo size={14} />Lumen<small>{behalf}</small></span>
                         : !own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
+                      {message.forwarded && <span className="ch-forwarded"><Forward size={12} aria-hidden="true" />{origin(message.forwarded)}</span>}
                       {message.withdrawn && <p className="ch-withdrawn">{tr("Nachricht zurückgenommen")}</p>}
                       {message.reply && (message.quote
                         ? <button className={"ch-quote p" + tint(message.quote.sender)} onClick={() => setWanted(message.reply!)}><b>{author(message.quote)}</b><span>{snippet(message.quote, linked(message.reply)[0])}</span></button>
                         : <span className="ch-quote"><span>{tr("Nachricht von vor deinem Beitritt")}</span></span>)}
-                      {message.text && <p>{spoken(message.text, message.mentions)}</p>}
+                      {message.text && <Words text={message.text} mark={words => spoken(words, message.mentions)} />}
                       {message.file && (message.voice ? <Voice src={src} seconds={message.voice} /> : <Attached src={src} file={message.file} />)}
                       {linked(message.id).map((link, at) => <LinkCard key={at} card={link} />)}
                       <span className="ch-meta">{pinned && <span role="img" aria-label={tr("angeheftet")} title={tr("angeheftet")}><Pin size={11} aria-hidden="true" /></span>}{message.edited && <span>{tr("bearbeitet")}</span>}<time dateTime={message.created}>{clock(message.created)}</time>{own && !message.withdrawn && <Ticks state={arrival(message, members, names, me)} />}</span>
@@ -935,6 +1036,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                   {menu === key && !message.withdrawn && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
                     {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
                     <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
+                    <button className="ch-quiet" onClick={() => { setForwarding(message); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
                     <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
                     <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
                     {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => editSent(message)}>{tr("Ändern")}</button>}
@@ -954,7 +1056,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
                 <div className="ch-line">
                   <div className="ch-bubble">
                     {entry.reply && <span className={"ch-quote p" + tint(entry.reply.sender)}><b>{author(entry.reply)}</b><span>{snippet(latest(entry.reply), linked(entry.reply.id)[0])}</span></span>}
-                    {entry.text.trim() && <p>{entry.text.trim()}</p>}
+                    {entry.text.trim() && <Words text={entry.text.trim()} />}
                     {entry.attached && <span className="ch-file"><FileText size={22} aria-hidden="true" /><span>
                       <b>{entry.attached.voice ? say("Sprachnachricht {0}", mmss(entry.attached.voice)) : entry.attached.file.name}</b><small>{bytes(entry.attached.file.size)}</small>
                     </span></span>}
@@ -994,10 +1096,7 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             <span className="ch-quote"><b>{tr("Nachricht ändern")}</b><span>{editing.message ? snippet(latest(editing.message), linked(editing.message.id)[0]) : editing.entry!.text || editing.entry!.attached?.file.name}</span></span>
             <button type="button" aria-label={tr("Ändern abbrechen")} onClick={() => { setEditing(null); field.current?.focus(); }}><X size={18} aria-hidden="true" /></button>
           </div>}
-          {!editing && waiting && <div className="ch-waiting">
-            <span>{waiting.voice ? say("Sprachnachricht {0}", mmss(waiting.voice)) : waiting.file.name}</span>
-            <button type="button" disabled={busy} aria-label={tr("Anhang entfernen")} onClick={() => pick(open, null)}><X size={18} aria-hidden="true" /></button>
-          </div>}
+          {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
               onClick={() => setPending(old => old.filter(row => row !== card))}>
@@ -1020,16 +1119,15 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
             <button type="button" className="ch-quiet" onClick={() => stopRecording("drop")}>{tr("Verwerfen")}</button>
             <button type="button" className="primary ch-send" aria-label={tr("Sprachnachricht senden")} title={tr("Sprachnachricht senden")} onClick={() => stopRecording("send")}><SendHorizontal size={20} aria-hidden="true" /></button>
           </div> : <div className="ch-input">
-            <input ref={picker} type="file" hidden onChange={event => {
-              const file = event.target.files?.[0];
+            <input ref={picker} type="file" multiple hidden onChange={event => {
+              const found = Array.from(event.target.files ?? []);
               event.target.value = "";
-              if (file) pick(open, { file });
-              aside();
+              attach(found);
             }} />
             {!editing && <button type="button" className="ch-round quiet" disabled={!view || busy} aria-label={tr("Anhängen: etwas aus Lumen oder vom Gerät")} title={tr("Anhängen: etwas aus Lumen oder vom Gerät")} onClick={() => setSide("add")}><Plus size={22} aria-hidden="true" /></button>}
             <textarea ref={field} rows={1} maxLength={8000} aria-label={tr("Nachricht")} placeholder={tr("Nachricht")} value={value}
               aria-autocomplete="list" aria-controls={markedId ? "ch-mentions" : undefined} aria-activedescendant={markedId}
-              onChange={event => { write(event.target.value); setCaret(event.target.selectionStart); setChoice(0); if (event.target.value[shut] !== "@") setShut(-1); }}
+              onChange={event => { write(event.target.value); writing.say(event.target.value); setCaret(event.target.selectionStart); setChoice(0); if (event.target.value[shut] !== "@") setShut(-1); }}
               onSelect={event => setCaret(event.currentTarget.selectionStart)} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
               onKeyDown={event => {
                 if (event.nativeEvent.isComposing) return;
@@ -1091,6 +1189,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
         </> : <p className="ch-name">{titleOf(view)}</p>}
         <button className="secondary" disabled={busy} onClick={() => void change("/mute", { muted: !view.muted })}>{view.muted ? tr("Stummschaltung aufheben") : tr("Stumm schalten")}</button>
         <small>{!view.muted ? tr("Neue Nachrichten stehen auch in den Mitteilungen.") : group ? tr("Stumm: Mitteilung nur, wenn dich jemand mit @ erwähnt.") : tr("Stumm: keine Mitteilungen aus diesem Chat.")}</small>
+        {watch && <>
+          <button className="secondary" disabled={busy} onClick={() => watch(view.id)}>{tr("Lumen achtet hier auf Nachrichten")}</button>
+          <small>{tr("Du richtest eine Routine ein: Lumen liest, wenn andere hier schreiben, und handelt mit deinen Rechten. Senden und Ändern brauchen dein Erlauben.")}</small>
+        </>}
         {group && <>
         <h3>{say("{0} Personen", String(members.length))}</h3>
         <ul className="ch-members">
@@ -1122,6 +1224,10 @@ export function Chat({ me, jump }: { me: string; jump?: { id: string; task?: str
     {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={making.text} links={linked(making.id)}
       project={view.project} close={() => setMaking(null)}
       done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
+    {forwarding && view && <ForwardDialog from={view.id} message={forwarding.id!} what={snippet(latest(forwarding), linked(forwarding.id)[0])}
+      chats={(chats ?? []).map(chat => ({ id: chat.id, title: titleOf(chat), group: chat.kind === "group", icon: chat.icon, person: partner(chat.members) }))}
+      close={() => setForwarding(null)}
+      done={target => { setForwarding(null); setMadeSaid(say("Weitergeleitet an „{0}“.", target.title)); queue.current?.request(); }} />}
     {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = undefined; setDialog(""); }}>
       <p className="muted">{tr("Mit einer Person auf diesem Server.")}</p>
       {!people.length && <p className="muted">{tr("Auf diesem Server gibt es noch kein weiteres Konto.")}</p>}

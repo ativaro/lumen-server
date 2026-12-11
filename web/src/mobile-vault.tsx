@@ -45,7 +45,7 @@ export function MobileVaultRequest({userId,id}:{userId:string;id:string}) {
   },[userId,id,reload]);
   return <section className="mobile-vault-request"><h1>{tr("Lumen Zugriff prüfen")}</h1>
     <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.")}</p>
-    {error?<p role="alert">{error}</p>:request?<VaultRequestContent userId={userId} request={request} shared={shared} persistentUnlock={false} refresh={async()=>setReload(v=>v+1)}/>:<p role="status">{tr("Anfrage wird geprüft …")}</p>}
+    {error?<p role="alert">{tr(error)}</p>:request?<VaultRequestContent userId={userId} request={request} shared={shared} persistentUnlock={false} refresh={async()=>setReload(v=>v+1)}/>:<p role="status">{tr("Anfrage wird geprüft …")}</p>}
     <div className="mobile-vault-request-actions">{request?.state==="pending"&&request.target_approval_required&&<button type="button" className="secondary" onClick={()=>{
       void api(`/vault/assistant/requests/${request.id}/decline`,{}).then(()=>setReload(v=>v+1)).catch(e=>setError(e.message));
     }}>{tr("Ablehnen")}</button>}
@@ -84,9 +84,9 @@ function MobileVault() {
     return () => window.removeEventListener("beforeunload", beforeUnload);
   }, [dirty]);
   return <main className="mobile-vault" aria-label="Lumen Vault">
-    {error && <div role="alert" className="mobile-vault-error">{error}</div>}
+    {error && <div role="alert" className="mobile-vault-error">{tr(error)}</div>}
     {expired ? <p>{tr("Schließe den Tresor und verbinde dich in Lumen Mobile erneut mit dem Server.")}</p>
-      : selection.error ? <p role="alert">{selection.error}</p>
+      : selection.error ? <p role="alert">{tr(selection.error)}</p>
       : profile ? selection.id ? <MobileVaultRequest key={profile.user.id} userId={profile.user.id} id={selection.id}/>
         : <VaultPage userId={profile.user.id} action={action} dirty={setDirty} persistentUnlock={false}/>
       : <p role="status">{tr("Lumen Vault wird geladen …")}</p>}

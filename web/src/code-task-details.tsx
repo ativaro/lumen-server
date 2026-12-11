@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Square,X} from 'lucide-react';
 import {api,states,type Task} from './api';
-import {tr,locale} from './i18n';
+import {tr,locale, order } from './i18n';
 import {Answer,ConversationHistory} from './conversations';
 import {ToolActivity} from './tool-activity';
 import {MemorySources} from './memory-sources';
@@ -37,7 +37,7 @@ export function CodeTaskDetails({task,changed,close,children,changes=true}:{task
     }}><Square size={16}/>{tr('Durchlauf stoppen')}</button>}
     <ToolActivity task={task}/><MemorySources task={task} navigation={false}/>
     <details className="task-input"><summary>{tr('Auftrag und verwendeter Kontext')}</summary>
-      <ConversationHistory task={task}/><p className="proposal-text">{task.prompt}</p>
+      <ConversationHistory task={task}/><p className="proposal-text">{order(task.prompt)}</p>
       {task.attachments?.map((source,index)=><p key={index} className="muted">{source.title} · {tr('Version')} {source.revision}</p>)}
     </details>
     {children}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { HardDrive, Database, ShieldCheck, Plus, Cloud, Network, Pencil } from "lucide-react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, storageName } from "./i18n";
 import { StorageWizard } from "./storage-wizard";
 import "./storage.css";
 import { StorageEditor } from "./storage-editor";
@@ -90,9 +90,7 @@ export function StorageSettings({
                   <div className="storage-card-icon">{t.kind==="s3"?<Cloud size={22}/>:t.kind==="filesystem"?<Network size={22}/>:<HardDrive size={22}/>}</div>
                   <div>
                     <strong>
-                      {t.kind === "local" || t.kind === "rest"
-                        ? tr(t.name)
-                        : t.name}
+                      {storageName(t.name)}
                     </strong>
                     <small>
                       {t.kind === "s3"
@@ -108,7 +106,7 @@ export function StorageSettings({
                     {t.capacity.used !== undefined && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}
                     <div className="storage-tags">{Object.entries(state.classes).filter(([, id]) => id === t.id).map(([category]) => <span key={category}>{tr(({data: "Drive", photos: "Photos", app_data: "Anwendungsdaten", vault: "Tresore", backup: "Backups"} as Record<string,string>)[category] || category)}</span>)}</div>
                     <div className="storage-card-actions">
-                      {t.kind !== "rest" && <button className="secondary" disabled={busy} onClick={() => setEditing(t)} aria-label={tr("Bearbeiten") + ": " + t.name}><Pencil size={16}/>{tr("Bearbeiten")}</button>}
+                      {t.kind !== "rest" && <button className="secondary" disabled={busy} onClick={() => setEditing(t)} aria-label={tr("Bearbeiten") + ": " + storageName(t.name)}><Pencil size={16}/>{tr("Bearbeiten")}</button>}
                       <button className="text-button" disabled={busy} onClick={() => void run(async () => { await api("/storage/targets/" + t.id + "/check", {}); }, tr("Speicherziel erfolgreich geprüft."))}>{tr("Verbindung prüfen")}</button>
                     </div>
                   </div>
@@ -117,7 +115,7 @@ export function StorageSettings({
 
           </div>
           <h3>{tr("Hier speichert Lumen neue Daten")}</h3>
-          <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{state.targets.find(t=>t.id===state.classes[key])?.name || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
+          <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{storageName(state.targets.find(t=>t.id===state.classes[key])?.name ?? "") || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
           <p className="muted">{tr("Vorhandene Dateien werden nicht verschoben. Bereits verbundene Geräte behalten ihr Backup-Ziel.")}</p>
           <details className="storage-management"><summary>{tr("Zuordnung ändern")}</summary>
               <div className="storage-classes">
@@ -202,9 +200,7 @@ export function StorageSettings({
                             )
                             .map((t) => (
                               <option value={t.id} key={t.id} disabled={t.capacity.state === "unavailable"}>
-                                {t.kind === "local" || t.kind === "rest"
-                                  ? tr(t.name)
-                                  : t.name}
+                                {storageName(t.name)}
                                 {t.capacity.state === "unavailable" && ` · ${tr("Speicher nicht erreichbar")}`}
                               </option>
                             ))}
@@ -372,7 +368,7 @@ export function VaultStorageSetup({
       </h2>
       <p>
         {state.ready
-          ? state.name
+          ? storageName(state.name ?? "")
           : tr(
               "Verbinde ein Datenvolume, NAS oder S3. Die Systemplatte bleibt für Lumen frei. Bestehende Tresore kannst du weiterhin lesen und exportieren.",
             )}
@@ -459,7 +455,7 @@ export function VaultStorageSetup({
                 <option value="">{tr("Speicherziel wählen")}</option>
                 {targets.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name}
+                    {storageName(t.name)}
                   </option>
                 ))}
               </select>

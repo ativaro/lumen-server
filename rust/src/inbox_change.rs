@@ -1,0 +1,200 @@
+//! One change of a mail in the mailbox itself: read or unread, the Favorit star, a move to another folder.
+//! The tool `lumen_inbox_change` of a conversation and the step `mail_change` of a run nobody watches
+//! (`acts_mail`) take it the same way: through the Inbox's own receipt (`mail_actions::perform`), which is
+//! written before the mailbox is asked and never repeats an outcome that stayed unclear. Nothing is sent or
+//! deleted here, and the server decides nothing: the model names the one change.
+use crate::{
+    access::{Database, ToolCall},
+    api::{ApiError, invalid},
+    mail_actions::{Action, Selection},
+    mail_folders::Principal,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// The change as the model names it. `folder` is the folder identity of `lumen_inbox_folders`, and only
+/// for a move.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Change {
+    pub message_id: Uuid,
+    pub revision: i64,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+impl Change {
+    /// A stored step has its kind next to these fields.
+    pub(crate) fn from_step(step: &Value) -> Result<Self, ApiError> {
+        let mut fields = step.clone();
+        fields.as_object_mut().ok_or_else(invalid)?.remove("kind");
+        serde_json::from_value(fields).map_err(|_| invalid())
+    }
+
+    /// The change as the Inbox takes it, with the identity of its receipt.
+    pub(crate) fn action(&self, operation: Uuid) -> Result<Action, ApiError> {
+        let moving = self.action == "move";
+        if self.revision < 1
+            || !matches!(
+                self.action.as_str(),
+                "read" | "unread" | "star" | "unstar" | "move"
+            )
+            || moving != self.folder.is_some()
+        {
+            return Err(invalid());
+        }
+        if let Some(folder) = &self.folder {
+            crate::mail_transport::mailbox_name(folder)?;
+        }
+        Ok(Action {
+            operation_id: operation,
+            messages: vec![Selection {
+                id: self.message_id,
+                revision: self.revision,
+            }],
+            action: self.action.clone(),
+            destination: self.folder.clone(),
+        })
+    }
+
+    /// What taking this change back is, for a mail that stood as `before` and has `revision` now.
+    pub(crate) fn inverse(&self, before: &Value, revision: i64) -> Self {
+        let (action, folder) = match self.action.as_str() {
+            "read" | "unread" => (
+                if before["unread"] == true {
+                    "unread"
+                } else {
+                    "read"
+                },
+                None,
+            ),
+            "star" | "unstar" => (
+                if before["favorite"] == true {
+                    "star"
+                } else {
+                    "unstar"
+                },
+                None,
+            ),
+            _ => ("move", before["folder"].as_str().map(str::to_owned)),
+        };
+        Self {
+            message_id: self.message_id,
+            revision,
+            action: action.into(),
+            folder,
+        }
+    }
+}
+
+/// The mail as one change left it.
+pub(crate) fn mail(receipt: &Value) -> Value {
+    let row = &receipt["results"][0];
+    json!({"reference_id":row["reference_id"],"reference_revision":row["reference_revision"],
+        "folder":row["folder"],"favorite":row["favorite"],"unread":row["unread"]})
+}
+
+/// What the model learns of its change: how it ended and the mail as it stands now.
+fn told(receipt: &Value) -> Value {
+    let note = match receipt["state"].as_str() {
+        Some("accepted") => {
+            "Die Mail ist im Postfach geändert. Weitere Änderungen nur mit der neuen reference_revision."
+        }
+        Some("uncertain") => {
+            "Ob sich etwas geändert hat, ist unklar. Lumen versucht es nicht noch einmal. Lies die Mail neu, bevor du etwas darüber sagst."
+        }
+        _ => "Nichts wurde geändert.",
+    };
+    let mut value = mail(receipt);
+    value["state"] = receipt["state"].clone();
+    value["detail"] = receipt["detail"].clone();
+    value["note"] = json!(note);
+    value
+}
+
+/// `lumen_inbox_change` in a conversation the person watches. In a run nobody watches the contract
+/// refuses it (`acts::offered`): there the same change is the step `mail_change` of `lumen_act`.
+pub(crate) async fn tool(
+    db: &Database,
+    call: ToolCall,
+    operation: Option<Uuid>,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    let change: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let action = change.action(operation.ok_or_else(invalid)?)?;
+    // The mailbox answers while no lock is held on the task; every transaction of the change proves the call again.
+    call.finish().await?;
+    crate::mail_actions::perform(db, Principal::Call(proof), action)
+        .await
+        .map(|receipt| told(&receipt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(action: &str, folder: Option<&str>) -> Change {
+        Change {
+            message_id: Uuid::nil(),
+            revision: 3,
+            action: action.into(),
+            folder: folder.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn only_a_move_names_a_folder_and_only_the_five_changes_exist() {
+        for action in ["read", "unread", "star", "unstar"] {
+            assert!(change(action, None).action(Uuid::nil()).is_ok(), "{action}");
+            assert!(
+                change(action, Some("QXJjaGl2ZQ"))
+                    .action(Uuid::nil())
+                    .is_err()
+            );
+        }
+        assert!(
+            change("move", Some("QXJjaGl2ZQ"))
+                .action(Uuid::nil())
+                .is_ok()
+        );
+        assert!(change("move", None).action(Uuid::nil()).is_err());
+        assert!(change("move", Some("***")).action(Uuid::nil()).is_err());
+        for other in ["delete", "trash", "send", "archive", "flag", ""] {
+            assert!(change(other, None).action(Uuid::nil()).is_err(), "{other}");
+        }
+        let mut stale = change("read", None);
+        stale.revision = 0;
+        assert!(stale.action(Uuid::nil()).is_err());
+    }
+
+    #[test]
+    fn the_way_back_restores_what_stood_before_and_nothing_else() {
+        let before = json!({"unread":true,"favorite":false,"folder":"SU5CT1g"});
+        let back = |action: &str| change(action, None).inverse(&before, 9);
+        assert_eq!(back("read").action, "unread");
+        assert_eq!(back("unread").action, "unread");
+        assert_eq!(back("star").action, "unstar");
+        assert_eq!(back("unstar").action, "unstar");
+        let moved = change("move", Some("QXJjaGl2ZQ")).inverse(&before, 9);
+        assert_eq!(
+            (
+                moved.action.as_str(),
+                moved.folder.as_deref(),
+                moved.revision
+            ),
+            ("move", Some("SU5CT1g"), 9)
+        );
+        assert!(moved.action(Uuid::nil()).is_ok());
+    }
+
+    #[test]
+    fn a_stored_step_reads_without_its_kind() {
+        let step =
+            json!({"kind":"mail_change","message_id":Uuid::nil(),"revision":2,"action":"star"});
+        let change = Change::from_step(&step).ok().unwrap();
+        assert_eq!((change.action.as_str(), change.revision), ("star", 2));
+        assert!(Change::from_step(&json!({"kind":"mail_change","message_id":Uuid::nil(),"revision":2,"action":"star","why":"x"})).is_err());
+    }
+}

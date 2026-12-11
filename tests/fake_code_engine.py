@@ -44,11 +44,13 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path == "/global/health":
             return self.reply({"healthy": True})
-        if path == "/config/providers":
-            return self.reply({"providers": [{"id": "prov", "models": {"m1": {"api": {"id": "m1", "npm": "pkg"}}}}]})
         if path == "/session" and self.command == "POST":
-            identity = "ses_fake%d" % (len(SESSIONS) + 1)
-            SESSIONS[identity] = {"id": identity, "title": json.loads(body or b"{}").get("title"), "time": {"updated": time.time()}}
+            title = json.loads(body or b"{}").get("title")
+            if title == "second, slowly":
+                time.sleep(1.5)  # the real engine needs seconds until a new conversation stands
+            # Every conversation starts its own engine here, which counts from one again: a test that needs two names one.
+            identity = "ses_second" if title in ("second", "second, slowly") else "ses_fake%d" % (len(SESSIONS) + 1)
+            SESSIONS[identity] = {"id": identity, "title": title, "time": {"updated": time.time()}}
             return self.reply(SESSIONS[identity])
         if path.startswith("/session/") and path.count("/") == 2 and self.command == "GET":
             identity = path.split("/")[2]
@@ -86,4 +88,6 @@ if __name__ == "__main__":
     assert sys.argv[1] == "isolate" and len(sys.argv) == 3
     START = json.loads(sys.argv[2])
     PROFILE = laid()
+    # The real engine takes seconds to listen; a test that asks meanwhile sets how long.
+    time.sleep(json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]).get("start_seconds", 0))
     ThreadingHTTPServer(("127.0.0.1", START["scope"]["port"]), Handler).serve_forever()

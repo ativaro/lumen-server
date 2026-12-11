@@ -383,3 +383,12 @@ def test_native_unreadable_schedule_tells_the_owner_once_and_keeps_the_routine(c
     assert listed["schedule_invalid"] is True and listed["enabled"] is True
     with connection() as db:
         db.execute("UPDATE routines SET enabled=false WHERE id=%s", (row["id"],))  # leave no due leftover behind
+
+
+def test_one_look_of_the_clock_serves_every_due_routine(clock):
+    client, user = account()
+    due = [ready(client)["id"] for _ in range(45)]
+    assert clock() == 45
+    with connection() as db:
+        served = db.execute("SELECT count(DISTINCT routine_id) n FROM tasks WHERE routine_id=ANY(%s)", (due,)).fetchone()["n"]
+    assert served == 45 and clock() == 0

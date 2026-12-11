@@ -48,9 +48,20 @@ export function ProviderSetup({
     [modelError, setModelError] = useState(""),
     [manualModel, setManualModel] = useState(false),
     [busy, setBusy] = useState(false),
+    [checking, setChecking] = useState(false),
+    [cancelled, setCancelled] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
   const modelRequest = useRef<AbortController | null>(null);
+  // The check on saving has no clock in the browser: the server ends it, or the person with "Abbrechen".
+  const setupRequest = useRef<AbortController | null>(null);
+  const submit = useRef<HTMLButtonElement>(null);
+  const focusSubmit = useRef(false);
+  useEffect(() => {
+    if (busy || !focusSubmit.current) return;
+    focusSubmit.current = false;
+    submit.current?.focus();
+  }, [busy]);
   useEffect(() => {
     let active = true;
     clearModels();
@@ -76,6 +87,9 @@ export function ProviderSetup({
     return () => {
       active = false;
       modelRequest.current?.abort();
+      const request = setupRequest.current;
+      setupRequest.current = null;
+      request?.abort();
     };
   }, []);
   const provider = choice === "custom" ? custom : choice;
@@ -111,6 +125,21 @@ export function ProviderSetup({
       if (!request.signal.aborted) setModelError((e as Error).message);
     } finally {
       if (!request.signal.aborted) setModelsLoading(false);
+    }
+  }
+  // The person ended the check. The server may have saved just before it saw that: show what is there, not what was meant.
+  async function afterCancel(before: string | null) {
+    setChecking(false);
+    try {
+      const connection = await api<Connection>("/provider");
+      if (connection.verified_at === before) return setCancelled(true);
+      setSaved(connection);
+      setKey("");
+      setModel(connection.model);
+      onVerified?.(Boolean(connection.configured && connection.verified_at));
+      setMessage(tr("Bereit. ") + (connection.model_name || connection.model) + tr(" hat geantwortet."));
+    } catch (e) {
+      setError((e as Error).message);
     }
   }
   function changeAddress(value: string) {
@@ -177,7 +206,12 @@ export function ProviderSetup({
       <form
         onSubmit={async (e) => {
           e.preventDefault();
+          const request = new AbortController();
+          const before = saved?.verified_at ?? null;
+          setupRequest.current = request;
           setBusy(true);
+          setChecking(true);
+          setCancelled(false);
           modelRequest.current?.abort();
           setModelsLoading(false);
           setError("");
@@ -192,7 +226,11 @@ export function ProviderSetup({
                 model,
                 clear_key: false,
               },
+              "POST",
+              request.signal,
+              { untimed: true },
             );
+            setChecking(false);
             setKey("");
             setModel(result.model.id);
             const connection = await api<Connection>("/provider");
@@ -202,9 +240,11 @@ export function ProviderSetup({
               tr("Bereit. ") + result.model.name + tr(" hat geantwortet."),
             );
           } catch (e) {
-            setError((e as Error).message);
+            if (!request.signal.aborted) setError((e as Error).message);
+            else if (setupRequest.current === request) await afterCancel(before);
           } finally {
             setBusy(false);
+            setChecking(false);
           }
         }}
       >
@@ -251,7 +291,7 @@ export function ProviderSetup({
                   type="url"
                   value={base}
                   onChange={(e) => changeAddress(e.target.value)}
-                  placeholder="https://dein-anbieter.example/v1"
+                  placeholder={tr("https://dein-anbieter.example/v1")}
                 />
               </label>
             )}
@@ -298,7 +338,7 @@ export function ProviderSetup({
             </div>
           </div>
           <div className="connection-submit">
-            <button className="primary" type="submit" disabled={!provider}>
+            <button ref={submit} className="primary" type="submit" disabled={!provider}>
               {busy ? (
                 <LoaderCircle className="spin" size={18} />
               ) : (
@@ -439,13 +479,26 @@ export function ProviderSetup({
             )}
           </details>
         </fieldset>
-        {busy && (
-          <p role="status" className="connection-feedback">
-            {tr(
-              "Modell auswählen und Antwort prüfen. Das kann etwa eine Minute dauern.",
-            )}
-          </p>
+        {checking && (
+          <div className="connection-submit">
+            <p role="status">
+              {tr(
+                "Modell auswählen und Antwort prüfen. Bei einem langsamen Modell kann das länger dauern; mit „Abbrechen“ brichst du ab.",
+              )}
+            </p>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                focusSubmit.current = true;
+                setupRequest.current?.abort();
+              }}
+            >
+              {tr("Abbrechen")}
+            </button>
+          </div>
         )}
+        {cancelled && <p role="status">{tr("Abgebrochen.")}</p>}
         {error && (
           <p role="alert" className="error">
             {error}

@@ -361,6 +361,47 @@ async fn housekeeping(db: &Database) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// The kinds of event that only say that something happened: once the routines that wait for them have seen them,
+/// nothing reads them again. Every other kind is read later (the history of a file or a run, the device sync of files
+/// and memory, the trail of a project) and stays.
+const PASSING: [&str; 8] = [
+    "chat.message",
+    "chat.changed",
+    "mail.received",
+    "inbox.changed",
+    "calendar.changed",
+    "notification.created",
+    "notification.changed",
+    "photos.changed",
+];
+/// How many events one step looks at: a large stock goes in many short statements.
+const PORTION: i64 = 2000;
+
+/// One portion of the events after `after`: those of a passing kind that are older than 14 days and processed go.
+/// Processed: no routine that is switched on still has it ahead of it (`routines.last_event`; switching one on starts
+/// at that moment). The newest event of an owner stays, so that no reader's place is ever ahead of the server.
+/// Returns where the next portion begins (0: no old event is left to look at) and how many went.
+async fn forget_events(db: &Database, after: i64) -> Result<(i64, i64), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let done: (i64, i64) = sqlx::query_as("WITH page AS MATERIALIZED (SELECT id,created<now()-interval '14 days' AS old FROM events WHERE id>$1 ORDER BY id LIMIT $2),
+        gone AS (DELETE FROM events e WHERE e.id=ANY(ARRAY(SELECT id FROM page WHERE old)) AND e.kind=ANY($3)
+          AND (SELECT n.id FROM events n WHERE n.data_owner=e.data_owner ORDER BY n.id DESC LIMIT 1)>e.id
+          AND NOT EXISTS(SELECT 1 FROM routines r WHERE r.enabled AND r.ended IS NULL AND r.last_event<e.id
+            AND (r.trigger=e.kind OR r.only_new AND r.trigger IN ('interval','schedule') AND e.kind=ANY($4))
+            AND (e.kind<>'chat.message' OR e.payload->>'routine'=r.id::text)
+            AND (r.user_id=e.owner_user_id OR e.owner_project_id IS NOT NULL AND lumen_data_actor_role(e.data_owner,r.user_id) IS NOT NULL))
+          RETURNING 1)
+        SELECT CASE WHEN count(*)=$2 AND bool_or(old) THEN max(id) ELSE 0 END,(SELECT count(*) FROM gone) FROM page")
+        .bind(after)
+        .bind(PORTION)
+        .bind(&PASSING[..])
+        .bind(&crate::routine_jobs::NEWS[..])
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
 /// Jobs of a pruned worker were cut off mid-body. Bodies fence on task state or are
 /// idempotent, so a bounded retry finishes them; repeated crashes end as failed.
 pub(crate) async fn stalled(db: &Database) -> Result<usize, ApiError> {
@@ -610,6 +651,7 @@ async fn tick(
     count: u64,
     runtime: &mut Option<tokio::task::JoinHandle<()>>,
     routine: &mut Option<tokio::task::JoinHandle<()>>,
+    forgotten: &mut i64,
 ) {
     pending(shared).await;
     // Beside the clock, one at a time: the routine tick may wait (for Lumen's computer, for a source), and jobs
@@ -618,6 +660,12 @@ async fn tick(
         *routine = Some(tokio::spawn(routines()));
     }
     report("devices", super::devices::tick(&shared.db).await);
+    // Old events: once an hour from the front, then one portion with every tick until through.
+    if (*forgotten > 0 || count % 1800 == 1)
+        && let Some((next, _)) = report("events", forget_events(&shared.db, *forgotten).await)
+    {
+        *forgotten = next;
+    }
     if count.is_multiple_of(5) {
         report("requests", crate::service_calls::lapse(&shared.db).await);
         report("stalled", stalled(&shared.db).await);
@@ -653,6 +701,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
     let mut count = 0u64;
     let mut runtime = None;
     let mut routine = None;
+    let mut forgotten = 0;
     let mut lock: Option<PgConnection> = None;
     while !*stopped.borrow() {
         if let Some(connection) = lock.as_mut()
@@ -668,7 +717,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
         }
         if lock.is_some() {
             count += 1;
-            tick(&shared, count, &mut runtime, &mut routine).await;
+            tick(&shared, count, &mut runtime, &mut routine, &mut forgotten).await;
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
@@ -815,6 +864,11 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
             json!({"learned": learned.map_err(failed).is_ok()})
         }
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
+        step if step.starts_with("events:") => {
+            let after = step[7..].parse().map_err(|_| "Invalid events step")?;
+            let (next, deleted) = forget_events(db, after).await.map_err(failed)?;
+            json!({"next": next, "deleted": deleted})
+        }
         "storage" => json!({"collected": super::storage::collect(db).await.map_err(failed)?}),
         "engines" => json!({"removed": crate::engine_process::sweep(db).await.map_err(failed)?}),
         "requests" => {

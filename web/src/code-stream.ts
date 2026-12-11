@@ -1,4 +1,5 @@
 import {api,csrf} from './api';
+import {tr} from './i18n';
 import type {CodeMessage} from './code-chat';
 
 type Listener={snapshot:(messages:CodeMessage[],permissions:any[],questions:any[])=>void;message:(message:CodeMessage)=>void;remove:(id:string)=>void;requests:(permissions:any[],questions:any[])=>void;error:(error:Error|null)=>void};
@@ -26,8 +27,8 @@ export async function watchCodeConversation(base:string,session:string,listener:
   }
   try{
    const response=await fetch('/api'+base+'/engine/session/'+session+'/events',{signal,headers:csrf?{'X-Lumen-CSRF':csrf}:{}});
-   if(!response.ok)throw Object.assign(Error((await response.json()).detail||'OpenCode-Verbindung fehlgeschlagen.'),{status:response.status});
-   if(!response.body)throw Error('Der Browser unterstützt diesen Ereignisstrom nicht.');
+   if(!response.ok)throw Object.assign(Error(tr((await response.json()).detail||'OpenCode-Verbindung fehlgeschlagen.')),{status:response.status});
+   if(!response.body)throw Error(tr('Der Browser unterstützt diesen Ereignisstrom nicht.'));
    reader=response.body.getReader();
    const values=await Promise.all([api<CodeMessage[]>(base+'/engine/session/'+session+'/message?limit=50',undefined,undefined,signal),api<any[]>(base+'/engine/permission?session='+session,undefined,undefined,signal),api<any[]>(base+'/engine/question?session='+session,undefined,undefined,signal)]);
    if(!active())break;
@@ -36,7 +37,7 @@ export async function watchCodeConversation(base:string,session:string,listener:
    while(active()){
     const chunk=await reader.read();if(chunk.done)break;
     buffer+=decoder.decode(chunk.value,{stream:true});
-    if(buffer.length>2*1024*1024)throw Error('OpenCode-Ereignis ist zu groß.');
+    if(buffer.length>2*1024*1024)throw Error(tr('OpenCode-Ereignis ist zu groß.'));
     let end:number;
     while((end=buffer.indexOf('\n\n'))>=0){
      const frame=buffer.slice(0,end);buffer=buffer.slice(end+2);

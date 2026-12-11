@@ -3,6 +3,8 @@
 from concurrent.futures import ThreadPoolExecutor
 import time
 
+import httpx
+
 from test_rust_provider_models import runtime as runtime
 from test_rust_api import rust_server as rust_server, auth
 from test_auth import account
@@ -75,6 +77,43 @@ def test_image_setup_rechecks_current_settings_and_is_exclusive(runtime):
         reply = future.result(timeout=4)
     assert reply.status_code == 409, reply.text
     assert engine.load_config(user["id"]) == changed and not list(root.rglob("pid"))
+
+
+def test_image_setup_goes_with_its_caller_and_frees_the_person(runtime):
+    """The image check is built like the connection check: its lock (one per person) and its engine belong to the request.
+    When the caller goes away (tab closed, "Abbrechen") the check ends with it, nothing is saved, and the person can start
+    the next one at once."""
+    client, root = runtime
+    owner, user = setup()
+    before = engine.load_config(user["id"])
+    headers = auth(owner)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(
+            client.put,
+            "/api/provider/vision",
+            headers=headers,
+            json=dict(provider="deadline", model="one", api_key="private-image-key"),
+            timeout=4,
+        )
+        deadline = time.monotonic() + 3
+        while not list(root.rglob("image-prompt.json")) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert list(root.rglob("image-prompt.json"))
+        assert client.get("/api/provider/models", headers=headers).status_code == 429
+        # The caller gives up (a read timeout closes the connection).
+        assert isinstance(pending.exception(timeout=10), httpx.ReadTimeout)
+    deadline = time.monotonic() + 5
+    while True:
+        status = client.get("/api/provider/models", headers=headers).status_code
+        if status != 429 or time.monotonic() > deadline:
+            break
+        time.sleep(0.1)
+    assert status == 200, "the lock of the person outlived the request"
+    deadline = time.monotonic() + 5
+    while list(root.rglob("pid")) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert not list(root.rglob("pid")), "the engine of the check outlived the request"
+    assert engine.load_config(user["id"]) == before
 
 
 def test_image_setup_rejects_csrf_and_device_clients(runtime):

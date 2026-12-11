@@ -33,14 +33,10 @@ async page => {
   await failed.waitFor();
   assert(!await rows.count() && !await none.count() && await retry.isVisible(), 'With nothing stored a failed read is not an empty mailbox');
 
-  await page.goto(base + '&busy=2');
-  await arrived.waitFor({timeout:6000});
-  assert(!await page.getByRole('alert').count() && !await failed.count(), 'A mailbox taken by the background sync is waited for, not reported');
-
   await page.goto(base + '&gone=1&mailbox=1500');
   await rows.first().click();
   await page.getByRole('alert').filter({hasText:'Diese Nachricht ist nicht mehr vorhanden.'}).waitFor({timeout:6000});
   await arrived.waitFor();
   assert(await rows.count() === 1 && !await page.locator('.inbox-reading[disabled]').count(), 'A stored mail that is gone takes only itself, not the list');
-  return {stored_first:true, new_follows:true, failure_visible:true, retry:true, busy_waits:true, gone_mail:true};
+  return {stored_first:true, new_follows:true, failure_visible:true, retry:true, gone_mail:true};
 }

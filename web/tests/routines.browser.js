@@ -38,6 +38,7 @@ async page => {
     if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
     if(found&&path.endsWith('/history'))return send(runs);
     if(found&&path.endsWith('/events'))return send([]);
+    if(path==='/api/chats')return send({chats:[],names:{}});
     if(path==='/api/automation-budget')return send({remaining:Math.min(5,budgetLimit),limit:budgetLimit});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
@@ -183,6 +184,44 @@ async page => {
   const review=posts.at(-1);
   assert(review.name==='Rückschau'&&review.trigger==='schedule'&&review.cron==='0 21 * * *'&&review.only_new===false&&patches.length===before,'The Rückschau is saved as an ordinary routine, switched off: '+JSON.stringify(review));
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
+  await main.getByRole('button',{name:'Neue Routine'}).click();
+  // „Nur Mail von …“: a start on new mail may be narrowed to pieces of the sender line; no other start offers it.
+  await main.getByRole('button',{name:/Eigene Aufgabe/}).click();
+  await main.getByLabel('Name',{exact:true}).fill('Rechnungen');
+  await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').fill('Leg für jede Rechnung eine Aufgabe an.');
+  assert(await main.getByLabel('Nur Mail von').count()===0,'No sender field before the start is new mail');
+  await main.getByRole('button',{name:'Wenn neue Mail kommt'}).click();
+  assert(await main.getByRole('group',{name:'Start'}).getByRole('button',{name:'Wenn neue Mail kommt'}).getAttribute('aria-pressed')==='true','The start on new mail is chosen');
+  const from=main.getByLabel('Nur Mail von');
+  await from.waitFor();
+  await from.fill(' @firma.de, Rechnung@beispiel.ch ,, ');
+  assert((await main.locator('.routine-flow-summary').innerText()).includes('nur von @firma.de, Rechnung@beispiel.ch'),'The summary names the senders');
+  await main.getByRole('button',{name:'Wenn eine neue Datei kommt'}).click();
+  assert(await main.getByLabel('Nur Mail von').count()===0,'Another start has no sender field');
+  await main.getByRole('button',{name:'Wenn neue Mail kommt'}).click();
+  assert(await main.getByLabel('Nur Mail von').inputValue()===' @firma.de, Rechnung@beispiel.ch ,, ','What was typed is still there');
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the sender field at '+width);
+    if(page.lumenShot)await page.lumenShot('absender-'+width);
+  }
+  await page.setViewportSize({width:1440,height:1000});
+  await main.getByRole('button',{name:'Nur speichern, pausiert'}).click();
+  await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  const billing=posts.at(-1);
+  assert(billing.name==='Rechnungen'&&billing.trigger==='mail.received'&&JSON.stringify(billing.senders)==='["@firma.de","Rechnung@beispiel.ch"]','The trimmed pieces are sent, no empty one: '+JSON.stringify(billing));
+  assert(posts.slice(0,-1).every(body=>Array.isArray(body.senders)&&body.senders.length===0),'Any other routine sends no senders: '+JSON.stringify(posts.map(body=>body.senders)));
+  await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
+  // The list and the wakes say it in words, and without senders they say what they said before.
+  const kept_rows=rows;
+  rows=[{...rows.find(row=>row.name==='Rechnungen')},wake('60000000-0000-4000-8000-000000000006',{prompt:'Sieh die Rechnung nach.',trigger:'mail.received',senders:['paypal']}),
+    wake('60000000-0000-4000-8000-000000000007',{prompt:'Sieh jede Mail an.',trigger:'mail.received'})];
+  await page.goto(origin+'/?app=routines');
+  await main.getByText('Bei neuer Mail von @firma.de, Rechnung@beispiel.ch',{exact:true}).waitFor();
+  await main.getByText('Lumen meldet sich wieder bei neuer Mail von paypal',{exact:true}).waitFor();
+  await main.getByText('Lumen meldet sich wieder bei neuer Mail',{exact:true}).waitFor();
+  rows=kept_rows;
+  await page.goto(origin+'/?app=routines');
   await main.getByRole('button',{name:'Neue Routine'}).click();
   // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
   assert(!(await page.locator('#main-content').innerText()).includes('erlaubt nur einen Lauf am Tag'),'No budget note with a budget of eight');

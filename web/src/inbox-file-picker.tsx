@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Check,File as FileIcon,FolderOpen,Search,Upload,X} from 'lucide-react';
 import {api} from './api';
-import {tr} from './i18n';
+import {tr,locale} from './i18n';
 import {DriveFolders,type DriveFolder} from './drive-folders';
 export type DriveMailFile={id:string;name:string;size:number;revision:number;version:number;folder_id:string|null};
 type Page={items:DriveMailFile[];folders:DriveFolder[];next:string|null};
@@ -28,7 +28,7 @@ export function InboxFilePicker({busy,error,onLocal,onDrive,onLink,close}:{busy:
   {(error||problem)&&<p role="alert" className="error">{error||problem} {problem&&<button type="button" disabled={busy||loading} onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button>}{denied&&<a href='?app=devices' target='_blank' rel='noreferrer'>{tr('Gerätefreigaben öffnen')}</a>}</p>}
   <fieldset disabled={busy} className="li-file-picker-body"><aside><button type="button" aria-pressed={!folder} onClick={()=>{setFolder('');setQuery('');}}><FolderOpen size={17}/>Lumen Drive</button><DriveFolders folders={folders} current={folder} select={id=>{setFolder(id);setQuery('');}}/></aside>
    <section aria-label={tr('Dateien in Drive')} aria-busy={loading}><div className="li-file-picker-path">{folder&&!query&&<button type="button" onClick={()=>setFolder(current?.parent_id||'')} aria-label={tr('Übergeordneter Ordner')}><ArrowLeft size={16}/></button>}<strong>{query?tr('Suchergebnisse'):current?.name||'Lumen Drive'}</strong></div>
-    {[...rows].sort((a,b)=>a.name.localeCompare(b.name)).map(file=>{const selected=chosen.some(row=>row.id===file.id);return <button type="button" key={file.id} className="li-file-picker-row" aria-pressed={selected} onClick={()=>setChosen(old=>selected?old.filter(row=>row.id!==file.id):[...old,file])}><span className="li-file-picker-check">{selected&&<Check size={15}/>}</span><FileIcon size={18}/><span>{file.name}<small>{new Intl.NumberFormat(undefined,{style:'unit',unit:'kilobyte',maximumFractionDigits:1}).format(file.size/1024)} · {tr('Version')} {file.version}</small></span></button>;})}
+    {[...rows].sort((a,b)=>a.name.localeCompare(b.name)).map(file=>{const selected=chosen.some(row=>row.id===file.id);return <button type="button" key={file.id} className="li-file-picker-row" aria-pressed={selected} onClick={()=>setChosen(old=>selected?old.filter(row=>row.id!==file.id):[...old,file])}><span className="li-file-picker-check">{selected&&<Check size={15}/>}</span><FileIcon size={18}/><span>{file.name}<small>{new Intl.NumberFormat(locale(),{style:'unit',unit:'kilobyte',maximumFractionDigits:1}).format(file.size/1024)} · {tr('Version')} {file.version}</small></span></button>;})}
     {loading&&<p role="status">{tr('Dateien werden geladen …')}</p>}{!loading&&!rows.length&&!problem&&<p className="muted">{tr(query?'Keine passenden Dateien.':'Keine Dateien in diesem Ordner.')}</p>}{next&&<button type="button" disabled={loading} onClick={()=>void load(next)}>{tr('Mehr laden')}</button>}
    </section></fieldset>
   {!!chosen.length&&<div className="li-file-picker-selected li-compose-files" aria-label={tr('Ausgewählte Anhänge')}>{chosen.map(file=><span key={file.id}>{file.name}<button type="button" disabled={busy} aria-label={tr('Auswahl entfernen')+': '+file.name} onClick={()=>setChosen(old=>old.filter(row=>row.id!==file.id))}><X size={14}/></button></span>)}</div>}

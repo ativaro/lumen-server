@@ -104,6 +104,7 @@ impl Engine {
         matches!(self.child.lock().expect("engine").try_wait(), Ok(None))
     }
     fn stop(&self) {
+        self.busy.store(false, Ordering::SeqCst);
         git::stop(&mut self.child.lock().expect("engine"));
     }
     pub(crate) fn authorization(&self) -> String {
@@ -645,6 +646,9 @@ impl Projects {
 
     /// Start, or reuse, the sandboxed engine of a project and wait until it answers.
     pub(crate) fn start(&self, repo: &Repository, opening: Opening) -> Outcome<Arc<Engine>> {
+        // Asked first: the state stays locked from stopping the previous engine until the new one stands in its
+        // place. A read in between started a second engine next to it.
+        let execution = self.execution(repo, None, None)?;
         let engine = {
             let mut state = self.state();
             let previous = state.engines.get(&repo.root).cloned();
@@ -706,8 +710,6 @@ impl Projects {
                 .cloned()
                 .unwrap_or_default();
             permission.insert("external_directory".into(), json!("deny"));
-            drop(state);
-            let execution = self.execution(repo, None, None)?;
             let external = execution["available"] == true && mode == "build";
             if !external {
                 permission.insert("bash".into(), json!("deny"));
@@ -745,7 +747,6 @@ impl Projects {
                 ("PATH", "/usr/local/bin:/usr/bin:/bin".into()),
                 ("LANG", "C.UTF-8".into()),
             ];
-            let mut state = self.state();
             let mut workload_port = None;
             if external {
                 let broker = self.workload_in(&mut state, repo, &mode)?;
@@ -804,7 +805,12 @@ impl Projects {
                 fingerprint,
                 profile,
                 session_id: Mutex::new(opening.session_id.clone()),
-                busy: AtomicBool::new(false),
+                // A turn opens the engine for its conversation, and a new conversation opens its own: both hold it
+                // from this moment. Reading another conversation meanwhile would otherwise stop it before the
+                // prompt arrives or the conversation stands.
+                busy: AtomicBool::new(
+                    !opening.passive && (opening.session_id.is_some() || opening.new_profile),
+                ),
             });
             state.engines.insert(repo.root.clone(), engine.clone());
             engine

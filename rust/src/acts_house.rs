@@ -54,7 +54,10 @@ fn destructive(tool: &Value) -> bool {
     tool["annotations"]["destructiveHint"] == true
 }
 
-async fn begin(db: &Database, principal: &Principal) -> Result<RequestTransaction, ApiError> {
+pub(crate) async fn begin(
+    db: &Database,
+    principal: &Principal,
+) -> Result<RequestTransaction, ApiError> {
     Ok(match principal {
         Principal::Session(headers) => {
             db.begin(headers, &Method::POST, Scope::Area("tasks"))

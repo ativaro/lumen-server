@@ -277,13 +277,14 @@ pub(crate) async fn execute(
             let args: Link =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             scope(call, Some(args.project_id), false, origin).await?;
-            crate::project_links::apply(
+            crate::project_links::link(
                 &mut call.request,
                 args.project_id,
                 &args.kind,
                 args.resource_id,
                 args.revision,
                 call.name == "lumen_project_unlink",
+                origin,
             )
             .await
         }

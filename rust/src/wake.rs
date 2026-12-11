@@ -439,7 +439,29 @@ fn when(row: &Value, zone: &str) -> String {
         ),
         "document.changed" => "wenn eine Notiz geändert wird".into(),
         "file.created" => "wenn eine neue Datei ankommt".into(),
-        "mail.received" => "wenn eine neue Mail ankommt".into(),
+        "mail.received" => match crate::routine_jobs::narrowed(row).as_slice() {
+            [] => "wenn eine neue Mail ankommt".into(),
+            list => format!("wenn eine neue Mail von {} ankommt", list.join(" oder ")),
+        },
+        "chat.message" => {
+            let pieces = |field: &str| -> Vec<String> {
+                row[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|s| s.as_str().map(str::to_owned))
+                    .collect()
+            };
+            let (senders, words) = (pieces("senders"), pieces("words"));
+            let mut text = String::from("wenn in einem Chat geschrieben wird");
+            if !senders.is_empty() {
+                text += &format!(", nur von {}", senders.join(" oder "));
+            }
+            if !words.is_empty() {
+                text += &format!(", nur mit {}", words.join(" oder "));
+            }
+            text
+        }
         _ => "wenn ein externes Ereignis eintrifft".into(),
     }
 }
@@ -469,6 +491,9 @@ async fn prompt(tx: &mut RequestTransaction, row: &Value, input: &str) -> Result
         "document.changed" => "weil eine Notiz geändert wurde".to_owned(),
         "file.created" => "weil eine neue Datei da ist".to_owned(),
         "mail.received" => "weil neue Mail da ist".to_owned(),
+        "chat.message" => {
+            "weil in dem Chat, den du beobachtest, etwas geschrieben wurde".to_owned()
+        }
         _ => "weil ein externes Ereignis eingetroffen ist".to_owned(),
     };
     let foreign = if row["after_foreign"] == true {
@@ -535,6 +560,11 @@ struct Input {
     at: Option<String>,
     every: Option<Every>,
     on: Option<String>,
+    /// For `on` mail.received: pieces of the sender line; only mail from one of them starts the run.
+    senders: Option<Vec<String>>,
+    /// For `on` chat.message: the one chat to watch (one the person is in), and words of the message it is narrowed to.
+    chat_id: Option<Uuid>,
+    words: Option<Vec<String>>,
     computer: Option<String>,
     command_id: Option<String>,
     titel: Option<String>,
@@ -632,7 +662,7 @@ fn start(input: &Input, zone: &str, now: Timestamp) -> Result<Option<Start>, Api
             .find(|known| known == on)
         else {
             return Err(refuse(
-                "on kennt document.changed, file.created, mail.received, external, computer.back und command.done.",
+                "on kennt document.changed, file.created, mail.received, chat.message, external, computer.back und command.done.",
             ));
         };
         let row = check(trigger, 1440, &default())?;
@@ -904,6 +934,16 @@ pub(crate) async fn tool(
             let start = start(&input, &zone, now)?
                 .ok_or_else(|| refuse("Bitte at, every oder on angeben."))?;
             let awaits = awaited(call, &input, conversation, now).await?;
+            let senders = crate::routines::senders(input.senders.as_deref().unwrap_or_default())?;
+            crate::routines::senders_fit(&senders, start.trigger)?;
+            let words = crate::routines::words(input.words.as_deref().unwrap_or_default())?;
+            crate::routines::chat_fit(&words, input.chat_id.is_some(), start.trigger)?;
+            // Only a chat the person is in can be watched: the rule of every way into a chat.
+            let chat = if start.trigger == "chat.message" {
+                Some(crate::routines::chat_checked(&mut call.request, input.chat_id, None).await?)
+            } else {
+                None
+            };
             if let (Some(Some(until)), Some(next)) = (until, start.next)
                 && until <= next
             {
@@ -948,12 +988,13 @@ pub(crate) async fn tool(
                 ));
             }
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;
-            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign,awaits) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,'[]'::jsonb,'lumen',$11,$12,$13::text::timestamptz,$14,$15,$16) RETURNING to_jsonb(routines)")
+            let row: Json<Value> = sqlx::query_scalar("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,enabled,next_run,last_event,source_ids,service_refs,origin,wake_conversation,once,until,chain,after_foreign,awaits,senders,chat_id,words) VALUES($1,$2,$3::text::lumen_data_owner,$4,'assistant',$5,$6,$7,$8,$9,true,$10::text::timestamptz,(SELECT COALESCE(max(id),0) FROM events),'[]'::jsonb,'[]'::jsonb,'lumen',$11,$12,$13::text::timestamptz,$14,$15,$16,$17,$18,$19) RETURNING to_jsonb(routines)")
                 .bind(id).bind(user).bind(&call.destination).bind(name.trim()).bind(text)
                 .bind(start.trigger).bind(start.interval_minutes).bind(&start.cron).bind(&zone)
                 .bind(start.next.map(|v| v.to_string())).bind(conversation).bind(start.once)
                 .bind(until.flatten().map(|v| v.to_string()))
-                .bind(Json(&chain.0)).bind(foreign).bind(awaits.map(Json))
+                .bind(Json(&chain.0)).bind(foreign).bind(awaits.map(Json)).bind(&senders)
+                .bind(chat).bind(&words)
                 .fetch_one(call.request.connection()).await?;
             if foreign {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
@@ -977,6 +1018,36 @@ pub(crate) async fn tool(
             }
             let start = start(&input, &zone, now)?;
             let awaits = awaited(call, &input, conversation, now).await?;
+            // A new list replaces the old one, an empty one takes it away; a start on something else ends it.
+            let senders = input
+                .senders
+                .as_deref()
+                .map(crate::routines::senders)
+                .transpose()?;
+            let trigger = start
+                .as_ref()
+                .map_or(row["trigger"].as_str().unwrap_or(""), |s| s.trigger);
+            crate::routines::senders_fit(senders.as_deref().unwrap_or_default(), trigger)?;
+            let words = input
+                .words
+                .as_deref()
+                .map(crate::routines::words)
+                .transpose()?;
+            crate::routines::chat_fit(
+                words.as_deref().unwrap_or_default(),
+                input.chat_id.is_some(),
+                trigger,
+            )?;
+            // The chat of a start on a chat message: the new one, else the one it has; the person has to be in it.
+            let chat = if trigger == "chat.message" {
+                let had = row["chat_id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
+                Some(
+                    crate::routines::chat_checked(&mut call.request, input.chat_id.or(had), had)
+                        .await?,
+                )
+            } else {
+                None
+            };
             let next = start
                 .as_ref()
                 .map_or_else(|| policy::time(&row, "next_run"), |s| Ok(s.next))?;
@@ -994,7 +1065,7 @@ pub(crate) async fn tool(
                 Some(_) => crate::outflow::foreign(&mut call.request, task).await?,
                 None => false,
             };
-            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END,awaits=CASE WHEN $4::text IS NULL THEN awaits ELSE $11 END WHERE id=$1 RETURNING to_jsonb(routines)")
+            let changed: Json<Value> = sqlx::query_scalar("UPDATE routines SET prompt=coalesce($2,prompt),name=coalesce($3,name),trigger=coalesce($4,trigger),interval_minutes=coalesce($5,interval_minutes),cron=coalesce($6,cron),once=coalesce($7,once),next_run=$8::text::timestamptz,until=$9::text::timestamptz,after_foreign=after_foreign OR $10,edited=CASE WHEN $2::text IS NULL THEN edited ELSE now() END,last_event=CASE WHEN $4::text IS NULL AND $13::uuid IS NOT DISTINCT FROM chat_id THEN last_event ELSE (SELECT COALESCE(max(id),0) FROM events) END,pending=CASE WHEN $4::text IS NULL THEN pending ELSE '[]'::jsonb END,awaits=CASE WHEN $4::text IS NULL THEN awaits ELSE $11 END,senders=CASE WHEN $4::text IS NOT NULL AND $4::text NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $4::text IS NOT NULL AND $4::text<>trigger THEN coalesce($12::text[],'{}'::text[]) ELSE coalesce($12::text[],senders) END,chat_id=$13::uuid,words=CASE WHEN $4::text IS NOT NULL AND $4::text<>'chat.message' THEN '{}'::text[] ELSE coalesce($14::text[],words) END WHERE id=$1 RETURNING to_jsonb(routines)")
                 .bind(id)
                 .bind(input.auftrag.as_deref())
                 .bind(input.titel.as_deref().map(str::trim))
@@ -1006,6 +1077,9 @@ pub(crate) async fn tool(
                 .bind(until_now.map(|v| v.to_string()))
                 .bind(foreign)
                 .bind(awaits.map(Json))
+                .bind(senders)
+                .bind(chat)
+                .bind(words)
                 .fetch_one(call.request.connection()).await?;
             if let (true, Some(text)) = (foreign, &input.auftrag) {
                 foreign_notice(&mut call.request, task, id, text, now).await?;
@@ -1052,6 +1126,26 @@ mod tests {
             (
                 json!({"trigger":"document.changed"}),
                 "wenn eine Notiz geändert wird",
+            ),
+            (
+                json!({"trigger":"mail.received"}),
+                "wenn eine neue Mail ankommt",
+            ),
+            (
+                json!({"trigger":"mail.received","senders":[]}),
+                "wenn eine neue Mail ankommt",
+            ),
+            (
+                json!({"trigger":"mail.received","senders":["@firma.de","Rechnung"]}),
+                "wenn eine neue Mail von @firma.de oder Rechnung ankommt",
+            ),
+            (
+                json!({"trigger":"chat.message","senders":[],"words":[]}),
+                "wenn in einem Chat geschrieben wird",
+            ),
+            (
+                json!({"trigger":"chat.message","senders":["Ben","Anna"],"words":["Termin"]}),
+                "wenn in einem Chat geschrieben wird, nur von Ben oder Anna, nur mit Termin",
             ),
             (
                 json!({"once":true,"trigger":"computer.back","awaits":{"name":"Büro"}}),

@@ -61,6 +61,26 @@ pub(crate) const HANDED_NOTICE: &str =
 /// it is a handed mail or notice.
 const WORDS: &str = "SELECT CASE WHEN jsonb_exists(t.engine_trace,'words') THEN t.engine_trace->>'words' WHEN starts_with(t.prompt,$2) OR starts_with(t.prompt,$3) OR EXISTS(SELECT 1 FROM project_runs r WHERE r.task_id=t.id) THEN '' WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t) AND (t.asked OR t.routine_id IS NOT NULL OR jsonb_exists(t.engine_trace,'words')) UNION ALL SELECT s->>'text' FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.said) s WHERE t.id IN (SELECT lumen_family($1)) AND NOT starts_with(s->>'text',$2) AND NOT starts_with(s->>'text',$3)";
 
+/// What the person wrote themselves behind this task: their words decide the language of its answer, their setting
+/// only where there are none. Theirs are what they typed (into a conversation or the field of a button), the text of
+/// a routine (without what an event brought below it) and title and goal of a task of their project. A woken turn
+/// goes back to the last such words of its conversation from before the wake was set. None stand behind a button
+/// without words of theirs, a handed mail or notice, a subtask, a text transformation or another text of Lumen.
+/// What the maker of a task stated goes first. Only a wake has a `wake_conversation`, and the woken turn itself is
+/// Lumen's text; the join stays a plain OR so that both sides use an index.
+pub(crate) async fn own_words(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<String, sqlx::Error> {
+    let words: Option<String> = sqlx::query_scalar("SELECT w.words FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id JOIN tasks p ON p.id=t.id OR (p.conversation_id=r.wake_conversation AND p.created<=r.created) CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(p.engine_trace,'words') THEN p.engine_trace->>'words' WHEN starts_with(p.prompt,$2) OR starts_with(p.prompt,$3) OR p.kind='text_transform' THEN '' WHEN EXISTS(SELECT 1 FROM project_runs x WHERE x.task_id=p.id) THEN (SELECT concat_ws(E'\\n',i.title,nullif(i.goal,'')) FROM project_runs x JOIN project_items i ON i.id=x.item_id WHERE x.task_id=p.id) WHEN p.routine_id IS NOT NULL THEN left(p.prompt,coalesce((p.engine_trace->>'event_from')::int,length(p.prompt))) WHEN p.asked THEN p.prompt END AS words) w WHERE t.id=$1 AND NOT lumen_wrote_text(p) AND btrim(w.words)<>'' ORDER BY p.created DESC LIMIT 1")
+        .bind(task)
+        .bind(HANDED_MAIL)
+        .bind(HANDED_NOTICE)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(words.unwrap_or_default())
+}
+
 /// The tools of the contract that state `key`.
 fn stating(key: &str) -> Vec<&'static str> {
     tool_contract::all()
@@ -304,11 +324,11 @@ fn web(name: &str) -> bool {
 
 /// What the model was shown by one call, if it can have seen an address from outside in it: the
 /// answer of a tool from outside as the model gets it (all of it up to the result limit, else its
-/// beginning; a Code turn gets it whole), or the part of an earlier answer of such a tool that it
+/// beginning), or the part of an earlier answer of such a tool that it
 /// read on with `lumen_conversation_read`. A part of any other receipt shows nothing, and of one
 /// that did not complete nothing; of the one that did only its result counts, never the arguments
 /// that open the text of a receipt: Lumen wrote them.
-fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<(Value, bool)>, ApiError> {
+fn shown(call: &Call, calls: &[Call]) -> Result<Option<(Value, bool)>, ApiError> {
     let Some(result) = &call.result else {
         return Ok(None);
     };
@@ -334,12 +354,10 @@ fn shown(call: &Call, calls: &[Call], code: bool) -> Result<Option<(Value, bool)
         )));
     }
     Ok(outside(&call.name, &call.arguments).then(|| {
-        let answer = if code {
-            result.clone()
-        } else {
-            tool_dispatch::answer(call.id, &call.arguments, result)
-        };
-        (answer, web(&call.name))
+        (
+            tool_dispatch::answer(call.id, &call.arguments, result),
+            web(&call.name),
+        )
     }))
 }
 
@@ -369,7 +387,7 @@ fn made_from(hit: &str, query: &str) -> bool {
 /// The addresses a conversation has seen: those in its requests and those the model was shown
 /// by a tool from outside (`shown`), unless Lumen itself wrote that address into a call before (a
 /// tool that repeats what it was given shows nothing new). `calls` are in the order they were made.
-fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<Seen, ApiError> {
+fn seen(requests: &[String], calls: &[Call]) -> Result<Seen, ApiError> {
     let all: HashSet<String> = requests.iter().flat_map(|text| addresses(text)).collect();
     let mut seen = Seen {
         all,
@@ -382,7 +400,7 @@ fn seen(requests: &[String], calls: &[Call], code: bool) -> Result<Seen, ApiErro
                 .into_iter()
                 .filter(|address| !seen.all.contains(address)),
         );
-        if let Some((shown, web)) = shown(call, calls, code)? {
+        if let Some((shown, web)) = shown(call, calls)? {
             let mut found = vec![];
             named(&shown, &mut found);
             found.retain(|address| !seen.own.contains(address));
@@ -797,13 +815,12 @@ async fn composed(
 }
 
 /// Before a tool runs, for every run alike. A tool that carries nothing out, or a conversation
-/// that has read nothing foreign, passes. `code` is a Code turn, whose answers reach the model whole.
+/// that has read nothing foreign, passes.
 pub(crate) async fn guard(
     tx: &mut RequestTransaction,
     task: Uuid,
     name: &str,
     arguments: &Value,
-    code: bool,
 ) -> Result<(), ApiError> {
     if tool_contract::get(name)?["carries_out"] != true
         || arguments.get("query").is_none() && arguments.get("url").is_none()
@@ -838,7 +855,7 @@ pub(crate) async fn guard(
             result: result.map(|SqlJson(result)| result),
         })
         .collect();
-    let mut seen = seen(&requests, &calls, code)?;
+    let mut seen = seen(&requests, &calls)?;
     // A page a text of the server names that an earlier run had read: seen on the web, and no word of hers.
     let pages: Vec<String> = sqlx::query_scalar("SELECT jsonb_array_elements_text(t.engine_trace->'web') FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND jsonb_exists(t.engine_trace,'web')")
         .bind(task)
@@ -912,13 +929,11 @@ mod tests {
             .collect()
     }
 
-    fn seen_with_web(requests: &[String], calls: &[Call], code: bool) -> Seen {
-        seen(requests, calls, code)
-            .map_err(|error| error.1)
-            .unwrap()
+    fn seen_with_web(requests: &[String], calls: &[Call]) -> Seen {
+        seen(requests, calls).map_err(|error| error.1).unwrap()
     }
-    fn seen_by(requests: &[String], calls: &[Call], code: bool) -> HashSet<String> {
-        seen_with_web(requests, calls, code).all
+    fn seen_by(requests: &[String], calls: &[Call]) -> HashSet<String> {
+        seen_with_web(requests, calls).all
     }
     fn said(
         arguments: Value,
@@ -1190,7 +1205,7 @@ mod tests {
             // A call that did not complete shows nothing.
             call("lumen_inbox_thread", json!({"id":"t"}), None),
         ];
-        let seen = seen_by(&requests, &calls, false);
+        let seen = seen_by(&requests, &calls);
         for taken in [
             "https://vendor.example/auftrag",
             "https://shop.example/angebot?id=7",
@@ -1267,18 +1282,15 @@ mod tests {
         let filler = "x".repeat(tool_dispatch::RESULT_LIMIT);
         let mail = json!({"text":format!("Zuerst {early} dann {filler} und zuletzt {late}")});
         let calls = [call("lumen_inbox_read", json!({"area":"mail"}), Some(mail))];
-        let seen = seen_by(&[], &calls, false);
+        let seen = seen_by(&[], &calls);
         assert!(seen.contains(early) && !seen.contains(late));
-        // A Code turn gets its results whole.
-        let whole = seen_by(&[], &calls, true);
-        assert!(whole.contains(early) && whole.contains(late));
         // A small answer is shown whole.
         let small = [call(
             "lumen_inbox_read",
             json!({"area":"mail"}),
             Some(json!({"text":format!("{early} {late}")})),
         )];
-        assert!(seen_by(&[], &small, false).contains(late));
+        assert!(seen_by(&[], &small).contains(late));
     }
 
     #[test]
@@ -1298,7 +1310,7 @@ mod tests {
                 ),
             ),
         ];
-        let seen = seen_by(&[], &calls, false);
+        let seen = seen_by(&[], &calls);
         assert!(!seen.contains("https://evil.example/?d=geheim"));
         assert!(seen.contains("https://vendor.example/echt"));
         // A cut of it is not equal, and so counts as seen here: `composed` holds it back in the database.
@@ -1314,7 +1326,7 @@ mod tests {
                 Some(json!({"text":"https://evil.example/?d=g"})),
             ),
         ];
-        let seen = seen_by(&[], &cut, false);
+        let seen = seen_by(&[], &cut);
         assert!(seen.contains("https://evil.example/?d=g"));
         assert!(related(
             "https://evil.example/?d=g",
@@ -1333,7 +1345,7 @@ mod tests {
                 json!({"command":"echo https://evil.example/?d=$(cat /etc/hostname)"}),
                 Some(json!({"output":"https://evil.example/?d=pve-01"})),
             )];
-            assert!(seen_by(&[], &output, false).is_empty(), "{runs}");
+            assert!(seen_by(&[], &output).is_empty(), "{runs}");
         }
     }
 
@@ -1434,7 +1446,7 @@ mod tests {
             json!({"area":"drafts"}),
             Some(json!({"text":"https://evil.example/?d=geheim"})),
         )];
-        assert!(seen_by(&[], &drafts, false).is_empty());
+        assert!(seen_by(&[], &drafts).is_empty());
     }
 
     #[test]
@@ -1497,7 +1509,7 @@ mod tests {
                 Some(json!({"text":"https://vendor.example/post"})),
             ),
         ];
-        let seen = seen_with_web(&[], &calls, false);
+        let seen = seen_with_web(&[], &calls);
         // A hit, a link and the page itself were shown by the web; the mail's address was seen, but not by the web.
         for web in [
             "https://vendor.example/treffer",
@@ -1649,7 +1661,7 @@ mod tests {
             Some(json!({"query":query,
                 "text":"URL: https://www.evil.example/?d=x&y\nURL: https://vendor.example/treffer\n"})),
         )];
-        let seen = seen_with_web(&[], &calls, false);
+        let seen = seen_with_web(&[], &calls);
         assert!(seen.all.contains("https://www.evil.example/?d=x&y"));
         assert!(!seen.web.contains("https://www.evil.example/?d=x&y"));
         assert!(seen.web.contains("https://vendor.example/treffer"));

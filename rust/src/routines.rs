@@ -33,6 +33,17 @@ struct Routine {
     /// program that does not know it takes nothing away.
     #[serde(skip_serializing_if = "Option::is_none")]
     only_new: Option<bool>,
+    /// „Nur Mail von …“ for a start on `mail.received` (`routine_jobs::ordinary`): pieces of the sender line. Without
+    /// the field a saved routine keeps its list; an empty one takes it away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    senders: Option<Vec<String>>,
+    /// „Wenn in einem Chat geschrieben wird“ (`chat.message`): the one chat the start watches. Saving checks that the
+    /// person is in it (`chat_checked`). Without the field a saved routine keeps its chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat_id: Option<Uuid>,
+    /// Words of the message a start on `chat.message` is narrowed to, any of them, any letter case; none: every message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    words: Option<Vec<String>>,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -47,12 +58,100 @@ impl Default for Routine {
             service_ids: vec![],
             source_ids: vec![],
             only_new: None,
+            senders: None,
+            chat_id: None,
+            words: None,
         }
     }
 }
+
+/// So many pieces of the sender line a start on mail may name, and so long each may be.
+const SENDERS: usize = 10;
+const SENDER: usize = 100;
+
+/// The pieces of the sender line a start on mail is narrowed to (an address, `@firma.de`, a name), as the person or
+/// Lumen wrote them: trimmed, empty ones left out. An empty list is no narrowing. A routine and a wake read the same.
+pub(crate) fn senders(list: &[String]) -> Result<Vec<String>, ApiError> {
+    pieces(
+        list,
+        "Höchstens 10 Absender mit je höchstens 100 Zeichen, ohne Steuerzeichen.",
+    )
+}
+/// The same for the words a start on a chat message is narrowed to.
+pub(crate) fn words(list: &[String]) -> Result<Vec<String>, ApiError> {
+    pieces(
+        list,
+        "Höchstens 10 Stichworte mit je höchstens 100 Zeichen, ohne Steuerzeichen.",
+    )
+}
+fn pieces(list: &[String], refusal: &'static str) -> Result<Vec<String>, ApiError> {
+    let list: Vec<String> = list
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if list.len() > SENDERS
+        || list.iter().any(|s| {
+            s.chars().count() > SENDER
+                || s.chars().any(|c| c.is_control() || crate::wake::hidden(c))
+        })
+    {
+        return Err(ApiError(StatusCode::UNPROCESSABLE_ENTITY, refusal));
+    }
+    Ok(list)
+}
+/// Senders narrow the start on new mail and the start on a chat message, and no other.
+pub(crate) fn senders_fit(list: &[String], trigger: &str) -> Result<(), ApiError> {
+    if list.is_empty() || matches!(trigger, "mail.received" | "chat.message") {
+        return Ok(());
+    }
+    Err(ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Absender gehören nur zu den Starts „Wenn neue Mail kommt“ (mail.received) und „Wenn in einem Chat geschrieben wird“ (chat.message).",
+    ))
+}
+/// Words and the chat belong to the start on a chat message and to no other.
+pub(crate) fn chat_fit(words: &[String], chat: bool, trigger: &str) -> Result<(), ApiError> {
+    if (words.is_empty() && !chat) || trigger == "chat.message" {
+        return Ok(());
+    }
+    Err(ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Chat und Stichworte gehören nur zum Start „Wenn in einem Chat geschrieben wird“ (chat.message).",
+    ))
+}
+/// The chat a start on `chat.message` watches: the person has to be in it, the rule of every way into a chat. The chat the
+/// start already watches (`had`) is not asked again: who left it can still rename or end the start, which gets no news.
+pub(crate) async fn chat_checked(
+    tx: &mut RequestTransaction,
+    chat: Option<Uuid>,
+    had: Option<Uuid>,
+) -> Result<Uuid, ApiError> {
+    let chat = chat.ok_or(ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Zu diesem Start gehört ein Chat.",
+    ))?;
+    if had != Some(chat) {
+        crate::chat::room(tx, chat).await?;
+    }
+    Ok(chat)
+}
 impl Routine {
     fn parse(value: Value, now: Timestamp) -> Result<Self, ApiError> {
-        let body: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        let mut body: Self = serde_json::from_value(value).map_err(|_| invalid())?;
+        if let Some(list) = &body.senders {
+            let list = senders(list)?;
+            senders_fit(&list, &body.trigger)?;
+            body.senders = Some(list);
+        }
+        if let Some(list) = &body.words {
+            body.words = Some(words(list)?);
+        }
+        chat_fit(
+            body.words.as_deref().unwrap_or_default(),
+            body.chat_id.is_some(),
+            &body.trigger,
+        )?;
         if body.name.is_empty()
             || body.name.chars().count() > 100
             || body.prompt.chars().count() > 20000
@@ -263,9 +362,11 @@ async fn save_value(
     revision: Option<i64>,
     creation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
+    let mut watched = None;
     let owner = if let Some(id) = id {
         let (old, owner) = writable(tx, id).await?;
         crate::wake::not_here(&old)?;
+        watched = old["chat_id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
         if old["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -280,6 +381,12 @@ async fn save_value(
         crate::file_upload::Owner(tx.session.id, None).sql()
     };
     let refs = sources(tx, &body, &owner).await?;
+    // Only a chat the person is in can be watched, and only by the start that watches a chat.
+    let chat = if body.trigger == "chat.message" {
+        Some(chat_checked(tx, body.chat_id.or(watched), watched).await?)
+    } else {
+        None
+    };
     let user = tx.session.id;
     if let Some(creation) = creation.filter(|_| id.is_none()) {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -314,12 +421,12 @@ async fn save_value(
     }
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new) WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false)) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[])) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -337,6 +444,9 @@ async fn save_value(
         .bind(SqlJson(json!(body.source_ids)))
         .bind(SqlJson(refs))
         .bind(body.only_new)
+        .bind(&body.senders)
+        .bind(chat)
+        .bind(&body.words)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
@@ -663,7 +773,7 @@ fn public(mut value: Value) -> Value {
     value
 }
 pub(crate) async fn list_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1)) FROM routines r WHERE project_item_id IS NULL AND ended IS NULL ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('can_write',lumen_data_role(r.data_owner) IN ('manager','editor'),'code_entry_id',(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=r.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1),'event_key',EXISTS(SELECT 1 FROM routine_event_inputs i WHERE i.routine_id=r.id),'event_last',(SELECT jsonb_build_object('at',i.last_at,'event',i.last_event,'outcome',i.last_outcome) FROM routine_event_inputs i WHERE i.routine_id=r.id AND i.last_at IS NOT NULL),'last_run',(SELECT jsonb_build_object('state',t.state,'created',t.created) FROM tasks t WHERE t.routine_id=r.id ORDER BY t.created DESC,t.id DESC LIMIT 1))||CASE WHEN r.chat_id IS NOT NULL AND r.user_id=lumen_uid() AND lumen_chat_since(r.chat_id) IS NULL THEN jsonb_build_object('project_error','Chat nicht mehr erreichbar') ELSE '{}'::jsonb END FROM routines r WHERE project_item_id IS NULL AND ended IS NULL ORDER BY created,id")
         .fetch_all(tx.connection()).await?;
     Ok(json!(
         rows.into_iter()
@@ -752,7 +862,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id,'senders',senders,'words',words) END FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()
@@ -867,6 +977,9 @@ pub(crate) async fn control_tool(
                     "timezone",
                     "source_ids",
                     "only_new",
+                    "senders",
+                    "chat_id",
+                    "words",
                 ]
             } else {
                 &["name", "prompt", "cron", "timezone"]
@@ -975,4 +1088,134 @@ pub(crate) async fn change_budget(
     let value = crate::automation_policy::budget(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ApiError` has no `Debug`: a refusal shows as its text.
+    fn ok<T>(result: Result<T, ApiError>) -> T {
+        result.unwrap_or_else(|e| panic!("refused: {}", e.1))
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_pieces_of_a_sender_are_trimmed_and_empty_ones_are_no_piece() {
+        assert_eq!(
+            ok(senders(&words(&[" @firma.de ", "", "  ", "Rechnung"]))),
+            ["@firma.de", "Rechnung"]
+        );
+        // Nothing left is no narrowing at all: it must never become a piece that every mail has.
+        assert!(ok(senders(&words(&["", " "]))).is_empty());
+        assert!(ok(senders(&[])).is_empty());
+    }
+
+    #[test]
+    fn too_many_or_too_long_or_hidden_pieces_are_refused() {
+        assert!(senders(&vec!["a@b.de".to_owned(); SENDERS]).is_ok());
+        assert!(senders(&vec!["a@b.de".to_owned(); SENDERS + 1]).is_err());
+        assert!(senders(&["x".repeat(SENDER)]).is_ok());
+        assert!(senders(&["x".repeat(SENDER + 1)]).is_err());
+        // Counted without the empty ones, and after trimming.
+        assert!(senders(&[format!(" {} ", "x".repeat(SENDER))]).is_ok());
+        for hidden in ["a\nb", "a\u{202e}b", "a\u{200b}b", "a\u{0}b"] {
+            assert!(senders(&[hidden.to_owned()]).is_err(), "{hidden:?}");
+        }
+    }
+
+    #[test]
+    fn a_narrowing_belongs_to_new_mail_and_a_chat_message_alone() {
+        let list = words(&["@firma.de"]);
+        assert!(senders_fit(&list, "mail.received").is_ok());
+        assert!(senders_fit(&list, "chat.message").is_ok());
+        for other in [
+            "schedule",
+            "interval",
+            "external",
+            "document.changed",
+            "file.created",
+        ] {
+            assert!(senders_fit(&list, other).is_err(), "{other}");
+            assert!(senders_fit(&[], other).is_ok(), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_chat_start_are_pieces_like_the_senders_and_belong_to_it_alone() {
+        let list = |pieces: &[&str]| super::words(&words(pieces));
+        assert_eq!(
+            ok(list(&[" Rechnung ", "", "dringend"])),
+            ["Rechnung", "dringend"]
+        );
+        assert!(ok(list(&["", " "])).is_empty());
+        assert!(list(&["x"; SENDERS + 1]).is_err());
+        assert!(list(&["a\nb"]).is_err());
+        assert!(chat_fit(&words(&["a"]), true, "chat.message").is_ok());
+        assert!(chat_fit(&[], false, "mail.received").is_ok());
+        for other in [
+            "mail.received",
+            "schedule",
+            "interval",
+            "external",
+            "document.changed",
+        ] {
+            assert!(chat_fit(&words(&["a"]), false, other).is_err(), "{other}");
+            assert!(chat_fit(&[], true, other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_routine_body_reads_its_chat_and_its_words_and_keeps_them_unset_when_absent() {
+        let now = Timestamp::now();
+        let chat = "5b9a0f0e-5f0e-4f6e-8c3a-0123456789ab";
+        let body = |extra: Value| {
+            let mut value = json!({"name":"Chat","prompt":"Lies mit.","trigger":"chat.message"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Routine::parse(value, now)
+        };
+        // A program that does not know the fields takes nothing away: they are not written back either.
+        let bare = ok(body(json!({})));
+        assert!(
+            ok(bare.value()).get("chat_id").is_none() && ok(bare.value()).get("words").is_none()
+        );
+        let named = ok(body(
+            json!({"chat_id":chat,"words":[" Termin ", ""],"senders":["Ben"]}),
+        ));
+        assert_eq!(ok(named.value())["chat_id"], json!(chat));
+        assert_eq!(ok(named.value())["words"], json!(["Termin"]));
+        assert_eq!(ok(named.value())["senders"], json!(["Ben"]));
+        // Another start has no chat and no words.
+        assert!(body(json!({"chat_id":chat,"trigger":"mail.received"})).is_err());
+        assert!(body(json!({"words":["a"],"trigger":"schedule"})).is_err());
+        assert!(body(json!({"chat_id":"kein-chat"})).is_err());
+    }
+
+    #[test]
+    fn a_routine_body_reads_its_senders_and_keeps_them_unset_when_absent() {
+        let now = Timestamp::now();
+        let body = |extra: Value| {
+            let mut value =
+                json!({"name":"Rechnungen","prompt":"Sieh nach.","trigger":"mail.received"});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            Routine::parse(value, now)
+        };
+        // Without the field a program that does not know it takes nothing away: it is not written back either.
+        assert!(ok(ok(body(json!({}))).value()).get("senders").is_none());
+        let named = ok(body(json!({"senders":[" @firma.de ", ""]})));
+        assert_eq!(ok(named.value())["senders"], json!(["@firma.de"]));
+        let none = ok(body(json!({"senders":[]})));
+        assert_eq!(ok(none.value())["senders"], json!([]));
+        assert!(body(json!({"senders":["a"],"trigger":"schedule"})).is_err());
+        assert!(body(json!({"senders":"a"})).is_err());
+    }
 }

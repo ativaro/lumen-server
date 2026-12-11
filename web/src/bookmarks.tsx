@@ -236,7 +236,7 @@ export function Bookmarks({ jump }: { jump?: string }) {
     {open?.edit && <Modal key={"edit" + open.id} close={() => setOpen(null)}>
       <form onSubmit={event => void submit(event)}>
         <h2 id="bm-dialog-title">{tr(current ? "Kachel ändern" : "Kachel hinzufügen")}</h2>
-        <label>{tr("Adresse")}<input name="url" type="url" required maxLength={2000} placeholder="https://dienst.example" defaultValue={current?.url} /></label>
+        <label>{tr("Adresse")}<input name="url" type="url" required maxLength={2000} placeholder={tr("https://dienst.example")} defaultValue={current?.url} /></label>
         <label>{tr("Name (leer: aus der Adresse)")}<input name="name" maxLength={80} defaultValue={current?.name} /></label>
         <label>{tr("Gruppe")}<input name="group" maxLength={40} list="bm-groups" defaultValue={current?.group} /></label>
         <datalist id="bm-groups">{[...new Set(all.map(tile => tile.group))].filter(Boolean).map(group => <option key={group} value={group} />)}</datalist>

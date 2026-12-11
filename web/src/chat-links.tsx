@@ -65,8 +65,10 @@ function about(card: Card) {
     case "memory": return tr("Erinnerung");
   }
 }
-export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : card.title ?? "";
-export const cardLabel = (card: Card) => `${tr(appOf(card.kind!).name)}: ${card.title}`;
+// A Störfall's title is the server's own sentence; every other title is the person's.
+const titleSaid = (card: Card) => card.kind === "incident" ? tr(card.title) : card.title ?? "";
+export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : titleSaid(card);
+export const cardLabel = (card: Card) => `${tr(appOf(card.kind!).name)}: ${titleSaid(card)}`;
 export const AppSign = ({ kind, size = 26 }: { kind: Kind; size?: number }) => <AppIcon name={appOf(kind).icon} size={size} />;
 
 /** Shows a page of Lumen; the main view owns the navigation and hears this. */
@@ -102,7 +104,7 @@ export function LinkCard({ card, onClick, drag }: { card: Card; onClick?: () => 
   return <button type="button" className="lk-card" onClick={onClick ?? (() => openThing(card))} draggable={drag}
     onDragStart={drag ? event => event.dataTransfer.setData("text/lumen", JSON.stringify(card)) : undefined}>
     <AppSign kind={card.kind!} />
-    <span><b>{card.title}</b><small>{tr(appOf(card.kind!).name)} · {about(card)}</small></span>
+    <span><b>{titleSaid(card)}</b><small>{tr(appOf(card.kind!).name)} · {about(card)}</small></span>
   </button>;
 }
 
@@ -136,7 +138,7 @@ export function FromLumen({ add }: { add: (card: Card) => void }) {
         <h3>{tr(app.name)}</h3>
         {found.map(card => <div key={card.kind! + card.id} className="lk-item">
           <LinkCard card={card} drag onClick={() => add(card)} />
-          <button type="button" className="secondary" aria-label={tr("{0} an die Nachricht hängen").replace("{0}", () => card.title!)}
+          <button type="button" className="secondary" aria-label={tr("{0} an die Nachricht hängen").replace("{0}", () => titleSaid(card))}
             onClick={() => add(card)}><Plus size={18} aria-hidden="true" /></button>
         </div>)}
       </section>;

@@ -1,4 +1,4 @@
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { useEffect, useState } from "react";
 import { Folder, File, ArrowUp, Download, Plus } from "lucide-react";
 import { api } from "./api";
@@ -140,7 +140,7 @@ export function Sources({
                     <small>
                       {entry.directory
                         ? tr("Ordner")
-                        : entry.size.toLocaleString() + " Bytes"}
+                        : entry.size.toLocaleString(locale()) + " Bytes"}
                     </small>
                   </span>
                 </button>
@@ -163,7 +163,7 @@ export function Sources({
                   />
                 )}
                 <p>
-                  {selected.size.toLocaleString()} Bytes ·{" "}
+                  {selected.size.toLocaleString(locale())} Bytes ·{" "}
                   {sources.find((s) => s.id === source)?.title}
                 </p>
                 <a className="secondary" href={content(selected)}>

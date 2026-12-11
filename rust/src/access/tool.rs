@@ -566,9 +566,10 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_memory_forget"
         | "lumen_memory_propose" => ("memory", false, &["memory_sync"]),
         "lumen_notes_create" => ("memory", true, &["notes"]),
-        "lumen_inbox_draft" | "lumen_inbox_organize" | "lumen_inbox_rule_prepare" => {
-            ("inbox", true, &["inbox"])
-        }
+        "lumen_inbox_draft"
+        | "lumen_inbox_organize"
+        | "lumen_inbox_change"
+        | "lumen_inbox_rule_prepare" => ("inbox", true, &["inbox"]),
         "lumen_inbox_read"
         | "lumen_inbox_tasks"
         | "lumen_inbox_task_create"

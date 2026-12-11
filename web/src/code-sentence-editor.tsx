@@ -89,13 +89,13 @@ function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefin
   checking.current?.abort();const token=++generation.current;setSelection(null);setError('');change(undefined);const row=rows.find(r=>refKey(r)===key);if(!row){onPending(false);return;}
   const c=new AbortController();checking.current=c;onPending(true);
   try{const checked=await sourceCapability(row,c.signal);if(c.signal.aborted||!live.current||token!==generation.current)return;
-   if(!checked.supported){setError(checked.reason||tr('Diese Quelle kann nicht gelesen werden.'));return;}
+   if(!checked.supported){setError(tr(checked.reason||'Diese Quelle kann nicht gelesen werden.'));return;}
    if(checked.id!==row.id||checked.kind!==row.kind||checked.revision!==row.revision||checked.mode!==row.mode)throw Error(tr('Die Quelle wurde geändert. Bitte erneut auswählen.'));
    setSelection(checked);change({id:row.id,kind:row.kind,revision:row.revision,mode:row.mode});onPending(false);
   }catch(e){if(!c.signal.aborted&&live.current&&token===generation.current)setError((e as Error).message);}
  }
  const selected=value?refKey(value):'';
- return <section className="ls-source"><label>{tr('Ausgewählte Quelle')}<select value={selected} onChange={e=>void select(e.target.value)}><option value="">{tr('Quelle auswählen')}</option>{value&&!rows.some(r=>refKey(r)===selected)&&<option value={selected}>{value.kind} · {tr('Fassung')} {value.revision}</option>}{rows.map(r=><option key={refKey(r)} value={refKey(r)} disabled={!r.supported}>{r.title} · {r.kind} · v{r.revision}{r.supported?'':' · '+r.reason}</option>)}</select></label>
+ return <section className="ls-source"><label>{tr('Ausgewählte Quelle')}<select value={selected} onChange={e=>void select(e.target.value)}><option value="">{tr('Quelle auswählen')}</option>{value&&!rows.some(r=>refKey(r)===selected)&&<option value={selected}>{value.kind} · {tr('Fassung')} {value.revision}</option>}{rows.map(r=><option key={refKey(r)} value={refKey(r)} disabled={!r.supported}>{r.title} · {r.kind} · v{r.revision}{r.supported?'':' · '+tr(r.reason)}</option>)}</select></label>
  {selection&&<p role="status">{selection.title} · {tr('Fassung')} {selection.revision} · {selection.format}</p>}
  {loading&&<p role="status">{tr('Quellen werden geladen …')}</p>}{offset!==null&&<button type="button" disabled={loading} onClick={()=>void load(offset)}>{tr('Weitere Quellen laden')}</button>}{error&&<p role="alert" className="error">{error}<button type="button" disabled={loading} onClick={()=>void load(0)}>{tr('Neu laden')}</button></p>}
  <p className="muted">{tr('Nur diese ausdrücklich gewählte Fassung wird verwendet. Änderungen oder entzogene Rechte erfordern eine neue Auswahl.')}</p></section>;

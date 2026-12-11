@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use std::{
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -23,6 +23,9 @@ fn unavailable() -> ApiError {
         "Das Postfach konnte nicht gelesen werden. Prüfe Anmeldedaten, TLS und Erreichbarkeit.",
     )
 }
+
+/// What one connection may receive for one read.
+const BUDGET: usize = 8 * 1024 * 1024;
 
 struct Bounded<T> {
     inner: T,
@@ -42,7 +45,7 @@ impl<T> Bounded<T> {
     fn new(inner: T) -> Self {
         Self {
             inner,
-            remaining: 8 * 1024 * 1024,
+            remaining: BUDGET,
             line: Vec::new(),
             literal: 0,
             nesting: 0,
@@ -234,6 +237,66 @@ pub(crate) async fn secure(
     Ok(socket)
 }
 
+type Mailbox = async_imap::Session<Bounded<TlsStream<TcpStream>>>;
+type Kept = Vec<([u8; 32], Instant, Mailbox)>;
+
+/// Signed-in sessions between folder reads: connecting, TLS and signing in cost more than the list itself. One per
+/// server and credentials (a new password or token is another one). Changes and attachments sign in afresh.
+// a list, swept when a folder is read; add a timer if idle connections ever matter on a quiet server.
+static KEPT: Mutex<Kept> = Mutex::new(Vec::new());
+const KEPT_FOR: Duration = Duration::from_secs(600);
+
+fn kept() -> MutexGuard<'static, Kept> {
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.retain(|(_, since, _)| since.elapsed() < KEPT_FOR);
+    kept
+}
+
+/// Only after a read that ran to its end: a cut off one leaves answers in the pipe.
+fn keep(key: [u8; 32], session: Mailbox) {
+    let mut kept = kept();
+    kept.retain(|(other, ..)| *other != key);
+    kept.push((key, Instant::now(), session));
+}
+
+/// A signed-in session with `folder` open read-only: the kept one if it still opens the folder, else a new one.
+async fn examine(
+    target: &Value,
+    username: &str,
+    password: &str,
+    oauth: bool,
+    folder: &str,
+) -> Result<([u8; 32], Mailbox, async_imap::types::Mailbox), ApiError> {
+    use sha2::{Digest, Sha256};
+    let identity = json!([
+        target["host"],
+        target["port"],
+        target["tls"],
+        username,
+        password,
+        oauth
+    ]);
+    let key: [u8; 32] = Sha256::digest(identity.to_string()).into();
+    let found = {
+        let mut kept = kept();
+        let at = kept.iter().position(|(other, ..)| *other == key);
+        at.map(|at| kept.swap_remove(at).2)
+    };
+    if let Some(mut session) = found {
+        session.get_mut().remaining = BUDGET;
+        // The server may have closed it meanwhile; then no folder comes back, and nothing was changed.
+        if let Ok(Ok(open)) =
+            tokio::time::timeout(Duration::from_secs(5), session.examine(folder)).await
+            && open.uid_validity.is_some()
+        {
+            return Ok((key, session, open));
+        }
+    }
+    let mut session = login(connect(target).await?, username, password, oauth).await?;
+    let open = session.examine(folder).await.map_err(|_| unavailable())?;
+    Ok((key, session, open))
+}
+
 struct OAuth<'a> {
     username: &'a str,
     token: &'a str,
@@ -390,8 +453,8 @@ pub(crate) struct MessagePage {
     pub validity: u32,
 }
 
-/// Several messages of one folder in one mailbox session: connecting and signing in is the costly part of a read,
-/// so messages that are likely to be opened next are read together. A message that has gone is left out.
+/// Several messages of one folder in one go, so that those likely to be opened next are read together. A message
+/// that has gone is left out.
 pub(crate) async fn messages(
     target: &Value,
     username: &str,
@@ -419,8 +482,8 @@ pub(crate) async fn messages(
         ));
     }
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut session = login(connect(target).await?, username, password, oauth).await?;
-        let mailbox = session.examine(folder).await.map_err(|_| unavailable())?;
+        let (key, mut session, mailbox) =
+            examine(target, username, password, oauth, &folder).await?;
         if mailbox.uid_validity != Some(first.validity) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -435,6 +498,7 @@ pub(crate) async fn messages(
                 Err(error) => return Err(error),
             }
         }
+        keep(key, session);
         Ok(found)
     })
     .await
@@ -615,17 +679,24 @@ pub(crate) async fn scan(
 ) -> Result<Value, ApiError> {
     credentials(username, password)?;
     validate_scan(&scan)?;
+    let folder = mailbox_name(&scan.page.folder)?;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let mut session = login(connect(target).await?, username, password, oauth).await?;
-        let mut result = scan_page(&mut session, &scan).await?;
+        let (key, mut session, mailbox) =
+            examine(target, username, password, oauth, &folder).await?;
+        let mut result = scan_open(&mut session, &scan, mailbox).await?;
+        let mut whole = true;
         if scan.ahead > 0 {
             let rows = result["messages"].as_array().ok_or_else(unavailable)?;
             let rows = rows.iter().take(scan.ahead).cloned().collect::<Vec<_>>();
             let mut found = Vec::new();
             // A slow mailbox leaves the rest to the ordinary read: the list never waits longer than this.
-            let _ =
+            let read =
                 tokio::time::timeout(AHEAD_TIME, read_ahead(&mut session, &rows, &mut found)).await;
+            whole = matches!(read, Ok(Ok(())));
             result["ahead"] = json!(found);
+        }
+        if whole {
+            keep(key, session);
         }
         Ok(result)
     })
@@ -781,14 +852,22 @@ async fn scan_page<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     session: &mut async_imap::Session<T>,
     scan: &HeaderScan,
 ) -> Result<Value, ApiError> {
+    let folder = mailbox_name(&scan.page.folder)?;
+    let mailbox = session.examine(folder).await.map_err(|_| unavailable())?;
+    scan_open(session, scan, mailbox).await
+}
+/// One page of the folder the session has open.
+async fn scan_open<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
+    session: &mut async_imap::Session<T>,
+    scan: &HeaderScan,
+    mailbox: async_imap::types::Mailbox,
+) -> Result<Value, ApiError> {
     let page = &scan.page;
-    let folder = mailbox_name(&page.folder)?;
     let listing = if page.include_folders {
         Some(list(session).await?)
     } else {
         None
     };
-    let mailbox = session.examine(folder).await.map_err(|_| unavailable())?;
     let version = mailbox
         .uid_validity
         .filter(|v| *v > 0)

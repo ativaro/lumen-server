@@ -78,7 +78,11 @@ fn named(row: &mut Value, known: &HashMap<Uuid, String>, me: Uuid) {
     let Some(row) = row.as_object_mut() else {
         return;
     };
-    for (stored, shown) in [("sender", "from"), ("about", "concerns")] {
+    for (stored, shown) in [
+        ("sender", "from"),
+        ("about", "concerns"),
+        ("forwarded_from", "forwarded_from"),
+    ] {
         let Some(id) = row
             .remove(stored)
             .and_then(|id| id.as_str()?.parse::<Uuid>().ok())
@@ -159,7 +163,7 @@ async fn read(
         }
         return Ok(json!({"chats": chats}));
     };
-    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_strip_nulls(jsonb_build_object('number',m.seq,'sender',m.sender_id,'time',m.created,'text',m.body,'file',m.file->>'name','voice_seconds',m.voice,'references',nullif(m.links,0),'answers_number',q.seq,'by_lumen',CASE WHEN m.lumen THEN true END,'edited',CASE WHEN m.edited IS NOT NULL THEN true END,'withdrawn',CASE WHEN m.withdrawn IS NOT NULL THEN true END,'event',m.note,'about',m.about)) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to AND q.seq>$3 WHERE m.chat_id=$1 AND m.seq<$2 AND m.seq>$3 ORDER BY m.seq DESC LIMIT 51")
+    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_strip_nulls(jsonb_build_object('number',m.seq,'sender',m.sender_id,'time',m.created,'text',m.body,'file',m.file->>'name','voice_seconds',m.voice,'references',nullif(m.links,0),'answers_number',q.seq,'by_lumen',CASE WHEN m.lumen THEN true END,'forwarded_from',CASE WHEN m.withdrawn IS NULL THEN m.forwarded->'sender' END,'edited',CASE WHEN m.edited IS NOT NULL THEN true END,'withdrawn',CASE WHEN m.withdrawn IS NOT NULL THEN true END,'event',m.note,'about',m.about)) FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to AND q.seq>$3 WHERE m.chat_id=$1 AND m.seq<$2 AND m.seq>$3 ORDER BY m.seq DESC LIMIT 51")
         .bind(chat)
         .bind(before.unwrap_or(i64::MAX))
         .bind(floor)

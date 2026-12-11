@@ -639,10 +639,10 @@ code {
   margin: 0;
 }
 .error {
-  color: var(--muted);
-  background: var(--soft);
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, var(--window));
   padding: 14px 17px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--window));
   border-radius: 8px;
   font-size: 13px;
 }
@@ -1057,11 +1057,6 @@ option {
   background: linear-gradient(115deg, #15343ec9, #102b34d9);
   border-radius: 8px;
   border-color: #2a4a54;
-}
-.error {
-  color: #ffb9ae;
-  background: #402c30;
-  border-color: #78464d;
 }
 .task-state.failed,
 .task-state.interrupted {

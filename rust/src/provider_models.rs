@@ -253,18 +253,37 @@ impl Probe {
         let mut engine = Engine::spawn(self.user, &cfg)?;
         let result = async {
             self.wait(engine.ready()).await?;
-            let row = json!({"title":"Lumen connection check","permission":[{"permission":"*","pattern":"*","action":"deny"}]});
-            let created: Value = self.wait(async {Ok::<_, ApiError>(engine.create_session(row).await?.json()?)}).await?;
-            let id = created["id"].as_str().filter(|v|!v.is_empty()&&v.len()<=512).ok_or(FAILED)?;
-            let result = async {
-                let provider = provider::text(&cfg,"provider");
-                let model = provider::text(&cfg,"model").strip_prefix(&format!("{provider}/")).ok_or(FAILED)?;
-                let result=crate::engine_response::response(&engine,id,json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]}),tokio::time::Instant::now()+Duration::from_secs(45),false,self).await;
-                result.and_then(|message|if message["info"]["error"].is_object(){Err(ApiError(StatusCode::BAD_GATEWAY,"Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."))}else{Ok(())}).map_err(|e|if e.0==StatusCode::GATEWAY_TIMEOUT {PROBE_TIMEOUT}else{e})
-            }.await;
-            let _ = tokio::time::timeout(Duration::from_secs(5),engine.delete_session(id)).await;
-            result
-        }.await;
+            let provider = provider::text(&cfg, "provider");
+            let model = provider::text(&cfg, "model")
+                .strip_prefix(&format!("{provider}/"))
+                .ok_or(FAILED)?;
+            let setup = crate::engine_session::Setup {
+                title: "Lumen connection check".into(),
+                native: false,
+                learning: false,
+                ephemeral: true,
+                remote: vec![],
+                resume: None,
+            };
+            let payload = json!({"model":{"providerID":provider,"modelID":model},"parts":[{"type":"text","text":"Reply with only OK."}]});
+            crate::taskexec_engine::ask(&engine, &setup, payload, self)
+                .await
+                .and_then(|message| {
+                    if message["info"]["error"].is_object() {
+                        Err(ApiError(StatusCode::BAD_GATEWAY, "Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| {
+                    if e.0 == StatusCode::GATEWAY_TIMEOUT {
+                        PROBE_TIMEOUT
+                    } else {
+                        e
+                    }
+                })
+        }
+        .await;
         engine.close().await;
         result
     }
@@ -599,27 +618,12 @@ pub(crate) async fn image(
             remote: vec![],
             resume: None,
         };
-        let mut payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
+        let payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
             {"type":"text","text":"What are the dominant colors of the left and right halves? Reply only as JSON with keys left and right, using one English color word for each."},
             {"type":"file","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{pixels}")}]});
         let result = async {
             probe.wait(engine.ready()).await?;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-            let session = probe
-                .wait(crate::engine_session::create(
-                    &engine,
-                    &setup,
-                    &mut payload,
-                    deadline,
-                    &probe,
-                ))
-                .await?;
-            let result = crate::engine_response::response(
-                &engine, &session, payload, deadline, false, &probe,
-            )
-            .await;
-            crate::engine_session::finish(&engine, &session, &setup, true, &probe).await;
-            result
+            crate::taskexec_engine::ask(&engine, &setup, payload, &probe).await
         }
         .await;
         engine.close().await;

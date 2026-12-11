@@ -3,7 +3,7 @@ import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
 import { api, stateLabel, takesWords, waitsForPart, type Said, type Task } from "./api";
 import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
-import { tr } from "./i18n";
+import { tr, order } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle, Empty } from "./ui";
 import { ConversationMessages, ConversationHistory } from "./conversations";
@@ -179,7 +179,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           </details>}
           </ConversationMessages>}
           {!resultView&&!projectOnly&&selected.conversation_id&&<InChat closed kind="conversation" id={selected.conversation_id} title={selected.conversation_title??selected.title}/>}
-          {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{selected.prompt}</p></details>}
+          {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{order(selected.prompt)}</p></details>}
           {!needsDecision && changes}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>

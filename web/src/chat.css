@@ -41,6 +41,8 @@
 .panorama .ch-page .ch-who { display: flex; flex: 1; justify-content: flex-start; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; }
 .panorama .ch-title h2, .ch-title small { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .panorama .ch-title h2 { font-size: 17px; font-weight: 600; line-height: 22px; }
+/* Someone writes: the line under the name says so, in the accent. */
+.ch-page .ch-writing { color: var(--accent); }
 .panorama .ch-page .ch-back { display: none; width: 40px; padding: 0; border: 0; background: transparent; color: var(--text); }
 
 /* Pinned for everyone: one line above the chat, opened all of them. */
@@ -77,6 +79,9 @@
 .ch-message:focus .ch-bubble { outline: 2px solid var(--accent); outline-offset: 3px; }
 .ch-bubble p { margin: 0; color: var(--text); line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ch-sender { color: var(--who, var(--accent)); font-size: 12px; font-weight: 600; }
+.ch-forwarded { display: flex; align-items: center; gap: 4px; min-width: 0; margin: 0 0 2px; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.ch-dialog .ch-forwarding { margin: 0 0 12px; overflow-wrap: anywhere; }
+.panorama .ch-dialog .ch-filter { width: 100%; margin: 0 0 8px; }
 .ch-page .ch-quote { display: flex; flex-direction: column; align-items: stretch; gap: 0; min-width: 0; min-height: 0; margin: 2px 0 4px; padding: 4px 8px; border: 0; border-left: 3px solid var(--who, var(--accent)); border-radius: 6px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); font-size: 12px; line-height: 18px; text-align: left; }
 .ch-quote b, .ch-quote span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ch-quote b { color: var(--who, var(--accent)); }
@@ -166,6 +171,8 @@
 .ch-waiting { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 0 4px 0 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .ch-waiting span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .ch-waiting button { border: 0; background: transparent; color: var(--muted); }
+.ch-waiting img { width: 40px; height: 40px; margin: 4px 0 4px -8px; border-radius: 6px; object-fit: cover; }
+.ch-files { max-height: 30vh; overflow-y: auto; }
 .panorama .ch-page .ch-round { width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--text); }
 .panorama .ch-page .ch-round.quiet { border-color: transparent; color: var(--muted); }
 .panorama .ch-page .ch-quiet { padding: 4px 8px; border: 0; background: transparent; color: var(--text); }
@@ -228,3 +235,11 @@
   .ch-message { max-width: 92%; }
   .ch-composer { padding: 8px; }
 }
+/* A message as it reads (chat-words): links, marks, code and lists use the colors and radii of the theme. */
+.ch-bubble a { color: color-mix(in srgb, var(--accent) 70%, var(--text)); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.ch-bubble strong { font-weight: 600; }
+.ch-bubble code { padding: 0 4px; border-radius: 4px; background: var(--surface); font: 13px/20px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ch-bubble pre.ch-code { min-width: 0; max-width: 100%; margin: 4px 0; padding: 8px 10px; overflow-x: auto; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); }
+.ch-bubble pre.ch-code code { padding: 0; background: transparent; white-space: pre; }
+.ch-bubble pre.ch-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ch-bubble ul.ch-bullets { margin: 2px 0; padding-left: 20px; color: var(--text); line-height: 22px; overflow-wrap: anywhere; }

@@ -43,7 +43,8 @@ def test_folder_metadata_shares_one_login_and_header_batch(imap_server,rust_serv
     value=rust_server.get(path,headers=auth(owner),params={'include_folders':'true'})
     assert value.status_code==200,value.text
     assert value.json()==expected.json()
-    assert (imap_server['logins'],imap_server['lists'],imap_server['fetches'])==tuple(n+1 for n in before)
+    # The folder list and the header batch share the session kept from the read before.
+    assert (imap_server['logins'],imap_server['lists'],imap_server['fetches'])==(before[0],before[1]+1,before[2]+1)
     imap_server['count']=201
     expected=owner.get(path,params={'include_folders':'true'})
     value=rust_server.get(path,headers=auth(owner),params={'include_folders':'true'})
@@ -72,6 +73,47 @@ def test_bad_identity_or_header_cannot_publish_partial_references(imap_server,ru
         assert db.execute('SELECT count(*) n FROM inbox_message_states WHERE account_id=%s',(cfg['id'],)).fetchone()['n']==0
 
 
+def test_lists_keep_one_signed_in_session_and_replace_a_closed_one(imap_server,rust_server,monkeypatch,tmp_path):
+    messages(imap_server,2)
+    owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    path='/api/inbox/accounts/'+cfg['id']+'/messages'
+    def listed():
+        value=rust_server.get(path,headers=auth(owner))
+        assert value.status_code==200,value.text
+        return [row['uid'] for row in value.json()['messages']]
+    assert listed()==[2,1] and imap_server['logins']==1
+    imap_server['messages'][3]=b'Subject: New\r\n\r\n'
+    assert listed()==[3,2,1] and imap_server['logins']==1,'new mail arrives over the kept session'
+    imap_server['hang_up']=True
+    assert listed()==[3,2,1] and imap_server['logins']==2
+
+
+def test_opening_a_mail_waits_while_the_mailbox_is_busy(imap_server,rust_server,monkeypatch,tmp_path):
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    from test_rust_mail_body import leaf
+    messages(imap_server,2)
+    imap_server['body_parts']={'1':b'Synthetic text.'}
+    imap_server['bodystructure']=leaf('text/plain',b'Synthetic text.')
+    owner,_,cfg,_=mailbox(imap_server,monkeypatch,tmp_path)
+    path='/api/inbox/accounts/'+cfg['id']+'/messages'
+    reference=rust_server.get(path,headers=auth(owner)).json()['messages'][0]['reference_id']
+    imap_server['blocked']=True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        # The background sync holds the mailbox the same way as this list does.
+        listing=pool.submit(rust_server.get,path,headers=auth(owner))
+        try:
+            assert imap_server['ready'].wait(2)
+            opening=pool.submit(rust_server.get,'/api/inbox/messages/'+reference,headers=auth(owner))
+            time.sleep(.7)
+            assert not opening.done(),opening.result().text
+        finally:
+            imap_server['release'].set()
+        opened,listed=opening.result(timeout=4),listing.result(timeout=4)
+    assert listed.status_code==200,listed.text
+    assert opened.status_code==200 and opened.json()['body']=='Synthetic text.',opened.text
+
+
 def test_revoke_during_header_read_blocks_publication(imap_server,rust_server,monkeypatch,tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     messages(imap_server,2)
@@ -82,7 +124,6 @@ def test_revoke_during_header_read_blocks_publication(imap_server,rust_server,mo
         pending=pool.submit(rust_server.get,path,headers=auth(owner))
         assert imap_server['ready'].wait(2)
         try:
-            assert rust_server.get(path,headers=auth(owner)).status_code==429
             owner.delete('/api/inbox/accounts/'+cfg['id']).raise_for_status()
         finally:
             imap_server['release'].set()

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, QrCode, Smartphone, X } from "lucide-react";
 import qrcode from "qrcode-generator";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import "./mobile-login.css";
 
 type Ticket = { id: string; token: string; expires: string };
@@ -83,7 +83,7 @@ export function MobileLogin({ device, onConnected }: { device?: { id: string; na
       })}><X size={16}/>{tr(status.state === "connected" ? "Fertig" : "Abbrechen")}</button>
     </div>}
     {error && <p role="alert">{error}</p>}
-    {sessions.length > 0 && <div><h3>{tr("Angemeldete iPhones")}</h3>{sessions.map(s => <div className="list-row" key={s.id}><Smartphone size={20}/><span><strong>Lumen Mobile</strong><small>{tr("Sitzung gültig bis")} {new Date(s.expires).toLocaleString()}</small></span><button className="secondary" disabled={busy} onClick={() => run(async () => { await api("/auth/mobile/sessions/" + s.id, undefined, "DELETE"); await loadSessions(); })}>{tr("Abmelden")}</button></div>)}</div>}
+    {sessions.length > 0 && <div><h3>{tr("Angemeldete iPhones")}</h3>{sessions.map(s => <div className="list-row" key={s.id}><Smartphone size={20}/><span><strong>Lumen Mobile</strong><small>{tr("Sitzung gültig bis")} {new Date(s.expires).toLocaleString(locale())}</small></span><button className="secondary" disabled={busy} onClick={() => run(async () => { await api("/auth/mobile/sessions/" + s.id, undefined, "DELETE"); await loadSessions(); })}>{tr("Abmelden")}</button></div>)}</div>}
     <small className="muted">{tr("Der Code ist zwei Minuten gültig und nur einmal verwendbar. Dein Passwort steht nicht im Code; die mobile Sitzung kannst du hier jederzeit beenden.")}</small>
   </section>;
 }

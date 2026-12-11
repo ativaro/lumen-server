@@ -330,8 +330,9 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   `tool_remote`), that the routine is still open while a tool runs (`access::tool::task_authority`, also for a Vault
   consent), the binding to the systems of the Infrastructure app (`infrastructure::run`: its connections, `system`,
   `needs: infrastructure`; a note of the app only inside its collection, which a subtask never writes) and the sources
-  handed to the start (`acts::read_private`). Nothing needed an exception: a project conversation, a member's run in a
-  shared Bestand and a Code turn are never offered `lumen_subtask`, and services handed to a task are not passed on (a
+  handed to the start (`acts::read_private`). Nothing needed an exception: a project conversation and a member's run in a
+  shared Bestand are never offered `lumen_subtask`, nor is a Code turn until B3 of the Code turn (`needs: resumable`: it does not
+  continue in its own session after a wait yet), and services handed to a task are not passed on (a
   subtask has none, so `needs: services` tools do not exist for it; that its run has services still closes the
   remote connections for the subtask, read from the root in `mcp_tasks::scope`). A subtask is not handed to a
   device either (`task_handoff::transfer`), and it hands on no work itself (`task_create::part` refuses a run

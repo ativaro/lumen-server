@@ -169,13 +169,17 @@ async fn draft_action(
     let draft = if let Some(old) = old {
         crate::inbox_drafts::public(old, true)?
     } else {
-        let prefix = if body.method == "REPLY" {
-            "Antwort: "
-        } else if body.method == "CANCEL" {
-            "Absage: "
-        } else {
-            "Einladung: "
-        };
+        let english = crate::english::chosen(&mut tx).await?;
+        let prefix = crate::english::say(
+            english,
+            if body.method == "REPLY" {
+                "Antwort: "
+            } else if body.method == "CANCEL" {
+                "Absage: "
+            } else {
+                "Einladung: "
+            },
+        );
         let text = format!(
             "{}\n{} – {}\n{}\n\n{}",
             payload["title"].as_str().ok_or(INVALID)?,

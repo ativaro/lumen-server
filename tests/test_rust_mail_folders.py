@@ -61,6 +61,9 @@ def imap_server(request, monkeypatch, tmp_path):
                     tag, command = line.rstrip(b'\r\n').split(b' ', 1)
                     verb = command.split(b' ', 1)[0].upper()
                     state['verbs'].append(verb)
+                    if state.pop('hang_up', False):  # the provider closed the connection while it was idle
+                        stream.shutdown(socket.SHUT_RDWR)
+                        return
                     # 'rtt' and 'login_delay' (seconds) stand for a provider's round trip and its slow sign-in.
                     time.sleep(state.get('rtt', 0) + (state.get('login_delay', 0) if verb == b'LOGIN' else 0))
                     if verb == b'STARTTLS':
@@ -223,14 +226,18 @@ def test_folder_read_rechecks_revocation_and_serializes_readers(imap_server, rus
     foreign, _ = account()
     assert rust_server.get(path, headers=auth(foreign)).status_code == 404
     imap_server['blocked'] = True
-    with ThreadPoolExecutor(max_workers=1) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(rust_server.get, path, headers=auth(owner))
         assert imap_server['ready'].wait(2)
-        assert rust_server.get(path, headers=auth(owner)).status_code == 429
+        second = executor.submit(rust_server.get, path, headers=auth(owner))
+        time.sleep(.5)
+        assert not second.done() and imap_server['lists'] == 1, 'the second request waits for its turn'
         owner.delete('/api/inbox/accounts/' + cfg['id']).raise_for_status()
+        later = second.result(timeout=3)
         imap_server['release'].set()
         result = first.result(timeout=3)
     assert result.status_code == 404 and SECRET not in result.text
+    assert later.status_code == 404 and imap_server['lists'] == 1
 
 
 def test_independent_mail_reads_leave_pool_capacity_for_final_checks(imap_server, rust_server, monkeypatch, tmp_path):

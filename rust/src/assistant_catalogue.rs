@@ -10,8 +10,9 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-/// Tools that need a stored task, conversation, project chat or Code turn are never offered here.
-const TASK_BOUND: [&str; 32] = [
+/// Tools that need a stored task, conversation or project chat are never offered here, nor those that need the turn of a
+/// Code project or the submission of an output (`needs: code` and `needs: output` in the contract: `outside`).
+const TASK_BOUND: [&str; 25] = [
     "lumen_chat_write",
     "lumen_conversation_read",
     "lumen_wake",
@@ -37,14 +38,12 @@ const TASK_BOUND: [&str; 32] = [
     "lumen_project_source_describe",
     "lumen_vault_mcp_propose",
     "lumen_vault_mcp_status",
-    "lumen_code_material_read",
-    "lumen_code_ports",
-    "lumen_code_process_start",
-    "lumen_code_process_status",
-    "lumen_code_process_stop",
-    "lumen_code_result",
-    "lumen_code_git",
 ];
+
+/// Whether the contract names a need that only a task can have.
+fn outside(spec: &Value) -> bool {
+    matches!(spec["needs"].as_str(), Some("output" | "code"))
+}
 
 pub(crate) async fn catalogue(
     State(db): State<Database>,
@@ -102,7 +101,7 @@ fn rows(memory: bool) -> Vec<Value> {
     crate::tool_contract::all()
         .iter()
         .filter(|(name, spec)| {
-            spec["needs"] != "output"
+            !outside(spec)
                 && !TASK_BOUND.contains(&name.as_str())
                 && (memory || !name.starts_with("lumen_memory_"))
         })
@@ -125,7 +124,7 @@ mod tests {
             all.len(),
             crate::tool_contract::all()
                 .values()
-                .filter(|spec| spec["needs"] != "output")
+                .filter(|spec| !super::outside(spec))
                 .count()
                 - super::TASK_BOUND.len()
         );

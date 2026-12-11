@@ -44,12 +44,7 @@ const MODELS: &[u8] = include_bytes!("../../deploy/engine/models.dev-api.json.gz
 fn models(cfg: &Value) -> Option<String> {
     let text = |key: &str| cfg[key].as_str().unwrap_or("");
     let (provider, model) = (text("provider"), text("model"));
-    let mut list = String::new();
-    flate2::read::GzDecoder::new(MODELS)
-        .read_to_string(&mut list)
-        .ok()?;
-    let list: HashMap<&str, &RawValue> = serde_json::from_str(&list).ok()?;
-    let Some(entry) = list.get(provider) else {
+    let Some(entry) = listed(provider)? else {
         // A provider of one's own: its address and its models are the configuration's.
         return (!provider.is_empty() && !text("base_url").is_empty()).then(|| "{}".into());
     };
@@ -57,6 +52,30 @@ fn models(cfg: &Value) -> Option<String> {
     serde_json::from_str::<Value>(entry.get()).ok()?["models"]
         .get(id)
         .map(|_| format!("{{{}:{}}}", json!(provider), entry.get()))
+}
+
+/// The entry of a provider in the model list, byte for byte; `None` inside if the list does not name it.
+fn listed(provider: &str) -> Option<Option<Box<RawValue>>> {
+    let mut list = String::new();
+    flate2::read::GzDecoder::new(MODELS)
+        .read_to_string(&mut list)
+        .ok()?;
+    let mut list: HashMap<String, Box<RawValue>> = serde_json::from_str(&list).ok()?;
+    Some(list.remove(provider))
+}
+
+/// How a model of a listed provider is reached: the SDK package and the address the list names for it (empty: the
+/// package's own). A model newer than the list is reached like the others of its provider.
+pub(crate) fn model_api(provider: &str, model: &str) -> Option<(String, String)> {
+    let entry: Value = serde_json::from_str(listed(provider)??.get()).ok()?;
+    let own = &entry["models"][model]["provider"];
+    let named = |key: &str| own[key].as_str().or_else(|| entry[key].as_str());
+    Some((
+        named("npm")
+            .unwrap_or("@ai-sdk/openai-compatible")
+            .to_owned(),
+        named("api").unwrap_or_default().to_owned(),
+    ))
 }
 
 fn private_dir(path: &Path) -> Result<(), ApiError> {
@@ -356,8 +375,15 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     if !key.is_empty() && !provider.is_empty() {
         out["provider"] = json!({provider:{"options":{"apiKey":key}}});
     }
+    let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
+    // A model newer than the engine's list is named to it, so that it knows it from its first question on. Otherwise
+    // it only does once it has fetched today's list, which it does beside its work: a conversation connects its tools
+    // first and the list is there, a run without tools asks at once and gets "model not found". What the fetched list
+    // says about the model still counts.
+    if address.is_empty() && !provider.is_empty() && !id.is_empty() && models(cfg).is_none() {
+        out["provider"][provider]["models"][id] = json!({});
+    }
     if !address.is_empty() && !provider.is_empty() {
-        let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
         let models = if id.is_empty() {
             json!({})
         } else {
@@ -942,6 +968,42 @@ mod tests {
     }
 
     #[test]
+    fn the_model_list_says_how_a_model_is_reached() {
+        let reached = |provider, model| model_api(provider, model).unwrap();
+        // A provider with the address of its package, and one whose address the list names.
+        assert_eq!(
+            reached("openai", "gpt-from-tomorrow"),
+            ("@ai-sdk/openai".to_owned(), String::new())
+        );
+        assert_eq!(
+            reached("openrouter", "any/model"),
+            (
+                "@openrouter/ai-sdk-provider".to_owned(),
+                "https://openrouter.ai/api/v1".to_owned()
+            )
+        );
+        // A model with a way of its own keeps it.
+        let whole = whole_list();
+        let (provider, model, own) = whole
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(provider, entry)| {
+                entry["models"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(move |(model, value)| (provider, model, &value["provider"]))
+            })
+            .find(|(provider, _, own)| {
+                own["npm"].is_string() && own["npm"] != whole[*provider]["npm"]
+            })
+            .unwrap();
+        assert_eq!(reached(provider, model).0, own["npm"].as_str().unwrap());
+        assert!(model_api("nobody-knows-this-provider", "one").is_none());
+    }
+
+    #[test]
     fn a_run_gets_exactly_its_provider_of_the_model_list_or_the_whole_list() {
         let whole = whole_list();
         for (cfg, expected) in forms(&whole) {
@@ -951,6 +1013,58 @@ mod tests {
                 provider => json!({provider: whole[provider]}),
             });
             assert_eq!(list, expected, "{cfg}");
+        }
+    }
+
+    #[test]
+    fn a_model_newer_than_the_list_is_named_to_the_engine() {
+        let root = tempfile::tempdir().unwrap();
+        let provided = |model: &str, key: &str| {
+            let cfg = json!({"provider":"openai","model":model,"api_key":key});
+            config(&cfg, root.path(), None)
+                .unwrap_or_else(|e| panic!("{}", e.1))["provider"]["openai"]
+                .clone()
+        };
+        assert_eq!(
+            provided("openai/gpt-from-tomorrow", "k"),
+            json!({"options":{"apiKey":"k"},"models":{"gpt-from-tomorrow":{}}})
+        );
+        assert_eq!(
+            provided("openai/gpt-from-tomorrow", ""),
+            json!({"models":{"gpt-from-tomorrow":{}}})
+        );
+        // A model the list has stays as the list says.
+        let whole = whole_list();
+        let known = whole["openai"]["models"].as_object().unwrap().keys();
+        let known = format!("openai/{}", known.into_iter().next().unwrap());
+        assert_eq!(provided(&known, "k"), json!({"options":{"apiKey":"k"}}));
+    }
+
+    /// Against the real engine without a network, so that it cannot fetch today's list: run it as the test below.
+    #[tokio::test]
+    #[ignore = "needs the pinned OpenCode binary and its packages, and no network"]
+    async fn a_real_engine_knows_a_model_newer_than_its_list() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        for provider in ["openai", "anthropic", "openrouter", "google"] {
+            let cfg = json!({"provider":provider,"model":format!("{provider}/lumen-from-tomorrow"),"api_key":"synthetic-only-key"});
+            for run in [false, true] {
+                let mut engine = if run {
+                    Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+                } else {
+                    Engine::spawn(uuid::Uuid::new_v4(), &cfg)
+                }
+                .unwrap_or_else(|e| panic!("{}", e.1));
+                engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
+                let answer = engine.config_providers().await.unwrap().json().unwrap();
+                engine.close().await;
+                let model = &answer["providers"][0]["models"]["lumen-from-tomorrow"];
+                assert!(model.is_object(), "{provider}, run {run}: unknown model");
+                println!("{provider}, run {run}: {}", model["api"]);
+            }
         }
     }
 

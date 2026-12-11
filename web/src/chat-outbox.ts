@@ -136,16 +136,24 @@ function database(name: string, kept: string, options?: IDBObjectStoreParameters
   };
 }
 
-/** The file or recording picked for a chat and not sent yet: the browser's storage cannot hold one. */
-export function pickedStore<T>(name = "lumen-chat-picked") {
+/** One value per account and chat, in a database of its own: the file or recording picked and not sent yet (the
+ *  browser's storage cannot hold one), and the copy of a chat for reading without a connection. */
+export function chatStore<T>(name = "lumen-chat-picked") {
   const run = database(name, "picked");
+  const of = (owner: string) => IDBKeyRange.bound(owner + "/", owner + "/\uffff");
   return {
     get: (owner: string, chat: string) => run<T | undefined>("readonly", store => store.get(owner + "/" + chat)).catch(() => undefined),
     put(owner: string, chat: string, value: T | null) {
       if (away.has(owner)) return Promise.resolve();
       return run("readwrite", store => value ? store.put(value, owner + "/" + chat) : store.delete(owner + "/" + chat)).catch(() => undefined);
     },
-    forget: (owner: string) => run("readwrite", store => store.delete(IDBKeyRange.bound(owner + "/", owner + "/\uffff"))).catch(() => undefined),
+    forget: (owner: string) => run("readwrite", store => store.delete(of(owner))).catch(() => undefined),
+    /** What is kept for other chats than these goes. */
+    async only(owner: string, chats: string[]) {
+      const wanted = new Set(chats.map(chat => owner + "/" + chat));
+      const keys = await run<IDBValidKey[]>("readonly", store => store.getAllKeys(of(owner))).catch(() => []);
+      for (const key of keys) if (!wanted.has(String(key))) await run("readwrite", store => store.delete(key)).catch(() => undefined);
+    },
   };
 }
 

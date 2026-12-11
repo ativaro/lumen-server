@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { deviceRights } from "./device-rights";
 
 type Overview = {
@@ -58,7 +58,7 @@ export function DeviceLifecycle({ device, revoked, onChanged }: {
       {data ? <>
         <strong role="status">{tr(states[data.backup.state] ?? "Datenentscheidung offen")}</strong>
         <p>{data.backup.objects === null ? tr("Bestand am älteren REST-Ziel: Größe nicht erfasst.")
-          : `${data.backup.objects} ${tr("Sicherungsobjekte")} · ${(Number(data.backup.bytes) / 1024 ** 2).toLocaleString(undefined, {maximumFractionDigits: 1})} MiB`}</p>
+          : `${data.backup.objects} ${tr("Sicherungsobjekte")} · ${(Number(data.backup.bytes) / 1024 ** 2).toLocaleString(locale(), {maximumFractionDigits: 1})} MiB`}</p>
         {data.backup.state === "deleting" && <p>{tr("Die Löschung ist erst abgeschlossen, wenn der Speicher sie bestätigt. Bei einem Ausfall bleibt der Auftrag offen.")}</p>}
         {data.backup.state === "operator_required" && <p>{tr("Das ältere REST-Ziel ist gegen Löschen geschützt. Die Daten sind noch vorhanden; der Betreiber muss den bestätigten Auftrag am Speicher ausführen.")}</p>}
         {recoverable && <>

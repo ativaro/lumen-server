@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, states, type Task } from "./api";
-import { locale, tr } from "./i18n";
+import { locale, tr, storageName } from "./i18n";
 
 import { inPhotoLibrary, photoFolderPath, type PhotoLibraries, type PhotoFolder } from "./photo-settings";
 
@@ -49,15 +49,15 @@ export default function PhotoImport({canCreate,openTask,changed}:{canCreate:bool
     {!!history.length&&<label>{tr("Letzte 50 Importberichte")}<select value={selected} onChange={e=>{setAfter(-1);setSelected(e.target.value);setError("");}}><option value="">{tr("Import auswählen")}</option>{history.map(h=><option key={h.id} value={h.id}>{new Date(h.created).toLocaleString(locale())} · {h.source_path||tr("Hauptordner")}</option>)}</select></label>}
     {error&&<p role="alert" className="error">{error}</p>}
     {report&&<section aria-label={tr("Importbericht")}>
-      <h3>{tr("Importbericht")}</h3><p>{tr("Speicherziel")}: {report.storage_name} · {new Date(report.created).toLocaleString(locale())}</p>
+      <h3>{tr("Importbericht")}</h3><p>{tr("Speicherziel")}: {storageName(report.storage_name)} · {new Date(report.created).toLocaleString(locale())}</p>
       <dl className="photo-import-summary">{report.summary.map(s=><div key={s.state}><dt>{tr(labels[s.state])}</dt><dd>{s.count} · {bytes(s.bytes)}</dd></div>)}</dl>
       {report.previews_pending>0&&<p>{report.previews_pending} {tr("Vorschauen noch offen")}</p>}
-      {report.task&&<p role="status">{tr("Auftrag")}: {tr(states[report.task.state]??report.task.state)} {report.task.error}</p>}
+      {report.task&&<p role="status">{tr("Auftrag")}: {tr(states[report.task.state]??report.task.state)} {tr(report.task.error??"")}</p>}
       <div className="inline-actions">{report.can_write&&!running&&(report.previews_pending>0||report.summary.some(s=>["pending","failed"].includes(s.state)&&s.count>0))&&<button disabled={busy} onClick={()=>void action(async()=>{await api<Task>(`/photos/imports/${report.id}/start`,{request_id:crypto.randomUUID()});setReport(await api<Report>(`/photos/imports/${report.id}`));})}>{tr(report.task?"Import fortsetzen":"Jetzt importieren")}</button>}
       {report.can_write&&running&&<button disabled={busy} onClick={()=>void action(async()=>{await api(`/tasks/${report.task!.id}/cancel`,{});setReport(await api<Report>(`/photos/imports/${report.id}`));changed();})}>{tr("Import stoppen")}</button>}
       {report.task&&<button onClick={()=>void action(async()=>openTask(await api<Task>(`/tasks/${report.task!.id}`)))}>{tr("Auftrag öffnen")}</button>}</div>
       <p>{tr("Nach einem Abbruch bleiben übernommene Bilder erhalten. Fortsetzen prüft nur offene oder fehlgeschlagene Dateien erneut.")}</p>
-      <ul className="photo-import-items">{report.items.map(item=><li key={item.position}><strong>{item.path}</strong><span>{bytes(item.size)} · {tr(labels[item.state])} {item.mime}</span>{item.error&&<span>{item.error}</span>}{item.sha256&&<details><summary>{tr("Prüfsumme")}</summary><code>{item.sha256}</code></details>}</li>)}</ul>
+      <ul className="photo-import-items">{report.items.map(item=><li key={item.position}><strong>{item.path}</strong><span>{bytes(item.size)} · {tr(labels[item.state])} {item.mime}</span>{item.error&&<span>{tr(item.error)}</span>}{item.sha256&&<details><summary>{tr("Prüfsumme")}</summary><code>{item.sha256}</code></details>}</li>)}</ul>
       {after>=0&&<button disabled={busy} onClick={()=>setAfter(Math.max(-1,after-100))}>{tr("Vorherige Dateien")}</button>}{report.next_cursor!==null&&<button disabled={busy} onClick={()=>setAfter(report.next_cursor!)}>{tr("Weitere Dateien laden")}</button>}
     </section>}
   </section>;

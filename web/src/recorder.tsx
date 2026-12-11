@@ -133,7 +133,7 @@ export function Recorder({
       </div>
       {error && (
         <p role="alert" className="error">
-          {error}
+          {tr(error)}
         </p>
       )}
       {!active && !blob && (

@@ -66,6 +66,31 @@ impl RequestTransaction {
             .await?;
         Ok(())
     }
+    /// Chat: message `seq`, which the caller just wrote, is news to those who asked for it: a routine or a wake on
+    /// `chat.message` that watches this chat, whose person is in it and may read it (`since`), is active, is not the
+    /// writer, and whose narrowing (words of the writer's name in `senders`, words of the message in `words`) fits.
+    /// One event for each; a chat nobody watches writes nothing and costs one probe of an index. A message Lumen
+    /// sends (`chat::deliver`) is not announced this way, so no Lumen wakes another through a chat.
+    pub(crate) async fn chat_message(
+        &mut self,
+        chat: Uuid,
+        seq: i64,
+        text: &str,
+    ) -> Result<(), ApiError> {
+        let payload = self.event_payload(serde_json::json!({"id": chat, "seq": seq}));
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'chat.message',$2||jsonb_build_object('routine',r.id) FROM routines r JOIN chat_members m ON m.chat_id=r.chat_id AND m.user_id=r.user_id AND m.since<$3 JOIN users w ON w.id=r.user_id AND w.active WHERE r.chat_id=$1 AND r.trigger='chat.message' AND r.enabled AND r.ended IS NULL AND r.user_id<>lumen_uid() AND (cardinality(r.senders)=0 OR EXISTS(SELECT 1 FROM users s,unnest(r.senders) piece WHERE s.id=lumen_uid() AND strpos(lower(s.name),lower(piece))>0)) AND (cardinality(r.words)=0 OR EXISTS(SELECT 1 FROM unnest(r.words) piece WHERE strpos(lower($4),lower(piece))>0))")
+            .bind(chat)
+            .bind(Json(payload))
+            .bind(seq)
+            .bind(text)
+            .execute(self.connection())
+            .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(())
+    }
     /// Chat: the caller's „angekommen“ or „gelesen“ mark moved from after `was` up to `now`. That changes a tick
     /// only for members who wrote one of those messages and, with `own` („gelesen“), the unread count on the
     /// caller's own pages. Nobody else shows any of it, so nobody else is told: telling all of a chat made one

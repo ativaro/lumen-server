@@ -19,6 +19,14 @@ const scenarios={
 };
 type Scenario=keyof typeof scenarios;
 let current={...blank}, calls:{path:string;method:string;body:Record<string,any>|null}[]=[], verified:boolean[]=[];
+// A slow model: the answer to the check on saving (connection or image model) comes after `delay` ms, as the real server would
+// send it, and a request that the page ends meanwhile is dropped (`aborted`), so nothing is saved. With `saveFirst` the server
+// has saved already when the page ends the request (the answer is lost, the state is kept).
+let delay=0, aborted=0, saveFirst=false;
+const slowAnswer=(ms:number,signal?:AbortSignal|null)=>new Promise<void>((resolve,reject)=>{
+  const timer=setTimeout(resolve,ms);
+  signal?.addEventListener("abort",()=>{clearTimeout(timer);aborted++;reject(signal.reason);},{once:true});
+});
 window.fetch=async(input,init={})=>{
   const path=String(input),method=init.method??"GET",body=init.body?JSON.parse(String(init.body)):null;
   calls.push({path,method,body});
@@ -28,8 +36,17 @@ window.fetch=async(input,init={})=>{
   if(path==="/api/provider"&&method==="GET") data=current;
   else if(path==="/api/provider/models"&&method==="POST") data=[{id:current.model||`${body.provider}/fixture-zero`,name:"Fixture model · zero cost"}];
   else if(path==="/api/provider/setup"&&method==="POST"){
-    current={...current,provider:body.provider,base_url:body.base_url,model:body.model||`${body.provider}/fixture-zero`,has_key:!!body.api_key||current.has_key,configured:true,verified_at:"2026-11-04T12:01:00Z"};
+    const save=()=>{current={...current,provider:body.provider,base_url:body.base_url,model:body.model||`${body.provider}/fixture-zero`,model_name:"Fixture model",has_key:!!body.api_key||current.has_key,configured:true,verified_at:"2026-11-04T12:01:00Z"};};
+    if(saveFirst) save();
+    if(delay) await slowAnswer(delay,init.signal);
+    if(!saveFirst) save();
     data={model:{id:current.model,name:"Fixture model"},models:[]};
+  } else if(path==="/api/provider/vision"&&method==="PUT"){
+    const save=()=>{current={...current,vision:{provider:body.provider??"",base_url:body.base_url??"",model:body.model,has_key:!!body.api_key||current.vision.has_key,configured:!!body.model}};};
+    if(body.model&&saveFirst) save();
+    if(body.model&&delay) await slowAnswer(delay,init.signal);
+    if(!body.model||!saveFirst) save();
+    data=current.vision;
   } else throw Error("Unexpected synthetic provider API route");
   return new Response(JSON.stringify(data),{headers:{"Content-Type":"application/json"}});
 };
@@ -37,7 +54,7 @@ function Fixture(){
   useLanguage();
   const [scenario,setScenario]=useState<Scenario>("empty"),[revision,setRevision]=useState(0);
   const select=(value:Scenario)=>{current={...scenarios[value]};calls=[];verified=[];setScenario(value);setRevision(n=>n+1);};
-  (window as any).providerFixture={select,state:()=>({calls,verified})};
+  (window as any).providerFixture={select,slow:(ms:number,first=false)=>{delay=ms;saveFirst=first;},state:()=>({calls,verified,aborted,current})};
   return <main className="content settings-content panorama">
     <div className="inline-actions" style={{alignItems:"center",marginBottom:16}}><label>Fixture<select aria-label="Fixture" value={scenario} onChange={e=>select(e.target.value as Scenario)}>{Object.keys(scenarios).map(value=><option key={value}>{value}</option>)}</select></label><LanguageSwitch/><div style={{minWidth:220}}><AppearanceChoice/></div></div>
     <div className="settings-layout">
