@@ -9,7 +9,6 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode},
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_service::Service;
@@ -310,7 +309,7 @@ pub(crate) async fn execute(
             if !matches!(action.as_str(), "pause" | "resume" | "cancel") {
                 return Err(ApiError(
                     StatusCode::UNPROCESSABLE_ENTITY,
-                    "Bestätigungen werden im angezeigten Durchlauf erteilt.",
+                    "Erlaubt wird im angezeigten Durchlauf.",
                 ));
             }
             let body = json!({"revision":revision()?,"action":action});
@@ -357,6 +356,28 @@ fn run(run: &Value) -> Value {
         .unwrap_or_default();
     json!({"id":run["id"],"revision":run["revision"],"entry_revision":run["entry_revision"],
         "state":run["state"],"cursor":run["cursor"],"testing":run["testing"],"errors":errors})
+}
+
+/// The project folder that is the computer of a task, for `own_computer`: set in a Code turn, `None` in
+/// every other task. A turn that only plans runs and writes nothing there.
+pub(crate) async fn folder(call: &mut ToolCall, task: Uuid) -> Result<Option<Value>, ApiError> {
+    let coding: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=$1)")
+            .bind(task)
+            .fetch_one(call.request.connection())
+            .await?;
+    if !coding {
+        return Ok(None);
+    }
+    let (entry, planning) = turn(call).await?;
+    if planning {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Beim Planen führt Lumen im Projektordner nichts aus.",
+        ));
+    }
+    let head = crate::code_preview::head(&mut call.request, entry).await?;
+    Ok(Some(json!({"entry":entry,"head":head})))
 }
 
 /// The live Code turn a project tool belongs to: its entry and whether it only plans.
@@ -410,7 +431,7 @@ fn relative(value: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `lumen_code_ports|git|process_*|result`: the project runtime of the task's own Code turn.
+/// `lumen_code_ports|git|result`: the project runtime of the task's own Code turn.
 pub(crate) async fn project(
     db: &Database,
     mut call: ToolCall,
@@ -421,13 +442,12 @@ pub(crate) async fn project(
     let (entry, planning) = turn(&mut call).await?;
     let a = call.arguments.clone();
     let text = |key: &str| a[key].as_str().unwrap_or("").to_owned();
-    if planning && call.name != "lumen_code_process_status" {
+    if planning {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.",
         ));
     }
-    let job = || utf8_percent_encode(&text("id"), NON_ALPHANUMERIC).to_string();
     let (method, path, body) = match call.name.as_str() {
         "lumen_code_result" => {
             let (kind, path) = (text("kind"), text("path"));
@@ -447,24 +467,6 @@ pub(crate) async fn project(
                 "connect":a.get("connect").cloned().unwrap_or(json!([]))})),
         ),
         "lumen_code_git" => (Method::POST, "git".to_owned(), Some(a.clone())),
-        "lumen_code_process_start" => (
-            Method::POST,
-            "jobs".to_owned(),
-            Some(json!({ "command": a["command"] })),
-        ),
-        "lumen_code_process_status" if text("id").is_empty() => {
-            (Method::GET, "jobs".to_owned(), None)
-        }
-        "lumen_code_process_status" => (
-            Method::GET,
-            format!(
-                "jobs/{}?offset={}",
-                job(),
-                a["offset"].as_u64().unwrap_or(0)
-            ),
-            None,
-        ),
-        "lumen_code_process_stop" => (Method::DELETE, format!("jobs/{}", job()), None),
         _ => return Err(invalid()),
     };
     let owner = call.request.session.id;

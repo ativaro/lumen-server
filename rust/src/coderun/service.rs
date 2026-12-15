@@ -1,7 +1,7 @@
 //! The HTTP surface of the project runtime. Every request carries the private runtime capability.
 use super::{
     Failure, Outcome,
-    projects::{CONNECTING, Engine, Opening, Projects, job_failure},
+    projects::{CONNECTING, Engine, Opening, Projects, REFUSED, job_failure},
     repository::Repository,
     ssh,
 };
@@ -27,21 +27,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 const PREVIEW_POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
-const EVENTS: [&str; 13] = [
-    "message.updated",
-    "message.removed",
-    "message.part.updated",
-    "message.part.removed",
-    "message.part.delta",
-    "permission.asked",
-    "permission.replied",
-    "question.asked",
-    "question.replied",
-    "question.rejected",
-    "session.status",
-    "session.idle",
-    "session.error",
-];
+use crate::code_runtime::transfer;
 
 #[derive(Clone)]
 pub(crate) struct App {
@@ -610,10 +596,7 @@ async fn project(
                 if repo.working.join("index.html").is_file() {
                     return Ok(json!({"ready":true}));
                 }
-                Err(http(
-                    409,
-                    "Die App benötigt einen Startbefehl und ein externes Ausführungsziel.",
-                ))
+                Err(http(409, "Die App benötigt einen Startbefehl."))
             })?;
             Ok(reply(200, &value))
         }
@@ -649,10 +632,15 @@ async fn project(
                     .get("PORT")
                     .copied()
                     .unwrap_or_default();
-                projects.workload(repo)?.preview(port).map_err(|failure| match failure {
-                    Failure::Value(_) => http(409, "Die Vorschau benötigt einen laufenden App-Server auf dem gewählten SSH-Ziel."),
-                    other => other,
-                })
+                projects
+                    .workload(repo)?
+                    .preview(port)
+                    .map_err(|failure| match failure {
+                        Failure::Value(_) => {
+                            http(409, "Die Vorschau benötigt einen laufenden App-Server.")
+                        }
+                        other => other,
+                    })
             })?;
             if action == "preview-socket" {
                 return Ok(reply(200, &json!({"port":local})));
@@ -833,7 +821,23 @@ async fn project(
             Ok(reply(200, &json!({"head":created})))
         }
         "open" if post => {
-            let request = payload(body, None).await?;
+            let (request, snapshot) = if headers
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| v == transfer::MIME)
+            {
+                let bad = || http(400, "Der gesicherte Verlauf ist unvollständig.");
+                let (data, history) = transfer::receive(body).await.map_err(|_| bad())?;
+                let request: Value = serde_json::from_slice(&data).map_err(|_| bad())?;
+                if request["passive"] == true {
+                    return Err(bad());
+                }
+                let id = request["session_id"].as_str().ok_or_else(bad)?;
+                let snapshot =
+                    lumen_engine::SessionSnapshot::decode(id, &history).map_err(|_| bad())?;
+                (request, Some(snapshot))
+            } else {
+                (payload(body, None).await?, None)
+            };
             let value = work!(move |projects: &Arc<Projects>, repo: &Arc<Repository>| {
                 let fields = request
                     .as_object()
@@ -848,6 +852,11 @@ async fn project(
                 ];
                 if fields.keys().any(|name| !known.contains(&name.as_str())) {
                     return Err(Failure::value("Unknown open setting"));
+                }
+                if let Some(id) = request["session_id"].as_str()
+                    && super::projects::archived(&projects.session(repo, id)?)
+                {
+                    return Err(super::projects::archived_write());
                 }
                 let preview = if request["passive"] == true {
                     projects.scope(repo)?.preview_port
@@ -867,6 +876,7 @@ async fn project(
                                 passive: false,
                                 session_id: request["session_id"].as_str().map(str::to_owned),
                                 new_profile: false,
+                                snapshot,
                             },
                         )?
                         .preview_port
@@ -944,7 +954,18 @@ async fn project(
             })?;
             Ok(reply(200, &json!({"head":head})))
         }
-        "engine" => engine(projects, method, uri, body, repo, parts).await,
+        "engine" => {
+            engine(
+                projects,
+                method,
+                uri,
+                body,
+                repo,
+                parts,
+                headers.contains_key("x-lumen-turn-progress"),
+            )
+            .await
+        }
         _ => Ok(reply(
             404,
             &json!({"detail":"Projektfunktion nicht gefunden."}),
@@ -1016,23 +1037,22 @@ async fn jobs(
     }
 }
 
-/// The request an engine receives: no caller-selected origin, directory header or upstream authentication.
-fn upstream(
-    projects: &Projects,
-    engine: &Engine,
-    method: &Method,
-    path: &str,
-    body: Option<Bytes>,
-) -> reqwest::RequestBuilder {
-    let mut request = projects
-        .client
-        .request(method.clone(), engine.url(path))
-        .header("authorization", engine.authorization())
-        .header("content-type", "application/json");
-    if let Some(body) = body {
-        request = request.body(body);
+fn interrupted(_: lumen_engine::Error) -> Failure {
+    http(503, CONNECTING)
+}
+
+impl lumen_engine::Observer for Engine {
+    type Error = lumen_engine::Error;
+    async fn check(&self) -> Result<(), Self::Error> {
+        if self.running() {
+            Ok(())
+        } else {
+            Err(lumen_engine::FAILED)
+        }
     }
-    request
+    async fn text(&self, _: &str) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// The engine of a new conversation, held since its start (`Projects::start`). Dropping this frees it, however the
@@ -1052,13 +1072,10 @@ async fn engine(
     body: Body,
     repo: Arc<Repository>,
     parts: &[String],
+    progress: bool,
 ) -> Outcome<Response> {
     let part = |index: usize| parts.get(index).map(String::as_str).unwrap_or_default();
     let arguments = query(uri);
-    let mut path = format!("/{}", parts[4.min(parts.len())..].join("/"));
-    if let Some(query) = uri.query().filter(|query| !query.is_empty()) {
-        path = format!("{path}?{query}");
-    }
     if ["directory", "workspace", "workspaceID"]
         .iter()
         .any(|name| arguments.contains_key(*name))
@@ -1098,15 +1115,6 @@ async fn engine(
             return Err(http(403, "Dieses Projekt bleibt privat."));
         }
     }
-    let send = |engine: Arc<Engine>, method: Method, path: String, body: Option<Bytes>| {
-        let projects = projects.clone();
-        async move {
-            upstream(&projects, &engine, &method, &path, body)
-                .send()
-                .await
-                .map_err(|_| http(503, CONNECTING))
-        }
-    };
     if parts.len() == 5 && part(4) == "session" {
         if get {
             let limit = arguments
@@ -1156,21 +1164,14 @@ async fn engine(
             })
             .await?;
             let engine = starting.0.clone();
-            let body = if raw.is_empty() {
-                Bytes::from_static(b"{}")
-            } else {
-                raw.clone()
-            };
-            let response =
-                send(engine.clone(), Method::POST, "/session".into(), Some(body)).await?;
-            if !response.status().is_success() {
-                return Err(job_failure(http(response.status().as_u16(), "")));
-            }
-            let session: Value =
-                serde_json::from_slice(&response.bytes().await.map_err(|_| http(503, CONNECTING))?)
-                    .map_err(|_| http(503, CONNECTING))?;
+            let session = engine
+                .client
+                .create_session(request)
+                .await
+                .and_then(|r| r.json())
+                .map_err(interrupted)?;
             let created = session.clone();
-            blocking(move || projects.remember(&repo, &engine, Some(&created))).await?;
+            blocking(move || projects.remember(&repo, &engine, &created)).await?;
             return Ok(reply(200, &session));
         }
     }
@@ -1184,7 +1185,7 @@ async fn engine(
     let (projects2, repo2, identity) = (projects.clone(), repo.clone(), session.clone());
     let (info, engine) = blocking(move || {
         let info = projects2.session(&repo2, &identity)?;
-        if single {
+        if single || super::projects::archived(&info) {
             return Ok((info, None));
         }
         if let Some(active) = projects2.active(&repo2)
@@ -1196,24 +1197,81 @@ async fn engine(
                 "OpenCode arbeitet noch in einem anderen Gespräch.",
             ));
         }
-        let engine = projects2.start(
-            &repo2,
-            Opening {
-                passive: true,
-                session_id: Some(identity),
-                ..Opening::default()
-            },
-        )?;
-        Ok((info, Some(engine)))
+        let engine = projects2.active(&repo2).filter(|e| {
+            e.profile.file_name().and_then(|name| name.to_str()) == info["profile"].as_str()
+                && e.session_id.lock().expect("engine session").as_deref()
+                    == Some(identity.as_str())
+                && e.running()
+        });
+        Ok((info, engine))
     })
     .await?;
-    let Some(engine) = engine else {
+    if super::projects::archived(&info) {
+        if !get {
+            return Err(super::projects::archived_write());
+        }
+        if projects.active(&repo).is_some_and(|engine| {
+            engine.profile.file_name().and_then(|name| name.to_str()) == info["profile"].as_str()
+        }) {
+            return Err(http(409, "Dieses Gespräch wird noch verwendet."));
+        }
+        let mut history = super::projects::Archive::open(&repo, &info, &session).await?;
+        if single {
+            return Ok(reply(200, &info["info"]));
+        }
+        if events {
+            // The browser subscribes before reading the first page. An archive has
+            // no producers. Keep its subscription cancellable without polling.
+            let ticks = tokio_stream::wrappers::IntervalStream::new(tokio::time::interval(
+                std::time::Duration::from_secs(15),
+            ));
+            return Ok(with_headers(
+                Body::from_stream(
+                    ticks.map(|_| Ok::<_, std::io::Error>(Bytes::from_static(b": archive\n\n"))),
+                ),
+                &[
+                    (header::CONTENT_TYPE, "text/event-stream".into()),
+                    (header::CACHE_CONTROL, "no-store".into()),
+                    (
+                        header::HeaderName::from_static("x-accel-buffering"),
+                        "no".into(),
+                    ),
+                ],
+            ));
+        }
+        if matches!(part(4), "permission" | "question") && parts.len() == 5 {
+            return Ok(reply(200, &json!([])));
+        }
+        if part(4) == "session" && part(6) == "message" && matches!(parts.len(), 7 | 8) {
+            let limit = arguments
+                .get("limit")
+                .map(|s| s.parse::<usize>())
+                .transpose()
+                .map_err(|_| http(422, "Ungültige Verlaufsposition."))?
+                .unwrap_or(50);
+            let values = history
+                .messages(
+                    parts.get(7).map(String::as_str),
+                    arguments.get("before").map(String::as_str),
+                    limit,
+                )
+                .await?;
+            return Ok(reply(200, &values));
+        }
+        return Err(http(
+            404,
+            "Diese Ansicht gehört nicht zum früheren Gespräch.",
+        ));
+    }
+    if info["info"]["version"] != lumen_engine::V2_VERSION || info["info"]["id"] != session {
+        return Err(http(409, "Gespräch nicht eindeutig zugeordnet."));
+    }
+    if single {
         return Ok(reply(200, &info["info"]));
-    };
+    }
     if events {
-        let response = send(engine, Method::GET, "/event".into(), None).await?;
         return Ok(with_headers(
-            event_stream(response, session),
+            event_stream(projects, repo, session),
             &[
                 (header::CONTENT_TYPE, "text/event-stream".into()),
                 (header::CACHE_CONTROL, "no-store".into()),
@@ -1225,112 +1283,159 @@ async fn engine(
         ));
     }
     if matches!(part(4), "permission" | "question") {
-        let response = send(engine.clone(), Method::GET, format!("/{}", part(4)), None).await?;
-        let pending: Value =
-            serde_json::from_slice(&response.bytes().await.map_err(|_| http(503, CONNECTING))?)
-                .map_err(|_| http(503, CONNECTING))?;
+        let Some(engine) = engine else {
+            return if get {
+                Ok(reply(200, &json!([])))
+            } else {
+                Err(http(404, "Diese Rückfrage ist nicht mehr offen."))
+            };
+        };
+        let pending = requests(&engine, &session, part(4)).await?;
         if get {
-            return Ok(reply(200, &pending));
+            return Ok(reply(200, &json!(pending)));
         }
-        let asked = pending
-            .as_array()
-            .is_some_and(|all| all.iter().any(|item| item["id"] == part(5)));
-        if parts.len() != 7 || !asked {
+        if !post
+            || parts.len() != 7
+            || !pending.iter().any(|p| p["id"] == part(5))
+            || !matches!(last, "reply" | "reject")
+        {
             return Err(http(
                 404,
                 "Diese Rückfrage gehört nicht zu diesem Gespräch.",
             ));
         }
-    }
-    let conversation = part(4) == "session" && post;
-    if conversation && matches!(last, "message" | "prompt_async") {
-        engine.busy.store(true, Ordering::SeqCst);
-    }
-    let response = send(
-        engine.clone(),
-        method.clone(),
-        path,
-        (!raw.is_empty()).then_some(raw),
-    )
-    .await?;
-    let kind = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("application/json")
-        .to_owned();
-    let status = response.status();
-    let finished = conversation && matches!(last, "message" | "abort");
-    let mut stream = response.bytes_stream();
-    let (parts_out, receive) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
-    tokio::spawn(async move {
-        while let Some(Ok(chunk)) = stream.next().await {
-            if parts_out.send(Ok(chunk)).await.is_err() {
-                break;
-            }
+        let data: Value = if raw.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(&raw).map_err(|_| http(400, REFUSED))?
+        };
+        if part(4) == "permission" && !matches!(data["reply"].as_str(), Some("once" | "reject")) {
+            return Err(http(422, REFUSED));
         }
-        if finished {
-            engine.busy.store(false, Ordering::SeqCst);
-            let _ = blocking(move || projects.remember(&repo, &engine, None)).await;
-        }
-    });
-    let mut reply = with_headers(
-        Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receive)),
-        &[(header::CONTENT_TYPE, kind)],
-    );
-    *reply.status_mut() = status;
-    Ok(reply)
+        let value = engine
+            .client
+            .setup_call(
+                Method::POST,
+                &format!("/{}/{}/{}", part(4), part(5), last),
+                Some(data),
+            )
+            .await
+            .and_then(|a| a.json())
+            .map_err(interrupted)?;
+        return Ok(reply(200, &value));
+    }
+    let engine = engine.ok_or_else(|| http(409, CONNECTING))?;
+    if progress && get && parts.len() == 7 && part(4) == "session" && last == "message" {
+        // Internal progress observation. Public history is read at the server from the committed snapshot.
+        let messages = engine
+            .client
+            .messages(&session, None)
+            .await
+            .and_then(|a| a.json())
+            .map_err(interrupted)?;
+        return Ok(reply(200, &messages));
+    }
+    if !post || parts.len() != 7 || !matches!(last, "message" | "abort") {
+        return Err(http(404, REFUSED));
+    }
+    if last == "abort" {
+        let _held = Starting(engine.clone());
+        engine
+            .client
+            .abort_session(&session)
+            .await
+            .map_err(interrupted)?;
+        return Ok(reply(200, &json!(true)));
+    }
+    let mut data: Value = serde_json::from_slice(&raw).map_err(|_| http(400, REFUSED))?;
+    data["system"] = engine.instruction.clone();
+    if data["agent"] != "lumen-code" {
+        return Err(http(422, REFUSED));
+    }
+    engine.busy.store(true, Ordering::SeqCst);
+    let _held = Starting(engine.clone());
+    let answer =
+        lumen_engine::response(&engine.client, &session, data, None, false, engine.as_ref())
+            .await
+            .map_err(interrupted)?;
+    if !answer["info"]["error"].is_null() {
+        // Already sanitized by the shared client. A failure publishes no history.
+        return Ok(reply(200, &answer));
+    }
+    let id = answer["info"]["id"]
+        .as_str()
+        .ok_or_else(|| http(502, CONNECTING))?;
+    let snapshot = engine
+        .client
+        .export_session(&session)
+        .await
+        .map_err(interrupted)?;
+    let control = serde_json::to_vec(id).map_err(|_| http(502, CONNECTING))?;
+    let data = snapshot.encode().map_err(interrupted)?;
+    let stream = transfer::send(control, data)
+        .map_err(|_| http(502, CONNECTING))?
+        .map(move |chunk| {
+            let _ = &_held;
+            chunk
+        });
+    Ok(with_headers(
+        Body::from_stream(stream),
+        &[(header::CONTENT_TYPE, transfer::MIME.into())],
+    ))
 }
 
-/// Only one authorized conversation's events may leave its profile; heartbeats let the caller recheck its grant.
-fn event_stream(response: reqwest::Response, session: String) -> Body {
-    let visible = move |value: &Value| {
-        value["type"]
-            .as_str()
-            .is_some_and(|kind| EVENTS.contains(&kind))
-            && value.get("properties").is_none_or(Value::is_object)
-            && value["properties"]["sessionID"] == session.as_str()
+async fn requests(engine: &Engine, session: &str, kind: &str) -> Outcome<Vec<Value>> {
+    let rows = engine
+        .client
+        .setup_call(Method::GET, &format!("/{kind}"), None)
+        .await
+        .and_then(|a| a.json())
+        .map_err(interrupted)?;
+    let Value::Array(mut items) = rows else {
+        return Err(http(502, CONNECTING));
     };
+    items.retain(|item| item["sessionID"] == session);
+    Ok(items)
+}
+
+/// Invalidate only the selected conversation. No message data is streamed from the live process.
+fn event_stream(projects: Arc<Projects>, repo: Arc<Repository>, session: String) -> Body {
     let (send, receive) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     tokio::spawn(async move {
-        if send
-            .send(Ok(Bytes::from_static(b"data: {\"type\":\"ready\"}\n\n")))
-            .await
-            .is_err()
-        {
-            return;
-        }
-        let mut stream = response.bytes_stream();
-        let (mut buffer, mut data, mut size) = (Vec::new(), Vec::<Vec<u8>>::new(), 0usize);
-        while let Some(Ok(chunk)) = stream.next().await {
-            buffer.extend_from_slice(&chunk);
-            while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
-                let line = buffer.drain(..=end).collect::<Vec<_>>();
-                size += line.len();
-                if size > 1024 * 1024 {
-                    return;
+        let mut previous = [Vec::new(), Vec::new()];
+        let mut ticks = tokio::time::interval(std::time::Duration::from_secs(1));
+        loop {
+            tokio::select! { _=send.closed()=>return, _=ticks.tick()=>{} }
+            let active = projects.active(&repo).filter(|e| {
+                e.busy.load(Ordering::SeqCst)
+                    && e.session_id.lock().expect("engine session").as_deref() == Some(&session)
+            });
+            for (n, kind) in ["permission", "question"].iter().enumerate() {
+                let next = if let Some(engine) = &active {
+                    match requests(engine, &session, kind).await {
+                        Ok(rows) => rows,
+                        Err(_) => continue,
+                    }
+                } else {
+                    Vec::new()
+                };
+                if previous[n] != next {
+                    previous[n] = next;
+                    let event = json!({"type":format!("{kind}.updated"),"properties":{"sessionID":session}});
+                    if send
+                        .send(Ok(Bytes::from(format!("data: {event}\n\n"))))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
-                if let Some(rest) = line.strip_prefix(b"data:") {
-                    data.push(rest.trim_ascii().to_vec());
-                }
-                if !line.trim_ascii().is_empty() {
-                    continue;
-                }
-                let mut out = Vec::new();
-                if !data.is_empty()
-                    && let Ok(value) = serde_json::from_slice::<Value>(&data.join(&b'\n'))
-                    && visible(&value)
-                {
-                    out.extend_from_slice(format!("data: {value}\n\n").as_bytes());
-                }
-                out.extend_from_slice(b": heartbeat\n\n");
-                if send.send(Ok(Bytes::from(out))).await.is_err() {
-                    return;
-                }
-                data.clear();
-                size = 0;
             }
-            if buffer.len() > 1024 * 1024 {
+            if send
+                .send(Ok(Bytes::from_static(b": session\n\n")))
+                .await
+                .is_err()
+            {
                 return;
             }
         }
@@ -1419,7 +1524,8 @@ pub async fn health() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `lumen-backend code-runtime`: serve the project runtime on its loopback port until SIGTERM.
+/// `lumen-backend code-runtime`: serve the project runtime on its loopback port, and beside it Lumen's
+/// computer, until SIGTERM.
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
     use std::os::unix::fs::DirBuilderExt;
@@ -1451,11 +1557,17 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let router = axum::Router::new().fallback(route).with_state(app);
-    tokio::select! {
-        served = axum::serve(listener, router) => served?,
-        _ = terminate.recv() => {}
-    }
-    tokio::task::spawn_blocking(move || projects.shutdown()).await?;
+    // The computer of a Code conversation is the project folder: both services work on the same projects.
+    let computer = crate::own_computer::serve(projects.clone());
+    let runtime = async move {
+        tokio::select! {
+            served = axum::serve(listener, router) => served?,
+            _ = terminate.recv() => {}
+        }
+        tokio::task::spawn_blocking(move || projects.shutdown()).await?;
+        Ok(())
+    };
+    tokio::try_join!(runtime, computer)?;
     drop(lock);
     Ok(())
 }

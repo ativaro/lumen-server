@@ -17,7 +17,7 @@ import { ProjectFileUpdates } from "./project-file-updates";
 import { LearnSolution } from "./learn-solution";
 
 export function isConversation(task: Task) {
-  return task.kind === "assistant" && !task.project_item_id && !task.routine_id;
+  return task.kind === "assistant" && !task.routine_id;
 }
 
 export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false, fileUpdatesVisible=true, draft='', fileAnswer, result, resultView=false }: {

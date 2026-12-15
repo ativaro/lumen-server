@@ -29,7 +29,7 @@ pytestmark = pytest.mark.skipif(not ORIGIN or not Path("/usr/local/bin/opencode"
                                 reason="needs the engine of the image and the provider stand-in")
 
 LIMITED = ("Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist "
-           "aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen "
+           "aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI und Modelle ein anderes Modell oder einen "
            "anderen Modellanbieter wählen.")
 
 
@@ -75,12 +75,25 @@ def test_the_engine_waits_and_a_lasting_limit_is_said_in_fixed_words(provider, r
     use("dauer")
     task = watch(submit(client, "Und jetzt?"))
     assert task["state"] == "failed" and task["error"] == LIMITED
-    assert task["engine_trace"]["provider"] == {"state": "refused", "quote": "You have reached your monthly usage limit. Key … was used."}
+    assert task["engine_trace"]["provider"] == {"state": "refused", "quote": "Rate limit reached. Key … was used."}
     assert len([row for row in requests() if row[0] == "dauer"]) > 2
     shown["refused"] = task
     with connection() as db:
         notice = db.execute("SELECT body FROM notifications WHERE task_id=%s", (task["id"],)).fetchone()
-    assert notice["body"] == LIMITED and "monthly" not in json.dumps(dict(notice))
+    assert notice["body"] == LIMITED and "sk-test" not in json.dumps(dict(notice))
+
+    # The same HTTP status can mean a hard account limit. OpenCode identifies
+    # this from the provider error and must not send another paid request.
+    use("konto")
+    task = watch(submit(client, "Reicht das Guthaben?"))
+    quota = "Das Kontingent beim Anbieter ist ausgeschöpft. Bitte prüfe dein Guthaben."
+    assert task["state"] == "failed" and task["error"] == quota
+    assert task["engine_trace"]["provider"] == {"state": "refused", "quote": None}
+    assert [row[1] for row in requests() if row[0] == "konto"] == [429]
+    assert "sk-test" not in json.dumps(task, default=str)
+    with connection() as db:
+        notice = db.execute("SELECT body FROM notifications WHERE task_id=%s", (task["id"],)).fetchone()
+    assert notice["body"] == quota and "monthly" not in json.dumps(dict(notice))
 
     # A wait longer than a run may stand still is not sat out: the run says from when on, at once.
     use("lang")
@@ -101,6 +114,7 @@ def test_the_engine_waits_and_a_lasting_limit_is_said_in_fixed_words(provider, r
                              (user["id"],)).fetchall()
     assert [tuple(row.values()) for row in counted] == [
         ("Wie geht es?", True, 9, 5, "grenze", "grenze"), ("Und jetzt?", True, 0, 0, "grenze", "grenze"),
+        ("Reicht das Guthaben?", True, 0, 0, "grenze", "grenze"),
         ("Noch einmal?", True, 0, 0, "grenze", "grenze")], counted
     if os.getenv("LUMEN_PROVIDER_LIMIT_OUT"):
         Path(os.environ["LUMEN_PROVIDER_LIMIT_OUT"]).write_text(json.dumps(shown, indent=1, default=str))

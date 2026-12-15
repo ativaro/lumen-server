@@ -13,11 +13,20 @@ from test_worker_native import stop
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-def test_worker_process_answers_a_conversation_through_the_engine(runtime):
+@pytest.mark.parametrize("with_source", [False, True])
+def test_worker_process_answers_a_conversation_through_the_engine(runtime, with_source):
     client, _ = runtime
     owner, user = configured("worker")
+    attachments = []
+    if with_source:
+        note = owner.post("/api/documents", json={
+            "title": "Worker source", "body": "worker source context", "ai_allowed": True,
+        })
+        note.raise_for_status()
+        attachments = [dict(id=note.json()["id"], kind="note", revision=1, mode="copy")]
     response = client.post("/api/tasks", headers=auth(owner),
-                           json={"prompt": "Native worker acceptance", "idempotency_key": str(uuid4())})
+                           json={"prompt": "Native worker acceptance", "idempotency_key": str(uuid4()),
+                                 "attachments": attachments})
     assert response.status_code == 200, response.text
     task = response.json()["id"]
     with connection() as db:

@@ -38,9 +38,10 @@ Ein abgeschlossener Durchlauf verändert das menschliche Häkchen nicht.
 - Native Lumen-Werkzeuge `lumen_project_task_*`, passende gepaarte MCP-Werkzeuge
   und die eingebaute Fähigkeit `lumen-project-tasks` nutzen denselben API-Kern.
   Im quellgebundenen Projektgespräch sind nur die passenden Lesewerkzeuge erlaubt.
-- Historische `/api/projects/{project_id}/items` und deren Ausführungsverläufe
-  bleiben als Kompatibilität erhalten. Der neue Aufgaben-Tab öffnet kein
-  technisches Auftragssystem. Das Projektmodell führt keine Arbeitsräume ein.
+- `/api/projects/{project_id}/items` trägt Vorhaben und Aufgaben. Ein Eintrag führt
+  nichts aus und wiederholt sich nicht; was regelmäßig laufen soll, ist eine
+  gewöhnliche Routine mit Auftragstext. Das Projektmodell führt keine
+  Arbeitsräume ein.
 
 ## Prüfungen
 

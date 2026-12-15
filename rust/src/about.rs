@@ -52,20 +52,36 @@ fn apps() -> Value {
 
 fn settings(admin: bool) -> Value {
     let origin = origin();
-    let scopes = &ABOUT["settings"]["scopes"];
-    let rows: Vec<Value> = ABOUT["settings"]["sections"]
+    let settings = &ABOUT["settings"];
+    let visible: Vec<_> = settings["sections"]
         .as_array()
         .into_iter()
         .flatten()
-        // Settings shows server sections to administrators only.
         .filter(|item| admin || item["scope"] != "server")
-        .map(|item| {
-            json!({"title":item["title"],"text":item["description"],"group":scopes[item["scope"].as_str().unwrap_or_default()],
-                "way":format!("Einstellungen → {}", item["title"].as_str().unwrap_or_default()),
-                "url":format!("{origin}/?app=settings&section={}", item["id"].as_str().unwrap_or_default())})
-        })
         .collect();
-    json!({"open":"Knopf „Einstellungen“ (Zahnrad) oben rechts; links stehen die Bereiche, oben ein Suchfeld.","sections":rows})
+    let mut rows = Vec::new();
+    let mut links = Vec::new();
+    for group in settings["groups"].as_array().into_iter().flatten() {
+        for id in group["sections"].as_array().into_iter().flatten() {
+            // A group may list a page that does not exist yet; it then has no entry and grants no access.
+            if let Some(item) = visible.iter().find(|item| item["id"] == *id) {
+                rows.push(json!({"title":item["title"],"text":item["description"],"group":group["title"],
+                    "way":format!("Einstellungen → {}", item["title"].as_str().unwrap_or_default()),
+                    "url":format!("{origin}/?app=settings&section={}", id.as_str().unwrap_or_default())}));
+                // A link is shown only with its visible anchor. It has no section URL or editor.
+                for link in settings["links"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|l| l["after"] == *id)
+                {
+                    links.push(json!({"title":link["title"],"text":link["description"],"group":group["title"],
+                        "url":format!("{origin}{}", link["href"].as_str().unwrap_or_default())}));
+                }
+            }
+        }
+    }
+    json!({"open":"Knopf „Einstellungen“ (Zahnrad) oben rechts; links stehen die Bereiche, oben ein Suchfeld.","sections":rows,"links":links})
 }
 
 fn version() -> Value {
@@ -84,8 +100,10 @@ async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
     let memory = crate::memory_preferences::load(&mut call.request).await?;
     let services = crate::service_access::names(&mut call.request).await?;
     // The last own run the provider limited, in the fixed words the app shows (never the quote).
-    let provider: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',coalesce(engine_trace->'provider'->>'state','refused'),'at',updated,'text',CASE WHEN state='failed' THEN error END) FROM tasks WHERE actor_id=lumen_uid() AND (engine_trace ? 'provider' OR error=$1) ORDER BY updated DESC LIMIT 1")
-        .bind(crate::taskexec_engine::LIMITED).fetch_optional(call.request.connection()).await?;
+    // Older runs without a provider trace can only be identified by the previous wording.
+    let limited = crate::taskexec_engine::LIMITED;
+    let provider: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('state',coalesce(engine_trace->'provider'->>'state','refused'),'at',updated,'text',CASE WHEN state='failed' THEN CASE WHEN error=$2 THEN $1 ELSE error END END) FROM tasks WHERE actor_id=lumen_uid() AND (engine_trace ? 'provider' OR error IN ($1,$2)) ORDER BY updated DESC LIMIT 1")
+        .bind(limited).bind(limited.replace("KI und Modelle", "KI & Modelle")).fetch_optional(call.request.connection()).await?;
     // A paired desktop without device control sees itself only, as in `lumen_devices_list`.
     let only = match call.request.session.device {
         Device::Paired(device)
@@ -109,7 +127,7 @@ async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
     let cfg = crate::file_storage::config(cipher.as_deref())?;
     let text = |key| crate::provider::text(&cfg, key);
     let model = if text("model").is_empty() || crate::provider::anonymous(&cfg) {
-        json!({"configured":false,"setup":"Einstellungen → KI & Modelle"})
+        json!({"configured":false,"setup":"Einstellungen → KI und Modelle"})
     } else {
         json!({"configured":true,"provider":text("provider"),"model":text("model"),"name":text("model_name")})
     };
@@ -120,10 +138,10 @@ async fn account(call: &mut ToolCall) -> Result<Value, ApiError> {
     let mode = search["mode"].as_str().unwrap_or("unknown");
     Ok(json!({
         "model":model,
-        "memory":{"enabled":memory["enabled"],"learn":memory["learn"],"solutions":memory["solutions"],"automatic":memory["automatic"],
-            "setting":"Einstellungen → Gedächtnis & Lernen"},
+        "memory":{"enabled":memory["enabled"],"learn":memory["learn"],"solutions":memory["solutions"],
+            "setting":"Einstellungen → Gedächtnis und Lernen"},
         "search":{"mode":mode,"text":ABOUT["search_modes"].get(mode).unwrap_or(&ABOUT["search_modes"]["unknown"]),
-            "setting":"Einstellungen → Lokale Suche"},
+            "setting":"Einstellungen → Bedeutungssuche"},
         "devices":devices.into_iter().map(|row| row.0).collect::<Vec<_>>(),
         "services":services,
         "provider_limit":provider.map(|row| row.0),
@@ -185,7 +203,10 @@ mod tests {
             ids.iter().collect::<std::collections::HashSet<_>>().len()
         );
         for item in ABOUT["settings"]["sections"].as_array().unwrap() {
-            assert!(ABOUT["settings"]["scopes"][item["scope"].as_str().unwrap()].is_string());
+            assert!(matches!(
+                item["scope"].as_str(),
+                Some("personal" | "apps" | "server")
+            ));
             assert!(item["title"].is_string() && item["description"].is_string());
         }
         let news = ABOUT["news"].as_array().unwrap();
@@ -194,6 +215,70 @@ mod tests {
             news.windows(2)
                 .all(|w| w[0]["date"].as_str() >= w[1]["date"].as_str())
         );
+    }
+
+    #[test]
+    fn settings_follow_the_web_groups_after_filtering() {
+        let mut expected = Vec::new();
+        for (group, ids) in [
+            ("Ich", "general notifications security diagnostics about"),
+            (
+                "Lumen",
+                "persona memory provider extensions automation projects search-model",
+            ),
+            ("Verbindungen und Geräte", "devices connections permissions"),
+            ("Daten und Sicherung", "usage photos apps"),
+            (
+                "Verwaltung",
+                "administration people storage server-backup updates code-build",
+            ),
+        ] {
+            expected.extend(ids.split_whitespace().map(|id| (group, id)));
+        }
+        for (admin, count) in [(false, 18), (true, 24)] {
+            let result = settings(admin);
+            let links = result["links"].as_array().unwrap();
+            assert_eq!(links.len(), 3);
+            assert_eq!(links[0]["group"], "Verbindungen und Geräte");
+            assert!(
+                links[0]["url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/?app=inbox&area=accounts")
+            );
+            assert_eq!(links[2]["group"], "Daten und Sicherung");
+            let rows = result["sections"].as_array().unwrap();
+            assert_eq!(rows.len(), count);
+            for (row, (group, id)) in rows.iter().zip(&expected) {
+                assert_eq!(row["group"], *group);
+                assert!(
+                    row["url"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(&format!("&section={id}"))
+                );
+            }
+        }
+        assert_eq!(ABOUT["settings"]["sections"].as_array().unwrap().len(), 24);
+    }
+
+    #[test]
+    fn invitation_page_has_its_own_title_and_way() {
+        let result = settings(true);
+        let page = result["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["url"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("/?app=settings&section=administration")
+            })
+            .unwrap();
+        assert_eq!(page["group"], "Verwaltung");
+        assert_eq!(page["title"], "Einladungen und System");
+        assert_eq!(page["way"], "Einstellungen → Einladungen und System");
     }
 
     #[test]
@@ -206,17 +291,17 @@ mod tests {
                 .map(|row| row["title"].as_str().unwrap().to_owned())
                 .collect()
         };
-        assert!(titles(true).contains(&"Updates".to_owned()));
-        assert!(!titles(false).contains(&"Updates".to_owned()));
-        assert!(titles(false).contains(&"Gedächtnis & Lernen".to_owned()));
+        assert!(titles(true).contains(&"Serverupdates".to_owned()));
+        assert!(!titles(false).contains(&"Serverupdates".to_owned()));
+        assert!(titles(false).contains(&"Gedächtnis und Lernen".to_owned()));
         let memory = &settings(false)["sections"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|r| r["title"] == "Gedächtnis & Lernen")
+            .find(|r| r["title"] == "Gedächtnis und Lernen")
             .unwrap()
             .clone();
-        assert_eq!(memory["way"], "Einstellungen → Gedächtnis & Lernen");
+        assert_eq!(memory["way"], "Einstellungen → Gedächtnis und Lernen");
         assert!(
             memory["url"]
                 .as_str()

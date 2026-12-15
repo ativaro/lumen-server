@@ -253,7 +253,10 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
             continue;
         }
         sqlx::query("UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL,revision=revision+1,updated=now(),
-          engine_trace=jsonb_set(engine_trace,'{resume,count}',to_jsonb($2::int)) WHERE id=$1")
+          engine_trace=jsonb_set(jsonb_set(engine_trace,'{resume,count}',to_jsonb($2::int)),
+            '{resume,before_restart}', coalesce((SELECT jsonb_agg(c.id) FROM assistant_tool_calls c
+                WHERE c.task_id=tasks.id AND c.actor_id=tasks.actor_id AND c.data_owner=tasks.data_owner
+                  AND c.state='completed'), '[]'::jsonb)) WHERE id=$1")
             .bind(id).bind(count + 1).execute(&mut *tx).await?;
         sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
             .bind(id)

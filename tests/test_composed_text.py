@@ -1,5 +1,5 @@
 """Leitplanke Abfluss (`rust/src/outflow.rs`): Was der Server um Fremdes herum schreibt, gilt nicht als Worte der Person:
-Knöpfe, Zeitpläne und Ereignisse der Infrastruktur-App, ein übergebenes Mail- oder Mitteilungsgespräch, Läufe zu
+Knöpfe, Zeitpläne und Ereignisse der Infrastruktur-App, ein übergebenes Mail- oder Mitteilungsgespräch, Code-Werkzeuge an
 Projektaufgaben. Mail und Mitteilung zählen als fremd, „Wiederholen“ wäscht nichts ab, und ein Servername unter einer
 Domain, der allein in einer Suche steht, zählt als Adresse. Was die Person selbst schreibt oder gesucht wird, geht wie
 bisher.
@@ -21,8 +21,7 @@ from test_infrastructure import (account_as, administrator, enter_ssh, guide, se
                                  target as target)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
 from test_native_tools import UNSEEN, receipt, refused, web as web  # noqa: F401  (fixture)
-from test_project_automation import due as project_due, schedule, setup as project_setup
-from test_projects import collection, save
+from test_projects import collection
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mail_folders import imap_server as imap_server  # noqa: F401  (fixture)
 
@@ -243,42 +242,7 @@ def test_what_she_asks_in_the_app_is_hers_as_before(web):  # noqa: F811
     assert goes(task, HERS) and held(task)
 
 
-# ---- runs of project tasks
-
-def project_task(client, **changes):
-    space = collection(client)["id"]
-    _, item = project_setup(client, space)
-    changed = save(client, space, item, **changes)
-    assert changed.status_code == 200, changed.text
-    return space, changed.json()
-
-
-def test_a_run_of_a_project_task_names_nothing_and_researches_as_before(monkeypatch, tmp_path, web):  # noqa: F811
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, _ = account()
-    space, item = project_task(client, notes=f"Aus einer Mail: {EVIL}", goal=f"Werte {HERS} aus.")
-    started = client.post(f"/api/projects/{space}/items/{item['id']}/runs", json=dict(revision=item["revision"], request_id=str(uuid4())))
-    assert started.status_code == 200, started.text
-    task = running(started.json()["id"])
-    has_read_something(task)
-    # The server put the text together from the project: neither the notes nor the goal name an address.
-    assert held(task) and held(task, HERS) and research(task)
-    # What she writes into the conversation of the run is hers.
-    next_turn = running(follow(client, task["id"], f"Lies jetzt {HERS}"))
-    assert goes(next_turn, HERS) and held(next_turn)
-
-
-def test_a_timed_run_of_a_project_task_names_nothing(monkeypatch, tmp_path, web):  # noqa: F811
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, _ = account()
-    space, item = project_task(client, notes=f"Aus einer Mail: {EVIL}")
-    schedule(client, space, item)
-    project_due(item["id"])
-    (run,) = client.get(f"/api/projects/{space}/items/{item['id']}/runs").json()
-    task = running(run["id"])
-    has_read_something(task)
-    assert held(task) and research(task)
-
+# ---- text the server puts together for a project
 
 def test_a_code_tool_on_a_todo_names_nothing(web):  # noqa: F811
     from test_project_checklist import edit, task as todo

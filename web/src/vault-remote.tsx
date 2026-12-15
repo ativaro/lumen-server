@@ -39,7 +39,7 @@ export function VaultRemoteUnlock({userId, versionId, accept}: {
         throw Error(tr("Ungültige Tresoranfrage."));
       setPending(row);
       while (!signal.aborted) {
-        if (!Number.isFinite(Date.parse(row.expires)) || Date.parse(row.expires) <= Date.now()) throw Error(tr("Die Freigabe ist abgelaufen. Bitte erneut anfragen."));
+        if (!Number.isFinite(Date.parse(row.expires)) || Date.parse(row.expires) <= Date.now()) throw Error(tr("Die Erlaubnis ist abgelaufen. Bitte erneut anfragen."));
         const status = await api<RemoteUnlockRequest>(`/vault/unlock-requests/${row.id}`, undefined, undefined, signal);
         if (status.state === "approved") {
           const result = await api<{ciphertext: string}>(`/vault/unlock-requests/${row.id}/consume`, {}, "POST", signal);
@@ -47,7 +47,7 @@ export function VaultRemoteUnlock({userId, versionId, accept}: {
           if (!signal.aborted) await callback.current(bundle, versionId, signal);
           return;
         }
-        if (status.state !== "pending") throw Error(tr(status.state === "declined" ? "Auf dem iPhone abgelehnt." : "Die Freigabe ist nicht mehr gültig."));
+        if (status.state !== "pending") throw Error(tr(status.state === "declined" ? "Auf dem iPhone abgelehnt." : "Die Erlaubnis ist nicht mehr gültig."));
         await new Promise<void>(resolve => {
           const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
           const timer = setTimeout(done, 1500); signal.addEventListener("abort", done, {once: true});
@@ -62,8 +62,8 @@ export function VaultRemoteUnlock({userId, versionId, accept}: {
   return <div className="vault-remote-unlock">
     <button type="button" disabled={busy} onClick={() => void start()}><Smartphone size={18}/>{tr(busy ? "Warte auf dein iPhone …" : "Mit Lumen Mobile entsperren")}</button>
     {pending && <div className="vault-remote-card" role="status">
-      <strong>{tr("Auf dem iPhone bestätigen")}</strong>
-      <p>{tr("Öffne Lumen Mobile und vergleiche die Prüfnummer. Die Freigabe gilt nur für diese Tresoransicht und läuft nach zwei Minuten ab.")}</p>
+      <strong>{tr("Auf dem iPhone erlauben")}</strong>
+      <p>{tr("Öffne Lumen Mobile und vergleiche die Prüfnummer. Die Erlaubnis gilt nur für diese Tresoransicht und läuft nach zwei Minuten ab.")}</p>
       <output className="vault-verification">{pending.verification_code}</output>
       <button type="button" onClick={() => { cancel(); setPending(null); setBusy(false); }}><X size={16}/>{tr("Anfrage abbrechen")}</button>
     </div>}
@@ -90,7 +90,7 @@ export function VaultRemoteApprovals({userId, enrolled, busy, approve, unlocked}
               row.verification_code === await remoteCode(row, userId)) verified.push(row);
         }
         if (!controller.signal.aborted) { setRows(verified); setError(""); }
-      } catch { if (!controller.signal.aborted) { setRows([]); setError(tr("Freigabeanfragen konnten nicht aktualisiert werden.")); } }
+      } catch { if (!controller.signal.aborted) { setRows([]); setError(tr("Anfragen zum Entsperren konnten nicht aktualisiert werden.")); } }
       finally { loading = false; }
     }
     void poll(); const timer = setInterval(() => void poll(), 2500);
@@ -107,7 +107,7 @@ export function VaultRemoteApprovals({userId, enrolled, busy, approve, unlocked}
     finally { setWorking(false); }
   }
   return <div className="vault-remote-approvals">
-    {rows.map(row => <section className="vault-remote-card" key={row.id} aria-label={tr("Lumen Vault Freigabe")}>
+    {rows.map(row => <section className="vault-remote-card" key={row.id} aria-label={tr("Lumen Vault: Anfrage zum Entsperren")}>
       <span className="eyebrow">{tr("ANFRAGE ZUM ENTSPERREN")}</span>
       <h3>{row.requester_label}</h3>
       <p>{tr("Öffnet deinen persönlichen Tresor auf dem anfragenden Client. Erlaube dies nur, wenn du dort dieselbe Prüfnummer siehst und die Anfrage selbst gestartet hast.")}</p>
@@ -115,10 +115,10 @@ export function VaultRemoteApprovals({userId, enrolled, busy, approve, unlocked}
       <div className="vault-remote-actions">
         <button type="button" disabled={working || busy} onClick={() => void act(row, false)}>{tr("Ablehnen")}</button>
         <button type="button" className="primary" disabled={working || busy || (!enrolled && !unlocked)} onClick={() => void act(row, true)}>
-          <Fingerprint size={18}/>{tr(enrolled ? "Mit Face ID freigeben" : "Tresor auf diesem Client öffnen")}
+          <Fingerprint size={18}/>{tr(enrolled ? "Mit Face ID erlauben" : "Tresor auf diesem Client öffnen")}
         </button>
       </div>
-      {!enrolled && !unlocked && <small>{tr("Entsperre deinen Tresor unten mit der Masterpassphrase. Danach kannst du diese Anfrage freigeben.")}</small>}
+      {!enrolled && !unlocked && <small>{tr("Entsperre deinen Tresor unten mit der Masterpassphrase. Danach kannst du diese Anfrage erlauben.")}</small>}
     </section>)}
     {error && <p role="alert">{tr(error)}</p>}
   </div>;

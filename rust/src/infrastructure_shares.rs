@@ -2,7 +2,7 @@
 //!
 //! A Bestand is the systems of one person. That person, or someone who manages the Bestand, can
 //! share it with further active accounts, each with one role: „lesen“ (`read`: sees what the app
-//! shows, never a credential, and may switch the Not-Aus on), „mit Ja ändern“ (`change`: also says
+//! shows, never a credential, and may switch the Not-Aus on), „mit Erlaubnis ändern“ (`change`: also says
 //! yes or no to plans and actions, starts checks and questions, closes Störfälle) or „verwalten“
 //! (`manage`: also accesses, approvals, allowances, settings and sharing). It is the pattern of
 //! project and vault members, kept apart from them: a project role never gives a yes at a system.
@@ -44,7 +44,7 @@ const NOT_SHARED: ApiError = ApiError(
 );
 const ONLY_READ: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "In diesem Bestand darfst du nur lesen. Ein Ja gibt, wer „mit Ja ändern“ oder „verwalten“ darf.",
+    "In diesem Bestand darfst du nur lesen. Erlauben darf, wer „mit Erlaubnis ändern“ oder „verwalten“ darf.",
 );
 const NOT_MANAGER: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -148,6 +148,21 @@ pub(crate) async fn enter(
         role,
         ..me
     })
+}
+
+/// Keep the member's read rights when a worker acts in the owner's session.
+pub(crate) async fn run_reader(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
+    let member: Option<String> = sqlx::query_scalar("SELECT set_config('lumen.infrastructure_member',initiator_id::text,true) FROM tasks WHERE id=$1 AND initiator_id<>actor_id")
+        .bind(task).fetch_optional(tx.connection()).await?;
+    if member.is_some()
+        && !sqlx::query_scalar::<_, bool>("SELECT lumen_infrastructure_run_visible($1)")
+            .bind(task)
+            .fetch_one(tx.connection())
+            .await?
+    {
+        return Err(NOT_SHARED);
+    }
+    Ok(())
 }
 
 /// For the page: whose Bestand it shows and the caller's role there, the people in it, and on the
@@ -327,7 +342,7 @@ pub(crate) async fn unshare(
 }
 
 /// `GET /api/infrastructure/runs/{id}`: a run of the app as `/api/tasks/{id}` shows it, also in a
-/// Bestand shared for reading. Only runs of the app.
+/// shared Bestand. Run visibility also applies to tool steps and retries.
 pub(crate) async fn run(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -338,7 +353,6 @@ pub(crate) async fn run(
         .begin(&headers, &Method::GET, Scope::Area("services"))
         .await?;
     enter(&mut tx, &uri, Need::Read).await?;
-    ours(&mut tx, id).await?;
     let row = shown(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -347,6 +361,7 @@ pub(crate) async fn run(
 /// What the app shows of a run. The task reader of the person's own tasks is bound to their own
 /// session and does not reach a run of someone else's Bestand.
 pub(crate) async fn shown(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
+    ours(tx, id).await?;
     let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'kind',kind,'state',state,'result',result,'error',error,'generation',generation,'created',created,'engine_trace',jsonb_build_object('provider',engine_trace->'provider')) FROM tasks WHERE id=$1")
         .bind(id)
         .fetch_one(tx.connection())
@@ -375,7 +390,7 @@ pub(crate) async fn run_tools(
 /// Only runs of the app are read through it.
 async fn ours(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     let ours: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM infrastructure_tasks WHERE task_id=$1 AND user_id=lumen_uid())",
+        "SELECT EXISTS(SELECT 1 FROM infrastructure_tasks WHERE task_id=$1 AND user_id=lumen_uid() AND lumen_infrastructure_run_visible(task_id))",
     )
     .bind(id)
     .fetch_one(tx.connection())
@@ -383,7 +398,10 @@ async fn ours(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     if ours {
         Ok(())
     } else {
-        Err(ApiError(StatusCode::NOT_FOUND, "Lauf nicht gefunden."))
+        Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Lauf nicht gefunden. Run not found.",
+        ))
     }
 }
 
@@ -407,10 +425,35 @@ pub(crate) async fn publish(
     mode: Option<Mode>,
 ) -> Result<Vec<String>, ApiError> {
     let owner = tx.session.id;
-    // A plan that waits for a yes is no news for someone who may only read.
+    // Standing and unasked results link to the proposal, whose task owns the output.
+    let proposal_notice = notice.key.starts_with("infrastructure-unasked:")
+        || notice.key.starts_with("infrastructure-standing:");
+    let task = match notice.task_id {
+        Some(task) => Some(task),
+        None if proposal_notice => {
+            let proposal: Uuid =
+                serde_json::from_value(notice.origin["id"].clone()).map_err(|_| invalid())?;
+            sqlx::query_scalar(
+                "SELECT task_id FROM infrastructure_proposals WHERE user_id=lumen_uid() AND id=$1",
+            )
+            .bind(proposal)
+            .fetch_optional(tx.connection())
+            .await?
+            .flatten()
+        }
+        None => None,
+    };
+    let initiator: Option<Uuid> =
+        sqlx::query_scalar("SELECT initiator_id FROM tasks WHERE actor_id=lumen_uid() AND id=$1")
+            .bind(task)
+            .fetch_optional(tx.connection())
+            .await?
+            .flatten();
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT user_id FROM infrastructure_shares WHERE owner_id=lumen_uid() AND notify AND (role<>'read' OR $1<>'decision')",
+        "SELECT user_id FROM infrastructure_shares WHERE owner_id=lumen_uid() AND notify AND (role='manage' OR role='change' AND user_id=$1 OR $2 AND (role<>'read' OR $3<>'decision'))",
     )
+    .bind(initiator)
+    .bind(task.is_none() && !proposal_notice)
     .bind(notice.kind)
     .fetch_all(tx.connection())
     .await?;
@@ -467,6 +510,16 @@ pub(crate) async fn publish(
     let key = format!("infrastructure-shared:{owner}:{}", notice.key);
     let mut origin = notice.origin.clone();
     origin["owner"] = json!(owner);
+    if task.is_some() || !proposal_notice {
+        origin["shared_task"] = json!(task);
+    }
+    origin["shared_initiator"] = json!(initiator);
+    // An upsert may replace a previous copy whose run the recipient can no longer read.
+    // This transaction can see that one key while publishing; readers never set it.
+    sqlx::query("SELECT set_config('lumen.infrastructure_delivery',$1,true)")
+        .bind(&key)
+        .execute(tx.connection())
+        .await?;
     let result = async {
         for other in &others {
             let Some(id) = other["id"].as_str().and_then(|id| id.parse().ok()) else {
@@ -481,6 +534,9 @@ pub(crate) async fn publish(
     }
     .await;
     act_as(tx, owner).await?;
+    sqlx::query("SELECT set_config('lumen.infrastructure_delivery','',true)")
+        .execute(tx.connection())
+        .await?;
     result?;
     Ok(names)
 }

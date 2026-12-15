@@ -15,6 +15,7 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_devices_routines import tick
+from test_projects import collection, create
 from test_taskexec_tools import call, value
 from accounts import no_quiet, quiet_time
 
@@ -62,8 +63,6 @@ def test_a_routine_run_is_an_ordinary_turn_and_its_answer_is_its_result(monkeypa
 
     monkeypatch.setattr(native_worker, "respond", respond)
     routine = due(client, dict(name="Review", kind="assistant", prompt="Prüfe die Fristen."))
-    with connection() as db:
-        before = db.execute("SELECT last_fingerprint FROM routines WHERE id=%s", (routine,)).fetchone()
     done = run(routine)
     # The text of the routine and the tools of her rights; no format of findings, no text of a kind of run.
     ((one,),) = [seen]
@@ -72,8 +71,6 @@ def test_a_routine_run_is_an_ordinary_turn_and_its_answer_is_its_result(monkeypa
     # The answer is the result. The server tells the person nothing, keeps nothing about it and compares nothing.
     assert done["state"] == "completed" and done["result"] == "Nichts Neues." and not done["dismissed"] and not done["watched"]
     assert notices(user) == []
-    with connection() as db:
-        assert db.execute("SELECT last_fingerprint FROM routines WHERE id=%s", (routine,)).fetchone() == before
 
 
 @pytest.mark.parametrize("push", [None, False, True], ids=["no choice", "switch off", "switch on"])
@@ -143,6 +140,35 @@ def test_a_recurring_run_sees_what_the_run_before_answered_and_the_model_decides
     # One notice, from the run that had something to say; the other two said nothing and sent nothing.
     (notice,) = notices(user)
     assert notice["task_id"] == first["id"]
+
+
+def test_a_repeating_job_about_a_project_is_a_routine_with_a_text_that_tells_only_on_change(monkeypatch, isolated_database, rust_server):
+    """What a project entry once did on its own timer is a routine: a text, a start, the tools of her rights."""
+    client, user = account()
+    space = collection(client)["id"]
+    initiative = create(client, space, space, "Umbau")
+    create(client, space, initiative["id"], "Angebote vergleichen", "manual")
+
+    def script(task, context, check, progress):
+        native = task["_native"]
+        found = value(call(native, "lumen_project_tasks", {"project_id": space}, 4))["items"]
+        now = "Offen: " + ", ".join(sorted(row["title"] for row in found if not row["done"]))
+        earlier = [row["result"] for row in value(call(native, "lumen_routine_history", {}, 5)) if row["state"] == "completed"]
+        if not earlier or earlier[0] != now:
+            tell(native, now)
+        return now
+
+    monkeypatch.setattr(native_worker, "run", script)
+    routine = due(client, dict(name="Umbau", kind="assistant", prompt="Lies das Projekt Umbau und melde dich nur bei Änderungen."))
+    first = run(routine)
+    second = run(routine, later=20)
+    create(client, space, initiative["id"], "Material bestellen", "manual")
+    third = run(routine, later=40)
+    assert [row["state"] for row in (first, second, third)] == ["completed"] * 3
+    assert [(row["title"], row["task_id"]) for row in notices(user)] == [
+        ("Offen: Angebote vergleichen", first["id"]),
+        ("Offen: Angebote vergleichen, Material bestellen", third["id"]),
+    ]
 
 
 def test_every_run_with_tools_is_told_the_moment_in_the_persons_zone_the_same_way(monkeypatch, isolated_database, rust_server):

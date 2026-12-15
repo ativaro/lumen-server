@@ -17,7 +17,7 @@ def runtime(root, *, port=8033, engine=True, env=None):
     settings = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=token,
                     LUMEN_CODE_RUNTIME_PORT=str(port))
     for name in ("LUMEN_CODE_SSH_TARGETS", "LUMEN_CODE_AGENT_DIR", "LUMEN_CODE_LOG_BYTES", "LUMEN_CODE_LOG_RETENTION_DAYS",
-                 "LUMEN_CODE_GIT_MEMORY_BYTES", "LUMEN_ENGINE_SDK"):
+                 "LUMEN_CODE_GIT_MEMORY_BYTES"):
         if name in os.environ:
             settings[name] = os.environ[name]
     if not engine:
@@ -54,7 +54,7 @@ def runtime(root, *, port=8033, engine=True, env=None):
 
 
 @contextmanager
-def container(image, token):
+def container(image, token, **env):
     """The project runtime image the way the pod runs it: read-only, no capabilities, its own token.
 
     The host network stands in for the pod network; yields an HTTP client with the container's name.
@@ -70,7 +70,8 @@ def container(image, token):
                     # Module-scoped API tests retain multiple private engine profiles until teardown.
                     "--tmpfs", "/code-projects:rw,exec,uid=10001,gid=10001,mode=0700,size=2g",
                     "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                    "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + token, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}", image],
+                    "-e", "LUMEN_CODE_RUNTIME_TOKEN=" + token, "-e", f"LUMEN_CODE_RUNTIME_PORT={port}",
+                    *(word for name, value in env.items() for word in ("-e", f"{name}={value}")), image],
                    check=True, capture_output=True)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + token}, timeout=60)
     client.container = name

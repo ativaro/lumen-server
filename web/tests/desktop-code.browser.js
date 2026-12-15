@@ -8,7 +8,7 @@ async page => {
  const start={id:'00000000000000000000000000000001',kind:'manual',title:'Start',config:JSON.stringify({kind:'text',text:'Prüftext',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'daily',time:'09:00',date:'2026-10-21',days:[],month_day:1,minutes:60}}})};
  const plan={version:3,nodes:[start,{id:'00000000000000000000000000000002',kind:'save_note',title:'Notiz speichern',config:'Ergebnis'}]};
  let embedded=true;const tasks={};let job=0;
- let runs=[],trigger={entry_id:id,entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,error:null,daily_budget:24,max_parallel:1};
+ let runs=[],trigger={entry_id:id,entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,error:null,daily_budget:480000000,max_parallel:1};
  page.setDefaultTimeout(8000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
  await page.route('**/api/**',async route=>{
@@ -21,7 +21,6 @@ async page => {
    assert(body.blocks.every(block=>block.kind==='text'&&!block.project_id),'Only the selected own text is previewed');
    return send({groups:body.blocks.map(block=>({kind:block.kind,project_id:null,items:[]})),projects:{},since:null,until:'2026-11-07T09:00:00Z',writes:false});
   }
-  if(path==='/api/code-library/'+id+'/tool-usages'&&method==='GET')return send([]);
   if(path==='/api/code-library/'+id+'/tool-test'&&method==='POST'){assert(body.input==='Lumen Beispiel','Example input missing');const task={id:'task-example-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Beispiel geprüft'};return send(task);}
   if(path==='/api/code-library/'+id+'/runs'&&method==='POST'){assert(body.revision===entry.revision,'Saved tool revision missing');assert(body.target==='server'&&!body.parent_id&&!body.service_ids.length&&!body.attachments.length,'Tool escaped qualified server contract');assert(body.input==='Lumen neue Eingabe','Run input missing');const task={id:'task-run-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Werkzeug Ergebnis'};return send(task);}
   if(path.startsWith('/api/tasks/')&&method==='GET'&&tasks[path.split('/').at(-1)])return send(tasks[path.split('/').at(-1)]);

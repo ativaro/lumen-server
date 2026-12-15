@@ -16,8 +16,10 @@ impl Database {
                 "Nur für die Serververwaltung.",
             ));
         }
-        drop(proof);
-        Ok(self.transaction().await?)
+        // Keep the session and account fences until the privileged query commits.
+        let mut tx = proof.transaction;
+        sqlx::query("RESET ROLE").execute(&mut *tx).await?;
+        Ok(tx)
     }
 
     /// The single verified object writer (reservation, budget, encoding, readback).

@@ -71,6 +71,10 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
       await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
       continue;
     }
+    if ((response.status === 401 || response.status === 403) &&
+        /^\/(people|storage|server-backup|server-updates|code-build-targets)([/?]|$)/.test(path)) {
+      window.dispatchEvent(new CustomEvent("lumen-management-denied", {detail: response.status}));
+    }
     if (!response.ok)
       throw Object.assign(
         new Error(
@@ -90,6 +94,11 @@ export type Profile = {
     name: string;
     email: string;
     admin: boolean;
+    /** Display only. Management always follows the current session's admin flag. */
+    account_role?: "admin" | "member" | null;
+    device_id?: string;
+    device_kind?: string;
+    desktop_app?: string;
     capabilities?: string[];
     csrf: string;
   };
@@ -98,6 +107,14 @@ export type Profile = {
 export type TokenCounts = { input: number; output: number; reasoning: number; cache_read: number; cache_write: number };
 /** What the person wrote while a run worked; `read` once Lumen answered after it. */
 export type Said = { key: string; text: string; read?: boolean };
+export type SourceItem = { kind: string; title?: string; changed?: boolean; revision?: number; nachweis?: "start" | "auszug" | "werkzeug" | "projekt" | "aktion" };
+export type TaskSources = {
+  auswahl: "geerbt" | SourceItem[] | null;
+  verwendet: SourceItem[];
+  stand: "offen" | "belegt" | "unvollständig";
+  start?: boolean;
+};
+
 export type Task = {
   said?: Said[];
   engine_trace?: {
@@ -110,6 +127,7 @@ export type Task = {
   actor_id?: string;
   can_write?: boolean;
   can_control?: boolean;
+  can_delete?: boolean;
   updated?: string;
   dismissed?: boolean;
   rerun_of?: string | null;
@@ -118,7 +136,8 @@ export type Task = {
   /** Lumen wrote the text of this task (a woken turn or a subtask): it is not repeated, and a subtask is not continued. */
   lumens_text?: boolean;
   /** The subtasks this run handed work to, in order (the full row only). */
-  parts?: { id: string; title: string; state: string }[];
+  parts?: { id: string; title: string; state: string; quellen?: TaskSources }[];
+  quellen?: TaskSources;
   /** The run waits for a subtask it handed work to, not for the person's Yes (every row). */
   waits_for_service?: boolean;
   waits_for_part?: boolean;
@@ -127,9 +146,6 @@ export type Task = {
   routine_enabled?: boolean | null;
   current_routine_revision?: number | null;
   manual_run?: boolean;
-  project_item_id?: string | null;
-  project_item_title?: string | null;
-  project_kind?: string | null;
 
   persona_choice?: string;
   target?: string;

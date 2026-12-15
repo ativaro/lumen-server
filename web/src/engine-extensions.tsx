@@ -19,7 +19,7 @@ export function EngineExtensions({services}:{services:()=>void}) {
     return ()=>controller.abort();
   },[revision]);
   const rows=data?.[kind],filtered=rows?.filter(row=>(row.name+" "+row.description+" "+row.source).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  return <section className="panel extension-inventory" aria-label={tr("Fähigkeiten & Erweiterungen")}>
+  return <section className="panel extension-inventory" aria-label={tr("Fähigkeiten und Erweiterungen")}>
     <div className="extension-toolbar"><p>{tr("Auf diesem Server · Die Freigaben für Inhalte und Aktionen gelten weiterhin für jeden Auftrag.")}</p><button disabled={loading} onClick={()=>setRevision(value=>value+1)}><RefreshCw size={16}/>{tr(loading?"Wird geladen …":"Aktualisieren")}</button></div>
     <nav className="extension-tabs" aria-label={tr("Erweiterungsarten")}>{kinds.map(item=><button key={item.id} aria-pressed={kind===item.id} onClick={()=>setKind(item.id)}>{tr(item.title)}{data?.[item.id]&&<span>{data[item.id]!.length}</span>}</button>)}</nav>
     <p className="muted">{tr(kinds.find(item=>item.id===kind)!.description)}</p>

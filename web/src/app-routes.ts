@@ -41,9 +41,14 @@ export function desktopSessionApp(page: string): string | undefined {
 }
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;
-  const app = query.get("app") || "conversations";
+  const settingsHash = url.hash.match(/^#settings\/([a-z-]+)$/)?.[1];
+  const app = query.get("app") || (settingsHash ? "settings" : "conversations");
   const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
+  if (page === "settings") {
+    const section = settingsHash ?? query.get("section");
+    return {page, jump: section ? {kind: "settings", id: section} : null};
+  }
   const id = query.get("file");
   const position: {page?:number;offset?:number}={};
   for(const key of ["page","offset"] as const){const value=query.get(key);if(page==="reader"&&value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)))position[key]=Math.max(key==="page"?1:0,Math.min(key==="page"?2000:100000000,Number(value)));}
@@ -88,6 +93,14 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const fromConversation = url.searchParams.get("app") === "conversations";
     url.searchParams.set("app", route.page);
     for(const key of ["page","offset"] as const){url.searchParams.delete(key);if(route.page==="reader"&&route.jump?.[key]!==undefined)url.searchParams.set(key,String(route.jump[key]));}
+    if (route.page === "settings" && route.jump?.kind === "settings") {
+      url.searchParams.set("section", route.jump.id);
+    } else {
+      url.searchParams.delete("section");
+    }
+    if (url.hash.startsWith("#settings/") ||
+        (url.hash === "#tokenverbrauch" && route.jump?.id !== "provider") ||
+        (url.hash === "#service-requests" && route.jump?.id !== "connections")) url.hash = "";
     if(route.page!=="settings")url.searchParams.delete("connection");
     url.searchParams.delete("file");
     url.searchParams.delete("folder");
@@ -139,6 +152,14 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const pop = (event: PopStateEvent) => {
       if (undo.current) { undo.current = false; return; }
       const next = event.state?.lumenRoute as AppRoute | undefined;
+      // A legacy section link can also change the fragment of an already open page.
+      if (!next && latest.current.route.page === "settings" && location.hash.startsWith("#settings/")) {
+        const target = readAppRoute();
+        history.replaceState({lumenRoute: target, position: ++position.current}, "", location.href);
+        previous.current = JSON.stringify(target);
+        latest.current.restore(target);
+        return;
+      }
       // Back from a fragment ("Zum Inhalt") lands on the entry already shown: nothing is left, nothing to ask.
       // Asking there made "cancel" call history.go(0), which reloads the page and drops the draft.
       if (!next || event.state.position === position.current) return;

@@ -9,13 +9,11 @@ use axum::{
     extract::{Request, State},
     http::StatusCode,
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json;
 use uuid::Uuid;
-
-pub(crate) static PUBLICATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How many due routines the clock takes together.
 const GROUP: usize = 20;
@@ -45,10 +43,7 @@ macro_rules! from_senders {
 struct Input {
     purpose: String,
     operation: String,
-    id: Option<Uuid>,
-    revision: Option<i32>,
     now: Option<String>,
-    occurrence: Option<String>,
 }
 
 pub(crate) async fn internal(
@@ -70,16 +65,7 @@ pub(crate) async fn internal(
     if input.purpose != "routine-job" {
         return Err(denied());
     }
-    let valid = match input.operation.as_str() {
-        "tick" | "polls" => {
-            input.id.is_none() && input.revision.is_none() && input.occurrence.is_none()
-        }
-        "probe" => {
-            input.id.is_some() && input.revision.is_some_and(|r| r > 0) && input.now.is_none()
-        }
-        _ => false,
-    };
-    if !valid {
+    if !matches!(input.operation.as_str(), "tick" | "polls") {
         return Err(denied());
     }
     let body = axum::body::to_bytes(request.into_body(), 1)
@@ -95,32 +81,16 @@ pub(crate) async fn internal(
         .transpose()
         .map_err(|_| denied())?
         .unwrap_or_else(Timestamp::now);
-    let occurrence = input
-        .occurrence
-        .as_deref()
-        .map(str::parse::<Timestamp>)
-        .transpose()
-        .map_err(|_| denied())?;
     // The persistent process owns ephemeral Vault grants; a child process cannot carry them safely.
     crate::telemetry::owned_request(async move {
         tokio::time::timeout(std::time::Duration::from_secs(270), async {
             if input.operation == "polls" {
                 return Ok(json!({"polling":crate::code_block_triggers::polling()}));
             }
-            if input.operation == "tick" {
-                let queued = tick(&db, now).await?;
-                // Block triggers share this one clock; there is no second scheduler.
-                crate::code_block_triggers::tick(&db, now).await?;
-                return Ok(json!({"queued":queued}));
-            }
-            probe(
-                &db,
-                input.id.ok_or_else(invalid)?,
-                input.revision.ok_or_else(invalid)?,
-                occurrence,
-            )
-            .await
-            .map(|task| json!({"task_id":task}))
+            let queued = tick(&db, now).await?;
+            // Block triggers share this one clock; there is no second scheduler.
+            crate::code_block_triggers::tick(&db, now).await?;
+            Ok::<_, ApiError>(json!({"queued":queued}))
         })
         .await
         .map_err(|_| {
@@ -134,22 +104,7 @@ pub(crate) async fn internal(
     .map(ResponseJson)
 }
 
-async fn probe(
-    db: &Database,
-    id: Uuid,
-    revision: i32,
-    occurrence: Option<Timestamp>,
-) -> Result<Option<Uuid>, ApiError> {
-    let Some(seed) = db.routine_seed(id, revision).await? else {
-        return Ok(None);
-    };
-    project_probe(db, &seed, occurrence.ok_or_else(invalid)?).await
-}
-
 async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
-    let Ok(_publication) = PUBLICATIONS.try_lock() else {
-        return Ok(0);
-    };
     let Some(schedule) = db.routine_schedule(&now.to_string()).await? else {
         return Ok(0);
     };
@@ -221,7 +176,6 @@ async fn due(
     now: Timestamp,
     happened: bool,
 ) -> Result<usize, ApiError> {
-    let mut count = 0;
     let actor = policy::id(seed, "user_id")?;
     let id = policy::id(seed, "id")?;
     let mut tx = match db.mcp_actor(actor).await {
@@ -292,29 +246,11 @@ async fn due(
         tx.commit().await?;
         return Ok(0);
     }
-    if !row["project_item_id"].is_null() {
-        if !policy::admitted(&mut tx, &row).await? {
-            tx.commit().await?;
-            return Ok(0);
-        }
-        let occurrence = row["next_run"].as_str().map(str::to_owned);
-        if tx
-            .enqueue_routine_capture(
-                id,
-                row["revision"].as_i64().ok_or_else(invalid)? as i32,
-                occurrence,
-            )
-            .await?
-        {
-            count += 1;
-        }
-    } else {
-        // Seen for what the wake waited for then; a change in between waits for the next look.
-        let happened = happened && row["awaits"] == seed["awaits"];
-        count += usize::from(ordinary(&mut tx, &row, now, happened).await?);
-    }
+    // Seen for what the wake waited for then; a change in between waits for the next look.
+    let happened = happened && row["awaits"] == seed["awaits"];
+    let queued = ordinary(&mut tx, &row, now, happened).await?;
     tx.commit().await?;
-    Ok(count)
+    Ok(usize::from(queued))
 }
 
 fn busy(error: &sqlx::Error) -> bool {
@@ -356,7 +292,7 @@ async fn ordinary(
     if !scheduled && !awaiting && latest == 0 {
         return Ok(false);
     }
-    // „Nur Mail von …“: a precondition of a start on mail, without a model run and without a place of the budget.
+    // „Nur Mail von …“: a precondition of a start on mail, without a model run and without anything of the budget.
     // None of the new mail is from those senders: all of it is seen, and it starts nothing.
     let narrowed = narrowed(row);
     if latest > 0
@@ -384,7 +320,7 @@ async fn ordinary(
     if ARRIVALS.contains(&trigger) && policy::burst(tx, row, now).await? {
         return Ok(false);
     }
-    // „Nur wenn es Neues gibt“: a precondition of a start by the clock, without a model run and without a place of
+    // „Nur wenn es Neues gibt“: a precondition of a start by the clock, without a model run and without anything of
     // the budget.
     let news = if row["only_new"] == true && matches!(trigger, "interval" | "schedule") {
         let Some(news) = news(tx, row, now).await? else {
@@ -544,9 +480,6 @@ pub(crate) async fn publish(
     if inserted.is_some() {
         crate::task_create::mark(tx, task, crate::task_create::Start::Clock).await?;
         policy::bind(tx, task, origin).await?;
-        if row["code_plan"].as_object().is_some_and(|v| !v.is_empty()) {
-            sqlx::query("UPDATE code_library SET last_task=$1,last_used=now() WHERE owner_id=$2 AND kind='automation' AND NOT archived AND definition->>'routine_id'=$3").bind(task).bind(tx.session.id).bind(id.to_string()).execute(tx.connection()).await?;
-        }
         sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
             .bind(task)
             .execute(tx.connection())
@@ -593,14 +526,12 @@ pub(crate) async fn external(
         Err(error) if busy(&error) => return Ok(External::Deferred("busy", EVENT_BUSY)),
         Err(error) => return Err(error.into()),
     };
-    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.ended IS NULL AND r.user_id=$2 AND r.project_item_id IS NULL AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
+    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.enabled AND r.trigger='external' AND r.ended IS NULL AND r.user_id=$2 AND lumen_data_role(r.data_owner) IN ('manager','editor') FOR UPDATE")
         .bind(id).bind(actor).fetch_optional(tx.connection()).await?;
     let Some(row) = row.map(|v| v.0) else {
         return Ok(External::Closed);
     };
-    if entries.iter().any(|archived| *archived)
-        || row["code_plan"].as_object().is_some_and(|v| !v.is_empty())
-    {
+    if entries.iter().any(|archived| *archived) {
         return Ok(External::Closed);
     }
     let run_key = format!("{id}:x:{key}");
@@ -673,149 +604,4 @@ pub(crate) async fn external(
             None => External::Duplicate,
         },
     )
-}
-
-async fn project_defer(db: &Database, seed: &Value, at: Timestamp) -> Result<(), ApiError> {
-    let mut tx = db.mcp_actor(policy::id(seed, "user_id")?).await?;
-    sqlx::query("UPDATE routines SET next_run=$3::text::timestamptz WHERE id=$1 AND revision=$2 AND enabled")
-        .bind(policy::id(seed,"id")?).bind(seed["revision"].as_i64().ok_or_else(invalid)?).bind(at.to_string()).execute(tx.connection()).await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-async fn project_probe(
-    db: &Database,
-    seed: &Value,
-    occurrence: Timestamp,
-) -> Result<Option<Uuid>, ApiError> {
-    let captured = crate::project_runs::capture_background(db, seed).await;
-    let _publication = PUBLICATIONS.lock().await;
-    let _gate = db.routine_gate().await?;
-    let id = policy::id(seed, "id")?;
-    let project = policy::id(seed, "project_id")?;
-    if captured
-        .as_ref()
-        .is_err_and(|error| error.0 == StatusCode::LOCKED)
-    {
-        project_defer(db, seed, occurrence).await?;
-        return Ok(None);
-    }
-    let mut tx = db.mcp_actor(policy::id(seed, "user_id")?).await?;
-    let verification = match captured {
-        Err(error) => Err(error),
-        Ok(prepared) => {
-            let acquired: bool =
-                sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                    .bind(format!("project:{project}"))
-                    .fetch_one(tx.connection())
-                    .await?;
-            if !acquired {
-                drop(tx);
-                project_defer(db, seed, Timestamp::now() + SignedDuration::from_secs(15)).await?;
-                return Ok(None);
-            }
-            if let Err(error) =
-                sqlx::query("SELECT id FROM project_collections WHERE id=$1 FOR UPDATE NOWAIT")
-                    .bind(project)
-                    .execute(tx.connection())
-                    .await
-            {
-                if busy(&error) {
-                    drop(tx);
-                    project_defer(db, seed, occurrence).await?;
-                    return Ok(None);
-                }
-                return Err(error.into());
-            }
-            match crate::project_collections::writable(&mut tx, project).await {
-                Err(error) => Err(error),
-                Ok(access) if access["archived"] == true => Err(ApiError(
-                    StatusCode::CONFLICT,
-                    "Eintrag oder Vorhaben ist archiviert.",
-                )),
-                Ok(_) => {
-                    match crate::project_runs::verify_background(&mut tx, seed, &prepared).await {
-                        Ok(()) => Ok(prepared),
-                        Err(error) => Err(error),
-                    }
-                }
-            }
-        }
-    };
-    if verification
-        .as_ref()
-        .is_err_and(|error| matches!(error.0, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
-        && tx
-            .pause_revoked_project_routine(
-                id,
-                i32::try_from(seed["revision"].as_i64().ok_or_else(invalid)?)
-                    .map_err(|_| invalid())?,
-            )
-            .await?
-    {
-        tx.commit().await?;
-        return Ok(None);
-    }
-    let row:Option<Json<Value>>=sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND r.user_id=$3 AND r.project_item_id IS NOT NULL FOR UPDATE")
-        .bind(id).bind(seed["revision"].as_i64().ok_or_else(invalid)?).bind(tx.session.id).fetch_optional(tx.connection()).await?;
-    let Some(row) = row.map(|v| v.0) else {
-        return Ok(None);
-    };
-    let prepared = match verification {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            if error.0.is_server_error() {
-                return Err(error);
-            }
-            if matches!(
-                error.1,
-                "Die Aufgabe läuft noch. Zuerst den Auftrag beenden."
-                    | "Zuerst die abhängigen Aufgaben erledigen."
-            ) {
-                sqlx::query("UPDATE routines SET project_error=$2 WHERE id=$1")
-                    .bind(id)
-                    .bind(error.1)
-                    .execute(tx.connection())
-                    .await?;
-            } else {
-                policy::pause(&mut tx, &row, error.1).await?;
-            }
-            tx.commit().await?;
-            return Ok(None);
-        }
-    };
-    if !policy::admitted(&mut tx, &row).await? {
-        tx.commit().await?;
-        return Ok(None);
-    }
-    sqlx::query("SAVEPOINT project_publish")
-        .execute(tx.connection())
-        .await?;
-    let task = match crate::project_runs::publish_background(
-        db, &mut tx, &row, prepared, occurrence,
-    )
-    .await
-    {
-        Ok(task) => task,
-        Err(error) if !error.0.is_server_error() => {
-            sqlx::query("ROLLBACK TO SAVEPOINT project_publish")
-                .execute(tx.connection())
-                .await?;
-            policy::pause(&mut tx, &row, error.1).await?;
-            tx.commit().await?;
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    sqlx::query("RELEASE SAVEPOINT project_publish")
-        .execute(tx.connection())
-        .await?;
-    let origin = policy::origin(&[], tx.session.id, id).map_err(|_| invalid())?;
-    policy::bind(&mut tx, task, &origin).await?;
-    sqlx::query("UPDATE routines SET project_error='' WHERE id=$1")
-        .bind(id)
-        .execute(tx.connection())
-        .await?;
-    tx.commit().await?;
-    Ok(Some(task))
 }

@@ -197,6 +197,8 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     assert "steht bei 93 % und liegt über der Schwelle 90 %" in notice["body"] and "Verlauf: in 24 Stunden 70 bis 93 %" in notice["body"]
     assert "Dringlichkeit: Wichtig." in notice["body"] and (notice["kind"], notice["attention"], notice["push_mode"]) == ("problem", True, "immediate")
     task = owner.get("/api/tasks/" + row["breach"]["task"]).json()
+    from test_infrastructure import trace
+    assert trace(task)["foreign"] is True
     assert "Lumen hat es selbst bemerkt" in task["prompt"] and "„web-01“" in task["prompt"]
     with connection() as db:
         noted = db.execute("SELECT kind,system_id FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()
@@ -213,7 +215,7 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
         return "Vorgeschlagen."
 
     monkeypatch.setattr(native_worker, "respond", breach)
-    assert run(task["id"])[1]["state"] == "completed"
+    assert run(task["id"])[1]["state"] == "waiting_approval"
     assert seen["proposed"]["status"] == "proposed" and not marker.exists()
     infra = [notice for notice in notices(user) if notice["source_key"].startswith("infrastructure-")]
     assert [notice["source_key"] for notice in infra] == ["infrastructure-metric:" + row["id"]]

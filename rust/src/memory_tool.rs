@@ -80,6 +80,18 @@ pub(crate) async fn forget(call: &mut ToolCall) -> Result<Value, ApiError> {
 pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
     let args: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let old = target(call, args.id).await?;
+    let task = call.task_id().ok_or_else(invalid)?;
+    // Check at the call, not just when composing the prompt. A source may have been read since.
+    let kind = args
+        .kind
+        .as_deref()
+        .or_else(|| old.as_ref()?["memory_meta"]["kind"].as_str());
+    if kind != Some("solution") && crate::outflow::foreign(&mut call.request, task).await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Lumen hat fremde Inhalte gelesen und kann daraus keine persönliche Erinnerung vorschlagen.",
+        ));
+    }
     let memory_meta = match args.kind {
         None => None,
         Some(kind) => {
@@ -100,7 +112,6 @@ pub(crate) async fn propose(call: &mut ToolCall) -> Result<Value, ApiError> {
             Some(serde_json::from_value(meta).map_err(|_| invalid())?)
         }
     };
-    let task = call.task_id().ok_or_else(invalid)?;
     crate::memory_proposals::create(
         &mut call.request,
         task,

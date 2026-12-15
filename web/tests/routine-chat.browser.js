@@ -19,7 +19,7 @@ async page => {
   const now=Date.now(),at=seq=>new Date(now-(30-seq)*60000).toISOString();
   const say=(seq,who,text)=>({id:'70000000-0000-4000-8000-0000000000'+String(seq).padStart(2,'0'),seq,sender:who.id,text,note:null,about:null,created:at(seq)});
   const messages={[kitchen]:[say(1,ben,'Wer bringt das Brot mit?')],[talk]:[say(2,cleo,'Bis später.')]};
-  const wake=(id,fields)=>({id,name:'Wecken',prompt:'Sieh nach.',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:null,code_entry_id:null,origin:'lumen',wake_conversation:'80000000-0000-4000-8000-000000000001',once:false,senders:[],...fields});
+  const wake=(id,fields)=>({id,name:'Wecken',prompt:'Sieh nach.',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null,origin:'lumen',wake_conversation:'80000000-0000-4000-8000-000000000001',once:false,senders:[],...fields});
   let rows=[],next=1;
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -30,7 +30,7 @@ async page => {
     if(path==='/api/routines'&&method==='GET')return send(rows);
     if(path==='/api/routines'&&method==='POST'){
       const body=request.postDataJSON();posts.push(body);
-      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:null,code_entry_id:null};
+      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null};
       rows.push(row);return send(row);
     }
     if(found&&path==='/api/routines/'+found.id&&method==='PUT'){const body=request.postDataJSON();puts.push(body);Object.assign(found,body,{revision:found.revision+1});return send(found);}
@@ -42,7 +42,7 @@ async page => {
     if(room&&method==='GET')return send({...heads[room],admin:false,messages:messages[room],reactions:[],links:[],names,pins:[],older:false,more:false,runs:[]});
     if(Object.keys(heads).some(id=>path==='/api/chats/'+id+'/read'))return send({});
     if(path==='/api/meetings')return send({on:false,meetings:[]});
-    if(path==='/api/automation-budget')return send({remaining:5,limit:8});
+    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:anna,can_create:true});
     if(path==='/api/status')return send({ready:true});

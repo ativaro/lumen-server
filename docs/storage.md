@@ -1,6 +1,6 @@
 # Lumen Server: Speicherklassen
 
-Unter **Einstellungen → Speicher** verwaltet die Serveradministration Speicherziele und fünf Klassen:
+Unter **Einstellungen → Verwaltung → Speicherziele** verwaltet die Serveradministration Speicherziele und fünf Klassen:
 
 - **Nutzerdateien** (`data`): neue Files-Uploads, neue Dateiversionen und bewusst gespeicherte Kopien.
 - **Photos** (`photos`): neue Fotooriginale und Vorschauen; eigener ausdrücklich
@@ -170,7 +170,7 @@ wurde. Bereits vorhandene lokale Repositories bleiben lesbar; ihr Umzug ist nich
 automatisch implementiert.
 
 Zusätzliche Dateiverschlüsselung ist pro Speicherziel **Opt-in und standardmäßig aus**.
-Unter **Einstellungen → Speicher → Zusätzliche Dateiverschlüsselung** aktivieren.
+Unter **Einstellungen → Verwaltung → Speicherziele → Zusätzliche Dateiverschlüsselung** aktivieren.
 Danach werden neue Dateiblobs serverseitig mit AES-256-GCM verschlüsselt. Pro Objekt wird
 ein HKDF-Schlüssel aus `LUMEN_SECRET_KEY` und zufälligem Salt abgeleitet. 64-KiB-
 Datensätze binden Objektidentität, Reihenfolge und Gesamtlänge authentifiziert ein.
@@ -184,7 +184,7 @@ Ausschalten gilt nur für neue Dateien; bereits verschlüsselte Objekte bleiben
 verschlüsselt und lesbar. Die gespeicherte Objektkennung bestimmt auch bei
 unterbrochenen Uploads das ursprüngliche Format, unabhängig vom aktuellen Schalter.
 
-**Einstellungen → Speicher → Bestehende Dateien verschlüsseln** übernimmt bewusst alte
+**Einstellungen → Verwaltung → Speicherziele → Bestehende Dateien verschlüsseln** übernimmt bewusst alte
 Dateien. **Vault → Vorhandene Tresore übertragen** verschiebt bisherige Datenbank-
 KDBX-Fassungen. Jede Übernahme kopiert, liest zurück und vergleicht SHA-256, bevor
 die Datenbankreferenz atomar wechselt. Unterbrochene Übernahmen sind wiederholbar.
@@ -279,7 +279,7 @@ oder einen vollständigen konsistenten Stand vor der Umstellung wiederherstellen
 
 ## Übersicht und Lumen-Einrichtung (12.10.2026)
 
-Einstellungen → Server → Speicher zeigt Zielkarten mit Zustand, Lumen-Belegung,
+Einstellungen → Verwaltung → Speicherziele zeigt Zielkarten mit Zustand, Lumen-Belegung,
 Budget und Verwendung. Physischer freier Speicher, Limits, Verschlüsselung,
 Schlüsselwechsel und Verbindungsprüfung liegen unter „Details und Einstellungen“.
 Zuordnung und bestehende Migration bleiben separat zugänglich; Änderungen an

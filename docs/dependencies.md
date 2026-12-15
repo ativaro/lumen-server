@@ -21,10 +21,10 @@ Versionsänderung:
 ```
 
 Node verwendet das versions-/integritätsgebundene
-`package-lock.json` mit `npm ci`. Basisimages sind per Digest fixiert. Die Engine
-wird inzwischen durch `deploy/engine/build-engine.py` aus festgelegter OpenCode-
-Revision mit überprüften Quell-, Patch-, Bun- und SDK-Hashes gebaut; die resultierenden
-Release-Images besitzen wiederum eigene feste Digests.
+`package-lock.json` mit `npm ci`. Basisimages sind per Digest fixiert. Beide
+Serverabbilder verwenden dasselbe unveränderte OpenCode-Archiv. Der
+[Paketschritt](../deploy/engine/README.md) prüft die Hashes des Archivs und der
+ausführbaren Datei sowie die genaue Version und erstellt einen Beleg.
 
 `sbom/source.cdx.json` ist ein gegen das CycloneDX-1.5-Schema validiertes
 **Quell-/Build-Inventar** mit Web-/Python-Paketen, Engine und Basisimages. Es enthält
@@ -41,7 +41,7 @@ gebaut in einem Scratch-Image. Docker CLI, Compose und restic werden aus per
 SHA-256 gebundenen Quellen mit den geprüften Modulständen in
 `deploy/updater-tools/` neu gebaut; Build-Informationen, Quellenarchive und
 Lizenztexte sind im Image enthalten. Die geänderten Werkzeugversionen tragen
-den Zusatz `lumen.1`. Details und bekannte Scanbefunde stehen in
+den Zusatz `lumen.1` (Docker) bzw. `lumen.2` (Compose und restic). Details und bekannte Scanbefunde stehen in
 [deploy/updater-tools/README.md](../deploy/updater-tools/README.md).
 
 `scripts/notices.py` ergänzt die Rust-Lizenztexte unter `licenses/updater/`.
@@ -84,12 +84,35 @@ gepinnte Engine, ersetzt aber keine vollständige upstream Bundle-Stückliste.
 Einige Go-Pakete liefern keine Lizenzmetadaten. Diese Lücken bleiben vor einem
 Container-Release zu klären; ein erzeugtes Inventar ist keine Lizenzfreigabe.
 
+## Quellinventar für den Umstieg auf OpenCode 2
+
+Die [festgelegten Quelldateien](../deploy/engine/upstream.json) gehören zum
+[Quellstand von OpenCode 2.4.6](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116).
+Sie beschreiben den Kandidaten für den gemeinsamen Client. Welche Engine im
+Serverabbild liegt, ergibt sich aus dessen Baubeleg.
+
+Für eine vorhandene Kopie der Paketdaten und einen geprüften Syft-Scanner:
+
+```sh
+python3 scripts/sbom_upstream.py --source "$METADATEN" --syft "$SYFT"
+```
+
+Die Pfade unter `$METADATEN` entsprechen dem Quellbaum. Mit `--source` gibt
+es keinen Download fehlender Dateien. Ohne diese Option ruft das Skript die
+festgelegten Dateien von GitHub ab. Es prüft die Version gegen den Rust-Client
+und die SHA-256-Werte vor dem Scan und führt keine gelesenen Bauskripte aus.
+Syft erhält nur die geprüften Dateien in einem leeren Verzeichnis. Bei Erfolg
+liegen beide Inventare unter `.runtime/image-sbom/` und der Herkunftsnachweis
+unter `.runtime/opencode-source-inventory/provenance.json`. Ein fehlgeschlagener
+Lauf bestätigt keine früheren Ergebnisse. Die Drittanbieterhinweise und das
+tatsächlich ausgelieferte Programm sind getrennt zu prüfen.
+
 ## Erweiterte Nachweise · 06.10.2026
 
-Die vier aktuellen Compose-Images wurden erneut nach Image-ID inventarisiert.
-`scripts/sbom_upstream.py` reproduziert die Ergänzung. Zusätzlich wurden `bun.lock`, Paketmanifeste und Buildskript von OpenCode v1.18.34,
-Commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`, ausschließlich gelesen und per
-SHA-256 dokumentiert. Syft erfasst daraus 2.214 npm-Pakete. Das ist ein konservatives
+Die vier damaligen Compose-Images wurden erneut nach Image-ID inventarisiert.
+Zusätzlich wurden `bun.lock`, Paketmanifeste und Buildskript von OpenCode v1.18.34
+(Commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`) gelesen und per SHA-256
+dokumentiert. Syft erfasste daraus 2.214 npm-Pakete. Das ist ein konservatives
 **Upstream-Quellinventar** einschließlich Build-/Workspace-Abhängigkeiten, weiterhin
 keine bytegenaue Stückliste des fertigen Bun-Bundles. Es liegt unter
 `.runtime/image-sbom/opencode-upstream.*`; Herkunft unter
@@ -111,5 +134,6 @@ Quellen: [OpenCode-Buildskript](https://github.com/anomalyco/opencode/blob/aec0b
 [Go-Lizenz](https://github.com/golang/go/blob/go1.26.0/LICENSE),
 [Gosu 1.19](https://github.com/tianon/gosu/blob/1.19/LICENSE),
 [Rest-Server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE)
-(eigener Build aus `deploy/rest-server/Dockerfile`: Upstream-Commit ad130de0, einzige
-Quelländerung golang.org/x/crypto v0.55.0 statt v0.38.0; das Hauptmodul meldet `(devel)`).
+(eigener Build aus `deploy/rest-server/Dockerfile`, Upstream-Commit ad130de0). Die Moduldatei
+verwendet Go 1.26, golang.org/x/crypto v0.61.0 und golang.org/x/sys v0.51.0. Der
+Go-Quelltext bleibt unverändert. Das Hauptmodul meldet `(devel)`.

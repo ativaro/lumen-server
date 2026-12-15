@@ -45,12 +45,12 @@ text() { # key [value ...]
   en.flock_missing) fmt='flock is missing; do not replace the update service during an update.';;
   de.update_running) fmt='Ein Updatevorgang läuft. Zuerst %s updates status ausführen.';;
   en.update_running) fmt='An update is in progress. Run %s updates status first.';;
-  de.running) fmt='Update-Dienst läuft bereits. Verwaltung: Einstellungen → Server → Updates.';;
-  en.running) fmt='The update service is already running. Manage it under Settings → Server → Updates.';;
+  de.running) fmt='Update-Dienst läuft bereits. Verwaltung: Einstellungen → Verwaltung → Serverupdates.';;
+  en.running) fmt='The update service is already running. Manage it under Settings → Administration → Server updates.';;
   de.replaced) fmt='Bisherigen Update-Dienst ersetzt.';;
   en.replaced) fmt='The previous update service was replaced.';;
-  de.started) fmt='Update-Dienst gestartet. Verwaltung: Einstellungen → Server → Updates.';;
-  en.started) fmt='Update service started. Manage it under Settings → Server → Updates.';;
+  de.started) fmt='Update-Dienst gestartet. Verwaltung: Einstellungen → Verwaltung → Serverupdates.';;
+  en.started) fmt='Update service started. Manage it under Settings → Administration → Server updates.';;
   de.finishing) fmt='Das letzte Update wurde nicht abgeschlossen. Es wird jetzt zu Ende gebracht; das kann einige Minuten dauern …';;
   en.finishing) fmt='The last update was not finished. Finishing it now; this can take a few minutes …';;
   de.unfinished) fmt='Das letzte Update ließ sich nicht abschließen. Daten und Sicherung sind erhalten. Freien Speicher prüfen (df -h), den Server neu starten und denselben Befehl noch einmal ausführen. Die Ursache steht in %s/updater/diagnostic.json';;

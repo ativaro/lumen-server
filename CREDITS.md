@@ -11,9 +11,8 @@ LGPL and MPL programs that ship in our images is offered in `licenses/SOURCE-OFF
 
 - **BiRefNet_lite** (Peng Zheng and co-authors, MIT, github.com/ZhengPeng7/BiRefNet) cuts the subject out of a
   photo.
-- **CLIP ViT-B/32** (trained on LAION-2B with OpenCLIP, MIT) tells what a photo shows, so that photos can
-  be sorted into categories. Shipped today; being replaced by **SigLIP 2** (Google, Apache-2.0) in an
-  upcoming release.
+- **SigLIP 2** (Google, Apache-2.0) suggests subjects for photo search. We use the
+  B/16-224 model converted to ONNX by the ONNX Community.
 - **Real-ESRGAN** (Xintao Wang and contributors, BSD-3-Clause) enlarges and restores photos.
 - **dlib** (Davis E. King; code Boost Software License 1.0, face models released into the public domain,
   CC0) finds and compares faces, on your server only. The face models were trained on face images from

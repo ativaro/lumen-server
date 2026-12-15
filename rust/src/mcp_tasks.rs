@@ -69,10 +69,23 @@ const EXPOSED: ApiError = ApiError(
     "Leitplanke Dienst: Dieser Lauf hat Privates von dir und fremden Inhalt gelesen. Solange niemand zuschaut, ruft Lumen darum keinen Dienst mehr auf, auch kein lesendes Werkzeug: Ein Aufruf könnte das Gelesene als Text hinaustragen. Nichts wurde gesendet. Schlage es der Person in deiner Meldung vor.",
 );
 
+/// What goes to a service after private and foreign content, besides a tool call: the handshake, the discovery
+/// and the listings. Their parameters are the engine's own, never what the model put together.
+const PLAIN: [&str; 8] = [
+    "server/discover",
+    "initialize",
+    "notifications/initialized",
+    "ping",
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "prompts/list",
+];
+
 /// The refusal of a changing call in a run nobody watches: nothing was sent.
 const UNWATCHED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Leitplanke Dienst: In einem Lauf, dem niemand zuschaut, ruft Lumen nur Werkzeuge auf, die der Dienst als lesend ausweist. Dieses weist er nicht als lesend aus, oder Lumen kennt es nicht aus seiner Werkzeugliste. Nichts wurde gesendet. Eine Änderung braucht das Ja der Person: Schlage sie ihr in deiner Meldung vor.",
+    "Leitplanke Dienst: In einem Lauf, dem niemand zuschaut, ruft Lumen nur Werkzeuge auf, die der Dienst als lesend ausweist. Dieses weist er nicht als lesend aus, oder Lumen kennt es nicht aus seiner Werkzeugliste. Nichts wurde gesendet. Eine Änderung braucht die Erlaubnis der Person: Schlage sie ihr in deiner Meldung vor.",
 );
 
 #[derive(Clone, Deserialize)]
@@ -138,6 +151,116 @@ pub(crate) async fn tool_connection(
     scope(db, tx, id, generation, false, true).await
 }
 
+/// The task and its root's service limits. Listings use the current generation,
+/// signed requests also have to match the generation on their receipt.
+async fn bound(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    generation: Option<i32>,
+    relay: bool,
+    delegated: bool,
+) -> Result<(Value, Option<Uuid>), ApiError> {
+    let no = |text: &'static str| {
+        if relay {
+            denied()
+        } else {
+            ApiError(StatusCode::FORBIDDEN, text)
+        }
+    };
+    const PERSONAL: &str = "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.";
+    const BACKGROUND: &str = "Dieser Hintergrundkontext ist nicht für MCP freigegeben.";
+    let user = tx.session.id;
+    // What bounds the rights of a run (the consent of a routine) is read from its root: a subtask has the context of the
+    // run that handed it work, never a wider one (`lumen_root`).
+    let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
+        'id',t.id,'actor_id',t.actor_id,'data_owner',lumen_data_key(t.data_owner),'generation',t.generation,'state',t.state,'live',t.lease_until>clock_timestamp(),
+        'kind',t.kind,'target',t.target,'tools_enabled',t.tools_enabled,'service_refs',r.service_refs,'restricted',t.quellen IS NOT NULL OR r.quellen IS NOT NULL,'routine_id',r.routine_id,
+        'routine_revision',r.routine_revision,'manual_run',r.manual_run,'watched',t.watched,'idempotency_key',t.idempotency_key,'tool_device_id',t.tool_device_id,
+        'parent_id',t.parent_id,'rerun_of',t.rerun_of,'context_ids',t.context_ids,'attachments',t.attachments,'media_file',t.media_file,'photo_import_id',t.photo_import_id,
+        'prompt',CASE WHEN t.idempotency_key LIKE 'cr:%' THEN t.prompt ELSE NULL END)
+        FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND r.actor_id=t.actor_id AND r.data_owner=t.data_owner FOR SHARE OF t"#)
+        .bind(id).fetch_optional(tx.connection()).await?;
+    let task = task.ok_or_else(ended)?.0;
+    if generation.is_some_and(|g| task["generation"] != g)
+        || task["state"] != "running"
+        || task["live"] != true
+    {
+        return Err(ended());
+    }
+    let routine = task["routine_id"]
+        .as_str()
+        .map(|id| id.parse::<Uuid>().map_err(|_| denied()))
+        .transpose()?;
+    if task["kind"] != "assistant"
+        || task["target"] != "server"
+        || task["tools_enabled"] != true && routine.is_none()
+        || !delegated && task["restricted"] == true
+        || !delegated
+            && task["service_refs"]
+                .as_array()
+                .is_none_or(|v| !v.is_empty())
+        || task["data_owner"] != json!(crate::file_upload::Owner(user, None).key())
+    {
+        return Err(no(PERSONAL));
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(crate::file_upload::Owner(user, None).sql())
+        .execute(tx.connection())
+        .await?;
+    if let Some(routine) = routine {
+        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'service_refs',service_refs,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
+            .bind(routine).fetch_optional(tx.connection()).await?;
+        let row = row.ok_or_else(|| no(BACKGROUND))?.0;
+        if row["revision"] != task["routine_revision"]
+            || row["enabled"] != true && task["manual_run"] != true
+            || row["kind"] != "assistant"
+            || row["data_owner"] != task["data_owner"]
+            || !delegated && row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
+        {
+            return Err(no(BACKGROUND));
+        }
+        crate::task_control::manual(tx, &task).await?;
+    }
+    Ok((task, routine))
+}
+
+/// Same ceiling for a connection reached through a local tool as through the relay.
+/// The listing has no relay ticket. A call additionally proves its live authority.
+pub(crate) async fn connection(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    service: Uuid,
+    cfg: &Value,
+    call: Option<Scope>,
+) -> Result<(), ApiError> {
+    let scope = if let Some(scope) = call {
+        scope
+    } else {
+        let (row, routine) = bound(tx, task, None, false, false).await?;
+        if let Some(device) = row["tool_device_id"].as_str() {
+            crate::code_content::device(
+                tx,
+                device.parse().map_err(|_| denied())?,
+                &["services", "tasks"],
+            )
+            .await?;
+        }
+        let (code, project) = sqlx::query_as("SELECT (SELECT entry_id FROM code_native_turns WHERE task_id=$1),(SELECT project_id FROM project_chat_contexts WHERE task_id=$1)")
+            .bind(task).fetch_one(tx.connection()).await?;
+        Scope {
+            code,
+            project,
+            routine,
+            watched: row["watched"] == true,
+        }
+    };
+    if !crate::tool_remote::context_allowed(cfg, &scope) {
+        return Err(denied());
+    }
+    crate::infrastructure::system(tx, task, service).await?;
+    Ok(())
+}
+
 async fn scope(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -153,50 +276,8 @@ async fn scope(
             ApiError(StatusCode::FORBIDDEN, text)
         }
     };
-    const PERSONAL: &str = "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.";
     const BACKGROUND: &str = "Dieser Hintergrundkontext ist nicht für MCP freigegeben.";
-    let user = tx.session.id;
-    // What bounds the rights of a run (the consent of a routine) is read from its root: a subtask has the context of the
-    // run that handed it work, never a wider one (`lumen_root`).
-    let task:Option<Json<Value>>=sqlx::query_scalar(r#"SELECT jsonb_build_object(
-        'id',t.id,'actor_id',t.actor_id,'data_owner',lumen_data_key(t.data_owner),'generation',t.generation,'state',t.state,'live',t.lease_until>clock_timestamp(),
-        'kind',t.kind,'target',t.target,'tools_enabled',t.tools_enabled,'service_refs',r.service_refs,'routine_id',r.routine_id,
-        'routine_revision',r.routine_revision,'manual_run',r.manual_run,'watched',t.watched,'idempotency_key',t.idempotency_key,'tool_device_id',t.tool_device_id,
-        'parent_id',t.parent_id,'rerun_of',t.rerun_of,'context_ids',t.context_ids,'attachments',t.attachments,'media_file',t.media_file,'photo_import_id',t.photo_import_id,
-        'prompt',CASE WHEN t.idempotency_key LIKE 'cr:%' THEN t.prompt ELSE NULL END)
-        FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid() FOR SHARE OF t"#)
-        .bind(id).fetch_optional(tx.connection()).await?;
-    let task = task.ok_or_else(ended)?.0;
-    if task["generation"] != generation || task["state"] != "running" || task["live"] != true {
-        return Err(ended());
-    }
-    let routine = task["routine_id"]
-        .as_str()
-        .map(|id| id.parse::<Uuid>().map_err(|_| denied()))
-        .transpose()?;
-    if task["kind"] != "assistant"
-        || task["target"] != "server"
-        || task["tools_enabled"] != true && routine.is_none()
-        || !delegated
-            && task["service_refs"]
-                .as_array()
-                .is_none_or(|v| !v.is_empty())
-        || task["data_owner"] != json!(crate::file_upload::Owner(user, None).key())
-    {
-        return Err(no(PERSONAL));
-    }
-    let project_run: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
-            .bind(id)
-            .fetch_one(tx.connection())
-            .await?;
-    if project_run {
-        return Err(no(PERSONAL));
-    }
-    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
-        .bind(crate::file_upload::Owner(user, None).sql())
-        .execute(tx.connection())
-        .await?;
+    let (task, routine) = bound(tx, id, Some(generation), relay, delegated).await?;
     let code: Option<Json<Value>> =
         sqlx::query_scalar("SELECT jsonb_build_object('mode',mode,'entry_id',entry_id) FROM code_native_turns WHERE task_id=$1")
             .bind(id)
@@ -269,21 +350,6 @@ async fn scope(
             return Err(no("Dieses Projekt hat keinen freigegebenen Dienstzugriff."));
         }
     }
-    if let Some(routine) = routine {
-        let row:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',lumen_data_key(data_owner),'revision',revision,'enabled',enabled,'kind',kind,'project_item_id',project_item_id,'service_refs',service_refs,'code_plan',code_plan,'prompt',prompt,'name',name,'source_ids',source_ids) FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR SHARE")
-            .bind(routine).fetch_optional(tx.connection()).await?;
-        let row = row.ok_or_else(|| no(BACKGROUND))?.0;
-        if row["revision"] != task["routine_revision"]
-            || row["enabled"] != true && task["manual_run"] != true
-            || row["kind"] != "assistant"
-            || row["data_owner"] != task["data_owner"]
-            || !row["project_item_id"].is_null()
-            || !delegated && row["service_refs"].as_array().is_none_or(|v| !v.is_empty())
-        {
-            return Err(no(BACKGROUND));
-        }
-        crate::task_control::manual(tx, &task).await?;
-    }
     crate::code_workflow::task(db, tx, &task).await?;
     if let Some(device) = task["tool_device_id"]
         .as_str()
@@ -335,20 +401,11 @@ async fn check(
     let scope = authority(db, tx, ticket.task_id, ticket.generation, true).await?;
     let system = crate::infrastructure::system(tx, ticket.task_id, ticket.connection_id).await?;
     let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
-    let listed = |field: &str, id: Option<Uuid>| {
-        id.is_none_or(|id| {
-            cfg[field]
-                .as_array()
-                .is_some_and(|a| a.contains(&json!(id)))
-        })
-    };
     if row["revision"] != ticket.revision
         || cfg["enabled"] != true
         || cfg["allow_tools"] != true
         || cfg["vault_ref"].is_object() != (ticket.purpose == "vault-mcp")
-        || !listed("code_ids", scope.code)
-        || !listed("project_ids", scope.project)
-        || !listed("routine_ids", scope.routine)
+        || !crate::tool_remote::context_allowed(&cfg, &scope)
     {
         return Err(denied());
     }
@@ -467,6 +524,20 @@ impl Authority for TaskAuthority {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async {
             self.current().await?.commit().await?;
+            Ok(())
+        })
+    }
+    fn message(&self, method: &str) -> BoxFuture<'_, Result<(), ApiError>> {
+        let plain = PLAIN.contains(&method);
+        Box::pin(async move {
+            let mut tx = self.current().await?;
+            // The same closing as for a tool call: after private and foreign content nothing but the
+            // handshake and the listings goes to a service while nobody watches.
+            if !plain && !self.watched && crate::acts::exposed(&mut tx, self.ticket.task_id).await?
+            {
+                return Err(EXPOSED);
+            }
+            tx.commit().await?;
             Ok(())
         })
     }

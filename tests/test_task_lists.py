@@ -251,3 +251,17 @@ def test_runs_of_a_code_project_in_the_trash_are_not_fetched_by_either_list(isol
         assert db.execute("SELECT is_called FROM trash_checks").fetchone()["is_called"] is False
         db.execute("UPDATE code_library SET archived=false WHERE id=%s", (entry["id"],))
     assert [seen(path) for path in paths] == [True] * 3
+
+
+def test_parts_have_their_own_source_record_even_before_an_answer(rust_server):
+    client, user = account()
+    main = stored(user, "main", "1 day", state="waiting_approval")
+    for state in ("failed", "cancelled", "running"):
+        stored(user, "Gleicher Titel", "1 hour", state=state, delegated_by=main, delegated_generation=1, asked=False)
+    parts = rust_server.get("/api/tasks/"+main, headers=auth(client)).json()["parts"]
+    assert len({part["id"] for part in parts}) == 3
+    for part in parts:
+        detail = rust_server.get("/api/tasks/"+part["id"], headers=auth(client)).json()
+        assert part["quellen"] == detail["quellen"]
+        assert part["quellen"]["auswahl"] == "geerbt" and not part["quellen"]["verwendet"]
+        assert part["quellen"]["stand"] == ("offen" if part["state"] == "running" else "unvollständig")

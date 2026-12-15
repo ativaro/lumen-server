@@ -170,12 +170,12 @@ async fn vault(
         let (field, message) = if kind == "unlock" {
             (
                 "lumen_vault_unlock_request",
-                "Lumen: Eine Entsperranfrage wartet auf Freigabe.",
+                "Lumen: Eine Entsperranfrage wartet auf deine Erlaubnis.",
             )
         } else {
             (
                 "lumen_vault_use_request",
-                "Lumen: Eine Vault-Werkzeuganfrage wartet auf Freigabe.",
+                "Lumen: Eine Vault-Werkzeuganfrage wartet auf deine Erlaubnis.",
             )
         };
         let mut payload =

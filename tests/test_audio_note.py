@@ -29,7 +29,7 @@ def note(client, saved, **extra):
 
 def stored(identity):
     with connection() as db:
-        return db.execute("SELECT title,body,deleted FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
+        return db.execute("SELECT title,body,deleted,holds_foreign FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
 
 
 def test_note_from_a_recording_links_back_to_it_and_its_places(audio):
@@ -42,6 +42,8 @@ def test_note_from_a_recording_links_back_to_it_and_its_places(audio):
     day = saved["created"][:10]
     today = f"{day[8:10]}.{day[5:7]}.{day[:4]}"
     assert row["title"] == "Planung Küche"
+    # The server copied the transcript: the request names the recording, the words do not pass her eyes, so they are not hers.
+    assert row["holds_foreign"] is True
     assert row["body"] == f"Aus der Aufnahme [„Planung Küche“]({link}) vom {today}\n\n[00:00]({link}&t=0) Hallo Welt\n\n[01:01]({link}&t=61) Zweiter Satz\n"
     # A retry is the same note; without marks the places disappear.
     assert audio.owner.post("/api/media/records/" + saved["id"] + "/note", json=request).json()["id"] == created.json()["id"]
@@ -68,7 +70,7 @@ def test_note_takes_lumens_summary_as_written(audio):
     created = note(audio.owner, saved, summary=str(summary["id"]), marks=True)
     assert created.status_code == 200, created.text
     row = stored(created.json()["id"])
-    assert row["title"] == "Planung Küche – Zusammenfassung"
+    assert row["title"] == "Planung Küche – Zusammenfassung" and row["holds_foreign"] is True
     assert row["body"].startswith(f"Aus der Aufnahme [„Planung Küche“]({link}) vom ")
     assert row["body"].endswith(f"\n\n## Beschlüsse\n\n- Fliesen bestellen [01:01]({link}&t=61)\n\n## Offene Punkte\n\n- [ ] Termin klären [00:00]({link}&t=0)\n")
     # Only a finished summary of this person counts.

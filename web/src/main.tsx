@@ -31,6 +31,7 @@ import type { PhotoNavigation } from "./photos";
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Answer, historyPath, RecentConversations } from "./conversations";
+import { ConversationDelete } from "./conversation-delete";
 import { createRoot } from "react-dom/client";
 import {
   Sparkles,
@@ -50,7 +51,7 @@ import {
 } from "lucide-react";
 import { api, csrf, setCsrf, setPerson, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
-import { endSignedOut, forgetSignIn, noAnswer, remember, remembered, signingOut } from "./signed-in";
+import { endSignedOut, forgetSignIn, noAnswer, remember, remembered, SessionAdmin, signingOut, unconfirmed } from "./signed-in";
 import { PersonaChoice } from "./persona";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
@@ -85,10 +86,10 @@ const Backups = app(() => import("./backups").then(module => ({default: module.B
 const Household = React.lazy(() => import("./household").then(module => ({default: module.Household})));
 const CalendarView = React.lazy(() => import("./calendar").then(module => ({default: module.CalendarView})));
 const Inbox = app(() => import("./inbox").then(module => ({default: module.Inbox})));
-const Projects = React.lazy(() => import("./projects").then(module => ({default: module.Projects})));
 const ProjectCollections = app(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
 const Documents = app(() => import("./knowledge").then(module => ({default: module.Documents})));
 const Files = app(() => import("./files").then(module => ({default: module.Files})));
+const devicesSection = {kind: "settings", id: "devices"};
 const SettingsPage = app(() => import("./settings").then(module => ({default: module.SettingsPage})));
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = app(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
@@ -106,7 +107,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
     [busy, setBusy] = useState(false);
   useEffect(() => {
     api("/status")
-      .then((s) => setReady(s.ready))
+      .then((s) => setReady(s.ready || Boolean(s.configured)))
       .catch((e) => setError(e.message));
   }, []);
   const registering = ready === false || invite;
@@ -281,7 +282,6 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
     </main>
   );
 }
-type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string; device_kind?: string; capabilities?: string[] } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
   const [mobile] = useState(isMobilePresentation);
@@ -314,16 +314,17 @@ function App() {
   const conversationVersionRef = useRef(0);
   const [unlockedVault, setUnlockedVault] = useState<string | null>(null);
   const [conversationVersion, setConversationVersion] = useState(0);
+  const [conversationListVersion, setConversationListVersion] = useState(0);
+  const [conversationToDelete, setConversationToDelete] = useState<Task | null>(null);
   const [photoRevision, setPhotoRevision] = useState(0);
   const [photoContentRevision, setPhotoContentRevision] = useState(0);
   const [photoReadyUser, setPhotoReadyUser] = useState("");
   const photoReady = useRef("");
-  const [plannedProjectTask, setPlannedProjectTask] = useState<{id?:string;project:import("./project-collections").Project} | null>(null);
   const [taskLimit, setTaskLimit] = useState(50);
   useLanguage();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
-  const [profile, setProfile] = useState<AppProfile | null>(null),
+  const [profile, setProfile] = useState<Profile | null>(null),
     [loading, setLoading] = useState(true),
     [page, setPage] = useState(readAppRoute().page),
     [tasks, setTasks] = useState<Task[]>([]),
@@ -362,8 +363,9 @@ function App() {
     if (switching) {
       setSelected(null); setPrompt(""); setAttachments([]); setError("");
     }
-    setPage(next.page); setJump(next.jump?.kind === "conversation" && !switching ? null : next.jump); setPlannedProjectTask(null);
-  }, next => (!switchingConversation(next) && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
+    setPage(next.page); setJump(next.jump?.kind === "conversation" && !switching ? null : next.jump);
+  }, next => ((page === "settings" || page === "devices") && next.page === page) ||
+    (!switchingConversation(next) && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
     ((page === "settings" || next.page === "settings") && !switchingConversation(next) && !unsaved) ||
     !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")), !desktop);
   useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
@@ -403,10 +405,10 @@ function App() {
     setAttachments([]);
     setSelected(null);
     setPrompt("");
+    setConversationToDelete(null);
     setTaskLimit(50);
     setTasks([]);
     setMatches([]);
-    setPlannedProjectTask(null);
   }, [profile?.user.id]);
   // The code of the apps is fetched while the browser has nothing else to do, one at a time, so that the first visit
   // of an app waits for its data only.
@@ -432,7 +434,7 @@ function App() {
     window.addEventListener("storage", left);
     return () => window.removeEventListener("storage", left);
   }, []);
-  const linkedConversation = page === "conversations" && jump?.kind === "conversation" ? jump.id : undefined;
+  const linkedConversation = (page === "conversations" && jump?.kind === "conversation" || page === "tasks" && jump?.kind === "task") ? jump.id : undefined;
   const [failedConversationLink, setFailedConversationLink] = useState<string>();
   useEffect(() => {
     setFailedConversationLink(undefined);
@@ -465,7 +467,13 @@ function App() {
         if(selectedRef.current!==previous)return;
         setSelected(current=>current===previous?null:current);
         setError(tr("Dieser Auftrag ist nicht mehr verfügbar oder freigegeben."));
-      } else throw e;
+      } else {
+        // A previous permission decision cannot keep a source visible after a failed refresh.
+        if (!signal?.aborted && (previous.parts?.length || previous.delegated_by))
+          setSelected(current => current === previous ? { ...previous, quellen: undefined,
+            parts: previous.parts?.map(part => ({ ...part, quellen: undefined })) } : current);
+        throw e;
+      }
     }
   }
   useEffect(()=>{lockInboxOffline();},[profile?.user.id]);
@@ -479,18 +487,22 @@ function App() {
     await (await import("./chat")).forgetCopy(owner);
     forgetSignIn(owner);
   }
+  const loadVersion = useRef(0);
   async function load() {
+    const version = ++loadVersion.current;
     // Only a browser opens without a connection; the desktop and the phone host this page their own way.
     const keeps = !desktop && !mobile;
     try {
       if (keeps) await endSignedOut();
       // With something to show meanwhile, a server that does not answer is not waited for long.
-      const p = await api<AppProfile>("/me", undefined, undefined, keeps && remembered() ? AbortSignal.timeout(4000) : undefined);
+      const p = await api<Profile>("/me", undefined, undefined, keeps && remembered() ? AbortSignal.timeout(4000) : undefined);
+      if (version !== loadVersion.current) return;
       if (desktop && (!p.user.desktop_app || p.user.desktop_app !== desktopSessionApp(readAppRoute().page))) {
         setProfile(null); setCsrf(""); return;
       }
       setInboxOfflineFallback(false);
       setCsrf(p.user.csrf);
+      if (profile && profile.user.id !== p.user.id) setSelected(null);
       setPerson(p.user.id);
       setProfile(p);
       if (keeps && !p.installation_pending) remember(p);
@@ -512,10 +524,12 @@ function App() {
         } catch(e) {setError((e as Error).message);}
       }
     } catch(e) {
-      const last = keeps && noAnswer(e) && !localStorage.getItem(signingOut) ? remembered<AppProfile>() : null;
+      if (version !== loadVersion.current) return;
+      const last = keeps && noAnswer(e) && !localStorage.getItem(signingOut) ? remembered() : null;
       if (last) {
         // Without a connection Lumen opens as whoever is signed in here, with what Chat keeps on this device.
         await import("./chat").then(chat => chat.fromDevice(last.user.id)).catch(() => undefined);
+        if (version !== loadVersion.current) return;
         setCsrf(last.user.csrf); setPerson(last.user.id); setConnected(false); setProfile(last);
         if (["conversations", "home"].includes(readAppRoute().page)) { setPage("chat"); setJump(null); }
         return;
@@ -524,7 +538,7 @@ function App() {
       setInboxOfflineFallback(![401,403].includes((e as {status?:number}).status||0));
       setProfile(null);
     } finally {
-      setLoading(false);
+      if (version === loadVersion.current) setLoading(false);
     }
   }
   useEffect(() => {
@@ -559,7 +573,7 @@ function App() {
     };
     const updates = refreshQueue(async () => {
       try {
-        const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
+        const value = await api<Profile>("/me", undefined, undefined, controller.signal);
         if (!active) return;
         if (value.user.id !== profile.user.id || grants === undefined || grantKey(value.user.capabilities) !== grants) { ended(); return; }
         if (page === "tasks") {
@@ -614,6 +628,10 @@ function App() {
       clearInterval(timer); clearTimeout(photoTimer);
     };
   }, [mobile, desktop, profile?.user.id, page, taskLimit]);
+  const refreshStatus = useRef<() => void>(undefined);
+  useEffect(() => {
+    if (page === "settings" || page === "devices") refreshStatus.current?.();
+  }, [page]);
   useEffect(() => {
     if (desktop || mobile) return;
     if (!profile) {
@@ -650,25 +668,50 @@ function App() {
           undefined, undefined, controller.signal,
         ).then(rows => { if (active) setTasks(rows); }).catch(failed);
     });
+    let revision = 0;
+    const clearRole = () => setProfile(current => current && unconfirmed(current));
     const statusUpdates = refreshQueue(() => {
+      const started = revision;
       const requests = [
         api<{ worker: boolean }>("/health", undefined, undefined, controller.signal)
           .then(health => { if (active) setWorkerReady(health.worker); })
           .catch(e => { failed(e); throw e; }),
         api<Profile>("/me", undefined, undefined, controller.signal)
           .then(updatedProfile => {
-            if (!active) return;
-            if (updatedProfile.user.id !== profile.user.id) { ended(); return; }
+            if (!active || started !== revision) return;
+            if (updatedProfile.user.id !== profile.user.id || updatedProfile.user.csrf !== profile.user.csrf ||
+                updatedProfile.user.device_id !== profile.user.device_id ||
+                updatedProfile.user.desktop_app !== profile.user.desktop_app) { ended(); return; }
             setCsrf(updatedProfile.user.csrf);
             setProfile(updatedProfile);
             if (!updatedProfile.installation_pending) remember(updatedProfile);
-          }).catch(e => { failed(e); throw e; }),
+          }).catch(e => {
+            if (!active || started !== revision) return;
+            if (e.status === 401) ended();
+            else clearRole();
+            throw e;
+          }),
       ];
       return Promise.all(requests).then(() => { if (active) setConnected(true); }).catch(failed)
         // A failed request must not release the queue while its siblings still run.
         .finally(() => Promise.allSettled(requests));
     });
+    // A read begun before a denial or before returning to this tab must not restore old access.
+    const recheck = () => {
+      revision++;
+      statusUpdates.request(true);
+    };
+    const visible = () => { if (!document.hidden) recheck(); };
+    const denied = (event: Event) => {
+      if ((event as CustomEvent<number>).detail === 401) { ended(); return; }
+      clearRole();
+      recheck();
+    };
     if (profile) {
+      refreshStatus.current = recheck;
+      window.addEventListener("focus", recheck);
+      document.addEventListener("visibilitychange", visible);
+      window.addEventListener("lumen-management-denied", denied);
       updates.request(); selectionUpdates.request(); statusUpdates.request();
       events = new EventSource(
         "/api/events/stream?tail=true",
@@ -692,7 +735,9 @@ function App() {
           if (event.kind.startsWith("task.")) {
             updates.request();
             // A finished answer unlocks "Send": it is read at once, not after the pause of the last read.
-            if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request(event.kind === "task.completed");
+            const task = selectedRef.current;
+            if (task && (event.payload?.id === task.id || task.parts?.some(part => part.id === event.payload?.id)))
+              selectionUpdates.request(event.kind === "task.completed");
           }
           // A finished answer of a project conversation is listed as a source from then on.
           if (event.kind === "project.changed" || event.kind === "task.completed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
@@ -716,9 +761,20 @@ function App() {
       events.onerror = () => { live = false; liveChanged(false); initialPhotos(); };
       events.addEventListener("revoked", ended);
       const timer = setInterval(() => { if (!live) { updates.request(); selectionUpdates.request(); statusUpdates.request(); } }, 4000);
+      // Changes to a part or its sources need not change its parent's revision.
+      const sourceTimer = setInterval(() => {
+        const task = selectedRef.current;
+        if (live && task && (task.parts?.length || task.delegated_by || task.waits_for_part || task.state === "running"))
+          selectionUpdates.request();
+      }, 4000);
       const healthTimer = setInterval(statusUpdates.request, 60000);
       return () => {
         active = false; liveChanged(false);
+        clearInterval(sourceTimer);
+        refreshStatus.current = undefined;
+        window.removeEventListener("focus", recheck);
+        document.removeEventListener("visibilitychange", visible);
+        window.removeEventListener("lumen-management-denied", denied);
         clearInterval(healthTimer);
         updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
         controller.abort();
@@ -760,12 +816,22 @@ function App() {
       ?.removeAttribute("open");
     setConversationVersion(++conversationVersionRef.current);
     setBusy(false);
-    setPlannedProjectTask(null);
     setPage(next);
     setJump(null);
     setSelected(null);
     setError("");
     return true;
+  }
+  function deletedConversation(id: string) {
+    setConversationToDelete(null);
+    setTasks(rows => rows.filter(task => task.conversation_id !== id));
+    setConversationListVersion(version => version + 1);
+    if (selectedRef.current?.conversation_id === id) {
+      setConversationVersion(++conversationVersionRef.current);
+      setSelected(null); setJump(null); setError(""); setBusy(false);
+      // Keep an unsent draft available for a new conversation.
+      requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".conversation-composer textarea")?.focus());
+    }
   }
   function openConversation(task: Task | null) {
     if (task && conversationVersionRef.current !== conversationVersion) return false;
@@ -893,10 +959,11 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" || page === "devices" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       {/* Also without the header (iPhone presentation): the chat's own "Suchen" opens it there. */}
       {!desktop && <Search key={"search:" + profile.user.id} me={profile.user.id} />}
+      {conversationToDelete && <ConversationDelete key={profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
@@ -919,7 +986,7 @@ function App() {
             if (id === "conversations" && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page)) { setPage(id); return true; }
             return go(id);
           }} catalog={() => go("apps")}>
-          {["conversations", "translate"].includes(page) && <RecentConversations key={profile.user.id} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
+          {["conversations", "translate"].includes(page) && <RecentConversations key={profile.user.id+":"+conversationListVersion} remove={setConversationToDelete} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
             open={task => { if (openConversation(task)) document.querySelector<HTMLElement>(".app-navigation-popover")?.hidePopover(); }}/>}
         </AppNavigation>
         <div className="nav-tools">
@@ -973,7 +1040,7 @@ function App() {
         {!desktop && <aside className="panorama-rail">
 
           {["conversations", "translate"].includes(page) && <div className="panorama-recent">
-            <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
+            <RecentConversations key={profile.user.id+":"+conversationListVersion} remove={setConversationToDelete} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
           </div>}
 
           <footer className="panorama-rail-footer">
@@ -984,7 +1051,7 @@ function App() {
         <main
           id="main-content"
           tabIndex={-1}
-          className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
+          className={page === "home" ? "content dashboard-content" : page === "settings" || page === "devices" ? "content settings-content" : "content"}
           key={profile.user.id}
         >
           <ErrorBoundary at={page}><React.Suspense fallback={<Loading/>}>
@@ -1023,7 +1090,7 @@ function App() {
                 busy={busy}
                 submit={(choice) => submit("assistant", undefined, choice)}
               />}
-              <RecentConversations key={profile.user.id} open={openConversation} />
+              <RecentConversations key={profile.user.id+":"+conversationListVersion} remove={setConversationToDelete} open={openConversation} />
             </Dashboard>
           )}
           {page === "apps" && (
@@ -1205,7 +1272,7 @@ function App() {
             />
           </div>}
           {page === "photos" && <React.Suspense fallback={<Loading label={tr("Fotos werden geladen …")}/>}>
-            <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
+            <Photos key={profile.user.id} profile={profile} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=projects&project=${encodeURIComponent(id)}`; link.click(); return; } setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id, family) => { if (desktop) { const link = document.createElement("a"); link.href = `/?app=files${family ? "&family=" + encodeURIComponent(family) : ""}`; link.click(); return; } setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
@@ -1279,14 +1346,10 @@ function App() {
               }}
             />
           </div>}
-          {page === "projects" && <>
-            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
+          {page === "projects" && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               openResource={async (kind: ResourceKind|"inbox"|"calendar"|"inbox_task", id: string) => {
                 if (kind === "inbox" || kind === "calendar" || kind === "inbox_task") {
                   if(go("inbox"))setJump({id,kind:kind==="inbox"?"inbox_message":kind==="inbox_task"?"inbox_task":"calendar"});
-                } else if (kind === "project_task") {
-                  const value = await api<{item:{id:string};project:import("./project-collections").Project}>("/project-collections/resources/project-task/" + id);
-                  setPlannedProjectTask({id:value.item.id,project:value.project});
                 } else if (kind === "conversation") {
                   const task = await api<Task>("/conversations/" + id); openConversation(task);
                 } else if (kind === "task") {
@@ -1297,22 +1360,13 @@ function App() {
                   if (go("files")) { setJump({id,kind:"file"}); }
                 }
               }}/>}
-            {plannedProjectTask && !plannedProjectTask.id && <button onClick={() => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask(null); }}>{tr("Zurück zum Projekt")}</button>}
-            {plannedProjectTask && <Projects key={plannedProjectTask.id} initialId={plannedProjectTask.id}
-              taskOnlyClose={plannedProjectTask.id ? () => setPlannedProjectTask(null) : undefined}
-              project={plannedProjectTask.project}
-              go={go} onDirty={setUnsaved}
-              openPhoto={id => { setPlannedProjectTask(null); setJump({id,kind:"photo"});setPage("photos"); }}
-              openNote={id => { setPlannedProjectTask(null); setJump({id,kind:"note"});setPage("note"); }}
-              openConversation={task => { setPlannedProjectTask(null); openConversation(task); }}
-              openTask={task => { setPlannedProjectTask(null); setSelected(task); setPage("tasks"); }}/>}
-          </>}
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} jump={jump?.kind === "bookmark" ? jump.id : undefined} />}
           {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} watch={id => { if (go("routines")) setWatching(id); }} />}
           {page === "vault" && (
             <VaultPage
+              chatJump={jump?.kind === "vault_from_chat" || jump?.kind === "vault_entry" ? jump : undefined}
               onUnlockChange={setUnlockedVault}
               dirty={setUnsaved}
               key={page}
@@ -1325,7 +1379,9 @@ function App() {
             <button aria-current={page === "code" ? "page" : undefined} onClick={() => go("code")}>{tr("Sammlung")}</button>
             <button aria-current={page === "routines" ? "page" : undefined} onClick={() => go("routines")}>{tr("Routinen")}</button>
           </nav>}
-          {page === "code" && <CodeLibrary key={profile.user.id+":"+referenceRevision} userId={profile.user.id} initialRun={jump?.run} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
+          {page === "code" && <SessionAdmin.Provider value={profile.user.admin}>
+            <CodeLibrary key={profile.user.id+":"+referenceRevision} userId={profile.user.id} initialRun={jump?.run} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>
+          </SessionAdmin.Provider>}
           {page === "routines" && (
             <Routines
               openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}
@@ -1343,9 +1399,11 @@ function App() {
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}
-              initialSection={page === "devices" ? "devices" : new URLSearchParams(location.search).get("section") ?? undefined}
+              selection={jump ?? (page === "devices" ? devicesSection : null)}
+              select={setJump}
               navigate={go}
               profile={profile}
+              browser={!desktop && !mobile}
               action={action}
               onDirty={setUnsaved}
             />

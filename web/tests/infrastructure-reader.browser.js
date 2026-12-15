@@ -1,7 +1,7 @@
 // Lumen Infrastructure, the Lesezugang, against synthetic responses: adding a system with one, where no first task waits and
 // the first check shows the three states and the inventory; the system page says that Lumen reads it freely; reading tasks of
 // such a system wait for nobody in „Braucht dich“ and in the band; the band says „Lumen hat sie entworfen“ only when that is
-// true; Settings → Zugang adds and removes it, and „Mit Ja ändern“ is off while it is the only access. Light, dark, narrow.
+// true; Settings → Zugang adds and removes it, and „Mit Erlaubnis ändern“ is off while it is the only access. Light, dark, narrow.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
@@ -137,7 +137,7 @@ async (page, screenshot) => {
   await view.getByRole("heading", {name: "Zugang"}).waitFor();
   await view.getByText("Kein Lesezugang").waitFor();
   await view.getByRole("button", {name: "Lesezugang hinzufügen …"}).click();
-  assert(await view.getByRole("button", {name: "Der Zugang oben kann nur lesen"}).isDisabled(), "The own access is no Lesezugang while the system changes with yes");
+  assert(await view.getByRole("button", {name: "Der Zugang oben kann nur lesen"}).isDisabled(), "The own access is no Lesezugang while the system changes with permission");
   await view.getByLabel("Benutzer", {exact: true}).last().fill("nur-lesen");
   await view.getByRole("button", {name: "Schlüssel erzeugen"}).click();
   await view.getByText("ssh-ed25519 AAAAC3Reader77 lumen").waitFor();
@@ -161,13 +161,13 @@ async (page, screenshot) => {
   await view.getByText("Kein Lesezugang").waitFor();
   assert(calls.at(-1).method === "DELETE" && calls.at(-1).path === `/infrastructure/systems/${plain.id}/reader`, "Removing it is one request");
 
-  // While its only access is the Lesezugang, „Mit Ja ändern“ cannot be chosen.
+  // While its only access is the Lesezugang, „Mit Erlaubnis ändern“ cannot be chosen.
   await view.getByRole("button", {name: "Bestand", exact: true}).click();
   await view.getByRole("button", {name: "infra-test", exact: true}).click();
   await view.getByRole("button", {name: "Einstellungen"}).click();
   await view.getByText("Lesezugang: der Zugang oben").waitFor();
   await view.getByRole("navigation", {name: "Einstellungen"}).getByRole("button", {name: "Was Lumen darf"}).click();
-  assert(await view.getByRole("radio", {name: /Mit Ja ändern/}).isDisabled(), "Nothing can make it change");
+  assert(await view.getByRole("radio", {name: /Mit Erlaubnis ändern/}).isDisabled(), "Nothing can make it change");
   await view.getByText("Dieses System hat nur einen Lesezugang.", {exact: false}).waitFor();
 
   // Adding a system with a Lesezugang: no first task to approve, the first check runs at once and shows what it found.

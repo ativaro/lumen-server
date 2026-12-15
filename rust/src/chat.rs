@@ -461,7 +461,7 @@ pub(crate) async fn show(
     name_by_link(&mut tx, pins.iter_mut().collect()).await?;
     // What she asked Lumen from here, with how far it is: nobody else is told.
     let runs: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
-        "SELECT jsonb_build_object('task',t.id,'key',substr(t.idempotency_key,6),'message',r.message_id,'created',r.created,'state',t.state,'error',t.error,'result',CASE WHEN t.state='completed' THEN t.result END,'question',CASE WHEN r.message_id IS NULL THEN t.prompt END,'sent',EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.name='lumen_chat_write' AND c.decision_state='queued'),'waits_for_part',",
+        "SELECT jsonb_build_object('task',t.id,'key',substr(t.idempotency_key,6),'message',r.message_id,'created',r.created,'state',t.state,'error',t.error,'result',CASE WHEN t.state='completed' THEN t.result END,'question',CASE WHEN r.message_id IS NULL THEN t.prompt END,'sent',EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.name='lumen_chat_write' AND jsonb_exists(c.confirmation,'chat') AND c.decision_state='queued'),'waits_for_part',",
         crate::task_read::waits_for_part!("t"),
         ") FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE r.chat_id=$1 AND r.user_id=lumen_uid() AND NOT t.dismissed ORDER BY r.created DESC LIMIT 5"
     ))
@@ -540,29 +540,9 @@ pub(crate) async fn create(
             icon: None,
             people: None,
         } => {
-            let [person] = chosen(vec![person], me, &known)?[..] else {
-                return Err(NO_PERSON);
-            };
-            let pair = format!("{}:{}", me.min(person), me.max(person));
-            lock(&mut tx, &pair).await?;
-            if let Some(old) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM chats WHERE pair=$1")
-                .bind(&pair)
-                .fetch_optional(tx.connection())
-                .await?
-            {
-                tx.commit().await?;
-                return Ok(Json(json!({"id": old})));
-            }
-            sqlx::query(
-                "INSERT INTO chats(id,kind,pair,created_by) VALUES($1,'direct',$2,lumen_uid())",
-            )
-            .bind(chat)
-            .bind(&pair)
-            .execute(tx.connection())
-            .await?;
-            // The maker enters first and may then enter the other; a direct chat has nothing to manage.
-            enter(&mut tx, chat, me, true, 0).await?;
-            enter(&mut tx, chat, person, false, 0).await?;
+            let chat = direct(&mut tx, person).await?;
+            tx.commit().await?;
+            return Ok(Json(json!({"id": chat})));
         }
         Opening {
             person: None,
@@ -593,6 +573,34 @@ pub(crate) async fn create(
     tx.chat_announce(chat, None).await?;
     tx.commit().await?;
     Ok(Json(json!({"id": chat})))
+}
+
+/// The same direct chat for creating a conversation and forwarding into one, in the caller's transaction.
+pub(crate) async fn direct(tx: &mut RequestTransaction, person: Uuid) -> Result<Uuid, ApiError> {
+    let me = tx.session.id;
+    let known = names(tx).await?;
+    let [person] = chosen(vec![person], me, &known)?[..] else {
+        return Err(NO_PERSON);
+    };
+    let pair = format!("{}:{}", me.min(person), me.max(person));
+    lock(tx, &pair).await?;
+    if let Some(old) = sqlx::query_scalar::<_, Uuid>("SELECT id FROM chats WHERE pair=$1")
+        .bind(&pair)
+        .fetch_optional(tx.connection())
+        .await?
+    {
+        return Ok(old);
+    }
+    let chat = Uuid::new_v4();
+    sqlx::query("INSERT INTO chats(id,kind,pair,created_by) VALUES($1,'direct',$2,lumen_uid())")
+        .bind(chat)
+        .bind(&pair)
+        .execute(tx.connection())
+        .await?;
+    enter(tx, chat, me, true, 0).await?;
+    enter(tx, chat, person, false, 0).await?;
+    tx.chat_announce(chat, None).await?;
+    Ok(chat)
 }
 
 #[derive(Deserialize)]

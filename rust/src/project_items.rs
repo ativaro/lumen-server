@@ -6,36 +6,13 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{HeaderMap, Method, StatusCode, Uri},
+    http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
-
-pub(crate) async fn planned(
-    State(db): State<Database>,
-    Path(identity): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = project_collections::begin(&db, &headers, &Method::GET, &uri).await?;
-    let id = Uuid::parse_str(&identity).map_err(|_| invalid())?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT to_jsonb(p) FROM project_items p WHERE id=$1 AND kind!='project'",
-    )
-    .bind(id)
-    .fetch_optional(tx.connection())
-    .await?;
-    let row = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Aufgabe nicht verfügbar."))?;
-    let project = Uuid::parse_str(row.0["project_id"].as_str().ok_or_else(invalid)?)
-        .map_err(|_| invalid())?;
-    let project = project_collections::current(&mut tx, project).await?;
-    let item = public(&mut tx, row).await?;
-    tx.commit().await?;
-    Ok(Json(serde_json::json!({"item":item,"project":project})))
-}
 
 #[derive(Deserialize)]
 struct Archive {
@@ -53,19 +30,9 @@ pub(crate) async fn paired_item(
         .bind(format!("project:{project}"))
         .execute(tx.connection())
         .await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('state',CASE WHEN done THEN 'completed' ELSE coalesce((SELECT state FROM lumen_project_run_states($1) r WHERE r.item_id=p.id),'open') END) FROM project_items p WHERE project_id=$1 AND id=$2")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('state',CASE WHEN done THEN 'completed' ELSE 'open' END) FROM project_items p WHERE project_id=$1 AND id=$2")
         .bind(project).bind(id).fetch_optional(tx.connection()).await?;
-    if let Some(mut row) = row {
-        if matches!(
-            row.0["kind"].as_str(),
-            Some("automation" | "analysis" | "research")
-        ) {
-            let automation: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('project_item_id',project_item_id,'enabled',enabled,'next_run',next_run,'revision',revision,'user_id',user_id,'project_error',project_error) FROM routines WHERE project_item_id=$1")
-                .bind(id).fetch_optional(tx.connection()).await?;
-            row.0["automation"] = automation
-                .map(crate::drive::public_row)
-                .unwrap_or(Value::Null);
-        }
+    if let Some(row) = row {
         return public(tx, row).await.map(Some);
     }
     Ok((id==project).then(||serde_json::json!({"id":id,"project_id":id,"parent_id":null,"kind":"project","title":collection["title"],"notes":collection["notes"],"goal":"","attachments":[],"depends":[],"done":false,"archived":collection["archived"],"revision":0})))
@@ -162,18 +129,10 @@ pub(crate) async fn archive_item(
             ));
         }
     }
-    let running:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_project_run_states($1) r JOIN project_items i ON i.id=r.item_id WHERE i.project_id=$1 AND ($2=$1 OR i.id=$2 OR i.parent_id=$2) AND r.state NOT IN ('completed','failed','cancelled','interrupted'))").bind(project).bind(id).fetch_one(tx.connection()).await?;
-    if running {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
-        ));
-    }
     let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET archived=$2,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)").bind(id).bind(archived).fetch_one(tx.connection()).await?;
     if id == project {
         sqlx::query("UPDATE project_collections SET archived=$2,revision=revision+1,updated=now() WHERE id=$1").bind(project).bind(archived).execute(tx.connection()).await?;
     }
-    sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE enabled AND project_id=$1 AND project_item_id IN(SELECT id FROM project_items WHERE project_id=$1 AND (id=$2 OR parent_id=$2 OR $2=$1))").bind(project).bind(id).execute(tx.connection()).await?;
     project_collections::changed(tx, project, id).await?;
     let result = if manual {
         crate::project_tasks::values(tx, project, Some(id), None)
@@ -216,10 +175,7 @@ pub(crate) async fn insert_with_notes(
     if notes.is_some_and(|s| s.chars().count() > 12000 || s.contains('\0')) {
         return Err(invalid());
     }
-    if !matches!(
-        body.kind.as_str(),
-        "initiative" | "manual" | "research" | "analysis" | "automation"
-    ) {
+    if !matches!(body.kind.as_str(), "initiative" | "manual") {
         return Err(invalid());
     }
     let title = project_collections::title(&body.title)?;
@@ -272,8 +228,7 @@ pub(crate) async fn insert_with_notes(
     }
     let valid = match body.kind.as_str() {
         "initiative" => kind == "project",
-        "manual" => matches!(kind.as_str(), "project" | "initiative"),
-        _ => kind == "initiative",
+        _ => matches!(kind.as_str(), "project" | "initiative"),
     };
     if !valid {
         return Err(ApiError(

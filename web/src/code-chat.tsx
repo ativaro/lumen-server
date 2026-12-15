@@ -51,7 +51,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
   const observer=new ResizeObserver(resize);observer.observe(body);observer.observe(node);resize();
   return()=>observer.disconnect();
  },[]);
- const runStatus=connection||(waiting?tr(approval?'Wartet auf deine Freigabe':'Wartet auf deine Antwort'):tr(state&&state!=='running'?states[state]||state:working?'OpenCode arbeitet …':'Bereit'));
+ const runStatus=connection||(waiting?tr(approval?'Wartet auf deine Erlaubnis':'Wartet auf deine Antwort'):tr(state&&state!=='running'?states[state]||state:working?'OpenCode arbeitet …':'Bereit'));
  return <div className="cs-transcript">
   <div className="cs-messages" ref={view} tabIndex={0} role="log" aria-live="off" aria-label={tr('Entwicklungsgespräch')} onScroll={()=>{const node=view.current;if(node)following.current=node.scrollHeight-node.scrollTop-node.clientHeight<=32;measure();}} onWheel={e=>{if(e.deltaY<0)following.current=false;}} onTouchStart={()=>{following.current=false;}} onPointerDown={e=>{if((e.target as HTMLElement).closest('summary,.cs-turn'))following.current=false;}} onKeyDown={e=>{if(['ArrowUp','PageUp','Home'].includes(e.key))following.current=false;}}>
    <div ref={content}>

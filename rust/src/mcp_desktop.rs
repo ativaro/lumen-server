@@ -39,7 +39,7 @@ pub(crate) const KIND: &str = "desktop_mcp";
 /// A desktop asks again at once; after a longer silence it is not there.
 const SEEN: Duration = Duration::from_secs(60);
 /// How long a question stays open while nothing waits (the desktop gives up after 40 seconds).
-const HOLD: Duration = Duration::from_secs(25);
+pub(crate) const HOLD: Duration = Duration::from_secs(25);
 /// The most programs one desktop offers.
 const PROGRAMS: usize = 16;
 const ABSENT: &str = "Der Rechner mit diesem Programm ist gerade nicht verbunden, oder das Programm ist dort nicht mehr eingetragen. Nichts wurde gesendet.";
@@ -83,8 +83,34 @@ struct Desk {
     listed: Option<(Timestamp, Vec<Uuid>)>,
     /// A task of this person was cancelled: the open question is answered now, so that it hears of it.
     recheck: bool,
+    /// A poll must RETURN after the request, then a new authenticated poll must start.
+    /// A cached 'computer' flag or an already in-flight poll cannot confirm anything.
+    confirmations: Vec<(Option<Instant>, oneshot::Sender<bool>)>,
 }
 impl Desk {
+    fn refresh(&mut self) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.confirmations.retain(|(_, tx)| !tx.is_closed());
+        self.confirmations.push((None, tx));
+        self.arrived.notify_one();
+        rx
+    }
+    fn returned(&mut self) {
+        let now = Instant::now();
+        for (at, _) in &mut self.confirmations {
+            at.get_or_insert(now);
+        }
+    }
+    fn received(&mut self, started: Instant, enabled: bool) {
+        let pending = std::mem::take(&mut self.confirmations);
+        for (at, tx) in pending {
+            if !enabled || at.is_some_and(|t| t < started) {
+                let _ = tx.send(enabled);
+            } else if !tx.is_closed() {
+                self.confirmations.push((at, tx));
+            }
+        }
+    }
     fn asking(&self) -> bool {
         self.asked.is_some_and(|at| at.elapsed() < SEEN)
     }
@@ -132,6 +158,43 @@ pub(crate) fn recheck(user: Uuid) {
             desk.arrived.notify_waiters();
         }
     }
+}
+
+/// Ask the existing desktop pollers to read their local switches again, concurrently.
+pub(crate) async fn confirm(user: Uuid, devices: &[Uuid]) -> bool {
+    if devices.is_empty() || CLOSING.load(Ordering::SeqCst) {
+        return false;
+    }
+    let replies = {
+        let mut all = desks();
+        let mut replies = Vec::new();
+        for device in devices {
+            let Some(desk) = all
+                .get_mut(&(user, *device))
+                .filter(|d| d.asking() && d.computer)
+            else {
+                return false;
+            };
+            replies.push(desk.refresh());
+        }
+        replies
+    };
+    tokio::time::timeout(HOLD, async {
+        for reply in replies {
+            if !matches!(reply.await, Ok(true)) {
+                return false;
+            }
+        }
+        let current = desks();
+        !CLOSING.load(Ordering::SeqCst)
+            && devices.iter().all(|id| {
+                current
+                    .get(&(user, *id))
+                    .is_some_and(|desk| desk.computer && desk.asking())
+            })
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Why an exchange with the person's computer brought no answer.
@@ -389,6 +452,7 @@ pub(crate) async fn poll(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    let started = Instant::now();
     let headers = request.headers().clone();
     let key = paired(&db, &headers).await?;
     let (_, body, slot) = crate::notes::body(request, 16384).await?;
@@ -410,6 +474,7 @@ pub(crate) async fn poll(
         let desk = all.entry(key).or_default();
         desk.offers = body.programs;
         desk.computer = computer;
+        desk.received(started, computer);
         desk.listed = computer.then(|| (Timestamp::now(), running.clone()));
         desk.recheck = false;
         desk.asked = Some(Instant::now());
@@ -425,7 +490,14 @@ pub(crate) async fn poll(
                 .queue
                 .iter()
                 .position(|r| computer || r.get("computer").is_none());
-            (at.and_then(|at| desk.queue.remove(at)), desk.recheck)
+            (
+                at.and_then(|at| desk.queue.remove(at)),
+                desk.recheck
+                    || desk
+                        .confirmations
+                        .iter()
+                        .any(|(at, tx)| at.is_none() && !tx.is_closed()),
+            )
         });
         if next.is_some() {
             break next;
@@ -459,6 +531,9 @@ pub(crate) async fn poll(
             });
         }
         return Err(error);
+    }
+    if let Some(desk) = desks().get_mut(&key) {
+        desk.returned();
     }
     let mut answer = json!({"request": next});
     if !stop.is_empty() {
@@ -517,4 +592,27 @@ pub(crate) async fn listing(
         })
         .collect();
     Ok(Json(json!(offered)))
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    #[tokio::test]
+    async fn only_a_new_poll_can_confirm_and_off_always_wins() {
+        let mut desk = Desk::default();
+        let stale = Instant::now();
+        let mut pending = desk.refresh();
+        desk.received(Instant::now(), true);
+        assert!(pending.try_recv().is_err());
+        desk.returned();
+        desk.received(stale, true);
+        assert!(pending.try_recv().is_err());
+        desk.received(Instant::now() + Duration::from_millis(1), true);
+        assert!(pending.try_recv().unwrap());
+        let mut next = desk.refresh();
+        desk.received(stale, false);
+        assert!(!next.try_recv().unwrap());
+        assert!(desk.confirmations.is_empty());
+        assert!(!confirm(Uuid::new_v4(), &[Uuid::new_v4()]).await);
+    }
 }

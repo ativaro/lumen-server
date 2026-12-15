@@ -25,7 +25,7 @@ import { DeviceManagement, DeviceManagers } from "./device-management";
 import { DeviceDiagnostics } from "./device-diagnostics";
 import { DeviceWake } from "./device-wake";
 import { MobileLogin } from "./mobile-login";
-import { MobileDeviceDetails } from "./mobile-device-details";
+import { MobileDeviceDetails, mobileSessionStatus } from "./mobile-device-details";
 import { DevicePairing } from "./device-pairing";
 import { DeviceLifecycle } from "./device-lifecycle";
 import { DeviceConnectionActions } from "./device-connection-actions";
@@ -38,6 +38,7 @@ type Device = {
   id: string;
   kind?: "mobile" | "desktop";
   expires?: string;
+  session_active?: boolean;
   name: string;
   capabilities: string[];
   revoked: boolean;
@@ -79,7 +80,7 @@ type Command = {
   body: Record<string, unknown>;
 };
 const online = (d: Device) =>
-  !d.revoked && !!d.last_seen && Date.now() - Date.parse(d.last_seen) < 90000;
+  !d.revoked && d.session_active !== false && !!d.last_seen && Date.now() - Date.parse(d.last_seen) < 90000;
 const automatic = (d: Device) =>
   !d.revoked &&
   d.capabilities.includes("desktop") &&
@@ -327,7 +328,7 @@ export function Devices({
   }
   const status = (d: Device) =>
     tr(
-      d.kind === "mobile" ? (d.revoked ? "Getrennt" : "Verbunden") : d.revoked
+      d.kind === "mobile" ? (d.revoked ? "Getrennt" : mobileSessionStatus(d.session_active)) : d.revoked
         ? "Getrennt / verwaist"
         : online(d)
           ? "Verbunden"
@@ -386,7 +387,7 @@ export function Devices({
                     tr(
                       ["services", "update-check"].includes(key)
                         ? "Ohne Rückfrage"
-                        : "Am Server bestätigen",
+                        : "Am Server erlauben",
                     )}
                 </small>
               </span>
@@ -700,7 +701,7 @@ export function Devices({
                   <span>
                     {tr(
                       automatic(device)
-                        ? "Vertraut verbunden · Systemabfragen ohne Bestätigung am Gerät."
+                        ? "Vertraut verbunden · Systemabfragen laufen, ohne dass du sie am Gerät erlaubst."
                         : "Die freigegebenen Fähigkeiten bestimmst du unter Verbindung.",
                     )}
                   </span>
@@ -765,7 +766,7 @@ export function Devices({
               <>
                 <p className="dw-access-hint">
                   {tr(
-                    "Prüfungen starten direkt. Freigegebene Änderungen bestätigst du hier am Server.",
+                    "Prüfungen starten direkt. Jede Änderung erlaubst du hier am Server.",
                   )}
                 </p>
                 {cards(true)}

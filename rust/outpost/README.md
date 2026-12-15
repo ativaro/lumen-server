@@ -3,10 +3,10 @@
 Ein kleines Lumen-Programm für einen Standort in einem anderen Netz. Es baut von sich aus eine ausgehende
 HTTPS-Verbindung zu deinem Lumen-Server auf; am Standort wird kein Port geöffnet. Lumen erreicht darüber
 die Systeme dort mit denselben Zeilen und Grenzen wie direkt: lesen mit einer freigegebenen Aufgabe oder
-einem Lesezugang, ändern nur mit einem Ja zu genau diesem Plan.
+einem Lesezugang, ändern nur mit der Erlaubnis für genau diesen Plan.
 
 Der Außenposten führt nur aus, was der Server schickt, und prüft selbst: eine ändernde Zeile nur zusammen
-mit dem Plan, zu dem jemand Ja gesagt hat, und nur wenn der Hash des Plans zu genau diesen Schritten passt.
+mit dem Plan, den jemand erlaubt hat, und nur wenn der Hash des Plans zu genau diesen Schritten passt.
 Das fängt Fehler des Servers ab; wer den Server beherrscht, beherrscht auch den Außenposten. Er speichert
 nichts außer seinen eigenen Schlüsseln. Widerrufst du ihn in Lumen, nimmt der Server ihn nicht mehr an und
 er beendet sich; ein Befehl, der gerade läuft, wird nicht abgebrochen. Der Token ist sein Zugang: Wer ihn

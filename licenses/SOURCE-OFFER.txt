@@ -42,3 +42,45 @@ A library under the LGPL that is linked into a program of an image can be replac
 version: build the program from the source package set and the build recipe of the image
 (deploy/ in the source code), then put it in the place of the program in the image. For LibRaw
 see licenses/photo-formats/README.md.
+
+Rebuilding OpenCode with a changed Bun library (Linux x64)
+---------------------------------------------------------
+OpenCode 2.4.6 uses the following source revisions. Before distributing
+an image, check these revisions against its source set and SHA256SUMS.
+
+  OpenCode     https://github.com/anomalyco/opencode
+               9f37636147b5426080bb14cac524cca7ca71f116
+  Bun 1.4.4    https://github.com/oven-sh/bun
+               38afee6c84fcf48c0edb2466aa4b27d287a59c30
+  WebKit/JSC   https://github.com/oven-sh/WebKit
+               d6375c72affe0f70222cdcb45012b10f0bf3a9d5
+  tinycc       https://github.com/oven-sh/tinycc
+               05f0fafaa3be31e31d7b4b5c17dc60f62c991171
+
+1. Use the build instructions at the indicated Bun revision. Build Bun
+   with the changed library from source. Check the dependency selections
+   in scripts/build/deps/webkit.ts and scripts/build/deps/tinycc.ts.
+   The license texts are in licenses/opencode/JavaScriptCore-COPYING.LIB
+   and licenses/opencode/tinycc-COPYING.
+
+2. In a separate copy of the OpenCode source, follow the build-cli job of
+   .github/workflows/release.yml at the indicated revision. Prepare its
+   dependencies, app assets and model catalog. In packages/cli/script/build.ts
+   replace the assignment
+
+       const executablePath = await compileExecutable(item)
+
+   with a reference to the absolute path of your locally built Bun executable.
+   This selects your replacement runtime in Bun.build's compile options.
+   The release normally uses BUN_COMPILE_RELEASE=bun-v1.4.4. Unset it for
+   this build. From packages/cli with the prepared inputs, run
+
+       export OPENCODE_VERSION=2.4.6 OPENCODE_CHANNEL=latest
+       export OPENCODE_MODELS_SNAPSHOT="$CATALOG"
+       export OPENCODE_TARGET=linux-x64-baseline
+       bun run build
+       dist/cli-linux-x64-baseline/bin/opencode --version
+
+3. Verify the changed library in the resulting executable. Use the program
+   as /usr/local/bin/opencode in your own images and record its new digest.
+   The original release receipt only describes the upstream executable.

@@ -4,12 +4,25 @@ COPY web/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY web ./
 COPY deploy/code-execution.md deploy/code-execution.en.md /deploy/
+COPY docs/server-recovery.md /docs/server-recovery.md
 COPY server/lumen_about.json /server/lumen_about.json
 RUN npm run build && npm run build:diagnostics
 # License texts that Alpine's packages and Caddy's image do not bring: Debian's verbatim copies.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS license-texts
+# Compile the standard upstream entry point with the reviewed Go module lock.
+# Keep the same modules and build tags as the original Caddy distribution.
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS caddy-build
+WORKDIR /build
+COPY deploy/caddy/go.mod deploy/caddy/go.sum ./
+ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
+RUN go mod download && go mod verify && \
+    cp "$(go list -m -f '{{.Dir}}' github.com/caddyserver/caddy/v2)/cmd/caddy/main.go" . && \
+    go build -trimpath -tags=nobadger,nomysql,nopgx -ldflags='-s -w' -o /out/caddy .
+
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-RUN apk upgrade --no-cache && setcap -r /usr/bin/caddy
+RUN apk upgrade --no-cache
+COPY --from=caddy-build /out/caddy /usr/bin/caddy
+RUN getcap /usr/bin/caddy > /tmp/caddy-caps && test ! -s /tmp/caddy-caps && rm /tmp/caddy-caps && caddy version | grep -q "^v2\.11\.9 "
 COPY --from=build /build/dist /srv
 COPY --from=build /build/dist-recovery /opt/lumen-diagnostics/web
 COPY deploy/Caddyfile /etc/caddy/Caddyfile

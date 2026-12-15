@@ -89,11 +89,13 @@
 .ch-meta { display: flex; justify-content: flex-end; align-items: center; gap: 4px; color: var(--muted); font-size: 11px; line-height: 16px; }
 .ch-ticks { display: inline-flex; vertical-align: -2px; color: var(--muted); }
 .ch-ticks.read { color: var(--read); }
+.ch-message.own .ch-bubble:has(.ch-file) .ch-meta { color: var(--text); font-size: 12px; }
 .ch-message.refused .ch-bubble { border-color: var(--danger); }
 .ch-refused { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; margin: 4px 0 8px; font-size: 12px; line-height: 18px; }
 .ch-refused > span { flex-basis: 100%; color: var(--danger); text-align: right; }
 .ch-refused > span.ch-held { color: var(--muted); }
-.panorama .ch-page .ch-refused button { min-height: 32px; padding: 2px 10px; font-size: 12px; }
+.panorama .ch-page .ch-refused button { min-height: 40px; padding: 4px 12px; font-size: 14px; }
+.panorama .ch-page .ch-refused button.secondary { background: var(--button); }
 .ch-unsent { color: var(--danger); }
 .ch-muted { display: inline-flex; flex-shrink: 0; color: var(--muted); }
 .ch-count.muted { background: var(--line); color: var(--text); }
@@ -123,13 +125,17 @@
 .ch-file svg { flex-shrink: 0; }
 .ch-file span { display: flex; flex-direction: column; min-width: 0; }
 .ch-file b { font-weight: 600; overflow-wrap: anywhere; }
+.ch-progress { display: block; width: 100%; height: 5px; margin: 4px 0 2px; appearance: none; border: 0; outline: 1px solid var(--muted); border-radius: 4px; overflow: hidden; background: var(--soft); }
+.ch-progress::-webkit-progress-bar { background: var(--soft); }
+.ch-progress::-webkit-progress-value { background: var(--accent); }
+.ch-progress::-moz-progress-bar { background: var(--accent); }
 .ch-gone { color: var(--muted); font-size: 12px; }
 .ch-bubble p.ch-withdrawn { color: var(--muted); font-style: italic; }
 .ch-mention { color: var(--read); font-weight: 600; }
 .ch-mention.me { padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--read) 18%, transparent); }
 .ch-at { min-width: 20px; flex-shrink: 0; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; line-height: 20px; text-align: center; }
 
-.ch-composer { position: relative; padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
+.ch-composer { position: relative; gap: 8px; padding: 8px 16px 12px; background: var(--window); border-top: 1px solid var(--line); }
 /* Whom "@" could mean: above the input, over the chat, so nothing moves. */
 .ch-mentions { position: absolute; z-index: 1; bottom: 100%; left: 8px; width: min(320px, calc(100% - 16px)); max-height: min(232px, 38dvh); margin: 0 0 4px; padding: 4px; overflow: auto; list-style: none; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
 .ch-mentions li { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 2px 8px; border-radius: calc(var(--radius) * .7); overflow-wrap: anywhere; cursor: pointer; }
@@ -168,9 +174,13 @@
 .ch-message.lumen .ch-bubble { border-style: dashed; border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
 .ch-input { display: flex; align-items: flex-end; gap: 8px; }
 .ch-composer .ch-status { padding: 0 0 8px; }
-.ch-waiting { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 0 4px 0 12px; border: 1px solid var(--line); border-radius: var(--radius); }
-.ch-waiting span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ch-waiting button { border: 0; background: transparent; color: var(--muted); }
+.ch-waiting { display: flex; align-items: center; gap: 8px; padding: 4px 8px 4px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.ch-waiting + .ch-waiting { margin-top: 8px; }
+.ch-waiting span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.panorama .ch-waiting button { flex: none; padding: 4px 8px; background: transparent; color: var(--danger); border: 1px solid currentColor; border-radius: calc(var(--radius) * .7); }
+.panorama .ch-waiting button:hover { background: var(--soft); }
+.panorama .ch-waiting button:focus-visible { outline-offset: 1px; }
+.ch-loading { color: var(--muted); font-size: 12px; line-height: 18px; }
 .ch-waiting img { width: 40px; height: 40px; margin: 4px 0 4px -8px; border-radius: 6px; object-fit: cover; }
 .ch-files { max-height: 30vh; overflow-y: auto; }
 .panorama .ch-page .ch-round { width: 44px; min-height: 44px; flex-shrink: 0; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: transparent; color: var(--text); }
@@ -243,3 +253,12 @@
 .ch-bubble pre.ch-code code { padding: 0; background: transparent; white-space: pre; }
 .ch-bubble pre.ch-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ch-bubble ul.ch-bullets { margin: 2px 0; padding-left: 20px; color: var(--text); line-height: 22px; overflow-wrap: anywhere; }
+
+/* A selection stays in the existing chat and follows the same surfaces and touch sizes. */
+.ch-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
+.ch-selection > span { flex: 1; min-width: 96px; }
+.ch-select { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 40px; min-height: 40px; cursor: pointer; }
+.ch-select input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.ch-message.selected .ch-bubble { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ch-line:has(.ch-select) .ch-bubble { min-width: 0; flex: 1; }
+.ch-people button > span:last-child { min-width: 0; overflow-wrap: anywhere; }

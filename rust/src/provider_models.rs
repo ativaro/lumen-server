@@ -297,13 +297,22 @@ fn catalogue(data: &Value) -> Result<Vec<Value>, ApiError> {
         let Some(models) = p["models"].as_object() else {
             continue;
         };
-        for (model, value) in models {
+        // Setup without an explicit model selects the first eligible catalogue
+        // entry. Map keys alone would silently change this to alphabetical order.
+        let mut ordered: Vec<_> = models.iter().collect();
+        ordered.sort_by_key(|(_, value)| value["order"].as_u64().unwrap_or(u64::MAX));
+        for (model, value) in ordered {
             if !value.is_object() || value["status"] == "deprecated" {
                 continue;
             }
-            let free = ["input", "output"]
-                .iter()
-                .all(|k| value["cost"][k].as_f64() == Some(0.));
+            let free = value["cost"].as_array().is_some_and(|tiers| {
+                !tiers.is_empty()
+                    && tiers.iter().all(|price| {
+                        ["input", "output"]
+                            .iter()
+                            .all(|k| price[k].as_f64() == Some(0.))
+                    })
+            });
             let name = value["name"]
                 .as_str()
                 .filter(|v| !v.is_empty())
@@ -620,7 +629,7 @@ pub(crate) async fn image(
         };
         let payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
             {"type":"text","text":"What are the dominant colors of the left and right halves? Reply only as JSON with keys left and right, using one English color word for each."},
-            {"type":"file","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{pixels}")}]});
+            {"type":"file","filename":"check.jpg","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{pixels}")}]});
         let result = async {
             probe.wait(engine.ready()).await?;
             crate::taskexec_engine::ask(&engine, &setup, payload, &probe).await

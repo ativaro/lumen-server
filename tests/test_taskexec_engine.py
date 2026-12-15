@@ -42,7 +42,6 @@ CASES = [
          native=dict(learning=True, remote_mcp={}), profile=STYLE),
     dict(name="schema_free", task=dict(prompt="Extrahiere.", routine_id="r"), context="Text"),
     dict(name="routine", task=dict(prompt="Prüfe Fristen.", routine_id="r"), context="Quelle"),
-    dict(name="project-run", task=dict(prompt="Arbeite.", routine_id="r", project_run=True), context=""),
 ]
 
 

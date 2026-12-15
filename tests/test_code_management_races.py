@@ -8,7 +8,6 @@ from time import monotonic, sleep
 from psycopg import sql
 from uuid import uuid4
 import pytest
-from psycopg.types.json import Jsonb
 from test_auth import account
 from test_code_library import make
 from test_code_management import payload
@@ -102,7 +101,7 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
     replacement=client.post('/api/routines',json={'name':'Other clock','kind':'assistant','prompt':'Read'}).json()
     now=datetime.now(timezone.utc)
     with connection() as db:
-        db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
+        db.execute('UPDATE routines SET enabled=true,next_run=%s WHERE id=%s',(now-timedelta(minutes=1),clock['id']))
     change=payload(entry,definition={'routine_id':replacement['id']}) if rebind else payload(entry,archived=True)
     native_worker.routine_tick(now-timedelta(days=1))
     # A real insert barrier holds the native clock after it has locked the library and routine.
@@ -140,15 +139,15 @@ def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
     assert response.status_code==409,response.text
     current=client.get(base).json();assert not current['archived']
     assert current['definition']==entry['definition']
-    task=client.get('/api/tasks/'+current['last_task']).json()
-    assert task['routine_id']==clock['id'] and task['state']=='queued'
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE routine_id=%s',(clock['id'],)).fetchone()['state']=='queued'
 
 
 def test_archive_wins_before_real_scheduler_tick(monkeypatch):
     client,user=account();no_quiet(client);clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
     entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
     now=datetime.now(timezone.utc)
-    with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
+    with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s WHERE id=%s',(now-timedelta(minutes=1),clock['id']))
     archived,_=archive_then(lambda:client.put(base,json=payload(entry,archived=True)),lambda:native_worker.routine_tick(now))
     assert archived.status_code==200,archived.text
     native_worker.routine_tick(now)
@@ -162,30 +161,6 @@ def simultaneous(first,second):
     with ThreadPoolExecutor(max_workers=2) as pool:
         one=pool.submit(first);two=pool.submit(second)
         return one.result(timeout=8),two.result(timeout=8)
-
-
-def test_adopt_and_rebind_lock_complete_oppositely_ordered_sets():
-    import json
-    from test_code_creation import plan
-    client,user=account();tool=make(client)
-    flow=plan();flow['steps'][0].update(tool_id=tool['id'],tool_revision=1)
-    # Entry order A1<A2 deliberately opposes routine order R1>R2; native IDs are random, so pick such a pair.
-    created=[]
-    while True:
-        created.append(make(client,'automation',definition={'flow':json.dumps(flow)}))
-        pairs=[(a,b) for a in created for b in created if a['id']<b['id'] and a['definition']['routine_id']>b['definition']['routine_id']]
-        if pairs:targets=list(pairs[0]);break
-        assert len(created)<12
-    first,second=targets;r1=first['definition']['routine_id'];r2=second['definition']['routine_id']
-    linked=make(client,'automation',definition={'routine_id':r2})
-    adopt=payload(tool,definition={'prompt':'New reviewed instruction'},adopt=[{'id':e['id'],'revision':e['revision']} for e in targets])
-    a,b=simultaneous(lambda:client.put('/api/code-library/'+tool['id'],json=adopt),lambda:client.put('/api/code-library/'+linked['id'],json=payload(linked,definition={'routine_id':r1})))
-    assert a.status_code==200,a.text
-    assert b.status_code==200,b.text
-    for target in targets:
-        flow=json.loads(client.get('/api/code-library/'+target['id']).json()['definition']['flow'])
-        assert flow['steps'][0]['tool_revision']==2
-        assert flow['steps'][0]['prompt']=='New reviewed instruction'
 
 
 def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkeypatch):

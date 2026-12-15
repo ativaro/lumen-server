@@ -1,154 +1,160 @@
-/* Panorama settings use the same palette as all other apps. */
-.content.settings-content {
-  max-width: 1600px;
-  padding: 24px;
-}
+/* The approved Glass surfaces for Settings. Keep other apps on their current palette. */
+:root[data-theme=glass] .settings-active { --window: #20343f; --surface: #182b35; }
+.panorama.settings-active .content.settings-content { padding: 0; min-height: 0; }
 .settings-layout {
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr);
+  grid-template-columns: 264px minmax(0, 1fr);
   color: var(--text);
-  background: var(--window);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  min-height: 0;
-  height: calc(100dvh - 155px);
-  overflow: hidden;
+  background: var(--surface);
+  height: 100%;
+  overflow-wrap: anywhere;
 }
-.settings-mobile-navigation { display: none; }
+.settings-mobile { display: none; }
 .settings-sidebar {
-  min-width: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  padding: 27px 16px 18px;
+  gap: 16px;
+  min-width: 0;
+  padding: 24px 12px;
   background: var(--window);
   border-right: 1px solid var(--line);
   overflow-y: auto;
 }
+.settings-sidebar h2, .settings-account, .settings-heading small, .settings-copy small {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--muted);
+}
 .settings-sidebar h2 {
-  font-size: 23px;
-  letter-spacing: -0.5px;
-  padding: 0 8px;
-  margin-bottom: 23px;
-}
-.settings-search {
-  position: relative;
-  flex-direction: row;
-  align-items: center;
-  gap: 0;
-  margin-bottom: 18px;
-}
-.settings-search > svg {
-  position: absolute;
-  left: 13px;
-  pointer-events: none;
-  color: var(--muted);
-}
-.settings-search input {
-  padding: 11px 10px 11px 39px;
-  font-size: 13px;
-  border-radius: 9px;
-  background: var(--surface);
-}
-.settings-scopes {
-  display: flex;
-  gap: 3px;
-  padding: 3px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  margin-bottom: 24px;
-}
-.settings-scopes button {
-  flex: 1;
-  padding: 9px 3px;
-  border-radius: 6px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.settings-scopes button[aria-pressed="true"] {
-  color: var(--soft);
-  background: var(--accent);
-  font-weight: 600;
-}
-.settings-sidebar nav {
-  display: grid;
-  gap: 7px;
+  margin: 0 12px;
+  line-height: 22px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 1px;
 }
 .settings-sidebar nav button {
-  position: relative;
-  justify-content: flex-start;
-  padding: 14px 13px;
+  width: 100%;
   text-align: left;
-  border-radius: 9px;
-  color: var(--muted);
-  font-size: 14px;
-  min-height: 49px;
-}
-.settings-sidebar nav button:hover,
-.settings-apps:hover {
-  background: var(--soft);
-}
-.settings-sidebar nav button[aria-current="page"] {
-  background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--text);
-}
-.settings-sidebar nav button[aria-current="page"]::before {
-  content: "";
-  width: 3px;
-  border-radius: 5px;
-  background: var(--accent);
-  position: absolute;
-  left: 0;
-  top: 11px;
-  bottom: 11px;
-}
-.settings-sidebar nav button[aria-current="page"] > svg {
-  color: var(--accent);
-}
-.settings-unsaved {
-  margin-left: auto;
-  color: var(--accent);
-}
-.settings-apps {
-  margin-top: auto;
-  border-top: 1px solid var(--line);
-  padding: 20px 12px 3px;
-  border-radius: 0;
   justify-content: flex-start;
-  font-size: 14px;
-  color: var(--muted);
+  min-height: 48px;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
 }
-.settings-apps svg:last-child {
-  margin-left: auto;
+.settings-sidebar nav button:is(:hover, [aria-current]) {
+  background: var(--soft);
+  border-color: var(--line);
 }
-.settings-main {
-  padding: 29px clamp(22px, 3vw, 48px) 35px;
-  min-width: 0;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
+.settings-sidebar nav button[aria-current] {
+  color: var(--accent);
+  font-weight: 500;
 }
-.settings-breadcrumb {
+.settings-account {
+  margin-top: auto;
+  padding: 16px 12px 0;
+  border-top: 1px solid var(--line);
+}
+.settings-main { min-width: 0; overflow-y: auto; }
+.settings-inner { max-width: 1120px; margin: auto; padding: 28px 32px 32px; }
+.settings-heading {
   display: flex;
   align-items: center;
-  gap: 9px;
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 23px;
-}
-.settings-heading {
-  margin-bottom: 28px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 20px;
 }
 .settings-heading h1 {
   font-size: 26px;
-  line-height: 1.3;
-  letter-spacing: -0.55px;
+  line-height: 1.25;
+  letter-spacing: -.7px;
   font-weight: 500;
+  margin: 4px 0 0;
 }
-.settings-heading p {
-  margin-top: 8px;
-  font-size: 14px;
-  line-height: 1.6;
+.settings-back { color: var(--muted); font-size: 13px; min-height: 40px; padding: 0 8px; }
+.settings-back:hover { color: var(--accent); background: var(--soft); }
+.settings-description { margin: 0 0 24px; }
+.settings-search {
+  width: min(320px, 100%);
+  flex-direction: row;
+  align-items: center;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--window);
+}
+.settings-search:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-layout .settings-search input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  font: inherit;
+  padding: 8px 0;
+  outline: none;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.settings-search input::placeholder { color: var(--muted); opacity: 1; }
+.settings-search kbd {
+  font: 12px system-ui;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.settings-entry {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+  width: 100%;
+  min-height: 72px;
+  padding: 16px 0;
+  gap: 16px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settings-entry:hover {
+  background: var(--window);
+  box-shadow: 8px 0 var(--window), -8px 0 var(--window);
+}
+.settings-entry > svg, .settings-unsaved { color: var(--accent); }
+.settings-copy { flex: 1; min-width: 0; }
+.settings-copy strong { font-size: 14px; line-height: 22px; color: var(--text); }
+.settings-copy small { display: block; margin-top: 4px; }
+.settings-initials {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 16px;
+}
+.settings-initials + .settings-copy strong { font-size: 16px; }
+.settings-initials + .settings-copy small { margin-top: 0; }
+.settings-overview h2 { font-size: 17px; line-height: 24px; font-weight: 500; margin: 24px 0 4px; }
+.settings-layout .settings-overview .settings-row {
+  flex-direction: row;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  gap: 8px;
+}
+.settings-overview .settings-row small { display: none; }
+.settings-overview .settings-row select, .settings-mobile select {
+  width: auto;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background-color: var(--surface);
+  font: inherit;
 }
 .settings-page {
   display: grid;
@@ -333,70 +339,34 @@ a.settings-destination {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-@media (max-width: 1000px) {
-  .content.settings-content {
-    padding: 16px;
-  }
-  .settings-layout {
-    grid-template-columns: 235px minmax(0, 1fr);
-  }
-  .settings-sidebar {
-    padding-inline: 12px;
-  }
-  .settings-main {
-    padding: 25px 20px;
-  }
+@media (min-width: 761px) {
+  .panorama.settings-active { height: 100dvh; }
+  /* Leave space for connection and error notices above the account and its sidebar. */
+  .settings-content { display: flex; flex-direction: column; }
+  .settings-content > .notice { flex-shrink: 0; }
+  .settings-layout { flex: 1; min-height: 0; }
 }
-@media (max-width: 700px) {
-  .content.settings-content {
-    padding: 10px;
-  }
-  .settings-layout {
-    grid-template-columns: minmax(0, 1fr);
-    height: auto;
-    min-height: 0;
-    overflow: visible;
-  }
-  .settings-sidebar {
-    display: none;
-    overflow: visible;
-    border-right: 0;
+@media (max-width: 1050px) {
+  .settings-layout { grid-template-columns: 218px minmax(0, 1fr); }
+  .settings-inner { padding: 24px; }
+}
+@media (max-width: 760px) {
+  .settings-layout { display: block; height: auto; }
+  .settings-sidebar, .settings-search kbd { display: none; }
+  .settings-mobile {
+    display: block;
+    padding: 12px 16px;
+    background: var(--window);
     border-bottom: 1px solid var(--line);
-    padding: 20px 16px;
   }
-  .settings-layout[data-navigation="true"] > .settings-sidebar { display: flex; }
-  .settings-mobile-navigation { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 12px 16px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
-  .settings-mobile-navigation[aria-expanded="true"] > svg { transform: rotate(90deg); }
-  .settings-layout[data-searching="true"] .settings-sidebar :is(.settings-scopes,nav,.settings-apps) { display: none; }
-  .settings-sidebar h2 {
-    margin-bottom: 15px;
-  }
-  .settings-scopes {
-    margin-bottom: 12px;
-  }
-  .settings-scopes button {
-    font-size: 12px;
-  }
-  .settings-sidebar nav {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 4px;
-  }
-  .settings-sidebar nav button {
-    font-size: 12px;
-    padding: 10px;
-    gap: 7px;
-  }
-  .settings-sidebar nav svg {
-    width: 17px;
-  }
-  .settings-apps {
-    margin-top: 14px;
-    padding-top: 15px;
-  }
-  .settings-main {
-    overflow: visible;
-    padding: 23px 16px;
-  }
+  .settings-mobile select, .settings-search { width: 100%; min-height: 44px; }
+  .settings-main { overflow: visible; }
+  .settings-inner { padding: 16px; }
+  .settings-heading { margin-bottom: 8px; }
+  .settings-search { order: -1; }
+  .settings-entry { padding: 12px 0; gap: 12px; }
+  .settings-overview h2 { margin-top: 20px; }
+  .settings-overview .settings-row select { min-height: 44px; max-width: 100%; }
   .settings-layout .panel,
   .settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) {
     padding: 17px;

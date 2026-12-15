@@ -25,20 +25,13 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
 FROM drive-tools AS preflight
 ENTRYPOINT ["/build/rust/target/release/lumen-backend", "container-install"]
 
-FROM node:24.22.3-bookworm@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10 AS engine-sdk
-WORKDIR /sdk
-COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
-# A package ships its authors' instructions for coding agents; no published image carries them.
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && \
-    find /sdk \( -name AGENTS.md -o -name CLAUDE.md \) -delete && chmod -R a-w /sdk
-
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY deploy/engine /engine-inputs
-RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
+COPY deploy/engine/build-engine.py deploy/engine/upstream.json /engine-inputs/
+COPY licenses/opencode/ /engine-notices/
+RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output --notices /engine-notices
 
-# encoder: the native installer bundles the hash-pinned search model and ONNX Runtime library.
 FROM drive-tools AS memory-build
+# encoder: the native installer bundles the hash-pinned search model and ONNX Runtime library.
 RUN /build/rust/target/release/lumen-backend memory-install /opt/lumen-memory
 
 FROM golang:1.27.4-bookworm@sha256:b754301872c53d3dff666ec39e3fae971dc6f5ecd5a9b01fdefabbebb0f59901 AS photos-build
@@ -73,23 +66,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config zlib
 COPY licenses/photo-formats/libraw/LibRaw-0.22.1.tar.gz /tmp/
 RUN echo "a789dc4e2409e2901d93793a4e0b80c7b49d0d97cf6ad71c850eb7616acfd786  /tmp/LibRaw-0.22.1.tar.gz" | sha256sum -c && tar -xzf /tmp/LibRaw-0.22.1.tar.gz -C /tmp && cd /tmp/LibRaw-0.22.1 && ./configure --disable-shared --disable-lcms --disable-jasper --disable-openmp && make -j 4 bin/dcraw_emu bin/raw-identify && strip bin/dcraw_emu bin/raw-identify
 
-# The photo models: fetched by checksum, then the CLIP and Real-ESRGAN networks exported to ONNX with
-# PyTorch and BiRefNet_lite's ONNX file rewritten to use the DeformConv operator (same weights). The Python
-# environment, the network definitions and the upstream files stay in this stage; the image gets the exports
-# with their manifests and dlib's two files.
+# Fixed ONNX models, category text features, and exports for editing.
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS photo-models
 RUN python -m venv /build/photo/env
 COPY deploy/photo-export-requirements-hashed.txt /tmp/photo-export-requirements.txt
 COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
 RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt
 RUN /build/photo/env/bin/pip install --no-cache-dir --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-export-requirements.txt
-COPY deploy/fetch_photo_models.py deploy/convert_photo_clip.py deploy/fetch_photo_edit_models.py deploy/convert_photo_edit.py /build/photo/deploy/
+COPY deploy/fetch_photo_models.py deploy/fetch_photo_edit_models.py deploy/convert_photo_edit.py /build/photo/deploy/
 COPY deploy/photo_edit_vendor /build/photo/deploy/photo_edit_vendor
-COPY rust/photo-ai/src/categories.json /build/photo/categories.json
-# Analysis: the CLIP image encoder and the text features of the prompts.
-RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models && \
-    /build/photo/env/bin/python /build/photo/deploy/convert_photo_clip.py /opt/photo-models /build/photo/categories.json && \
-    rm /opt/photo-models/open_clip_model.safetensors
+# Frozen prompt vectors from lumen-photo-ai prepare. Rebuilding an image does
+# not require the text encoder or depend on CPU-specific floating point results.
+COPY deploy/photo-models/siglip2.json /opt/photo-models/siglip2.json
+RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
 # Editing: BiRefNet_lite from its authors' ONNX file, and Real-ESRGAN's compact network with both of its checkpoints.
 RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models && \
     /build/photo/env/bin/python /build/photo/deploy/convert_photo_edit.py /opt/photo-edit-models && \
@@ -114,13 +103,12 @@ COPY --from=drive-tools /build/rust/photo-ai/target/release/lumen-photo-ai /usr/
 COPY --from=onnxruntime /opt/onnxruntime /opt/onnxruntime
 COPY --from=drive-tools /rust-notices /app/licenses/rust-standard-library
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
-COPY --from=engine-sdk /sdk /usr/local/lib/lumen-engine-sdk
-COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
+COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-models /opt/photo-models /opt/photo-models
 COPY --from=photo-models /opt/photo-edit-models /opt/photo-edit-models
-# The exported models must give PyTorch's values in this image, and the editing models must do it within the
+# Check category and editing reference outputs in the final image. Editing must fit within the
 # 6 GiB of address space an editing job has (rust/src/photo_codec.rs).
 RUN export ORT_DISABLE_TELEMETRY=1 LUMEN_ONNX_RUNTIME=/opt/onnxruntime/libonnxruntime.so.1.30.0 && \
     lumen-photo-ai check /opt/photo-models && prlimit --as=6442450944 lumen-photo-ai check /opt/photo-edit-models

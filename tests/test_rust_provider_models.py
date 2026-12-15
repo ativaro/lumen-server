@@ -2,7 +2,6 @@
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 import time
 
 import httpx
@@ -14,76 +13,136 @@ from test_rust_api import auth, rust_server as rust_server
 
 
 @pytest.fixture
-def runtime(request, monkeypatch, tmp_path, engine_sdk):
+def runtime(request, monkeypatch, tmp_path):
     binary = tmp_path / "synthetic-opencode"
     # The engine sandbox reads /usr only; a virtual environment's interpreter links there.
     binary.write_text('#!' + os.path.realpath(os.sys.executable) + '\n' + '''import base64, json, os, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 cfg = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
 provider = next(iter(cfg.get("provider", {"fixture": {}})))
 root = Path(os.environ["HOME"])
 (root / "pid").write_text(str(os.getpid()))
 (root / "environment.json").write_text(json.dumps(dict(os.environ)))
-picture = False
+sid = "ses_fixture"
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
+    def reply(self, data):
+        content = json.dumps(data if self.path == "/api/info" else {"data": data}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+    def history(self):
+        if not hasattr(self.server, "prompt"): return []
+        if provider == "deadline":
+            time.sleep(19)
+            return []
+        prompt = self.server.prompt
+        idle = {"id":"idle", "type":"idle", "outcome":"succeeded", "time":{"created":32}}
+        if provider == "reject":
+            idle.update(outcome="failed", error={"type":"provider.invalid-request", "message":"private upstream rejection"})
+        text = "OK"
+        if self.server.session["agent"] == "lumen-image":
+            if provider == "slowimage": time.sleep(1.3)
+            text = json.dumps({"left":"blue" if provider == "wrongimage" else "red","right":"blue"})
+        return [idle, {"id":"a", "type":"assistant", "time":{"created":30}, "finish":"stop",
+                       "content":[{"type":"text", "text":text}]},
+                {**prompt, "type":"user", "time":{"created":29}}]
     def do_GET(self):
         expected = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
         if self.headers.get("Authorization") != expected:
             self.send_response(401); self.end_headers(); return
-        if self.path == "/global/health": data = {"healthy": True}
-        elif self.path == "/session/status": data = {"ses_fixture": {"type": "busy" if provider == "deadline" else "idle"}}
-        elif self.path.endswith("/message"):
-            info = {"role": "assistant", "time": {"completed": 1}}
-            if provider == "deadline":
-                time.sleep(19)
-                info["time"] = {}
-            if provider == "reject": info["error"] = {"message": "private upstream rejection"}
-            text = "OK"
-            if picture:
-                if provider == "slowimage": time.sleep(1.3)
-                info["finish"] = "stop"
-                text = json.dumps({"left":"blue" if provider == "wrongimage" else "red","right":"blue"})
-            data = [{"info": info, "parts": [{"type": "text", "text": text}]}]
-        elif self.path == "/config/providers":
+        path = self.path.partition("?")[0]
+        if path == "/api/info": data = {"version":"1.18.34" if provider == "wrongversion" else "2.4.6"}
+        elif path in ("/api/session", "/api/form", "/api/permission/request"): data = []
+        elif path == "/api/agent": data = [{"name":name} for name in cfg["agent"]]
+        elif path == "/api/mcp":
+            data = [{"name":name, "status":{"status":"connected"}} for name in cfg["mcp"]]
+        elif path == "/api/skill":
+            data = [{"id":f.parent.name} for f in (root / "config/opencode/skills").glob("*/SKILL.md")]
+        elif path == "/api/experimental/session/" + sid + "/export":
+            data = {"info":self.server.session, "messages":[self.server.user]}
+        elif path == "/api/plugin":
+            data = [{"id":"lumen-continuity", "state":{"status":"active"},
+                     "source":{"type":"local","path":cfg["plugins"][-1].removeprefix("file://")}}]
+            if provider == "inactive": data[0]["state"]["status"] = "failed"
+            if provider == "foreignplugin": data[0]["source"]["path"] = "/wrong"
+        elif path == "/api/session/active": data = {sid:{"type":"running"}} if provider == "deadline" else {}
+        elif path == "/api/session/" + sid: data = self.server.session
+        elif path == "/api/session/" + sid + "/message": data = self.history()
+        elif path in ("/api/provider", "/api/integration"):
+            data = [{"id":p, "activation":"enabled"} for p in (provider, "opencode", "other")]
+        elif path == "/api/model":
             if provider == "slow": time.sleep(1.3)
-            if provider == "malformed": data = {"providers": "not a catalogue"}
-            else: data = {"providers": [
-                {"id": provider, "models": {"one": {"name": "First model", "cost": {"input": 0, "output": 0}}, "paid": {"cost": {"input": 1, "output": 2}}, "old": {"status": "deprecated"}, "notfree": {"cost": {"input": False, "output": False}}}},
-                {"id": "opencode", "models": {"anonymous": {}}},
-                {"id": "other", "models": {"two": {}}}], "default": {provider: "one"}}
-        else: self.send_response(404); self.end_headers(); return
-        content = json.dumps(data).encode()
-        self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
+            if provider == "malformed": data = "not a catalogue"
+            else: data = [
+                {"providerID":provider, "id":"one", "name":"First model", "cost":[{"input":0,"output":0}]},
+                {"providerID":provider, "id":"paid", "cost":[{"input":1,"output":2}]},
+                {"providerID":provider, "id":"old", "status":"deprecated"},
+                {"providerID":provider, "id":"notfree", "cost":[{"input":False,"output":False}]},
+                {"providerID":"opencode", "id":"anonymous"},
+                {"providerID":"other", "id":"two"}]
+        else: self.send_error(404); return
+        self.reply(data)
+    def body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
+    def do_PUT(self):
+        assert self.path == "/api/experimental/session/" + sid + "/instructions/entries/lumen"
+        assert self.body()["value"].strip()
+        self.reply(None)
     def do_POST(self):
-        global picture
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"null")
-        if self.path == "/session":
-            assert body["permission"] == [{"permission": "*", "pattern": "*", "action": "deny"}]
-            data = {"id": "ses_fixture"}
-        elif self.path.endswith("/abort"):
+        body = self.body()
+        if self.path == "/api/session":
+            rules = [{"action":"*", "resource":"*", "effect":"deny"}]
+            if "lumen" in cfg.get("mcp", {}):
+                rules += [{"action":"skill", "resource":name, "effect":"allow"}
+                          for name, access in cfg["permission"]["skill"].items() if access == "allow"]
+                rules.append({"action":"lumen_*", "resource":"*", "effect":"allow"})
+            assert body["permissions"][0] == rules[0]
+            def ordered(rows):
+                return sorted(rows, key=lambda row: (row["action"], row["resource"]))
+            assert ordered(body["permissions"]) == ordered(rules)
+            self.server.session = {**body, "id":sid, "projectID":"project", "location":{"directory":os.getcwd()}}
+            data = self.server.session
+        elif self.path == "/api/session/" + sid + "/interrupt":
             data = None
         else:
-            if body.get("agent") == "lumen-image":
-                picture = True
-                assert body["parts"][1]["type"] == "file" and body["parts"][1]["mime"] == "image/jpeg"
-                assert body["parts"][1]["url"].startswith("data:image/jpeg;base64,")
+            assert self.path == "/api/session/" + sid + "/prompt"
+            if self.server.session["agent"] == "lumen-image":
+                image, = body["files"]
+                assert image["name"] and image["uri"].startswith("data:image/jpeg;base64,")
                 (root / "image-prompt.json").write_text(json.dumps(body))
             elif provider == "worker":
-                assert "Native worker acceptance" in body["parts"][0]["text"]
+                parts = body["text"].rsplit("\\n\\n", 1)
+                assert parts[-1] == "Native worker acceptance"
+                if "lumen" in cfg.get("mcp", {}):
+                    # Use the worker's actual tool connection, even in the installed package.
+                    self.server.user = {**body, "type":"user", "sessionID":sid}
+                    from urllib.request import Request, urlopen
+                    target = cfg["mcp"]["lumen"]
+                    headers = {**target["headers"], "Content-Type":"application/json",
+                               "Accept":"application/json, text/event-stream"}
+                    query = {"name":"lumen_files_search", "arguments":{"query":"Native-worker"}}
+                    request = {"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":query}
+                    with urlopen(Request(target["url"], json.dumps(request).encode(), headers), timeout=10) as reply:
+                        result = json.load(reply)["result"]
+                    assert not result.get("isError")
+                    assert json.loads(result["content"][0]["text"])[0]["name"] == "Native-worker.txt"
+                elif len(parts) > 1:
+                    assert "worker source context" in json.loads(parts[0])["lumen_context"]
             else:
-                assert body["parts"] == [{"type": "text", "text": "Reply with only OK."}]
-            data = None
-        content = json.dumps(data).encode()
-        self.send_response(200); self.send_header("Content-Length", str(len(content))); self.end_headers(); self.wfile.write(content)
+                assert body["text"] == "Reply with only OK." and not body["files"]
+            self.server.prompt = body
+            data = {"id":body["id"], "sessionID":sid}
+        self.reply(data)
     def do_DELETE(self):
         self.send_response(204); self.end_headers()
-HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serve_forever()
 ''')
     binary.chmod(0o700)
     monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(binary))
-    monkeypatch.setenv("LUMEN_ENGINE_SDK", str(engine_sdk))
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     client = request.getfixturevalue("rust_server")
     yield client, tmp_path / "data"
@@ -248,11 +307,10 @@ def test_native_bridge_models_use_current_paired_authority(runtime):
     assert client.get("/bridge/models", headers=headers).status_code == 401
 
 
-@pytest.mark.parametrize("part", ["package.json", "node_modules/@opencode-ai/plugin/package.json", "node_modules/@opencode-ai/plugin/dist/index.js"])
-def test_native_engine_missing_or_changed_sdk_never_starts(runtime, engine_sdk, part):
+@pytest.mark.parametrize("provider", ["wrongversion", "inactive", "foreignplugin"])
+def test_native_engine_refuses_wrong_version_or_unverified_continuity(runtime, provider):
     client, root = runtime
-    owner, _ = configured()
-    (engine_sdk / part).unlink()
+    owner, _ = configured(provider)
     response = client.get("/api/provider/models", headers=auth(owner))
     assert response.status_code == 502, response.text
     assert not list(root.rglob("pid"))

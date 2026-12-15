@@ -99,7 +99,7 @@ def test_inbox_app_keeps_block_runs_previews_and_proposals(isolated_database, ru
     assert response.status_code == 200, response.text
     response = rust_server.get(base+'/block-proposal/'+str(uuid4()),headers=auth(full))
     assert response.status_code != 403, response.text
-    for path in ('/api/code-library/creation-plan/'+str(uuid4()),base+'/tool-usages'):
+    for path in ('/api/code-library/creation-plan/'+str(uuid4()),):
         response = rust_server.get(path,headers=auth(full))
         assert response.status_code == 403 and response.json()['detail'] == 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.', (path, response.text)
 

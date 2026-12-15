@@ -32,7 +32,6 @@ fn every_queue_has_an_owner_and_one_spec() {
     for queue in [
         "default",
         "photo-previews",
-        "watch-sources",
         "inbox",
         "inbox-sync",
         "calendar-sync",

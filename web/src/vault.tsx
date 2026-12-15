@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
+import { InChat } from "./chat-links";
 import { PageTitle } from "./ui";
 import {
   VaultWorker,
@@ -36,13 +37,17 @@ import type {CredentialBundle} from "./vault-crypto";
 import {VaultRemoteApprovals, VaultRemoteUnlock} from "./vault-remote";
 import {sealRemoteUnlock, type RemoteUnlockRequest} from "./vault-remote-crypto";
 
+type ChatJump = { kind: string; id: string; task?: string };
+
 export function VaultPage({
+  chatJump,
   userId,
   action,
   dirty,
   persistentUnlock = true,
   onUnlockChange,
 }: {
+  chatJump?: ChatJump;
   userId: string;
   dirty: (value: boolean) => void;
   action: (fn: () => Promise<void>) => void;
@@ -129,6 +134,7 @@ export function VaultPage({
             </form>
           )}
           <VaultBrowser
+            chatJump={scope === "personal" ? chatJump : undefined}
             onUnlockChange={onUnlockChange}
             persistentUnlock={persistentUnlock}
             storageReady={!!storage?.ready}
@@ -143,6 +149,7 @@ export function VaultPage({
   );
 }
 export function VaultBrowser({
+  chatJump,
   userId,
   scope,
   shared,
@@ -152,6 +159,7 @@ export function VaultBrowser({
   requestId,
   onUnlockChange,
 }: {
+  chatJump?: ChatJump;
   userId: string;
   scope: string;
   shared?: SharedVault;
@@ -161,6 +169,9 @@ export function VaultBrowser({
   requestId?: string;
   onUnlockChange?: (scope: string | null) => void;
 }) {
+  const destination = useRef(chatJump);
+  const [chatNote, setChatNote] = useState<{ message: string; text: string } | null>(null);
+  const linking = useRef<{ message: string; entry: string } | null>(null);
   const operationId = useRef(0);
   const worker = useRef<VaultWorker | null>(null),
     gate = useRef(false),
@@ -217,6 +228,8 @@ export function VaultBrowser({
     worker.current = null;
     head.current = null;
     pending.current = null;
+    linking.current = null;
+    setChatNote(null);
     setOpen(false);
     setEntries([]);
     setSelected(null);
@@ -344,10 +357,12 @@ export function VaultBrowser({
       }
       const p = pending.current,
         expected = p.expected ? "&expected=" + p.expected : "";
+      const source = linking.current;
+      const link = source ? `&from_message=${source.message}&entry=${source.entry}` : "";
       try {
         const result = await (
           await vaultFetch(
-            `${scope}/versions/${p.id}?epoch=${p.epoch}${expected}`,
+            `${scope}/versions/${p.id}?epoch=${p.epoch}${expected}${link}`,
             p.bytes,
           )
         ).json();
@@ -355,6 +370,7 @@ export function VaultBrowser({
         pending.current = null;
         setRetry(false);
         if (result.applied) {
+          linking.current = null;
           head.current = result.version;
           await w.call("accept");
           await update(w);
@@ -438,6 +454,23 @@ export function VaultBrowser({
       setStatus("");
       await update(w);
       if (!latest) await publish();
+      const jump = destination.current;
+      if (jump?.kind === "vault_from_chat" && jump.task) {
+        const room = await api<{ messages: { id: string; text: string; withdrawn?: boolean }[] }>(
+          `/chats/${jump.id}?around=${jump.task}`, undefined, undefined, signal);
+        if (worker.current !== w) return;
+        const msg = room.messages.find(row => row.id === jump.task && !row.withdrawn);
+        if (!msg) throw Error(tr("Nachricht nicht gefunden."));
+        setChatNote({ message: msg.id, text: msg.text });
+        setSelected("chat-new");
+      } else if (jump?.kind === "vault_entry") {
+        const found = (await w.call<EntrySummary[]>("list")).find(row => row.chatLink === jump.id && !row.conflict);
+        if (worker.current !== w) return;
+        if (!found) throw Error(tr("Eintrag nicht gefunden."));
+        setSelected(found.id);
+        if (found.trash) setFilter("trash");
+      }
+      destination.current = undefined;
     } catch (e) {
       if (worker.current === w && !initialized) {
         w.close();
@@ -543,6 +576,7 @@ export function VaultBrowser({
       rotation.close();
     }
   }
+  const chatLink = scope === "personal" ? entries.find(entry => entry.id === selected)?.chatLink : undefined;
   const shown = entries.filter(
     (e) =>
       (filter === "trash" ? e.trash : !e.trash) &&
@@ -913,21 +947,27 @@ export function VaultBrowser({
               </div>
             </div>
             <div className="vault-detail">
+              {chatLink &&
+                <InChat closed kind="vault_entry" id={chatLink} title={tr("Tresor-Eintrag")} share={false}/>}
               {selected ? (
                 <VaultEntry
                   key={selected + ":" + viewKey}
-                  id={selected}
+                  id={selected === "chat-new" ? "new" : selected}
+                  chatText={selected === "chat-new" ? chatNote?.text : undefined}
                   worker={current()}
                   busy={busy}
                   writable={writable && !busy && !retry}
                   dirty={setUnsaved}
                   save={(id, fields) =>
                     run(async () => {
+                      const source = selected === "chat-new" && chatNote ? { message: chatNote.message, entry: crypto.randomUUID() } : null;
                       const key = await current().call<string>(
                         "put",
                         id,
-                        fields,
+                        source ? { ...fields, LumenChatLink: source.entry } : fields,
                       );
+                      linking.current = source;
+                      setChatNote(null);
                       setSelected(key);
                       await publish();
                     })

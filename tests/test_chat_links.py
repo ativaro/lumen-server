@@ -66,12 +66,16 @@ def stored(sql, *values):
     return dict(id=identity)
 
 
-def mail(who, subject):
+def mailbox(who):
     targets = [allowed_target(dict(host=uuid.uuid4().hex + ".mail.test", port=port, protocol=protocol)).json()["id"]
                for protocol, port in (("imap", 993), ("smtp", 465))]
-    post_box = stored("INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target) "
-                      "VALUES(%s,%s,ROW(%s::uuid,NULL::uuid)::lumen_data_owner,'Post','anna@example.test','',%s,%s)",
-                      who.id, who.id, *targets)
+    return stored("INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target) "
+                  "VALUES(%s,%s,ROW(%s::uuid,NULL::uuid)::lumen_data_owner,'Post','anna@example.test','',%s,%s)",
+                  who.id, who.id, *targets)
+
+
+def mail(who, subject):
+    post_box = mailbox(who)
     return stored("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata) "
                   "VALUES(%s,%s,%s,'INBOX',1,1,%s)", who.id, post_box["id"],
                   Jsonb(dict(subject=subject, sender="amt@example.test")))
@@ -544,3 +548,145 @@ def test_a_memory_or_entry_made_from_anothers_message_leads_back_and_stays_their
     # A project made this way would hold nothing of the message: only the note and the memory take it along.
     assert anna.client.post("/api/documents", json=dict(
         kind="project", title="x", body="x", operation_id=str(uuid.uuid4()), from_message=message)).status_code == 422
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+def test_contact_draft_and_code_keep_the_source_with_the_new_entry(people, forwarded):
+    from test_chat_forward import forward
+
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    text = "Angaben aus dem Gespräch"
+    ok(send(ben, chat, text))
+    message = last(anna, chat)["id"]
+    other = ben
+    if forwarded:
+        destination = group(anna, cleo)
+        ok(forward(anna, chat, message, destination))
+        chat, other = destination, cleo
+        copied = last(anna, chat)
+        assert copied["sender"] == anna.id and copied["forwarded"]["sender"] == ben.id
+        message = copied["id"]
+    account = mailbox(anna)["id"]
+    entries = [
+        ("contact", "/api/inbox/contacts", dict(id=str(uuid.uuid4()), name="Mia", note=text)),
+        ("mail_draft", "/api/inbox/drafts", dict(id=str(uuid.uuid4()), account_id=account, subject="Frage", body=text)),
+        ("code", "/api/code-library?operation_id=" + str(uuid.uuid4()),
+         dict(kind="code", title="Auswertung", definition=dict(prompt=text))),
+    ]
+    for kind, path, body in entries:
+        # A missing source rolls back the ordinary create. The same identity can then be used.
+        table = {"contact": "inbox_contacts", "mail_draft": "mail_drafts", "code": "code_library"}[kind]
+        with connection(anna.id) as db:
+            before = db.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
+        assert anna.client.post(path, json=dict(body, from_message=str(uuid.uuid4()))).status_code == 404
+        with connection(anna.id) as db:
+            assert db.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"] == before
+        body_with_source = dict(body, from_message=message)
+        result = ok(anna.client.post(path, json=body_with_source))
+        assert ok(anna.client.post(path, json=body_with_source))["id"] == result["id"]
+        assert places(anna, kind, result) == [(chat, message, "made")]
+        assert places(other, kind, result) is None
+        with connection(anna.id) as db:
+            assert db.execute(f"SELECT count(*) AS n FROM {table} WHERE id=%s", (result["id"],)).fetchone()["n"] == 1
+            assert db.execute("SELECT lumen_chat_taken(%s) AS yes", (result["id"],)).fetchone()["yes"]
+        if kind == "mail_draft":
+            assert (result["state"], result["recipients"], result["body"]) == ("pending", [], text)
+        elif kind == "contact":
+            assert result["note"] == text
+        else:
+            assert result["definition"]["prompt"] == text and result["last_task"] is None
+    assert [row["kind"] for row in links(anna, chat, message)] == [kind for kind, _, _ in entries]
+    assert links(other, chat, message) == [dict(locked=True, message=message, how="made")] * len(entries)
+
+
+def test_chat_link_constraint_preserves_every_existing_kind(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(anna, chat, "Verweise"))
+    message = last(anna, chat)["id"]
+    previous = {"note", "file", "folder", "project", "project_task", "inbox_task", "event",
+                "mail", "conversation", "recording", "code", "system", "incident", "bookmark", "household", "memory"}
+    insert = """INSERT INTO chat_links(chat_id,message_id,added_by,how,kind,resource_id)
+                VALUES(%s,%s,%s,%s,%s,gen_random_uuid())"""
+    with connection(anna.id) as db:
+        for how in ("made", "shared"):
+            for kind in previous:
+                db.execute(insert, (chat, message, anna.id, how, kind))
+        for kind in ("contact", "mail_draft", "vault_entry"):
+            db.execute(insert, (chat, message, anna.id, "made", kind))
+            with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
+                db.execute(insert, (chat, message, anna.id, "shared", kind))
+
+
+def test_vault_origin_is_personal_and_committed_with_the_current_ciphertext(vault_storage, people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Nachricht für den Tresor"))
+    message = last(anna, chat)["id"]
+    blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"opaque-fixture"
+    first, branch, entry = (str(uuid.uuid4()) for _ in range(3))
+    route = "/api/vault/personal/versions/"
+    params = dict(from_message=message, entry=entry)
+    assert cleo.client.post(route + first, params=params, content=blob).status_code == 404
+    assert ok(cleo.client.get(route.rstrip("/"))) == []
+    for _ in range(2):
+        assert ok(anna.client.post(route + first, params=params, content=blob))["applied"]
+    assert not ok(anna.client.post(route + branch, params=dict(params, entry=str(uuid.uuid4())), content=blob))["applied"]
+    assert links(anna, chat, message) == [dict(id=entry, kind="vault_entry", how="made", message=message)]
+    assert links(ben, chat, message) == [dict(locked=True, how="made", message=message)]
+    assert places(anna, "vault_entry", dict(id=entry)) == [(chat, message, "made")]
+    assert places(ben, "vault_entry", dict(id=entry)) is None
+    assert post(anna, chat, ref("vault_entry", dict(id=entry))).status_code == 422
+
+
+def test_chat_alarm_validates_chat_and_manage_rights_and_uses_the_normal_incident(people):
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    system_id = system(cleo, "Testsystem")["id"]
+    path = f"/api/infrastructure/systems/{system_id}/report?owner={cleo.id}"
+    text = "Ein Dienst meldet Verzögerung."
+    ok(send(ben, chat, text))
+    message = last(anna, chat)["id"]
+
+    def report(who, source=message):
+        return who.client.post(path, json=dict(from_message=source))
+
+    assert report(cleo).status_code == 404
+    assert report(anna).status_code == 404
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_shares(owner_id,user_id,role) VALUES(%s,%s,'change')", (cleo.id, anna.id))
+    assert report(anna).status_code == 403
+    assert system_id not in str(ok(anna.client.get("/api/infrastructure/report-systems")))
+    with connection() as db:
+        db.execute("UPDATE infrastructure_shares SET role='manage' WHERE owner_id=%s AND user_id=%s", (cleo.id, anna.id))
+    assert system_id in str(ok(anna.client.get("/api/infrastructure/report-systems")))
+    result = ok(report(anna))
+    assert ok(report(anna)) == result
+    ok(send(ben, chat, "Weitere Meldung"))
+    second = last(anna, chat)["id"]
+    assert ok(report(anna, second)) == result
+    iid = result["id"]
+    detail = ok(anna.client.get(f"/api/infrastructure/incidents/{iid}?owner={cleo.id}"))
+    events = [e["text"] for e in detail["entries"] if e["kind"] == "event"]
+    assert len(events) == 2 and text in events[0] and "Weitere Meldung" in events[1]
+    assert links(anna, chat, message)[0]["owner"] == cleo.id
+    assert links(ben, chat, message) == [dict(locked=True, how="made", message=message)]
+    assert set(places(anna, "incident", result)) == {(chat, m, "made") for m in (message, second)}
+    # An ordinary event from that system joins this same incident and keeps its own replay key.
+    key = ok(cleo.client.post(f"/api/infrastructure/systems/{system_id}/event-key", json={}))["token"]
+    for duplicate in (False, True):
+        answer = cleo.client.post(f"/api/infrastructure-events/{system_id}", headers={"Authorization": "Bearer " + key},
+                                  json=dict(id="queue", event="Warteschlange", data={}))
+        assert answer.status_code == 202 and answer.json()["duplicate"] is duplicate
+    detail = ok(anna.client.get(f"/api/infrastructure/incidents/{iid}?owner={cleo.id}"))
+    assert len([e for e in detail["entries"] if e["kind"] == "event"]) == 3
+    with connection() as db:
+        row = db.execute("SELECT tasks FROM infrastructure_incidents WHERE id=%s", (iid,)).fetchone()
+        assert len(row["tasks"]) == 1
+        prompt = db.execute("SELECT prompt FROM tasks WHERE id=%s", (row["tasks"][0],)).fetchone()["prompt"]
+        assert text not in prompt and iid in prompt
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s AND source_key=%s",
+                          (cleo.id, "infrastructure-incident:" + iid)).fetchone()["n"] == 1
+        db.execute("DELETE FROM infrastructure_shares WHERE owner_id=%s AND user_id=%s", (cleo.id, anna.id))
+    assert places(anna, "incident", result) is None and report(anna).status_code == 404

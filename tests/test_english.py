@@ -41,3 +41,36 @@ def test_the_check_turns_red_for_a_new_text_without_english(tmp_path):
                   "Die Datei „{0}“ ist spurlos verschwunden."):
         assert found in run.stdout, found + "\n" + run.stdout
     assert "Nur für den Test gedacht." not in run.stdout
+
+
+def test_settings_groups_have_consistent_english_names():
+    import json
+
+    settings = json.loads((ROOT / "server/lumen_about.json").read_text())["settings"]
+    english = json.loads((ROOT / "web/src/en.json").read_text())
+    assert [(group["title"], english[group["title"]]) for group in settings["groups"]] == [
+        ("Ich", "Me"), ("Lumen", "Lumen"), ("Verbindungen und Geräte", "Connections and devices"),
+        ("Daten und Sicherung", "Data and backup"), ("Verwaltung", "Administration"),
+    ]
+    assert "scopes" not in settings
+
+
+def test_invitation_page_has_its_own_english_title():
+    import json
+
+    english = json.loads((ROOT / "web/src/en.json").read_text())
+    assert english["Einladungen und System"] == "Invitations and system"
+
+
+def test_settings_links_and_titles_are_translated():
+    import json
+
+    settings = json.loads((ROOT / "server/lumen_about.json").read_text())["settings"]
+    english = json.loads((ROOT / "web/src/en.json").read_text())
+    titles = {item["id"]: english.get(item["title"]) for item in settings["sections"]}
+    assert titles["general"] == "Account and appearance"
+    assert titles["notifications"] == "Notifications and quiet hours"
+    assert titles["updates"] == "Server updates"
+    assert [english[link["title"]] for link in settings["links"]] == [
+        "Mail and calendar", "Inbox settings", "Device backups",
+    ]

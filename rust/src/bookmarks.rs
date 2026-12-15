@@ -148,7 +148,11 @@ async fn rows(tx: &mut RequestTransaction, trashed: bool) -> Result<Vec<Value>, 
 }
 
 /// Saves what each change names, in the caller's transaction: all of the call or none of it.
-async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<Value>, ApiError> {
+async fn apply(
+    tx: &mut RequestTransaction,
+    changes: Vec<Change>,
+    personal: bool,
+) -> Result<Vec<Value>, ApiError> {
     let mut tiles = Vec::with_capacity(changes.len());
     for change in changes {
         let url = change.url.as_deref().map(address).transpose()?;
@@ -199,7 +203,7 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
         };
         // A new address is unchecked again and has no logo yet; a sentence carries the time it was written.
         let row = sqlx::query_scalar::<_, SqlJson<Value>>(
-            "UPDATE bookmarks SET url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,icon=CASE WHEN $2<>url THEN NULL ELSE icon END,icon_type=CASE WHEN $2<>url THEN NULL ELSE icon_type END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END,system_id=CASE WHEN $8::text IS NULL THEN system_id ELSE nullif($8,'')::uuid END WHERE id=$1 RETURNING to_jsonb(bookmarks)-'icon'",
+            "UPDATE bookmarks SET personal_address=CASE WHEN $2::text IS NULL THEN personal_address WHEN $2=url THEN personal_address OR $9 ELSE $9 END,url=coalesce($2,url),name=coalesce($3,name),group_name=coalesce($4,group_name),position=coalesce($5,position),note=coalesce($6,note),noted=CASE WHEN $6::text IS NULL THEN noted WHEN $6<>'' THEN clock_timestamp() END,state=CASE WHEN $2<>url THEN 'unchecked' ELSE state END,title=CASE WHEN $2<>url THEN '' ELSE title END,checked=CASE WHEN $2<>url THEN NULL ELSE checked END,icon=CASE WHEN $2<>url THEN NULL ELSE icon END,icon_type=CASE WHEN $2<>url THEN NULL ELSE icon_type END,deleted=CASE WHEN $7::boolean IS NULL THEN deleted WHEN $7 THEN coalesce(deleted,clock_timestamp()) END,system_id=CASE WHEN $8::text IS NULL THEN system_id ELSE nullif($8,'')::uuid END WHERE id=$1 RETURNING to_jsonb(bookmarks)-'icon'",
         )
         .bind(id)
         .bind(url.as_ref().map(reqwest::Url::as_str))
@@ -209,6 +213,7 @@ async fn apply(tx: &mut RequestTransaction, changes: Vec<Change>) -> Result<Vec<
         .bind(note)
         .bind(change.trashed)
         .bind(change.system)
+        .bind(personal)
         .fetch_one(tx.connection())
         .await?;
         tiles.push(tile(row));
@@ -323,7 +328,7 @@ fn logos(page: &[u8], at: &reqwest::Url, reach: &Reach) -> Vec<reqwest::Url> {
     let base = base.as_ref().unwrap_or(at);
     let allowed = |url: &reqwest::Url| {
         matches!(url.scheme(), "http" | "https")
-            && url.host_str() == at.host_str()
+            && url.origin() == at.origin()
             && url.username().is_empty()
             && url.password().is_none()
             && within(reach, url)
@@ -432,41 +437,89 @@ async fn logo(client: &reqwest::Client, addresses: Vec<reqwest::Url>) -> Option<
     None
 }
 
-/// One `GET` without a login. `unchecked` where the server does not ask: itself, a link-local address or a
-/// name it cannot resolve. No answer or a gateway error is `silent`; any other answer is one. A redirect is
-/// followed only on the same host. The certificate is not verified: only the title and the logo are taken
-/// from the answers, and services at home often sign their own. With `wanted`, an address that answers is
-/// also asked for its logo, with the same client and within one more `WAIT`.
-async fn probe(address: &str, wanted: Option<&Reach>) -> (&'static str, String, Option<Logo>) {
+/// A name on the public web cannot authorize its own resolution to a LAN address.
+/// Use a literal the person entered, or the exact origin of their linked service.
+fn lan(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => ip.is_private(),
+        std::net::IpAddr::V6(ip) => ip.is_unique_local(),
+    }
+}
+
+fn on_link(ip: std::net::IpAddr, interfaces: &[if_addrs::Interface]) -> bool {
+    interfaces
+        .iter()
+        .any(|interface| match (ip, &interface.addr) {
+            (std::net::IpAddr::V4(ip), if_addrs::IfAddr::V4(net)) => {
+                ip & net.netmask == net.ip & net.netmask
+            }
+            (std::net::IpAddr::V6(ip), if_addrs::IfAddr::V6(net)) => {
+                ip & net.netmask == net.ip & net.netmask
+            }
+            _ => false,
+        })
+}
+
+async fn probe(
+    tile: &Value,
+    wanted: Option<&Reach>,
+    interfaces: &[if_addrs::Interface],
+) -> (&'static str, String, Option<Logo>) {
     let unasked = ("unchecked", String::new(), None);
     let silent = ("silent", String::new(), None);
-    let Ok(url) = reqwest::Url::parse(address) else {
+    let Ok(url) = address(tile["url"].as_str().unwrap_or_default()) else {
         return unasked;
     };
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return unasked;
     };
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let bare = host.trim_matches(['[', ']']);
     let Ok(addresses) = crate::service_config::addresses(bare, port).await else {
         return unasked;
     };
+    let origin = url.origin();
+    let linked = tile["service_origin"].as_str() == Some(&origin.ascii_serialization());
+    let local = addresses.iter().all(|addr| {
+        lan(addr.ip()) || crate::inbox_images::public(addr.ip()) && on_link(addr.ip(), interfaces)
+    });
+    let literal = bare.parse::<std::net::IpAddr>().ok();
+    if !addresses
+        .iter()
+        .all(|addr| crate::inbox_images::public(addr.ip()) && !on_link(addr.ip(), interfaces))
+        && !(local
+            && (linked
+                || tile["personal_address"] == true
+                    && addresses.iter().all(|addr| Some(addr.ip()) == literal)))
+    {
+        return unasked;
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let same = host.to_owned();
-    let Ok(client) = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .no_proxy()
         .retry(reqwest::retry::never())
-        .tls_danger_accept_invalid_certs(true)
         .resolve_to_addrs(bare, &addresses)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            if attempt.url().host_str() == Some(same.as_str()) && attempt.previous().len() <= 3 {
+            if attempt.url().origin() == origin
+                && attempt.url().username().is_empty()
+                && attempt.url().password().is_none()
+                && attempt.previous().len() <= 3
+            {
                 attempt.follow()
             } else {
                 attempt.stop()
             }
         }))
-        .timeout(WAIT)
-        .build()
-    else {
+        .timeout(WAIT);
+    if local
+        && linked
+        && let Some(pin) = tile["pin"].as_str()
+    {
+        let Some(tls) = crate::tls_pin::pinned(pin) else {
+            return unasked;
+        };
+        client = client.tls_backend_preconfigured(tls);
+    }
+    let Ok(client) = client.build() else {
         return unasked;
     };
     let Ok(mut reply) = client.get(url).send().await else {
@@ -495,12 +548,21 @@ async fn probe(address: &str, wanted: Option<&Reach>) -> (&'static str, String, 
 
 type Answer = (Value, &'static str, String, Option<Logo>);
 
+/// Server-only inputs for a probe. The fingerprint belongs to the owner's active service.
+async fn targets(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',b.id,'url',b.url,'logo',b.icon_type IS NOT NULL,'personal_address',b.personal_address,'service_origin',a.origin,'system',b.system_id,'pin',s.pin) FROM bookmarks b LEFT JOIN infrastructure_systems s ON s.id=b.system_id AND s.user_id=b.user_id AND NOT s.locked LEFT JOIN service_access a ON a.id=s.service_id AND a.user_id=b.user_id AND NOT a.revoked WHERE b.deleted IS NULL",
+    ).fetch_all(tx.connection()).await?;
+    Ok(rows.into_iter().map(|r| r.0).collect())
+}
+
 /// What each tile's address says now, asked side by side; one outside `reach` is not asked.
 // 64 at a time and no memory of fresh answers or of a service without a logo, which is asked for
 // it again each time; with some hundred silent addresses Lumen's read runs into the 20 seconds of a tool
 // call. Then keep answers for a minute.
 async fn ask(tiles: Vec<Value>, reach: Reach) -> Vec<Answer> {
     let reach = Arc::new(reach);
+    let interfaces = if_addrs::get_if_addrs().ok();
     let tiles: Vec<(Value, bool)> = tiles
         .into_iter()
         .map(|tile| {
@@ -513,10 +575,11 @@ async fn ask(tiles: Vec<Value>, reach: Reach) -> Vec<Answer> {
     futures_util::stream::iter(tiles)
         .map(|(tile, asked)| {
             let reach = reach.clone();
+            let interfaces = interfaces.as_deref();
             async move {
-                let (state, title, logo) = if asked {
+                let (state, title, logo) = if let Some(interfaces) = interfaces.filter(|_| asked) {
                     let wanted = (tile["logo"] != true).then_some(&*reach);
-                    probe(tile["url"].as_str().unwrap_or_default(), wanted).await
+                    probe(&tile, wanted, interfaces).await
                 } else {
                     ("unchecked", String::new(), None)
                 };
@@ -533,7 +596,7 @@ async fn record(tx: &mut RequestTransaction, answers: Vec<Answer>) -> Result<(),
     for (tile, state, title, logo) in answers {
         let (kind, bytes) = logo.unzip();
         sqlx::query(
-            "UPDATE bookmarks SET state=$3,title=$4,checked=CASE WHEN $3<>'unchecked' THEN clock_timestamp() END,icon=coalesce($5,icon),icon_type=coalesce($6,icon_type) WHERE id=$1::uuid AND url=$2",
+            "UPDATE bookmarks SET state=$3,title=$4,checked=CASE WHEN $3<>'unchecked' THEN clock_timestamp() END,icon=coalesce($5,icon),icon_type=coalesce($6,icon_type) WHERE id=$1::uuid AND url=$2 AND deleted IS NULL AND personal_address=$7 AND system_id IS NOT DISTINCT FROM $8::text::uuid",
         )
         .bind(tile["id"].as_str())
         .bind(tile["url"].as_str())
@@ -541,6 +604,8 @@ async fn record(tx: &mut RequestTransaction, answers: Vec<Answer>) -> Result<(),
         .bind(title)
         .bind(bytes)
         .bind(kind)
+        .bind(tile["personal_address"] == true)
+        .bind(tile["system"].as_str())
         .execute(tx.connection())
         .await?;
     }
@@ -571,7 +636,11 @@ pub(crate) async fn save(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("tasks"))
         .await?;
-    let tiles = apply(&mut tx, changes).await?;
+    let personal = matches!(
+        tx.session.device,
+        crate::access::Device::Browser | crate::access::Device::Mobile(_)
+    );
+    let tiles = apply(&mut tx, changes, personal).await?;
     tx.commit().await?;
     Ok(Json(json!({"tiles": tiles})))
 }
@@ -637,7 +706,7 @@ pub(crate) async fn check(
 ) -> Result<Json<Value>, ApiError> {
     let begin = || db.begin(&headers, &Method::POST, Scope::Area("tasks"));
     let mut tx = begin().await?;
-    let tiles = rows(&mut tx, false).await?;
+    let tiles = targets(&mut tx).await?;
     let reach = reach(&mut tx).await?;
     tx.commit().await?;
     let answers = ask(tiles, reach).await;
@@ -676,7 +745,7 @@ pub(crate) async fn tool(
         if !call.watched() && !sentences {
             return Err(SENTENCES);
         }
-        let mut tiles = apply(&mut call.request, changes).await?;
+        let mut tiles = apply(&mut call.request, changes, false).await?;
         call.finish().await?;
         // This answer carries no web text: what a page calls itself comes only from a read.
         for tile in &mut tiles {
@@ -688,16 +757,16 @@ pub(crate) async fn tool(
     }
     let Reading { trashed } =
         serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let mut tiles = rows(&mut call.request, trashed).await?;
     if !trashed {
+        let tiles = targets(&mut call.request).await?;
         // The addresses answer while no lock is held on the task.
         let reach = reach(&mut call.request).await?;
         let asked = async { Ok(ask(tiles, reach).await) };
         let (again, answers) = crate::tool::unlocked(database, call, proof, asked).await?;
         call = again;
         record(&mut call.request, answers).await?;
-        tiles = rows(&mut call.request, false).await?;
     }
+    let tiles = rows(&mut call.request, trashed).await?;
     call.finish().await?;
     Ok(json!({"tiles": tiles}))
 }
@@ -705,6 +774,26 @@ pub(crate) async fn tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_globally_numbered_lan_is_still_local() {
+        let interfaces = [if_addrs::Interface {
+            name: "test".into(),
+            index: None,
+            addr: if_addrs::IfAddr::V6(if_addrs::Ifv6Addr {
+                ip: "2606:4700::1".parse().unwrap(),
+                netmask: "ffff:ffff:ffff:ffff::".parse().unwrap(),
+                prefixlen: 64,
+                broadcast: None,
+            }),
+            oper_status: if_addrs::IfOperStatus::Up,
+            is_p2p: false,
+            #[cfg(windows)]
+            adapter_name: String::new(),
+        }];
+        assert!(on_link("2606:4700::2".parse().unwrap(), &interfaces));
+        assert!(!on_link("2606:4700:1::2".parse().unwrap(), &interfaces));
+    }
 
     fn found(page: &str, at: &str, reach: &Reach) -> Vec<String> {
         let at = reqwest::Url::parse(at).unwrap();
@@ -747,6 +836,11 @@ mod tests {
         assert_eq!(
             found(&based("https://cdn.example/"), "http://nas.test/", &None),
             ["http://nas.test/favicon.ico"]
+        );
+        let page = r#"<link rel=icon href="http://nas.test/down.png"><link rel=icon href="https://nas.test:8443/other.png">"#;
+        assert_eq!(
+            found(page, "https://nas.test/", &None),
+            ["https://nas.test/favicon.ico"]
         );
         // An account with approved targets only is asked there only, also on the same host.
         let reach = Some(HashSet::from(["https://nas.test".to_owned()]));

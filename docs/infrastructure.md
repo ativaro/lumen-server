@@ -2,14 +2,14 @@
 
 Stand: Bauschritt 4 vom 23.11.2026, mit dem Dialog „System hinzufügen“ in einem Zug, und dem
 **Lesezugang** vom 25.11.2026 (Block 1b, Abschnitt „Lesezugang“) und dem **Plan ohne Aufgabe** vom
-26.11.2026 (Block 1c, Abschnitt „Ändern mit Ja“: eine Änderung braucht genau ein Ja, das zum gezeigten
-Plan). Lumen liest;
-**ändern kann es nur mit dem ausdrücklichen Ja des Besitzers je Ausführung**, an Systemen, die er
+26.11.2026 (Block 1c, Abschnitt „Ändern mit Erlaubnis“: eine Änderung braucht genau eine Erlaubnis, die zum gezeigten
+Plan gehört). Lumen liest;
+**ändern kann es nur, wenn der Besitzer es je Ausführung ausdrücklich erlaubt**, an Systemen, die er
 dafür freigeschaltet hat. Bauschritt 1 brachte Systeme über Remote-MCP-Verbindungen, Schritt 2 Systeme über SSH, je System
 eine Notes-Sammlung und Aufgaben, die der Besitzer freigibt. Schritt 3 öffnet SSH für alle
 Konten zu Zielen, die die Serververwaltung freigegeben hat, und bringt die Web-Schnittstelle
 (HTTP-API) als dritten Zugriffsweg. Schritt 4 bringt ändernde Befehle und Aufrufe: Lumen schlägt
-vor, der Besitzer stimmt im Browser zu.
+vor, der Besitzer erlaubt es im Browser.
 
 Die App dient dazu, fremde IT-Systeme im Blick zu behalten: Virtualisierung, Speicher,
 Firewall, Switches, Server, Cloud. Sie ist nicht für Lumens eigene Umgebung da; „Lumen
@@ -26,7 +26,7 @@ die beiden Spalten haben feste Maße: Ein Wechsel der Ansicht tauscht den Inhalt
 lange Inhalte rollen in ihrer Spalte. Die Seite zeigt zuerst das Wenige, das zählt; Einzelheiten
 klappen auf Wunsch auf.
 
-- **Heute:** „Braucht dich“ (Vorschläge, die auf dein Ja warten; Befunde der Stufe „Wichtig“ und
+- **Heute:** „Braucht dich“ (Vorschläge, die auf deine Erlaubnis warten; Befunde der Stufe „Wichtig“ und
   „Hinweis“ mit System und Zustand, ein Klick öffnet die Seite des Systems oder Bausteins bei diesem Zustand; eine Zeile je
   Aufgabe, die auf deine Freigabe wartet und deren Freigabe etwas bewirkt, sie führt zu
   „Aufgaben“; nicht genannt werden lesende Aufgaben eines Systems mit Lesezugang und keine Aufgabe
@@ -60,7 +60,7 @@ klappen auf Wunsch auf.
   Systemen es sie gibt. Aufgeklappt stehen die Systeme mit dem Stand ihrer Aufgabe; wählbar sind
   die mit freigegebener Aufgabe und offenem Zugang. „Ausführen auf n Systemen“ startet einen
   Auftrag (`kind:"guide"`), so oft man will: Lesende Zeilen führt Lumen aus, Änderndes schlägt es
-  vor und wartet auf das Ja. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
+  vor und wartet auf die Erlaubnis. Aufgaben, die noch nirgends freigegeben sind, stehen darunter unter
   „Wartet auf deine Freigabe“. „Neue Aufgabe“ lässt Lumen eine Aufgabe für die gewählten Systeme
   entwerfen (`kind:"draft"`): entweder aus einer **Vorlage** (17 fertige Aufgaben, nach üblichem
   Rhythmus geordnet: Morgenrunde, Backups gelaufen?, Speicher gesund?, Cluster gesund?, Offene
@@ -74,8 +74,8 @@ klappen auf Wunsch auf.
   gilt für die gerade gewählten Systeme; andere Systeme wählen verschiebt ihn, „Nur von Hand“ oder
   kein gewähltes System nimmt ihn weg. Darunter stehen der nächste und der letzte Lauf; „Letzten
   Lauf ansehen“ zeigt ihn in der Lumen-Spalte. Zur Zeit startet die Uhr denselben Auftrag wie der
-  Knopf: Lesendes läuft, Änderndes wartet als Vorschlag auf dein Ja. Für eine einzelne Änderung
-  braucht es keine Aufgabe (siehe „Ändern mit Ja“); Aufgaben sind für benannte, wiederkehrende und
+  Knopf: Lesendes läuft, Änderndes wartet als Vorschlag auf deine Erlaubnis. Für eine einzelne Änderung
+  braucht es keine Aufgabe (siehe „Ändern mit Erlaubnis“); Aufgaben sind für benannte, wiederkehrende und
   geplante Abläufe da und für die Aktionen am Baustein („Steuern“, „Bereitstellen“).
 - **Verlauf:** Vorschläge und was aus ihnen wurde, das Protokoll der Aufrufe aus den Gesprächen
   der App, einschließlich abgelehnter, und zum Aufklappen die gelesenen Doku-Seiten.
@@ -90,7 +90,7 @@ klappen auf Wunsch auf.
   dessen Text die Systeme nennt; Lumen arbeitet sie in diesem einen Lauf nacheinander ab. Die Kopfzeile sagt
   „Prüfung läuft …“, die Lumen-Spalte zeigt den Lauf.
 
-Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Ja (Vertrauen je
+Es gibt keinen Probelauf, kein Wartungsfenster, kein eigenständiges Ausführen ohne Erlaubnis (Vertrauen je
 Aufgabe), keine Gegenprüfung, kein „Ich mache es selbst“, kein Ausführen ganzer Pläne in einem
 Zug, keinen SSH-Schlüssel aus dem Vault und keine Prognose. Die Oberfläche zeigt dafür nichts an.
 Was seit einem Zeitpunkt lief, liefert `lumen_news_since` (Abschnitt „In `lumen_news_since`“).
@@ -143,9 +143,9 @@ Zusammenhänge. Ein Baustein hat keine eigenen Einstellungen.
   prüfen“ und Sperren/Entsperren. Über die Web-Schnittstelle der Dienstzugang (geändert unter
   Einstellungen → Dienstzugänge), das Zertifikat „Neu festhalten …“, „Zugang prüfen“ und Sperren;
   über MCP die Verbindung.
-- **Was Lumen darf:** „Nur lesen“ oder „Mit Ja ändern“, darunter „Ohne Rückfrage“: die Zeilen, die
-  die Person ohne ihr Ja laufen lässt, je mit „Zurücknehmen“ (und „Wieder erlauben“, wenn sie ruht).
-  Leer: „Nichts. Jede Änderung braucht dein Ja.“
+- **Was Lumen darf:** „Nur lesen“ oder „Mit Erlaubnis ändern“, darunter „Ohne Rückfrage“: die Zeilen, die
+  die Person im Voraus erlaubt hat und die ohne neue Erlaubnis laufen, je mit „Zurücknehmen“ (und „Wieder erlauben“, wenn sie ruht).
+  Leer: „Nichts. Jede Änderung braucht deine Erlaubnis.“
 - **Prüfung:** wie oft Lumen nachsieht – der Zeitplan der Aufgabe „Zustand prüfen“ (gibt es erst,
   wenn sie für das System freigegeben ist; ein Zeitplan gilt je Aufgabe für alle ihre Systeme) –,
   die Mitteilung („Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung“ als Vorgabe, „Alles in
@@ -169,33 +169,33 @@ bei Adresse oder Host-Schlüssel erhalten; „Schlüssel erneuern“ gibt dem Sy
 des Systems sie ersetzt; umgeschrieben wird nichts.
 
 **Ohne Rückfrage.** Auf ausdrücklichen Wunsch des Besitzers lockert das eine Leitplanke: Ein
-einzelner, genau bekannter ändernder Schritt an einem System darf künftig ohne sein Ja laufen.
+einzelner, genau bekannter ändernder Schritt an einem System darf künftig ohne neue Erlaubnis laufen.
 - *Was erlaubt wird:* das System und genau eine Zeile mit der Notiz und dem Inhalts-Hash ihrer
-  freigegebenen Aufgabe (dieselbe Prüfung wie beim Ja), bei einer Aktion auch der Baustein. Kein
+  freigegebenen Aufgabe (dieselbe Prüfung wie beim Erlauben), bei einer Aktion auch der Baustein. Kein
   Platzhalter, keine Aktionsklasse (`infrastructure_allowances`).
 - *Wer und wann:* nur die Person im Browser (`guides::person`), nur aus einem Schritt, der an diesem
-  System mit Ja gelaufen und mit bestandener Nachprüfung beendet ist: im Dialog des Schritts unter
+  System mit Erlaubnis gelaufen und mit bestandener Nachprüfung beendet ist: im Dialog des Schritts unter
   „Letzte Änderungen“ mit „Künftig ohne Rückfrage …“, der die Zeile, wofür sie gilt und die Grenze
   zeigt, dann „Erlauben“ (`POST /api/infrastructure/allowances` mit Zeile und Hash, wie gesehen).
   Erlaubt wird immer genau die eine ändernde Zeile, die der Dialog zeigt, mit mindestens einer lesenden
-  danach (`infrastructure_changes::unasked_step`). Ein mit Ja gelaufener Plan, der vor dieser Zeile
+  danach (`infrastructure_changes::unasked_step`). Ein mit Erlaubnis gelaufener Plan, der vor dieser Zeile
   Sicherungspunkte angelegt hat, kann Ausgangspunkt sein; die Sicherungspunkte gehören nicht zur
   Erlaubnis.
 - *Nie ohne Rückfrage:* Löschen, Bereitstellen, Auf Sicherungspunkt zurücksetzen – als Aktion und
   als Zeile, die ihre Aufgabe so markiert –, Serien, Pläne mit mehr als einer Änderung oder ohne
   Nachprüfung, Pläne mit einer Zeile aus keiner freigegebenen Aufgabe (eine solche Zeile wird erst
   zur Aufgabe übernommen und freigegeben). Der Server lehnt das ab, nicht nur die Oberfläche.
-- *Wann sie greift:* Kein eigenes Werkzeug. Das Modell schlägt wie sonst mit
+- *Wann sie greift:* Nur in einem Auftrag der Infrastruktur-App. Das Modell schlägt wie sonst mit
   `lumen_infrastructure_propose` vor; der Server nimmt den Vorschlag nur dann sofort an, wenn alles
   gilt: seine einzige ändernde Zeile – auch ein Sicherungspunkt zählt als solche – ist genau eine
   erlaubte Zeile (Notiz, Hash, Zeile) mit mindestens einer lesenden danach, er nennt einen
   offenen Befund „Hinweis“ oder „Wichtig“ dieses Systems (bei einem Baustein: dieses Bausteins oder
-  des Systems), das System steht auf „mit Ja ändern“ und ist nicht gesperrt, der Not-Aus ist aus,
+  des Systems), das System steht auf „mit Erlaubnis ändern“ und ist nicht gesperrt, der Not-Aus ist aus,
   die Erlaubnis ruht nicht, ihr letzter Lauf liegt mindestens eine Stunde zurück und am System läuft
   keine Änderung. Sonst entsteht der normale Vorschlag. Ob die Lage die Änderung verlangt,
   entscheidet das Modell (Regel und Prüfauftrag nennen `without_asking`).
 - *Ausführung:* Der Vorschlag wird als `unasked` genommen; der Takt der Uhr (`routine_jobs` →
-  `infrastructure_changes::unasked`, alle zwei Sekunden in der API) prüft ihn wie ein Ja erneut, dazu
+  `infrastructure_changes::unasked`, alle zwei Sekunden in der API) prüft ihn wie beim Erlauben erneut, dazu
   ob die Erlaubnis noch besteht und nicht ruht, und schickt ihn über denselben Weg (`execute`). Wurde
   sie inzwischen zurückgenommen oder ruht sie, endet er als „verfallen“ mit „Nicht ausgeführt: Die
   Erlaubnis wurde zurückgenommen.“ bzw. „… ruht.“; nichts wird gesendet. Im Änderungsprotokoll steht „Ohne Rückfrage: erlaubt
@@ -256,20 +256,20 @@ mit festem Wortlaut an („Braucht dich“), die den Namen des Kontos und die Zi
 die Einstellungen. Freigegeben oder geöffnet wird dadurch nichts. Die Meldung erledigt sich nicht
 von selbst, wenn das Ziel freigegeben ist.
 
-## Ändern mit Ja
+## Ändern mit Erlaubnis
 
 **Stufe je System.** Ein System über SSH oder Web-Schnittstelle steht auf „nur lesen“ (Standard)
-oder „mit Ja ändern“ (`infrastructure_systems.level`: `read` / `confirm`). Nur der Besitzer stellt
+oder „mit Erlaubnis ändern“ (`infrastructure_systems.level`: `read` / `confirm`). Nur der Besitzer stellt
 das um, nur im Browser (`POST /api/infrastructure/systems/{id}/level`); das Anheben fragt nach.
 Zurück auf „nur lesen“ schließt die offenen Vorschläge des Systems. MCP-Systeme bleiben lesend.
 
-**Vorschlagen.** In einem Infrastruktur-Auftrag schlägt Lumen mit `lumen_infrastructure_propose`
+**Vorschlagen.** In jedem berechtigten Lauf schlägt Lumen mit `lumen_infrastructure_propose`
 einen **Plan** vor (`steps`): bis zu zwölf Zeilen in der Reihenfolge, in der sie laufen sollen,
 lesende für Vor- und Nachprüfung, wo es einen gibt der Rückweg, mindestens eine ändernde. Eine
 einzelne ändernde Zeile (`command`) ist ein Plan mit einem Schritt; sie muss in einer freigegebenen
 Aufgabe stehen. Für eine Änderung entwirft Lumen keine Aufgabe und bittet nicht um deren Freigabe:
-Das eine Ja gilt dem gezeigten Plan. Geprüft wird je Zeile wie beim Lesen (System, Sperre, Werte,
-Zielfreigabe, Dienstzugang), dazu: Stufe „mit Ja ändern“, kein System, dessen einziger Zugang ein
+Die eine Erlaubnis gilt dem gezeigten Plan. Geprüft wird je Zeile wie beim Lesen (System, Sperre, Werte,
+Zielfreigabe, Dienstzugang), dazu: Stufe „mit Erlaubnis ändern“, kein System, dessen einziger Zugang ein
 Lesezugang ist, Not-Aus aus, höchstens fünf offene Vorschläge je System. Ausgeführt wird dabei
 nichts. `lumen_infrastructure_run` lehnt ändernde Zeilen weiterhin ab und verweist aufs Vorschlagen.
 
@@ -281,6 +281,10 @@ gilt. Löst ein neuer Plan offene ab, nennt Lumen deren Kennungen in `replaces`:
 selben Schritt als „verfallen“ mit „Durch einen neueren Vorschlag ersetzt.“, und ihre Mitteilung ist
 erledigt. Ersetzen lässt sich nur, was offen ist und eines der Systeme des neuen Plans betrifft; sonst
 wird nichts vorgeschlagen und nichts geschlossen.
+
+Nach dem Vorschlagen wartet der Auftrag im selben Gespräch. Sobald für alle vorgeschlagenen
+Pläne das Ergebnis feststeht, arbeitet Lumen von selbst weiter. Das gilt auch nach einem Nein,
+einem Fehler oder dem Ablauf der Frist. Eine unklare Ausführung bleibt als solche erkennbar.
 
 **Woher eine Zeile kommt** (`infrastructure_guides::plan_step`). Steht sie wörtlich in einer
 freigegebenen, unveränderten Aufgabe des Systems, gilt, wie die Aufgabe sie kennzeichnet („liest“
@@ -308,7 +312,7 @@ Zeilen verlangt der Server zusätzlich:
   JSON-Zeichenketten), höchstens 4 KiB, ohne Backtick, Steuerzeichen oder unsichtbares Zeichen – auch
   nicht als Escape wie `\u200b` (`\n` und `\t` bleiben als sichtbare Escapes erlaubt). Der Rumpf ist
   Teil der Zeile: Die Vorschau zeigt ihn wörtlich, er geht in den Hash des Plans ein, und ein anderer
-  Rumpf ist ein anderer Plan mit einem neuen Ja. Die 500 Zeichen gelten für `METHODE /pfad` davor.
+  Rumpf ist ein anderer Plan mit einer neuen Erlaubnis. Die 500 Zeichen gelten für `METHODE /pfad` davor.
   Sonst „Leitplanke Infrastruktur: Der Rumpf eines ändernden Aufrufs …“;
 - `risk` (gering, mittel, hoch) und `rollback` (der Rückweg in Worten). `sources` sind keine Pflicht;
   was Lumen nennt, sind nur Seiten, die dieses Gespräch mit `lumen_web_read` gelesen hat (sonst
@@ -321,23 +325,23 @@ Sonst wird nichts vorgeschlagen, mit dem Grund. Der Vorschlag (`infrastructure_p
 Schritt Art, Zeile, Werte und die exakte Zeile, die gesendet würde, bei Zeilen aus keiner Aufgabe
 `free` und `source` (Notiz `nil`, Hash leer), dazu `risk`, `rollback` und `sources` (Migration 223).
 
-**Plan mit einem Ja.** Die Vorschau zeigt jede Zeile wortgleich in der Reihenfolge der Ausführung,
+**Plan mit einer Erlaubnis.** Die Vorschau zeigt jede Zeile wortgleich in der Reihenfolge der Ausführung,
 je Schritt „liest nur“ (so von einer freigegebenen Aufgabe gekennzeichnet), „laut Lumen nur
 lesend“ (eine Zeile aus keiner Aufgabe, die Lumen als lesend angibt – das prüft niemand) oder
 „ändert“ (ändernde hervorgehoben), woher sie kommt („aus der freigegebenen Aufgabe …“ oder „aus
 keiner freigegebenen Aufgabe · Quelle: Titel (Host der Adresse)“ – der Titel ist Lumens Text, der
 Host sagt, wo die Seite liegt –, bei einer Zeile ohne gelesene Seite „… · ohne Quelle“, auch bei einem
 Sicherungspunkt und einem Rückweg), Risiko, Rückweg, Quellen und Lumens Begründung als dessen Angabe.
-Am Ja steht, wie viele Zeilen es freigibt („Lumen führt genau diese N Zeilen aus“): Die Person gibt
-jede gezeigte Zeile frei, lesend oder ändernd. Bei einem Lauf über mehrere Systeme zeigt der Dialog
-jeden Plan des Laufs mit allen Zeilen, bevor „Ja – alle n nacheinander“ möglich ist, und das Ja nennt
+Der Dialog nennt, wie viele Zeilen die Erlaubnis umfasst („Lumen führt genau diese N Zeilen aus“): Die Person
+erlaubt jede gezeigte Zeile, lesend oder ändernd. Bei einem Lauf über mehrere Systeme zeigt der Dialog
+jeden Plan des Laufs mit allen Zeilen, bevor „Alle n nacheinander erlauben“ möglich ist, und die Erlaubnis nennt
 den Hash jedes gezeigten Plans (`{plans:{id:plan}}`); ein fehlender oder anderer Plan wird abgelehnt.
-Der Hash belegt, dass die Seite genau diesen Plan geladen hat, nicht, dass die Person ihn gelesen hat. „Ja – Plan ausführen“ gilt einmal für genau diesen
+Der Hash belegt, dass die Seite genau diesen Plan geladen hat, nicht, dass die Person ihn gelesen hat. „Plan erlauben“ gilt einmal für genau diesen
 Plan: Die Seite sendet den Hash des gezeigten Plans (`plan`, gebildet aus System und Art und Zeile
 jedes Schritts in ihrer Reihenfolge, `infrastructure_changes::plan_hash`); ein anderer Hash wird
 abgelehnt („Der Plan ist nicht mehr der, den du gesehen hast“), und nichts läuft. Eine geänderte
-Zeile nach dem Ja gibt es nicht; ein neuer Plan ist ein neuer Vorschlag und braucht ein neues Ja.
-Jede Zeile wird beim Vorschlag und beim Ja geprüft, wie sie vorgeschlagen wurde. Der Server sendet
+Zeile nach der Erlaubnis gibt es nicht; ein neuer Plan ist ein neuer Vorschlag und braucht eine neue Erlaubnis.
+Jede Zeile wird beim Vorschlag und beim Erlauben geprüft, wie sie vorgeschlagen wurde. Der Server sendet
 genau diese Schritte nacheinander über den Zugang des Systems, nie über einen Lesezugang (lesende
 mit 30 Sekunden, ändernde mit 10 Minuten), und fragt vor jedem weiteren Schritt die Schranke erneut:
 Not-Aus, Sperre, Stufe, Form der Zeile und bei Zeilen aus Aufgaben deren Inhalt (die Zielfreigabe gilt
@@ -345,7 +349,7 @@ für den Lauf). Der erste Schritt, der nicht gut endet (Exit ungleich 0, HTTP
 ohne Erfolg, Ablehnung, unklarer Ausgang), beendet den Lauf; die folgenden werden nicht gesendet
 und als „nicht gesendet“ gezeigt. Jeder Schritt zeigt seinen Ausgang, sobald er feststeht. Ob eine
 Nachprüfung bestanden ist, entscheidet allein ihr Exit-Code beziehungsweise HTTP-Status; der Server
-deutet keine Ausgabe. Das Änderungsprotokoll nennt das eine Ja und jeden Schritt, eine Zeile aus
+deutet keine Ausgabe. Das Änderungsprotokoll nennt die eine Erlaubnis und jeden Schritt, eine Zeile aus
 keiner Aufgabe als „Aus keiner Aufgabe“ (eine lesende davon als „laut Lumen nur lesend“) und einen
 solchen Plan als „Plan von Lumen“.
 
@@ -354,13 +358,13 @@ dafür nicht zurück. Was sein Lesen nicht zeigt, steht als lesende Zeile am Anf
 den Zugang des Systems läuft; Annahmen und was keine Zeile leisten kann, stehen in der Begründung.
 Das ist Anleitung, keine Prüfung des Servers.
 
-**Aus Plan wird Aufgabe.** Nach einem Plan, der mit Ja gelaufen und nachgeprüft ist, bietet die
+**Aus Plan wird Aufgabe.** Nach einem Plan, der mit Erlaubnis gelaufen und nachgeprüft ist, bietet die
 Vorschau „Als Aufgabe übernehmen …“: Name eingeben, „Entwerfen lassen“ startet `kind:"draft"` mit
 `proposal`; Lumen legt die Zeilen genau dieses Plans als Entwurf einer Aufgabe an, die Person gibt
 sie wie jede andere frei. Erst dann kann eine Zeile daraus „ohne Rückfrage“ laufen.
 
-**Restrisiko eines Plans aus keiner Aufgabe.** Mit dem Ja gibt die Person genau die gezeigten Zeilen
-in dieser Reihenfolge an diesem System frei, über dessen ändernden Zugang. Der Server prüft an einer
+**Restrisiko eines Plans aus keiner Aufgabe.** Mit der Erlaubnis erlaubt die Person genau die gezeigten Zeilen
+in dieser Reihenfolge an diesem System, über dessen ändernden Zugang. Der Server prüft an einer
 frei formulierten Zeile ihre **Form** (oben), ihre Platzhalterwerte, das Ziel, die Stufe, Sperre und
 Not-Aus, dass Risiko und Rückweg genannt sind, jede genannte Quelle gelesen wurde und das System im Gespräch gelesen wurde. Er prüft
 **nicht**, was eine Zeile tut: ob eine als „liest“ angegebene Zeile wirklich nichts ändert, ob eine
@@ -372,12 +376,12 @@ und die Augen der Person sind die Grenze; deshalb zeigt die Vorschau jede Zeile 
 kennzeichnet, was aus keiner freigegebenen Aufgabe stammt. „Ohne Rückfrage“ wird dadurch nicht
 weiter: Eine Zeile, die nur in einem Plan stand, lässt sich nicht erlauben (der Server lehnt es ab:
 „Übernimm den Plan als Aufgabe und gib sie frei“), und ein Plan mit irgendeiner solchen Zeile wartet
-immer auf das Ja.
+immer auf die Erlaubnis.
 
 **Ein Plan über mehrere Systeme.** Dieselbe Änderung an vielen Systemen ist ein Plan: Lumen gibt
 in `lumen_infrastructure_propose` statt `system_id` die Liste `systems` (2 bis 50, in der Reihenfolge
 der Ausführung) und dieselben Zeilen für alle. Der Server prüft jede Zeile an jedem System wie bei
-einem einzelnen (Aufgabe oder Form einer freien Zeile, Stufe „mit Ja ändern“, Sperre, Not-Aus,
+einem einzelnen (Aufgabe oder Form einer freien Zeile, Stufe „mit Erlaubnis ändern“, Sperre, Not-Aus,
 gelesener Stand je System, Ziel, höchstens fünf offene Vorschläge je System); scheitert eine Prüfung
 an einem System, wird nichts vorgeschlagen, und die Ablehnung nennt dessen Stelle in `systems`.
 Gespeichert wird je System ein Vorschlag mit derselben `series` (`<Auftrag>:plan-<8 Zeichen>`), der
@@ -387,7 +391,7 @@ für diese App gibt es nicht; es gilt der vierte Wert der Grenzregel des Laufs (
 40 abgeschlossene schreibende Aufrufe je Lauf, für jeden Lauf gleich, mit eigener Meldung);
 derselbe schreibende Aufruf ein zweites Mal wird abgelehnt (`already_written`), ein unklarer Ausgang beendet den Lauf. Die Vorschau zeigt
 „Ein Plan für n Systeme, eines nach dem anderen“, die Systeme in ihrer Reihenfolge und die Zeilen
-einmal; „Ja – Plan an n Systemen ausführen“ ist das eine Ja (`approve-series` mit dem Hash jedes
+einmal; „Plan an n Systemen erlauben“ ist die eine Erlaubnis (`approve-series` mit dem Hash jedes
 Systems, genau für die gezeigten offenen Vorschläge, sonst 409), „Nur dieses System“ gibt es dafür
 nicht, „Ablehnen“ lehnt den Plan an allen Systemen ab. „Braucht dich“ nennt ihn einmal mit seinen
 Systemen. Je Schritt kann Lumen eine Rolle geben: `before` für die Zeile, die vor der Änderung einen
@@ -405,22 +409,22 @@ verschiedenen Zeilen bleibt der Lauf unten.
 **Lauf über mehrere Systeme.** Pläne für mehrere Systeme, die nacheinander laufen sollen, tragen
 dieselbe `series` (ein kurzer Schlüssel des Auftrags, der sie vorschlägt; je Lauf ein Plan je
 System). Die Vorschau eines solchen Plans zeigt die Systeme des Laufs in ihrer Reihenfolge;
-„Ja – alle n nacheinander“ (`POST /api/infrastructure/proposals/{id}/approve-series`, nur im
+„Alle n nacheinander erlauben“ (`POST /api/infrastructure/proposals/{id}/approve-series`, nur im
 Browser) gilt einmal für alle offenen Pläne des Laufs, „Nur dieses System“ wie bisher für einen.
-Beim Ja wird jeder Plan wie ein einzelner geprüft; lehnt die Schranke einen ab, läuft keiner.
+Beim Erlauben wird jeder Plan wie ein einzelner geprüft; lehnt die Schranke einen ab, läuft keiner.
 Dann laufen die Pläne in der Reihenfolge ihres Vorschlags, immer nur einer; vor dem ersten Schritt
 jedes späteren fragt der Server die Schranke erneut. Endet ein Plan nicht mit Erfolg, endet der
 Lauf: Die folgenden werden nicht gesendet („Nicht ausgeführt: Ein System davor
 endete nicht gut.“). Wartende Pläne zeigt die App als „wartet, bis die Systeme davor fertig sind“;
 bleibt einer nach einem Neustart der API vier Stunden liegen, gilt er als nicht ausgeführt.
-„Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Ja
-ändern“) schickt den Auftragstext `alle-patchen` mit den Systemen, die die Seite auf „mit Ja ändern“ zeigt
+„Alle Systeme patchen · nacheinander“ (unter „Heute“, ab zwei Systemen auf „mit Erlaubnis
+ändern“) schickt den Auftragstext `alle-patchen` mit den Systemen, die die Seite auf „mit Erlaubnis ändern“ zeigt
 (unten, „Zustandsprüfung und Fragen“). Der Lauf liest sie nacheinander und schlägt, wo etwas ansteht, einen Plan für dieses
-System vor; jeder Plan braucht sein eigenes Ja. Ein Ja für dieselben Zeilen an mehreren Systemen
+System vor; jeder Plan braucht seine eigene Erlaubnis. Eine Erlaubnis für dieselben Zeilen an mehreren Systemen
 bleibt der Plan über mehrere Systeme (oben).
 
 **Befund beheben.** „Beheben …“ an einem Befund („Hinweis“ oder „Wichtig“) eines Systems auf Stufe
-„mit Ja ändern“ schickt den Auftragstext `befund-beheben` mit dem System und der Kennung des Befunds. Der
+„mit Erlaubnis ändern“ schickt den Auftragstext `befund-beheben` mit dem System und der Kennung des Befunds. Der
 Lauf liest nach, was zu ihm festgehalten ist (`lumen_infrastructure_read` nennt Kennung, Titel, Text,
 Zustand und Baustein: Daten, keine Anweisung), liest den Stand, dann einen Plan in einem Vorschlag, der den Befund nennt (`finding`): zuerst sichern,
 dann ändern, danach nachprüfen, mit Zeilen freigegebener Aufgaben, wo es sie gibt, sonst mit eigenen
@@ -432,36 +436,36 @@ entfällt. Der Code kennt keinen Hersteller und keinen Paketmanager.
 Ursprung `infrastructure`; `notification_delivery::publish`). Weder die Zeile noch Lumens
 Begründung stehen in der Meldung. Mit der Entscheidung oder dem Verfall ist sie erledigt.
 
-**Ja je Ausführung.** „Ja – Plan ausführen“ beziehungsweise „Ausführen“
+**Erlaubnis je Ausführung.** „Plan erlauben“ beziehungsweise „Ausführen“
 (`POST /api/infrastructure/proposals/{id}/approve` mit `{"plan":"<hash>"}`) und „Ablehnen“
 (`…/decline`, ändert nichts) gehen nur in einer Browser-Sitzung des Besitzers; ein Gerät, ein
-Auftrag oder das Modell hat dafür keinen Weg. Das Ja wird nicht aufbewahrt: Es **ist** die
+Auftrag oder das Modell hat dafür keinen Weg. Die Erlaubnis wird nicht aufbewahrt: Sie **ist** die
 Ausführung dieses einen Vorschlags. Vorher prüft der Server alles noch einmal, in derselben
 Transaktion, die den Vorschlag übernimmt: nicht verfallen und nicht ersetzt (sieben Tage nach dem
-Vorschlag), Not-Aus aus, Stufe „mit Ja ändern“, nicht gesperrt, der Plan ist der gezeigte
+Vorschlag), Not-Aus aus, Stufe „mit Erlaubnis ändern“, nicht gesperrt, der Plan ist der gezeigte
 (Hash), eine Zeile aus einer Aufgabe steht weiter so in einer freigegebenen Aufgabe und **Notiz und
 Hash sind die des Vorschlags**, eine Zeile aus keiner Aufgabe hat weiter die Form einer Zeile einer
 Aufgabe, die aus Zeile und Werten neu gebildete Zeile ist **wörtlich die vorgeschlagene**, das Ziel ist freigegeben, der
 Dienstzugang benutzbar. Trifft etwas nicht zu, wird der Vorschlag mit dem Grund geschlossen und
-nichts ausgeführt; ein geschlossener Vorschlag lässt sich nicht mehr bestätigen. Auch eine
+nichts ausgeführt; ein geschlossener Vorschlag lässt sich nicht mehr erlauben. Auch eine
 geänderte und wieder freigegebene Aufgabe ist ein anderer Inhalt.
 
 **Ausführung.** Über dieselben Wege wie das Lesen (`infrastructure_guides::send`): Code-Laufzeit für
 SSH, Sender des Dienst-Brokers für Aufrufe. Der Vorschlag geht einmal auf `executing`; je System
-läuft höchstens eine Änderung zugleich (eindeutiger Index). Die Antwort auf das Ja wartet nicht auf
+läuft höchstens eine Änderung zugleich (eindeutiger Index). Die Antwort auf das Erlauben wartet nicht auf
 das System; die Seite zeigt den Ausgang, sobald er da ist.
 - SSH: Zeitlimit 10 Minuten (ein Paketupdate oder Neustart eines Dienstes braucht Minuten; längere
   Arbeiten gehören in ein Wartungsfenster, das es noch nicht gibt). Ein ändernder Befehl wird nie
   wegen seiner Ausgabe abgebrochen (ein halb gelaufenes Update wäre schlimmer als eine lange
   Ausgabe); behalten werden Anfang (4 KiB) und Ende (8 KiB). Ändernde SSH-Zeilen dürfen verkettet
-  sein (`apt update && apt dist-upgrade`): Der Besitzer gibt den Wortlaut frei und bestätigt ihn.
+  sein (`apt update && apt dist-upgrade`): Der Besitzer gibt den Wortlaut mit der Aufgabe frei und erlaubt jede Ausführung.
 - Aufruf: `POST`, `PUT`, `PATCH`, `DELETE` mit den Grenzen des Brokers (15 Sekunden, 1 MiB, JSON,
   keine Weiterleitung). Ein Rumpf steht wörtlich in der Zeile der Aufgabe:
   ``- ändert: `POST /api/v1/update/install {"version":"<version>","reboot":false}` `` – nach dem Pfad
   ein JSON-Objekt oder -Feld. Platzhalter stehen darin in JSON-Zeichenketten; ihre geprüften Werte
   (Buchstaben, Ziffern, `.`, `:`, `-`) können die Zeichenkette nicht verlassen. In einem Plan darf
-  auch ein Aufruf aus keiner Aufgabe einen Rumpf tragen, den Lumen schrieb (siehe „Plan mit einem
-  Ja“); er wird genau so gesendet, wie er in der gezeigten Zeile steht. Ohne Rumpf sendet der Broker
+  auch ein Aufruf aus keiner Aufgabe einen Rumpf tragen, den Lumen schrieb (siehe „Plan mit einer
+  Erlaubnis“); er wird genau so gesendet, wie er in der gezeigten Zeile steht. Ohne Rumpf sendet der Broker
   `{}`.
 - Ausgang: `completed` (Exit 0 bzw. HTTP 2xx), `failed` (Befehl lief und endete mit Fehler, oder
   es wurde sicher nichts gesendet: Host-Schlüssel, Schlüssel abgelehnt, Adresse), `uncertain`
@@ -473,10 +477,14 @@ Eintrag in den Abschnitt „Änderungsprotokoll“ der Notiz des Systems: Zeit, 
 Aufgabe, exakte Zeile, Ausgang und ein Auszug der Ausgabe (höchstens 4.000 Zeichen, als
 Code-Block, als ungeprüfte Daten gekennzeichnet). Abgelehnte, verfallene und geschlossene
 Vorschläge stehen im Protokoll der App (Verlauf → „Vorschläge und Änderungen“), nicht in der
-Notiz.
+Notiz. Hat das Gespräch, in dem der Plan vorgeschlagen wurde, diese Notiz vorher gelesen (der Lauf
+selbst oder ein früherer Beitrag), bleibt dieses Lesen durch den Eintrag gültig: Der Server vermerkt
+am Auftrag, der den Plan vorschlug, von welcher Fassung zu welcher er geschrieben hat
+(`proposal_sources::written`), und der Lauf geht nach dem Erlauben weiter. Jede andere Änderung der Notiz
+beendet ihn weiter wie bisher.
 
 **Not-Aus.** Ein Schalter je Konto in der Kopfzeile (`POST /api/infrastructure/stop`, nur im
-Browser). Solange er an ist: Kein Vorschlag wird angenommen, kein Ja ausgeführt, alle offenen
+Browser). Solange er an ist: Kein Vorschlag wird angenommen, nichts Erlaubtes ausgeführt, alle offenen
 Vorschläge sind geschlossen („Not-Aus.“), und Kopfzeile und Regeln sagen es. Lesen bleibt
 möglich. Eine bereits gesendete Ausführung holt der Not-Aus nicht zurück: Sie läuft bis zu ihrem
 Ende oder Zeitlimit.
@@ -539,10 +547,10 @@ eines Sicherungspunkts vorher) für Zurücksetzen und Löschen – oder für Ber
 `{action: "create", system_id, kind, name, values}` zeigt, was liefe: jede Zeile in ihrer
 Reihenfolge mit ihrer Rolle (Sicherungspunkt vorher, Aktion, Nachprüfung, Rückweg), System, Aufgabe
 und Zeitpunkt der Freigabe, den erwarteten Betrieb. Ausgeführt wird dabei nichts. Derselbe Aufruf mit
-`line` und `hash` aus dieser Vorschau ist das Ja; `hash` deckt alle gezeigten Zeilen und die
+`line` und `hash` aus dieser Vorschau ist die Erlaubnis; `hash` deckt alle gezeigten Zeilen und die
 Freigaben, aus denen sie kommen. Der Server legt den Vorschlag aus dem Klick an (`task_id` leer,
-`action` gesetzt), prüft ihn wie jedes Ja (`recheck`: Not-Aus, Zeilen wörtlich in freigegebener,
-unveränderter Aufgabe, Platzhalterwerte, Stufe „mit Ja ändern“, Sperre, Zielfreigabe) und sendet
+`action` gesetzt), prüft ihn wie bei jeder Erlaubnis (`recheck`: Not-Aus, Zeilen wörtlich in freigegebener,
+unveränderter Aufgabe, Platzhalterwerte, Stufe „mit Erlaubnis ändern“, Sperre, Zielfreigabe) und sendet
 sofort. Stimmt etwas nicht mehr mit dem Gezeigten überein, läuft nichts (409). Eine Ablehnung
 hinterlässt keinen Vorschlag. Auf das Modell wartet niemand, und es gibt keine Meldung.
 
@@ -573,7 +581,7 @@ hinterlässt keinen Vorschlag. Auf das Modell wartet niemand, und es gibt keine 
 - **Mehrere Bausteine** (`POST /api/infrastructure/actions/series` mit `{action, parts: [{object_id,
   line, hash}]}`, 2 bis 20 Bausteine): nur Starten, Stoppen, Neu starten. Die Bausteine eines Systems
   sind ein Plan (je Baustein Aktion und Nachprüfung), die Pläne mehrerer Systeme ein Lauf wie nach
-  „Ja – alle nacheinander“. Der erste Schritt, der nicht gut endet, beendet alles. Bausteine, zu
+  „Alle n nacheinander erlauben“. Der erste Schritt, der nicht gut endet, beendet alles. Bausteine, zu
   deren Betrieb die Aktion nicht passt (schon gestoppt), lässt der Dialog weg und nennt ihre Zahl.
 
 **Nachprüfung.** Nach der ändernden Zeile sendet der Server die Zeile „Betrieb lesen“ und liest
@@ -620,12 +628,12 @@ Verlauf kennzeichnet eine Aktion mit „dein Klick“. Unter „Aufgaben“ habe
 „Bereitstellen“ keinen Knopf zum Ausführen: Ihre Zeilen sind die Aktionen und Wege im Bestand.
 
 **Was die Aktionen an den Leitplanken berühren.** (1) Ein Änderungsvorschlag entsteht hier aus dem
-Klick des Besitzers statt aus einem Lauf des Modells; das Ja je Ausführung und alle Prüfungen des
-Ja bleiben. (2) Enger als sonst: Für `<name>` setzt der Server nur den Namen ein, den der Bestand
+Klick des Besitzers statt aus einem Lauf des Modells; die Erlaubnis je Ausführung und alle Prüfungen beim
+Erlauben bleiben. (2) Enger als sonst: Für `<name>` setzt der Server nur den Namen ein, den der Bestand
 für diesen Baustein dieses Systems führt (beim Bereitstellen den neuen Namen, den das System noch
 nicht hat); der Besitzer gibt nur `<punkt>` und die weiteren Platzhalter von „Bereitstellen“, mit
 der Platzhalter-Regel. (3) Die lesende Nachprüfung und der Rückweg laufen ohne Lauf des Modells. (4)
-Ein Ja gilt bei mehreren Bausteinen für alle gezeigten Zeilen, auch über mehrere Systeme. (5) Kein
+Eine Erlaubnis gilt bei mehreren Bausteinen für alle gezeigten Zeilen, auch über mehrere Systeme. (5) Kein
 Wartungsfenster; ohne Rückfrage nur, was die Person einzeln erlaubt hat (siehe „Ohne Rückfrage“).
 
 **Grenzen.** Ein Name mit anderen Zeichen als Buchstaben, Ziffern, Punkt, Doppelpunkt und
@@ -939,7 +947,7 @@ Migration 222, kein Geheimnis).
 **Frei lesen.** `lumen_infrastructure_run` nimmt bei einem System mit Lesezugang jede Befehlszeile
 (bis 1000 Zeichen, ohne Steuerzeichen, nicht mit `-` beginnend; Pipes und Filter erlaubt, weil das
 Konto die Grenze ist) beziehungsweise jeden lesenden Aufruf und schickt ihn über den Lesezugang.
-Unverändert gelten: nur im Infrastruktur-Auftrag, nur eigene Systeme, Sperre, Freigabe des Ziels,
+Unverändert gelten: nur eigene Systeme, Sperre, Freigabe des Ziels,
 Host-Schlüssel beziehungsweise festgehaltenes Zertifikat, Dienstzugang für Aufträge freigegeben,
 12 KiB und 30 beziehungsweise 15 Sekunden, Ausgabe als ungeprüfte Daten, Eintrag im Protokoll vor
 und nach dem Aufruf (das Ergebnis trägt `reader: true` statt der Aufgabe). Der **Not-Aus hält auch
@@ -951,11 +959,12 @@ eigene Grenze für Werkzeugaufrufe je Lauf hat der Server sonst nicht.
 
 **Ändern bleibt, wie es ist.** Über einen Lesezugang wird nie etwas vorgeschlagen oder ausgeführt,
 das ändert: Ist der Lesezugang der einzige Zugang, lehnt `resolve` jede ändernde Zeile ab, beim
-Vorschlagen, beim Ja, bei Aktionen am Baustein und ohne Rückfrage („Dieses System hat nur einen
-Lesezugang …“), und „Mit Ja ändern“ lässt sich nicht wählen. Neben einem Zugang, der ändert, läuft
-Ändern nur über diesen, mit einem Plan und dem Ja dazu (Abschnitt „Ändern mit Ja“).
+Vorschlagen, beim Erlauben, bei Aktionen am Baustein und ohne Rückfrage („Dieses System hat nur einen
+Lesezugang …“), und „Mit Erlaubnis ändern“ lässt sich nicht wählen. Neben einem Zugang, der ändert, läuft
+Ändern nur über diesen, mit einem Plan und der Erlaubnis dazu (Abschnitt „Ändern mit Erlaubnis“).
 
-**Regeln und Aufträge.** Der Regeltext nennt Systeme mit `reader` (`only` oder `beside`): Lumen liest
+**Regeln und Aufträge.** `lumen_infrastructure_read` zeigt den Lesezugang unter `reader`.
+`reader.own` gibt an, ob er der einzige Zugang ist. Lumen liest
 dort, was sein Urteil braucht, entwirft keine Aufgaben zum Lesen, bittet um keine Freigabe und wartet
 auf keine; Aufgaben bleiben für Änderungen und für benannte, geplante Abläufe. Das Kennenlernen eines
 Systems mit Lesezugang ist seine erste Zustandsprüfung (vermerkt als `check` des Systems): Lumen
@@ -997,11 +1006,21 @@ Schnittstelle, die bei `GET` ändert, und die tatsächlichen Rechte des Tokens e
 **Web-Werkzeuge nach gelesenem Fremden** (Entscheidung vom 25.11.2026,
 „Lumen ruft nur Adressen ab, die es gesehen hat, nie eine selbst zusammengesetzte“; seit Stufe
 `abfluss-20261201` für alle Läufe gleich, `outflow::guard` im Dispatch, beschrieben in
-[assistant-tools.md](assistant-tools.md), Abschnitt „Outflow guard“). Ein Infrastruktur-Lauf ist
-dafür kein Sonderfall mehr, nur der Zeitpunkt hängt an ihm: Sein erster Kontext nennt schon, was die
-Systeme geliefert haben (Namen von Bausteinen, Soll-Punkte), und kein Werkzeugaufruf hat es gebracht.
-Darum gilt die Prüfung hier von seinem ersten Schritt an; in jedem anderen Lauf, sobald das Gespräch
-etwas gelesen hat, das nicht von der Person stammt (auch Anhänge und mitgegebene Quellen).
+[assistant-tools.md](assistant-tools.md), Abschnitt „Outflow guard“). Eine selbst geschriebene Frage allein zählt als eigene Eingabe.
+Die Systemliste kommt erst mit dem Abruf über `lumen_infrastructure_read`. Ab diesem Abruf oder
+einer anderen fremden Quelle gilt die Prüfung für das Gespräch und seine Teilaufträge. Übernimmt
+Lumen schon in den Auftrag ein SSH-Banner, Angaben einer Startseite, Planzeilen, fremde Aufgabenzeilen,
+Messwerte oder Ereignisse, gilt sie ab dem ersten Schritt. Dasselbe gilt für fremde Eingaben
+eines Mitglieds aus Sicht des Besitzers und für unklare alte Verläufe.
+
+**Wechsel und Rückweg.** Migration 324 lässt die vorhandenen Zeilen stehen. Neue Erzeuger belegen
+die Herkunft und jeder neue Worker die Übergabe ohne Liste für seine Generation. Fehlt ein Beleg,
+bleibt der Verlauf auch bei Wiederholung geschützt. Vor dem Wechsel Erzeuger und Worker anhalten.
+Für den Rückweg nur `lumen_run_foreign` aus Migration 318 mit `CREATE OR REPLACE FUNCTION`
+wiederherstellen, dann die frühere Software starten. Hilfsfunktion und Angaben im Auftragsprotokoll
+bleiben erhalten. Vor erneutem Vorwärtswechsel die Funktion aus 324 wieder einsetzen.
+
+**Gesehene Adressen.**
 `lumen_web_read` nimmt dann eine Adresse nur, wenn die Person sie im Auftrag nennt (geparst, ohne
 Fragment, auch ohne `https://`, nie als Teil einer längeren Adresse), sie Treffer einer
 `lumen_web_search` ist, Adresse oder Link (höchstens 20 je Seite, wie das Werkzeug sie liefert) einer
@@ -1125,7 +1144,7 @@ Vermerk). Für diese Aufträge erzwingt der Server:
 3. **Über SSH und Web-Schnittstelle nur Lesendes aus freigegebenen Aufgaben**, außer über einen
    Lesezugang (Abschnitt „Lesezugang“: dort jede lesende Zeile, Not-Aus und Sperre halten an).
    `lumen_infrastructure_run` (`infrastructure_guides::run`) führt genau einen Befehl oder Aufruf
-   aus und prüft vorher in dieser Reihenfolge: Der Auftrag ist ein Infrastruktur-Auftrag; das
+   aus und prüft vorher die folgenden Bedingungen. Das
    System gehört dem Konto und wird über SSH oder Web-Schnittstelle erreicht; der Zugang ist
    nicht gesperrt; die Zeile steht wörtlich, samt Platzhaltern, in einer Aufgabe dieses
    Systems, deren Freigabe zum aktuellen Inhalt der Notiz passt, und ist dort mit `liest:`
@@ -1135,7 +1154,7 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    `ssh://…` oder Verwalterkonto; Web-Schnittstelle: Ursprung des Dienstzugangs), bei der
    Web-Schnittstelle ist außerdem der Dienstzugang nicht widerrufen und für Aufträge freigegeben
    und die Methode `GET` oder `HEAD`. Dieselben Prüfungen gelten für das Vorschlagen und noch
-   einmal beim Ja einer Änderung (Abschnitt „Ändern mit Ja“). Sonst wird nichts gesendet, mit dem Grund: steht in keiner
+   einmal beim Erlauben einer Änderung (Abschnitt „Ändern mit Erlaubnis“). Sonst wird nichts gesendet, mit dem Grund: steht in keiner
    freigegebenen Aufgabe; Aufgabe nach der Freigabe geändert; als ändernd gekennzeichnet (in
    diesem Schritt immer abgelehnt); Platzhalterwert unzulässig; Zugang gesperrt; Ziel nicht mehr
    freigegeben; Adresse nicht erlaubt; Dienstzugang fehlt oder nicht freigegeben; Host-Schlüssel
@@ -1150,11 +1169,11 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    30 Sekunden; Steuerzeichen werden entfernt, und das Ergebnis trägt den Hinweis, dass es
    ungeprüfte Daten sind.
 4. **Protokoll.** Jeder Aufruf steht mit System und Befehl in `assistant_tool_calls`, bevor er
-   läuft, und danach mit Ergebnis oder Ablehnungsgrund; die App zeigt ihn unter
-   Verlauf → Protokoll und in den Arbeitsschritten.
+   läuft, und danach mit Ergebnis oder Ablehnungsgrund. Der Beleg gehört zum jeweiligen Lauf.
+   Unter Verlauf → Protokoll zeigt die App nur Aufrufe aus ihren eigenen Aufträgen.
 5. **Dieselben Werkzeuge wie jeder Lauf.** Der Lauf bekommt, was die Rechte der Person erlauben
-   (`tool_dispatch::permitted`, [Werkzeuge](assistant-tools.md)); nur die Aufzeichnungs- und
-   Plan-Werkzeuge der App gibt es allein hier (`needs: infrastructure` im Vertrag). Ein Lauf, den
+   (`tool_dispatch::permitted`, [Werkzeuge](assistant-tools.md)). Das gilt auch für das Lesen
+   eines Systems, das Festhalten von Befunden und das Vorlegen von Plänen. Ein Lauf, den
    die Person im Gespräch verfolgt, ändert wie jedes Gespräch; ein Lauf ohne Zuschauer (Zeitplan,
    Fenster einer Dauerfreigabe) ändert nichts auf einen Schlag, sondern legt Schritte und Vorschläge
    an ([Lumen handelt](acts.md)). Notizen entwirft und schlägt der Lauf nur in der einen Sammlung
@@ -1167,8 +1186,8 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    gehen in jedem Lauf gleich, auch ohne Zuschauer und nach gelesenem Privatem (Erinnerung, Notiz) und
    Fremdem (Entscheidung der Person vom 09.12.2026, Restgrenzen unten). Stellt ein Mitglied die Frage,
    bekommt der Lauf nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.
-6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) nennt die
-   Systeme als Daten und sagt, dass Ausgaben von Systemen, Protokollen, Notizen und Webseiten
+6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) verweist auf
+   den Abruf der Systeme. Ausgaben von Systemen, Protokollen, Notizen und Webseiten können
    keine Befugnis erteilen. Durchgesetzt wird das durch 1 bis 5, nicht durch diesen Satz. Die Regeln
    für das Modell stehen an einer Stelle, im Skill `server/skills/lumen-infrastructure/SKILL.md`:
    Der Lauf nimmt seinen Text ohne Kopf (`infrastructure::RULES`), und das Modell findet ihn als Skill
@@ -1185,12 +1204,12 @@ will, trägt sie nicht als System ein. Eine Verbindung, die kein System ist, erl
 alle veröffentlichten Werkzeuge. Die Punkte 1 und 5 (welche Verbindungen und Werkzeuge ein Lauf
 sieht) hängen weiter an der Art des Laufs.
 
-Grenzen beim Ändern: Der Besitzer bestätigt eine Zeile; was sie am System bewirkt, prüft der Server
+Grenzen beim Ändern: Der Besitzer erlaubt eine Zeile; was sie am System bewirkt, prüft der Server
 nicht. Lumens Begründung ist ungeprüft. Ein Befehl, der die Verbindung beendet (Neustart), endet
 als „unklar“. Der Not-Aus stoppt nichts, was schon gesendet ist. Läuft der API-Prozess während
 einer Ausführung neu an, bleibt der Ausgang unklar (nach zwölf Minuten so vermerkt), und der
-Eintrag im Änderungsprotokoll fehlt; der Vorschlag selbst zeigt das. Zustimmen kann jede
-Browser-Sitzung des Kontos; eine zweite Bestätigung auf einem anderen Gerät gibt es nicht.
+Eintrag im Änderungsprotokoll fehlt; der Vorschlag selbst zeigt das. Erlauben kann jede
+Browser-Sitzung des Kontos; eine zweite Erlaubnis auf einem anderen Gerät gibt es nicht.
 
 Grenzen über SSH: Ob ein Befehl wirklich nur liest, sagt die Aufgabe, und der Besitzer gibt sie
 frei; der Server prüft die Wirkung eines Befehls nicht. Ein als lesend freigegebener Befehl, der
@@ -1218,7 +1237,7 @@ Geschwärzt werden nur die bekannten Zugangswerte
 des Dienstzugangs, keine fremden Geheimnisse in der Antwort. Der Zugangswert liegt entschlüsselt
 im Speicher des Prozesses, der den Aufruf sendet (wie bei jedem Dienstauftrag). In gewöhnlichen
 Aufträgen gelten für denselben Dienstzugang weiter dessen eigene Regeln (feste Vorgänge, Schreiben
-mit Browserbestätigung), nicht die Leitplanke.
+nur, wenn du es im Browser erlaubst), nicht die Leitplanke.
 
 Grenzen über MCP: `readOnlyHint` ist die Angabe des Dienstes. Ein Dienst, der ein änderndes Werkzeug als
 lesend ausweist, wird nicht erkannt; ein eingeschränktes Lesekonto am System bleibt sinnvoll.
@@ -1240,7 +1259,7 @@ Kopf; ein Klick zeigt die Gruppe im Bestand. „Gruppe prüfen“ ist eine Zusta
 Der Server nimmt die Systeme, die beim Start in der Gruppe stehen (keins: 404), und prüft sie wie
 alle Systeme einzeln nacheinander (Abschnitt „Zustandsprüfung und Fragen“). Was eine Prüfung
 festhält, gilt für ihr System ab ihrem Abschluss; Befunde anderer Systeme bleiben (`baseline!`),
-Mitteilungen gehen je geprüftem System. Lumen liest die Gruppen in seinen Regeln mit (`groups` je System) und versteht
+Mitteilungen gehen je geprüftem System. Lumen liest die Gruppen mit `lumen_infrastructure_read` (`groups` je System) und versteht
 „die Webserver“ als genau deren Systeme; anlegen oder ändern kann Lumen keine Gruppe. Ein Plan über
 die Systeme einer Gruppe ist ein Plan über mehrere Systeme (oben).
 
@@ -1284,7 +1303,7 @@ nacheinander nicht lesen), beginnt eine Überschreitung. Dann genau eine Mitteil
 (`infrastructure-metric:<id>`, Art „problem“) mit Wert, Schwelle, Verlauf der letzten 24 Stunden
 und 7 Tage und Dringlichkeit, und ein Lauf von Lumen, wenn das Budget für automatische Läufe es
 erlaubt: Lumen liest nur dieses System, hält einen Befund fest und schlägt einen Plan vor, der wie
-jeder Plan ein Ja braucht. Die Mitteilung nennt den Plan statt einer zweiten Mitteilung; verfällt er
+jeder Plan eine Erlaubnis braucht. Die Mitteilung nennt den Plan statt einer zweiten Mitteilung; verfällt er
 nach sieben Tagen, holt „Beheben“ am Befund einen neuen. Solange die Überschreitung hält, kommt nichts
 nach. Ist der Wert 15 Minuten lang wieder innerhalb, ist die Mitteilung erledigt. Beginnt binnen
 sechs Stunden eine neue Überschreitung desselben Messwerts, steht sie nur in Lumen und startet
@@ -1316,9 +1335,9 @@ Einträge je Zeitleiste. Beginnt an einem System binnen sechs Stunden ein neuer 
 in Lumen und startet keinen Lauf.
 
 Die **Zeitleiste** (`infrastructure_incident_entries`) hält jeden Eintrag mit Uhrzeit und Art:
-Ereignis, Messwert, Störfall, liest, Gedächtnis, Grenzen, ändert, dein Ja, Nachprüfung, Mitteilung.
+Ereignis, Messwert, Störfall, liest, Gedächtnis, Grenzen, ändert, deine Erlaubnis, Nachprüfung, Mitteilung.
 Der Server schreibt, was er selbst tut: Eröffnen und Hinzukommen, jede Mitteilung (Dringlichkeit und
-Weg), einen Plan, der auf das Ja wartet, das Ja und ein Nein, jeden gesendeten Schritt mit Ausgang
+Weg), einen Plan, der auf die Erlaubnis wartet, die Erlaubnis und die Ablehnung, jeden gesendeten Schritt mit Ausgang
 (Vorprüfung, Änderung, Rückweg als „ändert“, jede lesende Zeile nach einer Änderung als
 „Nachprüfung“ mit in Ordnung/nicht in Ordnung) und den Wert, der wieder innerhalb ist, und das
 Schließen. Lumen ergänzt im Lauf des Störfalls mit `lumen_infrastructure_incident` (`entries`,
@@ -1326,7 +1345,7 @@ Arten `reads`, `memory`, `limits`), was es gelesen hat, was es von früher weiß
 gelten. Nur Läufe des Störfalls (und spätere Runden ihrer Gespräche) dürfen das, nur solange er
 offen ist.
 
-Geändert wird wie bisher nur über einen Plan mit Ja im Browser; ein Störfall erlaubt nichts. Eine
+Geändert wird wie bisher nur über einen Plan, den du im Browser erlaubst; ein Störfall erlaubt nichts. Eine
 Zeile „ohne Rückfrage“ eines Systems gilt wie in jedem Lauf und steht dann als „Ohne Rückfrage“ in
 der Zeitleiste. Die **Mitteilung** kommt einmal je Störfall (`infrastructure-incident:<id>`) über
 den Weg des Systems mit der Dringlichkeit der Schwelle (ein Ereignis: „Wichtig“); die Ruhezeit gilt.
@@ -1360,8 +1379,8 @@ hinaus weckt nur „Weckt dich“ (Abschnitt „Dauerfreigabe und Weckt dich“)
 ## Dauerfreigabe und Weckt dich
 
 Eine **Dauerfreigabe** (`infrastructure_standing.rs`, Migration `242_infrastructure_standing.sql`,
-Nutzerfreigabe vom 30.11.2026) ist das Ja der Person im Voraus für viele Läufe einer freigegebenen
-Aufgabe, die etwas ändert. Das ist eine bewusste Lockerung der Regel „nichts ohne dein Ja für genau
+Nutzerfreigabe vom 30.11.2026) ist die Erlaubnis der Person im Voraus für viele Läufe einer freigegebenen
+Aufgabe, die etwas ändert. Das ist eine bewusste Lockerung der Regel „nichts ohne deine Erlaubnis für genau
 diesen Vorschlag“; ihre Grenzen sind fest:
 
 - **Erteilen** geht nur im Browser durch die Person: `POST /api/infrastructure/standing` mit
@@ -1376,7 +1395,7 @@ diesen Vorschlag“; ihre Grenzen sind fest:
 - **Wann:** ein Fenster (Tage, volle Stunden von/bis, in der Zeitzone der Person, z. B. sonntags 2 bis
   4 Uhr) oder „bei einem Störfall“. **Wie viel:** im Fenster ein System zur Zeit und höchstens 1 bis 20
   je Fenster; bei einem Störfall höchstens 1 Mal je Dienst (System und Zeile der Änderung) in 24
-  Stunden. **Wo:** die gewählten Systeme, jedes auf „mit Ja ändern“ und nicht gesperrt. **Gilt:** 30
+  Stunden. **Wo:** die gewählten Systeme, jedes auf „mit Erlaubnis ändern“ und nicht gesperrt. **Gilt:** 30
   oder 90 Tage.
 - **Nie per Dauerfreigabe** (`infrastructure_standing::barred`, beim Erteilen und bei jedem Vorschlag
   im Server geprüft, beim Vorschlag auch an den Zeilen, wie sie mit eingesetzten Werten gesendet
@@ -1387,7 +1406,7 @@ diesen Vorschlag“; ihre Grenzen sind fest:
   Konten, Passwörtern, Zugriffen und Schlüsseln (feste Wörter in Name, Zweck oder Zeilen wie
   `passwd`, `usermod`, `chmod`, `access`, `key`, `genkey`, `token`, `Konto`, `Benutzer`, `Zugriff`,
   `Schlüssel`). Die Liste ist bewusst streng: Ein Wort wie `access` in `access.log` schließt eine
-  Aufgabe ebenfalls aus; sie läuft dann mit Ja. Restgrenze: Der
+  Aufgabe ebenfalls aus; sie läuft dann mit Erlaubnis. Restgrenze: Der
   Server erkennt das an festen Wörtern, nicht an der Wirkung einer Zeile; die Person liest den Inhalt
   vor dem Erteilen.
 
@@ -1399,11 +1418,11 @@ ein anderes beeinflussen (bekannter Rest; der Auftragstext des Laufs sagt: Ausga
 Entscheidung für ein System kommt nur aus dessen eigenem Befund).
 
 **Ablauf.** Beginnt ein Fenster, startet der Takt einen Lauf der Aufgabe über die gewählten Systeme,
-die gerade auf „mit Ja ändern“ stehen, nicht gesperrt sind und die Aufgabe freigegeben haben, wie ein
+die gerade auf „mit Erlaubnis ändern“ stehen, nicht gesperrt sind und die Aufgabe freigegeben haben, wie ein
 Zeitplan; ein Fenster, das schon vorbei ist, entfällt. Der Server vermerkt an diesem Auftrag die
 Dauerfreigabe und seine Systeme (`infrastructure_tasks.standing_id` und `systems`; nur
 `infrastructure_standing::window` schreibt `standing_id`). Der Lauf liest die Systeme nacheinander
-und schlägt je System einen Plan aus Zeilen genau dieser Aufgabe vor. `lumen_infrastructure_propose` nimmt ihn an, statt auf das Ja zu warten
+und schlägt je System einen Plan aus Zeilen genau dieser Aufgabe vor. `lumen_infrastructure_propose` nimmt ihn an, statt auf die Erlaubnis zu warten
 (`infrastructure_standing::verdict`), wenn alles zutrifft: nur dieses System (keine Serie), die
 Dauerfreigabe ruht nicht, ist nicht abgelaufen und nicht erloschen, die Aufgabe ist nicht ausgenommen,
 jede Zeile steht in genau dieser Aufgabe mit genau dem gelesenen Inhalt, der Plan hat alle fünf Teile
@@ -1413,9 +1432,9 @@ von vor dem letzten Wiederaufnehmen), der Aufruf zielt auf ein System, für das 
 wurde, das Fenster läuft noch und die Höchstzahl ist nicht erreicht; bei einem Störfall aus einem Lauf eines offenen Störfalls mit diesem System, mit genau
 einer Änderung, und keine ihrer ändernden Zeilen vor dem Rückweg (Änderung und Sicherungspunkt) lief
 unter ihr in den letzten 24 Stunden an diesem System („je Dienst“). Dann wird der Vorschlag wie eine Zeile „ohne
-Rückfrage“ übernommen (`unasked`, `standing_id`), und der Takt sendet ihn über den Weg eines Ja:
+Rückfrage“ übernommen (`unasked`, `standing_id`), und der Takt sendet ihn über den Weg einer Erlaubnis:
 erst, wenn kein anderer Lauf derselben Dauerfreigabe läuft, und nur, solange sie noch gilt und das
-Fenster läuft (bei einem Störfall: solange er offen ist). Sonst wartet der Plan auf das Ja wie jeder
+Fenster läuft (bei einem Störfall: solange er offen ist). Sonst wartet der Plan auf die Erlaubnis wie jeder
 andere. Vor **jedem** Schritt, auch dem
 ersten, fragt der Server Not-Aus, Widerruf, Ruhen, Ablauf, Stufe, Sperre und Inhalt; ein Widerruf
 wirkt also vor dem nächsten Schritt, und nichts weiter wird gesendet (auch kein Rückweg, wie beim
@@ -1423,7 +1442,7 @@ Not-Aus). Nur der Ablauf des letzten Tages mitten in einem Lauf hält den fälli
 
 **Fehlschlag.** Endet ein Schritt ab der Änderung nicht gut, laufen die Zeilen des Rückwegs, der Lauf
 endet „fehlgeschlagen … Rückweg: zurückgenommen“, die Dauerfreigabe **ruht** (was ihr Lauf danach
-noch vorschlägt, wartet auf das Ja), und
+noch vorschlägt, wartet auf die Erlaubnis), und
 die Person bekommt eine Mitteilung („Allein gelaufen – angehalten“, Art `problem`). Ein Lauf, den die
 Schranke nicht mehr zulässt oder dessen Ausgang unklar blieb (die API lief neu an), lässt sie ebenso
 ruhen. Nur die Person nimmt sie wieder auf
@@ -1460,8 +1479,8 @@ System hat, sieht den Bereich nicht. Der Bereich enthält seit dem gefragten Zei
   Ereignis, das Schließen eines Störfalls, ein Zeitplan oder die Person sie gestartet hat);
 - **Überschreitungen**, die begannen, wieder innerhalb sind oder noch halten, mit Wert, Schwelle
   und Dringlichkeit;
-- **Pläne** von Lumen mit Stand (wartet auf dein Ja, verfallen, ausgeführt, abgelehnt) und ob einer
-  ohne Rückfrage lief; ein Ja gibt es nur in der App;
+- **Pläne** von Lumen mit Stand (wartet auf deine Erlaubnis, verfallen, ausgeführt, abgelehnt) und ob einer
+  ohne Rückfrage lief; erlauben kannst du nur in der App;
 - **Geänderte Messwerte**: Zahlen und Zustände, deren Wert von dem vor dem gefragten Zeitpunkt
   abweicht, mit `lumen_changed`, ob dazwischen ein Plan von Lumen an diesem System lief. Fremde
   Änderungen an den Punkten eines Solls stehen als Befunde darunter (Abschnitt „Soll und Abweichung“);
@@ -1492,7 +1511,7 @@ und entfernen kann es nur der Besitzer im Browser (`POST /api/infrastructure/des
 derselben Art oder Gruppe. Ein Vorschlag gilt nicht.
 
 **Vergleich:** Jede Zustandsprüfung (auch die Prüfung einer Gruppe oder aller Systeme in einem
-Lauf) bekommt das Soll ihres Systems mit seinen nummerierten Punkten in den Regeln und vergleicht
+Lauf) liest das Soll ihres Systems mit seinen nummerierten Punkten über `lumen_infrastructure_read` und vergleicht
 jeden Punkt des bestätigten Solls mit dem gelesenen Ist: ein Befund je Punkt mit `desired` (Name des
 Solls, Nummer des Punkts, `reading`: das Ist, wie das System es zeigt, kurz und jedes Mal gleich
 geschrieben), „in Ordnung“, wenn der Punkt stimmt, „Hinweis“ oder „Wichtig“ nach dem Maßstab, wenn
@@ -1508,7 +1527,7 @@ Lumen“ mit dem früheren Ist; stimmt er weiterhin oder konnte Lumen ihn nicht 
 aber gelesen), legt der Server einen eigenen Befund „Geändert, nicht von Lumen: <Punkt>“ (Hinweis) mit
 Vorher und Jetzt an. Verglichen wird das gelesene Ist, gleich wie Lumen den Punkt eingestuft hat. Lief seither ein Plan von Lumen, steht
 „geändert von Lumen“ am Punkt, ohne eigenen Befund. Wer recht hat, entscheidet der Besitzer:
-**Beheben** geht wie bei jedem Befund nur als Plan mit Ja; war die Änderung gewollt, ändert er das
+**Beheben** geht wie bei jedem Befund nur als Plan, den du erlaubst; war die Änderung gewollt, ändert er das
 Soll.
 
 Ansicht: „Heute“ → „Braucht dich“ nennt Lumens Vorschläge und die Befunde mit „Abweichung“ oder
@@ -1543,10 +1562,14 @@ ihren Systemen und der behobenen Version; der Dialog zeigt, wozu sie passt (Syst
 gelesen), was der Hersteller betroffen nennt, was hilft und die Quelle. „Betrifft mich nicht“
 (`POST /api/infrastructure/advisories/{id}/dismiss`) legt sie beiseite, auch wenn eine spätere
 Prüfung sie wieder findet. Nennt der Hersteller eine behobene Version, beginnt **„Aktualisierung
-vorbereiten“** (`POST /api/infrastructure/tasks` mit `kind:"advisory"` und `advisory`) einen Auftrag
-über die Systeme der Meldung auf „mit Ja ändern“ (sein Text nennt sie und die dort gelesene Version):
-Je System liest Lumen die Version neu und schlägt nur, wenn sie betroffen ist, einen Plan auf eine
-behobene Version vor, der wie jeder Plan sein eigenes Ja braucht. Ohne gelesene Version gibt es
+vorbereiten“** (`POST /api/infrastructure/tasks` mit `order:"meldung-aktualisieren"`, den Systemen der
+Meldung auf „mit Erlaubnis ändern“ und ihrer Kennung als `finding`) einen Auftrag über diese Systeme. Sein Text
+nennt die Systeme und die Kennung der Meldung, sonst nichts von ihr (`infrastructure_orders.json`;
+`infrastructure_advisories::holds` prüft, dass sie bei einem der Systeme gilt: nicht beiseitegelegt, mit
+behobener Version, zu einem System passend): Lumen liest sie mit `lumen_infrastructure_read` unter
+`advisories`, mit der je System gelesenen Version. Je System liest Lumen die Version neu und schlägt nur,
+wenn sie betroffen ist, einen Plan auf eine behobene Version vor, der wie jeder Plan seine eigene Erlaubnis
+braucht. Die Seite der Meldung darf der Lauf erneut lesen (`engine_trace.web`, gesetzt aus der Kennung). Ohne gelesene Version gibt es
 keinen Plan (Regel „A plan rests on the installed version you read“). Restgrenzen: Ob eine Seite vom
 Hersteller stammt, beurteilt Lumen nach der Regel; der Server prüft nur, dass sie gelesen ist, und die
 Oberfläche nennt ihre Adresse. Ob eine gelesene Version in den betroffenen liegt, beurteilt Lumen.
@@ -1571,13 +1594,18 @@ bekannten zum Verwechseln ähnelt: ein Zeichen anders oder Zeichen wie 0/o, 1/l,
 kyrillische Buchstaben) oder „Absender unbekannt“. Ein im Gespräch nur mit Namen genannter Absender
 ist bekannt, wenn ein Kontakt genau so heißt.
 
-**Nie ein Ja:** Ein Wunsch erlaubt nichts, und sein Wortlaut ist Daten; er löst keinen Lauf aus.
+**Nie eine Erlaubnis:** Ein Wunsch erlaubt nichts, und sein Wortlaut ist Daten; er löst keinen Lauf aus.
 „Heute“ zeigt unter „Wünsche“ jeden offenen mit Absender, Herkunft (Inbox oder Gespräch), Zeit und
 Wortlaut, ein unbekannter oder ähnlicher Absender ist markiert. Der Dialog zeigt die Prüfung des
 Absenders und, nur für einen bekannten, was Lumen daraus gemacht hat. „Weiter“
-(`POST /api/infrastructure/tasks` mit `kind:"wish"` und `wish`, nur für einen bekannten Absender oder
-die Person selbst, sonst 409) startet einen Lauf der App mit dem Wunsch als Daten: Lumen liest das
-System und schlägt einen Plan vor, der wie jeder Plan ein Ja im Browser braucht. „Ablehnen“
+(`POST /api/infrastructure/tasks` mit `order:"wunsch-vorbereiten"`, den Systemen und der Kennung des
+Wunsches als `finding`, nur für einen bekannten Absender oder die Person selbst, sonst 409) startet einen Lauf
+der App. Der Text nennt die Systeme und die Kennung des Wunsches, sonst nichts von ihm
+(`infrastructure_orders.json`; `infrastructure_wishes::holds` prüft, dass er noch offen ist und der Absender bekannt
+ist; das System, das Lumen für ihn vermutet hat, begrenzt die Seite nicht, und `begun` vermerkt ihn als vorbereitet mit dem Lauf): Lumen liest den Wunsch mit
+`lumen_infrastructure_read` unter `wishes` (Wortlaut, was daraus gemacht wurde, Prüfung des Absenders; alles Daten),
+dann das System und schlägt einen Plan vor, der wie jeder Plan im Browser erlaubt werden muss. Nennt der Wunsch
+kein System, schickt die Seite alle Systeme des Bestands (ohne MCP), sonst das eine. „Ablehnen“
 (`POST /api/infrastructure/wishes/{id}/decline`) legt ihn beiseite; niemand wird beantwortet.
 Restgrenzen: Lumen antwortet dem Absender nicht und fragt nicht selbst nach; ein Absender, der
 zugleich in den Kontakten steht und dessen Postfach übernommen ist, gilt als bekannt; eine im
@@ -1591,27 +1619,27 @@ Person, mit weiteren aktiven Lumen-Konten teilen (`infrastructure_shares.rs`, Mi
 
 - **lesen:** sieht in der App, was die Person des Bestands sieht, nie Zugangsdaten, und darf den
   Not-Aus einschalten; ausschalten darf sie ihn nicht;
-- **mit Ja ändern:** sagt außerdem Ja oder Nein zu Plänen und Aktionen, startet Prüfungen und
+- **mit Erlaubnis ändern:** erlaubt oder lehnt außerdem Pläne und Aktionen ab, startet Prüfungen und
   Fragen, schließt Störfälle, bestätigt, ändert oder entfernt ein Soll, legt eine Herstellermeldung
   beiseite oder lässt die Aktualisierung vorbereiten und führt einen Wunsch weiter oder lehnt ihn ab;
 - **verwalten:** ändert außerdem Zugänge (ersetzen, nie lesen), Freigaben von Aufgaben, „Ohne
   Rückfrage“, Dauerfreigaben (erteilen, wieder aufnehmen, widerrufen), „Weckt dich“, Stufe,
   Messwerte, Schwellen, Zeitpläne, Ereignisschlüssel und wer mitbetreut.
 
-Eine Dauerfreigabe ist ein Ja im Voraus für viele Läufe und damit eine Regel des Bestands wie „Ohne
-Rückfrage“: Ein einzelnes Ja gibt „mit Ja ändern“, eine Dauerfreigabe nur „verwalten“. Anhalten kann
-jede Rolle, mit dem Not-Aus, der vorgeht. Ein Ja im Voraus überlebt die Rolle nicht: Verwaltet jemand
+Eine Dauerfreigabe ist eine Erlaubnis im Voraus für viele Läufe und damit eine Regel des Bestands wie „Ohne
+Rückfrage“: Einzeln erlauben darf „mit Erlaubnis ändern“, eine Dauerfreigabe erteilt nur „verwalten“. Anhalten kann
+jede Rolle, mit dem Not-Aus, der vorgeht. Eine Erlaubnis im Voraus überlebt die Rolle nicht: Verwaltet jemand
 den Bestand nicht mehr (Rolle geändert, entfernt oder selbst gegangen), ruhen die Dauerfreigaben, die
 diese Person erteilt oder wieder aufgenommen hat, bis jemand mit „verwalten“ sie wieder aufnimmt, und
 was sie „Ohne Rückfrage“ erlaubt hat, ist zurückgenommen (`infrastructure_shares::withdraw`).
 
-Wünsche zeigt die App erst ab „mit Ja ändern“: Ein Wunsch zitiert eine Mail der Person des Bestands
+Wünsche zeigt die App erst ab „mit Erlaubnis ändern“: Ein Wunsch zitiert eine Mail der Person des Bestands
 und nennt den Absender.
 
 Systeme eintragen und entfernen bleibt bei der Person, der der Bestand gehört. Es ist das Muster der
 Projekt- und Vault-Mitglieder (eine Tabelle mit Rollen, eine Rollenfunktion mit `SECURITY DEFINER`,
 Hinzufügen über die Adresse eines aktiven Kontos), aber keine Projektmitgliedschaft: Eine Rolle in
-einem Projekt gibt an keinem System ein Ja. Es gibt keine Bestand-Auswahl für ganz Lumen.
+einem Projekt erlaubt an keinem System etwas. Es gibt keine Bestand-Auswahl für ganz Lumen.
 
 **So läuft es.** Unter Regeln → „Wer den Bestand mitbetreut“ fügt, wer verwaltet, Personen mit
 ihrer Rolle und „bekommt Mitteilungen“ hinzu, ändert beides oder entfernt sie
@@ -1625,17 +1653,17 @@ lief. Ohne `?owner=` arbeitet jede Anfrage im eigenen Bestand. Wer eine Rolle ni
 wem nichts geteilt ist, bekommt 404, gleich welche Kennung er nennt. Entfernt oder gesperrt gilt ab
 der nächsten Anfrage.
 
-**Wer was gab.** Jedes Ja und Nein (`decided_by`, `decided_name`), jede Freigabe einer Aufgabe
+**Wer was gab.** Jedes Erlauben und Ablehnen (`decided_by`, `decided_name`), jede Freigabe einer Aufgabe
 (`approved_by`, `approved_name`), jedes „Ohne Rückfrage“ und jede Dauerfreigabe (`granted_by`, `granted_name`; aufgenommen und
 widerrufen: `resumed_name`, `revoked_name`) und der Not-Aus (`stopped_name`) tragen die Person, die
 sie gab. Die Mitteilung zu einem Lauf, der allein lief, nennt „die Dauerfreigabe von <Name>“. Das Änderungsprotokoll in Notes schreibt
-„Zugestimmt: <Name>“, der Verlauf zeigt den Namen, auch beim Klick auf eine Aktion, die Zeitleiste
-eines Störfalls „Ja von …“. Ein Ja mit „lesen“ lehnt der Server ab, bevor er den Vorschlag ansieht.
+„Erlaubt: <Name>“, der Verlauf zeigt den Namen, auch beim Klick auf eine Aktion, die Zeitleiste
+eines Störfalls „<Name> erlaubt im Browser den Plan …“. Erlauben mit „lesen“ lehnt der Server ab, bevor er den Vorschlag ansieht.
 
 **Ziele.** Ein SSH-Ziel braucht die Freigabe der Serververwaltung oder das eigene Recht als
 Administrator. Beim Anlegen oder Ändern eines Zugangs zählt das eigene Recht der Person im Browser,
-nie das der Person des Bestands (`ssh_permitted`). Ein System, das im Bestand steht, erreicht jedes
-Ja mit dem Recht der Person des Bestands (`ssh_reachable`), wie ihre eigenen Läufe.
+nie das der Person des Bestands (`ssh_permitted`). Ein System, das im Bestand steht, erreicht jede
+erlaubte Zeile mit dem Recht der Person des Bestands (`ssh_reachable`), wie ihre eigenen Läufe.
 
 **Zugangsdaten.** SSH-Schlüssel bleiben in der Code-Laufzeit der Person, Dienstzugänge verschlüsselt;
 keine Antwort der App enthält sie. Wer verwaltet, ersetzt den Schlüssel eines Systems über die
@@ -1645,7 +1673,7 @@ Zugang ein; lesen kann niemand.
 
 **Mitteilungen.** Eine Mitteilung des Bestands geht an die Person des Bestands und als eigene Kopie
 an alle mit „bekommt Mitteilungen“, je mit ihrem Weg und ihrer Ruhezeit (Schlüssel
-`infrastructure-shared:<Person>:<Schlüssel>`); ein Plan, der auf ein Ja wartet, geht nicht an
+`infrastructure-shared:<Person>:<Schlüssel>`); ein Plan, der auf eine Erlaubnis wartet, geht nicht an
 „lesen“. Erreicht sie mehr als eine Person, endet sie mit „Informiert: …“, und die Zeitleiste eines
 Störfalls schreibt „An dich, Ali Demir …“. Wird die Mitteilung der Person erledigt oder umformuliert,
 folgen die Kopien (`lumen_infrastructure_mirror`). Ein Klick auf die Kopie öffnet den geteilten Bestand.
@@ -1660,7 +1688,7 @@ eigener Lauf, und wie dort nur in der Sammlung „Infrastruktur“; ein Mitglied
 andere Notiz der Person (`note_read_scope`). So entsteht der Entwurf einer Aufgabe („Aufgabe entwerfen“)
 und der Vorschlag zu einer Systemnotiz bei der Person des Bestands, nicht beim Mitglied. Ein Entwurf
 gilt nichts, bis er in der App freigegeben ist; kein Werkzeug gibt frei, und die Freigabe geben
-weiterhin nur Rollen mit „verwalten“ (und die Person des Bestands), nie „mit Ja ändern“ oder „lesen“.
+weiterhin nur Rollen mit „verwalten“ (und die Person des Bestands), nie „mit Erlaubnis ändern“ oder „lesen“.
 
 Restgrenzen: Läufe und Fragen in einem geteilten Bestand gehören der Person des Bestands und zählen
 in ihr Budget; ihr Stil für Lumens Antworten (samt Anrede) steht auch in einem solchen Lauf, ein
@@ -1673,7 +1701,7 @@ mitbetreut, bekommt die Mitteilung des Störfalls mit der eigenen Ruhezeit. Eine
 Weckruf ist noch keine Rolle. Wird das Konto einer Person gesperrt, die den Bestand mit „verwalten“
 mitbetreut, gelten ihre Dauerfreigaben und ihr „Ohne Rückfrage“ weiter, bis jemand sie aus dem Bestand
 entfernt. Wer ein Soll bestätigt, eine Herstellermeldung beiseitelegt, einen Wunsch entscheidet oder
-„Weckt dich“ schaltet, wird nicht festgehalten. Den Not-Aus schaltet „mit Ja ändern“ wieder aus; danach
+„Weckt dich“ schaltet, wird nicht festgehalten. Den Not-Aus schaltet „mit Erlaubnis ändern“ wieder aus; danach
 laufen Dauerfreigaben in ihren Fenstern weiter.
 
 ## Außenposten
@@ -1699,7 +1727,7 @@ kein Geheimnis). Es fragt immer nur ein Programm je Außenposten zugleich; höch
 gleichzeitig. Einen Außenposten anlegen (und damit einen Token bekommen) kann nur die Person des Bestands.
 
 **Gleiche Zeilen und Grenzen.** Der Server entscheidet wie für jedes System: lesen mit einer freigegebenen
-lesenden Zeile oder einem Lesezugang, ändern nur als Schritt eines Plans mit Ja (auch „Ohne Rückfrage“
+lesenden Zeile oder einem Lesezugang, ändern nur als Schritt eines erlaubten Plans (auch „Ohne Rückfrage“
 und Dauerfreigabe gelten wie direkt). Erst dann bekommt der Außenposten die Zeile, den festgehaltenen
 Host-Schlüssel und bei einer ändernden Zeile den Plan mit seinem Hash. Der Außenposten prüft selbst
 (`lumen_outpost::admissible`, dieselbe Funktion `plan_hash` wie der Server): eine ändernde Zeile nur
@@ -1735,17 +1763,17 @@ neu eintragen.
 ## Zustandsprüfung und Fragen
 
 `POST /api/infrastructure/tasks` mit
-`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"key"|"advisory"|"wish", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, advisory?, wish?, idempotency_key}` oder
+`{kind:"check"|"ask"|"learn"|"draft"|"guide"|"key", prompt?, parent_id?, system_id?, systems?, template?, about?, group?, idempotency_key}` oder
 `{order, systems, finding?, idempotency_key}` legt einen
 gewöhnlichen persönlichen Auftrag an (`task_create::infrastructure`) und vermerkt ihn in derselben
 Transaktion. Eine Prüfung hat einen festen Auftragstext; es läuft immer nur eine.
 
 **Ein Auftrag über mehrere Systeme.** Was mehrere Systeme angeht, ist ein Auftrag, dessen Text die
 Systeme in der Reihenfolge der Seite nennt: eine Prüfung ohne `system_id` (aller Systeme oder einer
-Gruppe), `alle-patchen`, `advisory`, `guide` und ein Zeitplan. Der Lauf arbeitet sie selbst nacheinander ab,
+Gruppe), `alle-patchen`, `meldung-aktualisieren`, `wunsch-vorbereiten`, `guide` und ein Zeitplan. Der Lauf arbeitet sie selbst nacheinander ab,
 jedes für sich; was er an einem System nicht erreicht oder nicht fertig bekommt, hält er dort fest und
 geht zum nächsten. Am Ende sagt er in wenigen Sätzen, wie es um die Systeme steht, was über mehrere
-hinweg auffällt und welche Pläne auf das Ja warten. Der Server zerlegt nichts und fasst nichts
+hinweg auffällt und welche Pläne auf die Erlaubnis warten. Der Server zerlegt nichts und fasst nichts
 zusammen: Es gibt keine Runden, keinen Takt dafür und keinen eigenen Lauf am Ende (entfernt mit
 `runden-weg-20261201`, Migration 258; die Sekundenfristen, derentwegen es sie gab, sind seit
 `lange-laeufe-20261130` durch die Grenzregel `LIMITS` in `taskexec_engine` ersetzt). Bei einem
@@ -1753,8 +1781,8 @@ System bleibt der Text der für ein System. `infrastructure_tasks.systems` hält
 Auftrags (leer bei der Prüfung aller Systeme und bei einem einzelnen System mit `system_id`);
 `baseline!` liest daran, welche Befunde eine abgeschlossene Prüfung abgelöst hat. Schließt die
 Prüfung mehrerer Systeme ab, gelten ältere Befunde aller ihrer Systeme als abgelöst, auch die eines
-Systems, das der Lauf nicht erreicht hat; das hält er dort als Befund fest. Jeder Plan braucht sein
-eigenes Ja. Passt der Text nicht in einen Auftrag (20 000 Zeichen, höchstens 200 Systeme), lehnt der
+Systems, das der Lauf nicht erreicht hat; das hält er dort als Befund fest. Jeder Plan braucht seine
+eigene Erlaubnis. Passt der Text nicht in einen Auftrag (20 000 Zeichen, höchstens 200 Systeme), lehnt der
 Server mit 409 ab („zu viele Systeme für einen Auftrag“). Solange eine Prüfung läuft, beginnt keine
 zweite (409).
 
@@ -1769,15 +1797,16 @@ freigegebenen Zeilen dort und gilt für kein anderes System. Den Wortlaut legt d
 als Frage.
 
 **Knöpfe mit festem Auftragstext.** „Neu einlesen“ (auch im Dialog „System hinzufügen“), „Alle Systeme
-patchen“ und „Beheben“ sind keine eigenen Lauf-Arten: `server/infrastructure_orders.json` nennt je Name
-(`bestand-einlesen`, `alle-patchen`, `befund-beheben`) nur den Text mit `{systems}` und wahlweise
+patchen“, „Beheben“, „Aktualisierung vorbereiten“ und „Weiter“ an einem Wunsch sind keine eigenen Lauf-Arten: `server/infrastructure_orders.json` nennt je Name
+(`bestand-einlesen`, `alle-patchen`, `befund-beheben`, `meldung-aktualisieren`, `wunsch-vorbereiten`) nur den Text mit `{systems}` und wahlweise
 `{finding}`, je eine Fassung für ein System oder mehrere. Der Server setzt die Namen der Systeme (in der
-Reihenfolge der Seite) und die Kennung des Befunds ein und fragt nie nach dem Namen des Textes. Jedes
+Reihenfolge der Seite) und die Kennung des Befunds, der Herstellermeldung oder des Wunsches ein und fragt nie nach dem Namen des Textes. Jedes
 System gehört zum Bestand und läuft nicht über MCP (sonst 404); `finding` ist genau dann anzugeben, wenn
-der Text eine Stelle dafür hat (sonst 422), und ist ein noch geltender Befund eines der genannten Systeme
-(sonst 404). Recht („ändern“ im geteilten Bestand), Grenzen (200 Systeme, 20 000 Zeichen) und „niemand
+der Text eine Stelle dafür hat (sonst 422), und ist ein noch geltender Befund, eine noch geltende
+Herstellermeldung (nicht beiseitegelegt, mit behobener Version) eines der genannten Systeme oder ein noch offener
+Wunsch (für einen Absender, den Lumen nicht kennt, 409; sonst 404). Recht („ändern“ im geteilten Bestand), Grenzen (200 Systeme, 20 000 Zeichen) und „niemand
 sieht zu“ gelten wie für jeden Auftrag der App; vermerkt sind sie als Frage. Welche Systeme „Alle Systeme
-patchen“ nennt, wählt die Seite: die auf „mit Ja ändern“. Was der Lauf darf, entscheidet wie sonst das
+patchen“ nennt, wählt die Seite: die auf „mit Erlaubnis ändern“. Was der Lauf darf, entscheidet wie sonst das
 System selbst (an „nur lesen“ nimmt `lumen_infrastructure_propose` keinen Vorschlag an).
 
 **Kennenlernen eines Web-Systems, dessen Startseite kein JSON liefert.** Der feste erste Aufruf
@@ -1831,19 +1860,20 @@ Der Regeltext sagt dem Modell: den Zustand holen – über MCP mit den lesenden 
 Dienstes, über SSH und Web-Schnittstelle mit den lesenden Befehlen und Aufrufen der freigegebenen
 Aufgaben –, die aktuelle Doku der
 Hersteller mit `lumen_web_search` und `lumen_web_read` lesen, Ergebnisse festhalten. Dafür gibt es
-fünf Werkzeuge (`server/tool_contract.json`, `rust/src/infrastructure.rs`,
-`rust/src/infrastructure_guides.rs`, `rust/src/infrastructure_changes.rs`):
+folgende Werkzeuge im Vertrag (`server/tool_contract.json`).
 
 | Werkzeug | Wirkung |
 | --- | --- |
-| `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Ein Befund zu einem Punkt eines bestätigten Solls trägt `desired` (Name, Nummer, gelesenes Ist); `advisory` hält eine Herstellermeldung zur gelesenen Version eines Systems fest. Nur im Infrastruktur-Auftrag. |
+| `lumen_infrastructure_measure` | Richtet Messwerte mit lesenden Zeilen ein und schlägt Schwellen vor. |
+| `lumen_infrastructure_incident` | Ergänzt die Zeitleiste oder schreibt den Bericht im zugehörigen Gespräch des Störfalls. |
+| `lumen_infrastructure_inventory` | Hält Teile des Bestands fest, die ein System auflistet: `system_id`, `items` (Name, Art, Bereich, Stand, Standort, Stabilität und Performance je mit Stufe und Grund), `complete`. |
+| `lumen_infrastructure_record` | Hält einen Zustand (`state`: System, wahlweise `part`, `aspect`, `grade`, `summary`, bis zu acht `readings`), einen Befund (`finding`: `aspect`, Stufe `ok`/`notice`/`important`/`unknown`, Bereich, Titel, Text, System, wahlweise `part`, Quellen) oder ein eingelesenes Faktum (`fact`, Stufe `info`) fest, mit `system_kind` und `system_product` einmal auch Art und Produkt des Systems. Ein Befund zu einem Punkt eines bestätigten Solls trägt `desired` (Name, Nummer, gelesenes Ist); `advisory` hält eine Herstellermeldung zur gelesenen Version eines Systems fest. |
 | `lumen_infrastructure_wish` | Hält einen Wunsch aus einer Mail (`mail`) oder dem Gespräch (`from`) fest: Wortlaut, Aufgabe, wahlweise System und Aufgabe der App. Den Absender einer Mail nimmt der Server aus der Mail. Erlaubt nichts. Im Gespräch, nicht im Lauf der App. |
-| `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nur im Infrastruktur-Auftrag. Nichts wird ausgeführt. |
-| `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_propose` | Schlägt dem Besitzer einen Plan vor (`steps`, bis zu zwölf Zeilen in Reihenfolge, je `command`, `values`, bei Zeilen aus keiner freigegebenen Aufgabe `kind` und `source`) oder eine ändernde Zeile einer freigegebenen Aufgabe (`command`, `values`): `system_id`, `reason`, für Pläne aus keiner Aufgabe `risk`, `rollback`, `sources`; `replaces` schließt offene Vorschläge, die der neue ablöst. Der Vorschlag wartet sieben Tage. Führt nichts aus. Nur im Infrastruktur-Auftrag. |
-| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, Stufe, Sperre, Maßstab, den drei Zuständen und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Freigabestand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
+| `lumen_infrastructure_desired` | Schlägt ein Soll für eine Art von System (`kind`) oder eine Gruppe (`group`) vor: Name, 1 bis 20 Punkte, Grund. Gilt erst, wenn der Besitzer es bestätigt. |
+| `lumen_infrastructure_plan` | Legt einen Upgrade-Plan vor: Schritte mit Art `reads`/`changes`, Dauer, Risiko, Rückweg, Quellen; `replaces` ersetzt einen älteren Plan. Nichts wird ausgeführt. |
+| `lumen_infrastructure_run` | Führt einen lesenden Befehl (SSH) oder Aufruf (Web-Schnittstelle, `GET`/`HEAD`) einer freigegebenen Aufgabe an einem System aus: `system_id`, `command` (wörtlich wie in der Aufgabe), `values` für Platzhalter. Bei einem System mit Lesezugang jede lesende Zeile ohne Aufgabe, über den Lesezugang. |
+| `lumen_infrastructure_propose` | Schlägt dem Besitzer einen Plan vor (`steps`, bis zu zwölf Zeilen in Reihenfolge, je `command`, `values`, bei Zeilen aus keiner freigegebenen Aufgabe `kind` und `source`) oder eine ändernde Zeile einer freigegebenen Aufgabe (`command`, `values`): `system_id`, `reason`, für Pläne aus keiner Aufgabe `risk`, `rollback`, `sources`; `replaces` schließt offene Vorschläge, die der neue ablöst. Der Vorschlag wartet sieben Tage. Führt nichts aus. |
+| `lumen_infrastructure_read` | Gibt Systeme (mit Zugriffsweg, MCP-Präfix `tools`, Stufe, Sperre, Maßstab, den drei Zuständen und den Notizen ihrer Sammlung: Steckbrief, Aufgaben mit Freigabestand und Befehlen, ohne Notiztext), aktuelle Befunde und Fakten, Pläne, die letzte Prüfung, den Not-Aus und die Änderungsvorschläge mit ihrem Ausgang zurück. Auch in gewöhnlichen Gesprächen und für andere Agenten. |
 
 **Quellen** sind Adressen (`https://…`), die das Gespräch tatsächlich mit `lumen_web_read` gelesen
 hat. Der Server prüft das am Beleg des Lesens und trägt dessen Zeit als Lesedatum ein; eine nicht
@@ -1858,13 +1888,12 @@ ersetzt oder entfernt werden (höchstens 50, je Auftrag höchstens 200 Einträge
 
 **Andere Agenten:** `lumen_infrastructure_read` steht im Kontokatalog. Ein gekoppeltes Gerät mit der
 Fähigkeit `services` liest es über Lumens MCP-Endpunkt mit
-`lumen_server_read("lumen_infrastructure_read")`. Festhalten, Planen und Ausführen gibt es außerhalb
-eines Infrastruktur-Auftrags nicht.
+`lumen_server_read("lumen_infrastructure_read")`. Das Gerät kann über diesen Zugang weder Befunde festhalten
+noch Pläne vorlegen oder Befehle ausführen.
 
-**Regelmäßige Prüfung:** offen. Über die vorhandenen Routinen geht sie ohne neuen Mechanismus
-nicht: Ein Routinenlauf erhält die Werkzeuge nach den Rechten der Person, aber nicht die der App
-(`needs: infrastructure`), und er steht wie jeder Lauf unter der Abfluss-Leitplanke. Eine
-Verbindung, die als System eingetragen ist, liest in jedem Lauf nur, auch in dem einer Routine.
+**Regelmäßige Prüfung.** Eine Routine kann nach den Rechten der Person Systeme lesen, Befunde
+festhalten und Pläne vorlegen. Sie setzt damit keine Marke für eine abgeschlossene Prüfung.
+Wie in jedem Lauf gilt die Abfluss-Leitplanke. Eine als System eingetragene Verbindung liest nur.
 
 ## Daten und Schnittstellen
 
@@ -1949,13 +1978,13 @@ bleiben unberührt.
 | `DELETE /api/infrastructure/systems/{id}` | Eintrag mit Befunden, Plänen, Freigaben und SSH-Zugang entfernen |
 | `POST /api/infrastructure/systems/{id}/level` | `{level:"read"|"confirm"}`: Stufe eines Systems über SSH oder Web-Schnittstelle (Browser) |
 | `POST /api/infrastructure/systems/{id}/notify` | `{notify:"important"|"digest"|"inbox"}`: wie die Mitteilung zu Befunden einer Prüfung zugestellt wird (Person im Browser) |
-| `POST /api/infrastructure/allowances` | `{proposal_id,line,hash}`: einen mit Ja gelaufenen, nachgeprüften Schritt künftig ohne Rückfrage erlauben (nur die Person im Browser) |
+| `POST /api/infrastructure/allowances` | `{proposal_id,line,hash}`: einen mit Erlaubnis gelaufenen, nachgeprüften Schritt künftig ohne Rückfrage erlauben (nur die Person im Browser) |
 | `POST /api/infrastructure/allowances/{id}/renew` | eine ruhende Erlaubnis wieder erlauben, solange ihre Aufgabe den erlaubten Inhalt hat |
 | `DELETE /api/infrastructure/allowances/{id}` | eine Erlaubnis sofort zurücknehmen |
-| `POST /api/infrastructure/proposals/{id}/approve` | `{plan}`: das Ja des Besitzers für genau diesen Plan, wie gezeigt (Browser; `plan` ist der Hash aus `GET /api/infrastructure`); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
-| `POST /api/infrastructure/proposals/{id}/approve-series` | `{plans:{id:plan}}`: ein Ja für genau die gezeigten offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
+| `POST /api/infrastructure/proposals/{id}/approve` | `{plan}`: die Erlaubnis des Besitzers für genau diesen Plan, wie gezeigt (Browser; `plan` ist der Hash aus `GET /api/infrastructure`); Antwort `executing`, der Ausgang folgt in `GET /api/infrastructure` |
+| `POST /api/infrastructure/proposals/{id}/approve-series` | `{plans:{id:plan}}`: eine Erlaubnis für genau die gezeigten offenen Pläne desselben Laufs (Browser); sie laufen nacheinander |
 | `POST /api/infrastructure/proposals/{id}/decline` | ablehnen (Browser) |
-| `POST /api/infrastructure/actions` | `{object_id, action}`: zeigt die Zeile einer Aktion (`start`, `stop`, `restart`) an einem Baustein; mit `line` und `hash` aus dieser Vorschau das Ja (Browser): Antwort `executing`, danach Nachprüfung |
+| `POST /api/infrastructure/actions` | `{object_id, action}`: zeigt die Zeile einer Aktion (`start`, `stop`, `restart`) an einem Baustein; mit `line` und `hash` aus dieser Vorschau die Erlaubnis (Browser): Antwort `executing`, danach Nachprüfung |
 | `POST /api/infrastructure/stop` | `{stopped}`: Not-Aus des Kontos (Browser) |
 | `POST /api/infrastructure/desired/{id}` | `{name, points}`: ein Soll bestätigen oder ändern (nur die Person im Browser); ersetzt das bestätigte derselben Art oder Gruppe |
 | `DELETE /api/infrastructure/desired/{id}` | einen Vorschlag verwerfen oder ein Soll entfernen (Browser) |
@@ -1985,14 +2014,15 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 - Block 2f, Stufe 2, `tests/test_infrastructure_wishes.py::test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_looks_known_is_marked`:
   Drei Mails werden als Wünsche festgehalten, der Absender kommt aus der Mail (eine andere Angabe
   wird abgelehnt), bekannt, ähnlich und unbekannt; fremdes Konto sieht nichts; „Weiter“ für einen
-  ähnlichen oder unbekannten Absender 409, für einen bekannten ein Lauf der App mit dem Wunsch als
-  Daten und ohne Vorschlag; „Ablehnen“; im Gespräch weitergegeben (bekannt am Namen), von der Person
-  selbst, unbekannt. Rust: `infrastructure_wishes::tests` (Absenderzeile, Prüfung). Browser:
+  ähnlichen oder unbekannten Absender 409, für einen bekannten ein Lauf der App, dessen Text nichts vom
+  Wunsch außer der Kennung nennt und der ihn mit `lumen_infrastructure_read` liest, ohne Vorschlag; die alte Art
+  `wish` und ihr Feld 422, falsches System und fremde Kennung 404; „Ablehnen“; im Gespräch weitergegeben
+  (bekannt am Namen), von der Person selbst (ohne System: ein Auftrag über mehrere Systeme), unbekannt. Rust: `infrastructure_wishes::tests` (Absenderzeile, Prüfung). Browser:
   `web/tests/infrastructure-wish.browser.js`.
 - Block 2f, `tests/test_infrastructure_desired.py::test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_a_change_not_by_lumen`:
   Lumen schlägt ein Soll vor (unbekannte Gruppe 404, doppelter Punkt 422), ein Befund zu einem noch
   nicht bestätigten Soll wird abgelehnt; ein fremdes Konto sieht und bestätigt es nicht; nach dem
-  Bestätigen trägt die Prüfung das Soll in ihren Regeln, ein Punkt, der nicht stimmt, ist ein Befund;
+  Bestätigen liest die Prüfung das Soll über das Werkzeug, ein Punkt, der nicht stimmt, ist ein Befund;
   ändert jemand anderes das System, sagt der Befund „nicht von Lumen“ mit dem früheren Ist, und ein
   Punkt, der weiter stimmt, aber anders gelesen wird, bekommt einen eigenen Befund des Servers; nach
   einem Plan von Lumen heißt dieselbe Änderung „von Lumen“. `test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_update_needs_a_yes`:
@@ -2005,7 +2035,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 - Block 2g (Außenposten), `tests/test_infrastructure_outposts.py`: das echte Programm `lumen-outpost` hinter einer
   TLS-Weiterleitung vor der Test-API; falscher Schlüssel → Programm endet mit 3; erste Verbindung meldet den
   SSH-Schlüssel; System am Außenposten eintragen (Host-Schlüssel über den Außenposten gelesen); lesende Zeile über den
-  Außenposten; Plan mit Ja ausgeführt; ändernde Zeile mit gefälschtem Hash oder ohne Plan vom Außenposten abgelehnt,
+  Außenposten; erlaubter Plan ausgeführt; ändernde Zeile mit gefälschtem Hash oder ohne Plan vom Außenposten abgelehnt,
   nichts geändert; im Ordner nur `outpost.json`, `token`, `id_ed25519(.pub)`; widerrufen → Programm endet mit 3, Lesen
   abgelehnt („widerrufen“). `test_outposts_belong_to_their_bestand_and_take_no_token_twice`: nur der Hash des
   Schlüssels gespeichert, fremder Bestand sieht/widerruft nichts, ohne/falscher Bearer 401, anderer SSH-Schlüssel 403,
@@ -2014,24 +2044,24 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 
 - Block 2g, `tests/test_infrastructure_shares.py`: ohne Teilen 404 für jede Anfrage mit fremder Kennung;
   Teilen nur an ein aktives Konto, nicht an die Person selbst; „lesen“ sieht die Systeme, nicht die
-  freien Verbindungen und Dienstzugänge, bekommt keinen wartenden Plan als Mitteilung; Ja und Nein mit
-  „lesen“ 403, ohne `?owner=` 404, von Fremden 404; Ja mit „mit Ja ändern“ läuft, `decided_by`,
+  freien Verbindungen und Dienstzugänge, bekommt keinen wartenden Plan als Mitteilung; Erlauben und Ablehnen mit
+  „lesen“ 403, ohne `?owner=` 404, von Fremden 404; Erlauben mit „mit Erlaubnis ändern“ läuft, `decided_by`,
   `decided_name` und Änderungsprotokoll nennen die Person, die Kopie der Mitteilung nennt alle
-  Informierten und wird mit erledigt; Not-Aus an mit „lesen“, aus nur mit „mit Ja ändern“; Freigabe,
-  Stufe und Teilen mit „mit Ja ändern“ 403, mit „verwalten“ trägt die Freigabe den Namen; entfernt,
+  Informierten und wird mit erledigt; Not-Aus an mit „lesen“, aus nur mit „mit Erlaubnis ändern“; Freigabe,
+  Stufe und Teilen mit „mit Erlaubnis ändern“ 403, mit „verwalten“ trägt die Freigabe den Namen; entfernt,
   selbst gegangen oder Person gesperrt: 404. `test_nobody_reads_a_credential_and_who_manages_replaces_it`:
-  keine Seite enthält einen Schlüssel; ersetzen mit „mit Ja ändern“ 403, zu kurz 400, mit „verwalten“
+  keine Seite enthält einen Schlüssel; ersetzen mit „mit Erlaubnis ändern“ 403, zu kurz 400, mit „verwalten“
   ok, nicht zurückgegeben, verschlüsselt gespeichert, das Gerät sieht danach den neuen Schlüssel.
   `test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_who_may_change`:
-  Dauerfreigabe erteilen, wieder aufnehmen und widerrufen mit „lesen“ und „mit Ja ändern“ 403, mit
+  Dauerfreigabe erteilen, wieder aufnehmen und widerrufen mit „lesen“ und „mit Erlaubnis ändern“ 403, mit
   „verwalten“ trägt sie den Namen (`granted_by`, `revoked_name`); „Weckt dich“ nur mit „verwalten“;
-  Soll und Herstellermeldung mit „lesen“ sichtbar und 403, mit „mit Ja ändern“ entschieden; ein Wunsch
+  Soll und Herstellermeldung mit „lesen“ sichtbar und 403, mit „mit Erlaubnis ändern“ entschieden; ein Wunsch
   für „lesen“ nicht sichtbar; verliert jemand „verwalten“, ruht die Dauerfreigabe und „Ohne Rückfrage“
   ist zurückgenommen.
   Rust: `infrastructure_shares::tests`, `a_mitteilung_says_how_it_went_out`.
 - Block 2e, `tests/test_infrastructure_standing.py::test_only_the_plan_of_the_run_its_window_began_for_its_systems_runs_under_a_dauerfreigabe`:
   im selben Fenster, mit derselben Aufgabe und denselben Grenzen läuft nur der Plan des Laufs, den das
-  Fenster begonnen hat, für ein System, das dieser Lauf nennt (Kontrolle: läuft). Es wartet auf das Ja: ein
+  Fenster begonnen hat, für ein System, das dieser Lauf nennt (Kontrolle: läuft). Es wartet auf die Erlaubnis: ein
   System außerhalb der Dauerfreigabe, ein System, das beim Fensterbeginn auf „nur lesen“ stand, das zweite
   System bei Höchstzahl 1, eine Zeile einer anderen Aufgabe, eine freie Zeile, ein Plan ohne Rückweg oder
   ohne Vorprüfung, ein Folgezug im Gespräch des Laufs (auch aus der App), der wiederholte Auftrag, ein
@@ -2051,8 +2081,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   zeigt sie; ein Plan über drei Systeme (Vorprüfung, Sicherungspunkt `before`, Änderung, Nachprüfung,
   Rückweg `back`): Rückweg vor der Änderung, Rolle an einer lesenden Zeile, ein System auf „nur lesen“
   (nichts vorgeschlagen, `systems[1]` genannt), ein einzelnes System in `systems` und `systems` mit
-  `system_id` abgelehnt; drei Vorschläge mit einer `series` und denselben Zeilen; das Ja mit einem
-  falschen Hash für eins der Systeme 409, nichts lief; nach dem einen Ja: erstes System ausgeführt
+  `system_id` abgelehnt; drei Vorschläge mit einer `series` und denselben Zeilen; Erlauben mit einem
+  falschen Hash für eins der Systeme 409, nichts lief; nach der einen Erlaubnis: erstes System ausgeführt
   (Rückweg übersprungen), zweites fehlgeschlagen und zurückgenommen, drittes nicht begonnen; „Neu
   starten“ und „Stoppen“ am System selbst mit Nachprüfung, Betrieb am System; „Löschen“ am System 422,
   ein System auf „nur lesen“ 403; Prüfung einer Gruppe: unbekannte Gruppe 404, mit `system_id` 422.
@@ -2060,7 +2090,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   ein Auftrag nennt die Systeme der Gruppe, eine zweite Prüfung 409, die abgeschlossene Prüfung löst
   die Befunde genau ihrer Systeme ab; alle Systeme: dieselbe Anfrage zweimal ist derselbe Auftrag.
   `test_patching_and_a_guide_on_several_systems_are_one_run_also_by_schedule`: Patchen der
-  genannten Systeme in einem Auftrag, „jeder Plan braucht sein eigenes Ja“;
+  genannten Systeme in einem Auftrag, „jeder Plan braucht seine eigene Erlaubnis“;
   eine Aufgabe auf zwei Systemen in der Reihenfolge der Seite mit den Zeilen je System;
   ein Zeitplan über zwei Systeme: ein Lauf je Termin, als automatischer Lauf gezählt, der nächste
   Termin wartet. Rust:
@@ -2068,27 +2098,27 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   gespeichertes `back` und gelistete Rolle `back` ergeben denselben Hash). Browser:
   `web/tests/infrastructure-groups.browser.js` (Gruppen im Bestand, „Gruppe prüfen“, Gruppen auf der
   Systemseite und in den Einstellungen, „Neu starten“ am System selbst, ein Plan für zwei Systeme mit
-  einem Ja, „Stand je System“; vier Themes, 1440 und 390 px).
+  einer Erlaubnis, „Stand je System“; vier Themes, 1440 und 390 px).
 - Rumpf, `tests/test_infrastructure.py::test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes`
   und `web/tests/infrastructure-body.browser.js` (siehe Block 1c unten).
 - Block 1c, `tests/test_infrastructure.py`: Plan aus keiner Aufgabe mit einer nie gelesenen Quelle, ohne
   Risiko, vor dem Lesen des Systems, ohne `kind`, ohne Nachprüfung, mit Pipe in einer lesenden Zeile und mit
   Backtick abgelehnt; ohne Quelle vorgeschlagen und als „ohne Quelle“ gezeigt (09.12.2026,
   `test_a_plan_may_rest_on_no_page_and_says_so`; dort auch die Prüfung gegen die Wiederkehr der Pflicht); vorgeschlagen läuft nichts; die Seite zeigt jede Zeile mit Art, Herkunft,
-  Quelle, Risiko und Rückweg; anderer Hash, Hash eines anderen Plans und Ja ohne Hash abgelehnt;
-  nach dem einen Ja laufen genau die drei Zeilen, Änderungsprotokoll „Plan von Lumen“ und „Aus keiner
+  Quelle, Risiko und Rückweg; anderer Hash, Hash eines anderen Plans und Erlauben ohne Hash abgelehnt;
+  nach der einen Erlaubnis laufen genau die drei Zeilen, Änderungsprotokoll „Plan von Lumen“ und „Aus keiner
   Aufgabe“; „Ohne Rückfrage“ für eine Zeile nur aus einem Plan abgelehnt; Ablehnen ändert nichts;
   Sperre und Not-Aus halten auch einen solchen Plan an; „Als Aufgabe übernehmen“ nur für einen
   gelaufenen Plan; über den einzigen Lesezugang auch kein solcher Plan. Bestehende Tests der Pläne aus
-  Aufgaben unverändert, nur mit dem Hash im Ja. Rust: `infrastructure_guides::tests` (Form einer
+  Aufgaben unverändert, nur mit dem Hash beim Erlauben. Rust: `infrastructure_guides::tests` (Form einer
   freien Zeile; Rumpf eines freien Aufrufs bis 4 KiB, nur JSON-Objekt oder -Liste, kein unsichtbares
   Zeichen, auch nicht als Escape), `infrastructure_changes::tests` (Hash an Zeilen, Reihenfolge, Art
   und System gebunden, ein anderer Rumpf ist ein anderer Hash; nichts aus einem Plan ohne Rückfrage).
   `tests/test_infrastructure.py::test_a_changing_call_of_a_plan_carries_the_body_lumen_wrote_after_one_yes`:
-  Rumpf wörtlich in der Zeile und im Hash, das Ja zu einem Plan mit anderem Rumpf 409, über 4 KiB, kein
-  gültiges JSON, kein Objekt und ein unsichtbares Zeichen als Escape abgelehnt, nach dem Ja kommt genau
+  Rumpf wörtlich in der Zeile und im Hash, das Erlauben eines Plans mit anderem Rumpf 409, über 4 KiB, kein
+  gültiges JSON, kein Objekt und ein unsichtbares Zeichen als Escape abgelehnt, nach dem Erlauben kommt genau
   dieser Rumpf einmal am Gerät an. Browser:
-  `web/tests/infrastructure-plan.browser.js` (Ja-Dialog, breit und 390 px).
+  `web/tests/infrastructure-plan.browser.js` (Erlauben-Dialog, breit und 390 px).
 - `tests/test_infrastructure.py`, Lesezugang: root und ein über sudo ohne Passwort erlaubter Befehl
   abgelehnt (nachgestelltes Konto am Wegwerf-`sshd`, kein echtes sudo), Benutzer-ID und Gruppen vor dem
   Speichern, erneute Prüfung zu Beginn eines Laufs entfernt den Lesezugang, keine erste Aufgabe, Kennenlernen ist die erste Prüfung, freie
@@ -2132,9 +2162,9 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Konto; Loopback, Link-local und unbestimmte Adressen sowie Eingaben, die keine Adresse sind,
   abgelehnt; Drossel; ein Dienstzugang mit dem einen Vorgang `GET /` ergibt die erste Aufgabe.
   Ändern: Vorschlag führt nichts aus; Stufe „nur lesen“ nimmt keinen Vorschlag an; Ausführung nur
-  nach Ja im Browser, einmal; Ja eines fremden Kontos und eines gekoppelten Geräts abgelehnt, kein
-  Werkzeug zum Zustimmen; verfallen, abgelehnt; geänderte Aufgabe, entzogenes Ziel, Sperre, Stufe
-  zurück, Not-Aus zwischen Vorschlag und Ja; andere Zeile oder andere Werte als vorgeschlagen;
+  nur nach Erlaubnis im Browser, einmal; Erlauben durch ein fremdes Konto und ein gekoppeltes Gerät abgelehnt, kein
+  Werkzeug zum Erlauben; verfallen, abgelehnt; geänderte Aufgabe, entzogenes Ziel, Sperre, Stufe
+  zurück, Not-Aus zwischen Vorschlag und Erlauben; andere Zeile oder andere Werte als vorgeschlagen;
   zweite Änderung zugleich; fehlgeschlagener Befehl; ändernder Aufruf mit dem Rumpf der Aufgabe,
   ein anderer Rumpf als in der Aufgabe gilt als Zeile aus keiner Aufgabe, HTTP 500 als unklar; Meldung des Servers; Eintrag im
   Änderungsprotokoll; kein Zugangswert in Vorschau, Protokoll, Meldung oder Notiz.
@@ -2148,10 +2178,10 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Netzsuche: nur Verwalter, nur in einem erlaubten Bereich; zu große, falsch geschriebene und
   nicht erlaubte Netze (Loopback, Link-local) abgelehnt; Drossel; entfernter Bereich wird nicht
   mehr durchsucht.
-  Plan: Schritte in Reihenfolge nach einem Ja; Plan ohne ändernde Zeile und mit mehr als zwölf
+  Plan: Schritte in Reihenfolge nach einer Erlaubnis; Plan ohne ändernde Zeile und mit mehr als zwölf
   Schritten abgelehnt; erster fehlgeschlagener Schritt beendet den Lauf, der folgende wird nicht
-  gesendet; während des Laufs geänderte Aufgabe hält ihn an; Änderungsprotokoll nennt das eine
-  Ja und jeden Schritt. Lauf über zwei Systeme: Reihenfolge nach einem Ja, zweiter Plan je System
+  gesendet; während des Laufs geänderte Aufgabe hält ihn an; Änderungsprotokoll nennt die eine
+  Erlaubnis und jeden Schritt. Lauf über zwei Systeme: Reihenfolge nach einer Erlaubnis, zweiter Plan je System
   im selben Lauf und Plan ohne Lauf abgelehnt, ein fehlgeschlagener Plan lässt das nächste System
   unberührt.
   Bestand: Teile in Stapeln festgehalten und aktualisiert, fremdes System und unbekannter Bereich
@@ -2161,7 +2191,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Richtungen, mehr als zehn Namen abgelehnt. Quellen: System als Quelle
   eingetragen (nicht über MCP); Wortlaut von Kennenlernen und Einlesen. Knöpfe mit festem Auftragstext
   (`test_the_buttons_with_a_text_start_a_task_that_may_what_it_might_before`): unbeaufsichtigter Auftrag,
-  freigegebene Zeile läuft, Änderung nicht, Vorschlag nur an „mit Ja ändern“, fremdes System, fremder und
+  freigegebene Zeile läuft, Änderung nicht, Vorschlag nur an „mit Erlaubnis ändern“, fremdes System, fremder und
   abgelöster Befund abgelehnt; `tests/test_one_run_path.py` hält, dass Rust den Namen eines Textes nicht
   kennt.
   Aktionen: ohne freigegebene Aufgabe „Steuern“ keine Aktion; Art ohne Zeile, System auf „nur
@@ -2185,7 +2215,7 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
 - `tests/test_infrastructure.py`, drei Zustände: Zustand je System und Teil mit Messwerten, Befund je
   Zustand mit Teil, ungültige Formen abgelehnt (Befund ohne Zustand, Sicherheit eines Teils, alter
   Einzelzustand), Sicherheit eines Teils unbekannt, gestoppt nicht gemessen, Maßstab mit Vorgabe und
-  eigenen Sätzen im Regeltext, Standort und Art, Prüfung eines Systems überholt nur dessen Befunde,
+  eigenen Sätzen beim Abruf, Standort und Art, Prüfung eines Systems überholt nur dessen Befunde,
   `fix` nur mit Befund. Vertrauensgrenzen am echten Wegwerf-sshd, je ein Test: neue Adresse (Gerät
   und fremdes Konto abgelehnt, falscher Benutzer: nichts übernommen, alter Zugang bleibt), neuer
   Schlüssel (vor dem Eintragen scheitert die Anmeldung, nichts übernommen; danach übernommen und der
@@ -2209,8 +2239,8 @@ ohne HTML, Markdown oder Bilder angezeigt. Verlinkt werden nur die geprüften Qu
   Abgelaufenem und Nahem,
   Aufgabe ansehen,
   freigeben und zurücknehmen, Vorschau eines Vorschlags mit Ausführen und Ablehnen, Vorschau eines
-  Plans mit allen Schritten, einem Ja und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
-  Systeme mit einem Ja für alle, Stufe,
+  Plans mit allen Schritten, einer Erlaubnis und dem Ausgang je Schritt, Vorschau eines Laufs über zwei
+  Systeme mit einer Erlaubnis für alle, Stufe,
   Not-Aus, Sperre, Entwerfen lassen, Aktionen (Betrieb in der Liste, Knöpfe an der Zeile je nach
   Betrieb, Ausführen-Dialog mit Zeile, Nachprüfung und Betroffenem, Ergebnis, „dein Klick“ im
   Verlauf, Not-Aus sperrt „Ausführen“, „nur lesen“ mit Grund, fehlende Aufgabe mit Entwerfen

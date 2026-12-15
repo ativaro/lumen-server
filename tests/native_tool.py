@@ -53,7 +53,7 @@ invoke = execute
 
 
 # Tools that wait on the private runtime hold no task lock and get its own deadline.
-RUNTIME_TOOLS = ("lumen_code_ports", "lumen_code_git", "lumen_code_process_")
+RUNTIME_TOOLS = ("lumen_code_ports", "lumen_code_git")
 
 
 def _photo_diagnostics(raw, task):
@@ -191,6 +191,7 @@ def _run(name, invocation, *, mode="tool"):
     env = {
         key: os.environ[key]
         for key in (
+            "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
             "LUMEN_DATABASE_URL",
             "LUMEN_ORIGIN",
             "LUMEN_DATA",
@@ -212,8 +213,8 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_INBOX_MICROSOFT_CLIENT_SECRET",
             "LUMEN_INBOX_MICROSOFT_TENANT",
             "LUMEN_SERVICE_ORIGINS",
-            "LUMEN_AUTOMATIC_MODEL_MAX",
-            "LUMEN_AUTOMATIC_MODEL_BUDGET",
+            "LUMEN_AUTOMATIC_MODEL_TOKENS_MAX",
+            "LUMEN_AUTOMATIC_MODEL_TOKENS",
             "LUMEN_CODE_RUNTIME_URL",
             "LUMEN_CODE_RUNTIME_TOKEN",
             "LUMEN_CODE_RUNTIME_TOKEN_FILE",
@@ -251,7 +252,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=200 if name.startswith(RUNTIME_TOOLS) else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode == "photo-publish" else 20,
+            timeout=200 if name.startswith(RUNTIME_TOOLS) else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode in ("photo-publish", "inbox-draft") else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)

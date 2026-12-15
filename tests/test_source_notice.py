@@ -37,7 +37,7 @@ def test_the_source_address_is_set():
 
 def test_the_link_is_on_the_sign_in_page_and_in_settings_about():
     main = (ROOT / "web/src/main.tsx").read_text()
-    assert LINK in main[main.index("function Auth(") : main.index("type AppProfile")]
+    assert LINK in main[main.index("function Auth(") : main.index("function App() {")]
     assert LINK in (ROOT / "web/src/settings.tsx").read_text()
     assert (ROOT / "deploy/Dockerfile.web").read_text().count("COPY licenses /srv/notices\n") == 1
 

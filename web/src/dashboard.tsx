@@ -10,9 +10,11 @@ import {
   Languages,
   LockKeyhole,
   Monitor,
+  Smartphone,
   Server,
   ShieldCheck,
 } from "lucide-react";
+import { mobileSessionStatus } from "./mobile-device-details";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import about from "../../server/lumen_about.json";
@@ -42,6 +44,8 @@ export function AppCatalog({
 type Device = {
   id: string;
   name: string;
+  kind?: string;
+  session_active?: boolean;
   revoked: boolean;
   last_seen: string | null;
   last_backup: string | null;
@@ -231,17 +235,21 @@ export function Dashboard({
                   onClick={() => go("devices")}
                 >
                   <span className="device-icon">
-                    <Monitor size={24} />
+                    {d.kind === "mobile" ? <Smartphone size={24} /> : <Monitor size={24} />}
                   </span>
                   <span>
                     <strong>{d.name}</strong>
                     <small>
-                      <i className={online(d) ? "dot" : "dot offline"} />
-                      {online(d)
-                        ? "Online · Lumen Desktop"
-                        : d.last_seen
-                          ? tr("Zuletzt: ") + when(d.last_seen)
-                          : tr("Wartet auf erste Verbindung")}
+                      {d.kind === "mobile" ? tr(mobileSessionStatus(d.session_active)) : (
+                        <>
+                          <i className={online(d) ? "dot" : "dot offline"} />
+                          {online(d)
+                            ? "Online · Lumen Desktop"
+                            : d.last_seen
+                              ? tr("Zuletzt: ") + when(d.last_seen)
+                              : tr("Wartet auf erste Verbindung")}
+                        </>
+                      )}
                     </small>
                   </span>
                   <ChevronRight size={16} />

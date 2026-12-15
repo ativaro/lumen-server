@@ -161,7 +161,7 @@ pub(crate) async fn advance(
     if command == "approve" && (node["kind"] != "approval" || run["state"] != "waiting_approval") {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Keine Bestätigung angefordert.",
+            "Keine Erlaubnis angefordert.",
         ));
     }
     let before = run.clone();
@@ -226,7 +226,7 @@ pub(crate) async fn advance(
     let previous = run["value"]["context"].clone();
     if command == "approve" {
         let mut context = previous;
-        context["approval"] = json!("Bestätigt");
+        context["approval"] = json!("Erlaubt");
         run["state"] = json!("running");
         finish(&mut run, context)?;
         crate::code_block_triggers::completed(tx, &run).await?;
@@ -304,7 +304,12 @@ pub(crate) async fn advance(
                     prompt.push_str(&crate::file_upload::python_json(&json!({"instruction":instruction,"input":previous})));
                     if prompt.chars().count()>20000{return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE,"Lumen-Schritt und Eingabe sind zu groß. Zuerst zusammenfassen oder begrenzen."));}
                     let key=format!("block:{}:{}:{}",run["id"].as_str().ok_or_else(invalid)?,crate::code_tree::effect_key(&node,&previous)?,step["attempt"].as_u64().ok_or_else(invalid)?);
-                    let id=if testing{crate::translate::enqueue(tx,&prompt,&prompt,&key,crate::task_create::Start::Clock).await?.0}else{crate::project_runs::queue(tx,&prompt,&[],&json!([]),&key,db.origin(),None,crate::task_create::Start::Clock).await?};
+                    let title=node["title"].as_str().ok_or_else(invalid)?;
+                    let id=if testing{
+                        let (id,created)=crate::translate::enqueue(tx,&prompt,&prompt,&key,crate::task_create::Start::Clock).await?;
+                        if created {sqlx::query("UPDATE tasks SET title=$2 WHERE id=$1").bind(id).bind(title.chars().take(100).collect::<String>()).execute(tx.connection()).await?;}
+                        id
+                    }else{crate::task_create::queue(tx,&prompt,Some(title),&[],&json!([]),&key,db.origin(),None,crate::task_create::Start::Clock).await?};
                     run["value"]["steps"][cursor]["task_id"]=json!(id);
                     sqlx::query("UPDATE code_library SET last_used=now(),last_task=$1 WHERE id=$2").bind(id).bind(proof.entry).execute(tx.connection()).await?;
                     crate::code_flow::child(tx,&run,&node).await?;

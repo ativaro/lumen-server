@@ -32,7 +32,7 @@ def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch,
     query = {}
     assert owner.get("/api/files", params=query).json() == []
     found = owner.get("/api/search", params={**query, "q": "Gedächtnis"}).json()["groups"]
-    assert [group["hits"] for group in found] == [[]] * 4
+    assert [group["hits"] for group in found] == [[]] * 8
     for item in (context, attachment):
         path = "/api/files/" + item["id"]
         assert owner.get(path + "/content").status_code == 200

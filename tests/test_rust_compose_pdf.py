@@ -69,10 +69,14 @@ def test_native_pdf_stream_limit_and_mobile_deny_publish_nothing(ready,request):
         assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(ready['user']['id'],)).fetchone()['n']==0
 
 
-def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,request,monkeypatch):
+@pytest.mark.parametrize('english', [False, True])
+def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,request,monkeypatch,english):
     import json
     from test_rust_document_export import text
     import native_worker as task_execution
+    ready['owner'].put('/api/sync-preferences', json={
+        'revision': 0, 'enabled': False, 'profile': {'language': 'en' if english else 'de'},
+    }).raise_for_status()
     rust=request.getfixturevalue('rust_server')
     created=submit(rust,ready)
     assert created.status_code==200,created.text
@@ -88,6 +92,9 @@ def test_native_pdf_upload_runs_actual_queue_layout_and_publication(ready,reques
     details=rust.get(path,headers=auth(ready['client']))
     assert details.status_code==200,details.text
     assert details.json()['state']=='completed',details.json()['error']
+    with connection() as db:
+        assert db.execute('SELECT result FROM tasks WHERE id=%s', (created.json()['id'],)).fetchone()['result'] == (
+            'PDF ready.' if english else 'PDF fertig.')
     assert calls and all(0<row['scale']<1 for row in details.json()['layout']['reduced'])
     output=rust.get(path+'/result',headers=auth(ready['client']))
     assert output.status_code==200,output.text

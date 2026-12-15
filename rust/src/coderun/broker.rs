@@ -1,5 +1,5 @@
-//! The authenticated execution broker of one project: its jobs run on the selected SSH target, the
-//! sandboxed engine reaches it only through a loopback port and its own token.
+//! The authenticated execution broker of one project: its jobs run on Lumen's computer or on the selected
+//! SSH target, the sandboxed engine reaches it only through a loopback port and its own token.
 use super::{
     Failure, Outcome,
     targets::{Registry, arguments},
@@ -70,32 +70,40 @@ impl Broker {
         token: String,
         settings: String,
     ) -> Outcome<Arc<Self>> {
-        let (identity, configuration) = registry
-            .selected(project)?
-            .ok_or_else(|| value("SSH target is no longer available for this account"))?;
+        // Without a selected SSH target the commands run on Lumen's computer, in the project folder.
+        let (identity, configuration) = registry.selected(project)?.unwrap_or_default();
         let (target, build) = (identity.clone(), mode == "build");
+        // The HOME of the project's commands there, beside its files so that caches stay out of them.
+        let home = project.join("home");
         let launch: Launch = Box::new(move |command, cwd, environment| {
             if !build {
                 return Err(value("External commands require build mode"));
             }
             let (reader, writer) = std::io::pipe()?;
             let mut job = Command::new(std::env::current_exe()?);
-            job.args(["code-ssh-command", command])
-                .current_dir(cwd)
+            job.current_dir(cwd)
                 .env_clear()
                 .envs(environment.iter().map(|(name, value)| (name, value)))
-                .env("LUMEN_CODE_SSH_TARGET", &target)
                 .stdin(Stdio::null())
                 .stdout(writer.try_clone()?)
                 .stderr(writer)
                 .process_group(0);
-            for name in [
-                "LUMEN_CODE_AGENT_DIR",
-                "LUMEN_CODE_ROOT",
-                "LUMEN_CODE_RUNTIME_TOKEN",
-                "LUMEN_CODE_RUNTIME_TOKEN_FILE",
-                "LUMEN_CODE_SSH_TARGETS",
-            ] {
+            let passed: &[&str] = if target.is_empty() {
+                job.args(["computer-command", command])
+                    .env("LUMEN_CODE_HOME", &home);
+                &["LUMEN_CODE_AGENT_DIR"]
+            } else {
+                job.args(["code-ssh-command", command])
+                    .env("LUMEN_CODE_SSH_TARGET", &target);
+                &[
+                    "LUMEN_CODE_AGENT_DIR",
+                    "LUMEN_CODE_ROOT",
+                    "LUMEN_CODE_RUNTIME_TOKEN",
+                    "LUMEN_CODE_RUNTIME_TOKEN_FILE",
+                    "LUMEN_CODE_SSH_TARGETS",
+                ]
+            };
+            for name in passed {
                 if let Some(value) = std::env::var_os(name) {
                     job.env(name, value);
                 }
@@ -159,14 +167,21 @@ impl Broker {
                 if broker.stopped() {
                     return;
                 }
-                let current = broker.registry.selected(&broker.project).ok().flatten();
-                if current != Some((broker.target.clone(), broker.configuration.clone())) {
+                let built = broker
+                    .remote()
+                    .then(|| (broker.target.clone(), broker.configuration.clone()));
+                if broker.registry.selected(&broker.project).ok() != Some(built) {
                     broker.terminate();
                     return;
                 }
             }
         });
         Ok(broker)
+    }
+
+    /// Whether the commands run on an SSH machine instead of on Lumen's computer.
+    pub(crate) fn remote(&self) -> bool {
+        !self.target.is_empty()
     }
 
     pub(crate) fn stopped(&self) -> bool {
@@ -188,7 +203,8 @@ impl Broker {
         }
     }
 
-    /// The local port of a private SSH forwarding to the app server on the target.
+    /// The local port that reaches the app server: the port itself on Lumen's computer, else a private SSH
+    /// forwarding to the target.
     pub(crate) fn preview(&self, port: u16) -> Outcome<u16> {
         if self.stopped() || !self.jobs.granted(port.into()) {
             return Err(value("Preview port is no longer granted"));
@@ -197,6 +213,11 @@ impl Broker {
             return Err(value(
                 "Start the application server before opening its preview",
             ));
+        }
+        if !self.remote() {
+            return open(port)
+                .then_some(port)
+                .ok_or_else(|| value("The application server does not answer on its port"));
         }
         let mut tunnels = self.tunnels.lock().expect("tunnels");
         if let Some((process, local)) = tunnels.get_mut(&port)

@@ -131,7 +131,7 @@ export function DeviceDiagnostics({
       </div>
       <p className="muted">
         {tr(
-          "Wähle deine Geräte. Einmal freigegebene Systemabfragen laufen ohne erneute Bestätigung am Desktop. Nicht erreichbare Geräte haben fünf Minuten Zeit zu antworten.",
+          "Wähle deine Geräte. Einmal freigegebene Systemabfragen laufen, ohne dass du sie am Desktop jedes Mal erlaubst. Nicht erreichbare Geräte haben fünf Minuten Zeit zu antworten.",
         )}
       </p>
       <DeviceGroups

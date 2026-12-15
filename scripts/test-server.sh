@@ -197,6 +197,8 @@ run_cargo() {
     # ONNX Runtime writes a device id below HOME unless telemetry is off; the loaders refuse without it.
     ORT_DISABLE_TELEMETRY=1 LUMEN_TEST_MEMORY_HOME=$memory LUMEN_TEST_DATABASE_URL=$url cargo test --locked --quiet --manifest-path "$manifest" || return 1
   done
+  # The file-chunk tests moved with their implementation into the shared dependency.
+  cargo test --locked --quiet --manifest-path rust/Cargo.toml -p lumen-computer-files --lib || return 1
 }
 
 run_chart() {

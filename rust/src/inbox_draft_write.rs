@@ -30,6 +30,7 @@ struct RecipientText {
 struct Draft {
     id: Uuid,
     account_id: Uuid,
+    from_message: Option<Uuid>,
     #[serde(default)]
     recipients: Vec<String>,
     #[serde(default)]
@@ -84,7 +85,7 @@ fn addresses(raw: &str) -> (Vec<String>, bool) {
     (out, valid)
 }
 impl Input {
-    fn parse(value: Value) -> Result<Self, ApiError> {
+    fn parse(value: Value, english: bool) -> Result<Self, ApiError> {
         let mut body: Draft = serde_json::from_value(value).map_err(|_| invalid())?;
         if body.revision < 0
             || body.subject.chars().count() > 200
@@ -117,7 +118,7 @@ impl Input {
             crate::inbox_identity::address(address)?;
         }
         let images = if let Some(html) = &body.body_html {
-            let doc = crate::mail_document::document(html)?;
+            let doc = crate::mail_document::document(html, english)?;
             body.body_html = Some(doc.html);
             body.body = doc.text;
             doc.images
@@ -223,7 +224,13 @@ async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<
         "inbox",
     )
     .await?;
-    let input = Input::parse(value)?;
+    let mut tx = inbox_drafts::begin(&db, &headers, &method).await?;
+    let english = crate::english::chosen(&mut tx).await?;
+    tx.commit().await?;
+    let input = Input::parse(value, english)?;
+    if id.is_some() && input.body.from_message.is_some() {
+        return Err(invalid());
+    }
     if id.is_some_and(|id| id != input.body.id) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -266,6 +273,8 @@ async fn save(
         }
     }
     let mut tx = inbox_drafts::begin(db, headers, method).await?;
+    let origin = body.from_message;
+    let id = body.id;
     let (result, _) = store(
         &mut tx,
         Input {
@@ -277,6 +286,9 @@ async fn save(
         forwarded,
     )
     .await?;
+    if let Some(message) = origin {
+        crate::chat_links::record(&mut tx, message, "mail_draft", id).await?;
+    }
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -350,6 +362,9 @@ async fn store(
             old["details"].get(key).cloned().unwrap_or(default),
         );
     }
+    if let Some(ids) = old["details"].get("attachment_calls") {
+        details.insert("attachment_calls".into(), ids.clone());
+    }
     details.extend(serde_json::Map::from_iter([
         ("forwarded".into(), forwarded),
         ("cc".into(), json!(body.cc)),
@@ -410,6 +425,6 @@ pub(crate) async fn create_in(
         return Err(invalid());
     }
     arguments["id"] = json!(id);
-    let input = Input::parse(arguments)?;
+    let input = Input::parse(arguments, crate::english::chosen(tx).await?)?;
     store(tx, input, false, Value::Null).await
 }

@@ -22,9 +22,9 @@ reports what is there. This skill grants no access.
   `overdue` tell them apart).
 - `done` holds what got done since the moment: tasks ticked off (`kind: task`) and
   Lumen's own steps (`kind: lumen`, `asked` false = without asking, true = after the
-  person's yes, `taken_back` true = undone again).
+  person's permission, `taken_back` true = undone again).
 - `decisions` holds what waits for the person now, whenever it came: open questions
-  and decisions (a step with yes, a plan).
+  and decisions (a step to allow, a plan).
 
 ## What to say
 
@@ -50,11 +50,11 @@ reports what is there. This skill grants no access.
   result, Messwerte beyond their Schwelle and whether they are back, plans Lumen
   carried out, a Messwert that changed while Lumen changed nothing on that system and
   looks like someone changed the system: a count, a state, a version, not load or
-  space going up and down); what needs the person (plans that wait for their yes,
+  space going up and down); what needs the person (plans that wait for their permission,
   findings „Wichtig“); and what comes up within 30 days (a date that ends, a backup
   older than its Schwelle or clearly older than its rhythm, a due day). Put several
   systems with the same result into one sentence („9 von 9 Sicherungen …“). A plan is
-  approved only in the Infrastruktur app; say so where one waits. Every list has its
+  allowed only in the Infrastruktur app; say so where one waits. Every list has its
   `total`; `items` shows the first of them and fewer when they are long. Count with
   `total`, and do not call the data incomplete for that.
 

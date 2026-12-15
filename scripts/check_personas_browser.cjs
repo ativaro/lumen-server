@@ -12,7 +12,7 @@ const code = String.raw`async page => {
  await page.route('**/api/**',async route=>{
   const req=route.request(),p=new URL(req.url()).pathname;let data=[];
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-  if(p==='/api/me')data={user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false}};
+  if(p==='/api/me')data={can_create:true,user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false}};
   if(p==='/api/health')data={worker:true};
   if(p==='/api/status')data={ready:true};
   if(p==='/api/sync-preferences')data={enabled:false,revision:0,profile:{language:'de',appearance:'system'}};
@@ -30,7 +30,7 @@ const code = String.raw`async page => {
    data=catalogue;
   }
   if(p==='/api/tasks'){
-   if(req.method()==='POST'){const body=req.postDataJSON();data={...body,id:'task-'+tasks.length,title:body.prompt,state:'completed',created:new Date().toISOString(),result:'Synthetic answer',error:'',revision:1};data.conversation_id=data.id;data.conversation_title=data.title;tasks.unshift(data)}else data=tasks;
+   if(req.method()==='POST'){const body=req.postDataJSON();data={...body,can_write:true,id:'task-'+tasks.length,title:body.prompt,state:'completed',created:new Date().toISOString(),result:'Synthetic answer',error:'',revision:1};data.conversation_id=data.id;data.conversation_title=data.title;tasks.unshift(data)}else data=tasks;
   }
   if(p==='/api/conversations')data={items:tasks,next:null};
   if(p.startsWith('/api/conversations/'))data=tasks.find(task=>p.endsWith(task.conversation_id));
@@ -38,8 +38,12 @@ const code = String.raw`async page => {
   await route.fulfill({json:data});
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
+ async function openPersona(){
+  await page.locator('.settings-sidebar').getByRole('button',{name:'Lumen',exact:true}).click();
+  await page.locator('.settings-overview').getByRole('button',{name:'Persönlichkeit',exact:true}).click();
+ }
  await page.goto('ORIGIN');
- await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
+ await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await openPersona();
  const editor=page.getByRole('region',{name:'Personas',exact:true});
  const presets=editor.getByRole('combobox',{name:'Persönlichkeitsvorlage',exact:true});
  await presets.selectOption('companion');
@@ -50,7 +54,8 @@ const code = String.raw`async page => {
  await editor.getByRole('combobox',{name:'Antwortlänge',exact:true}).selectOption('detailed');
  assert((await editor.locator('.persona-preview').textContent()).includes('Alex,'),'Preview did not update');
  await page.evaluate(()=>{window.confirm=()=>false});
- await page.getByRole('button',{name:'Apps',exact:true}).click();
+ await page.locator('.panorama-menu').click();await page.locator('.app-catalog-link').click();
+ await page.keyboard.press('Escape');
  await presets.waitFor();
  failSave=true;await editor.getByRole('button',{name:'Persönlichkeit übernehmen',exact:true}).click();
  await editor.getByRole('alert').filter({hasText:'Synthetic save failure'}).waitFor();
@@ -80,7 +85,7 @@ const code = String.raw`async page => {
  assert(await editor.getByRole('textbox',{name:'Persona name',exact:true}).inputValue()==='Lumi','Kate changed the assistant name');
  await editor.getByRole('button',{name:'Apply personality',exact:true}).click();
  await editor.getByRole('status').filter({hasText:'Personality saved.'}).waitFor();
- await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
+ await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await openPersona();
  await presets.waitFor();assert(await presets.inputValue()==='kate','Kate profile was not persisted');
  await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('de');
  await page.getByRole('button',{name:'Gespräche',exact:true}).click();
@@ -97,11 +102,11 @@ const code = String.raw`async page => {
  assert(tasks[0].persona_choice==='kate'&&tasks[0].parent_id==='task-0','Follow-up lost persona or parent');
  await page.getByRole('button',{name:'Neues Gespräch',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.persona-picker select')?.value==='');
- await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
+ await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await openPersona();
  await editor.getByRole('button',{name:'Auf Lotse zurücksetzen',exact:true}).click();
  await editor.getByRole('button',{name:'Persönlichkeit übernehmen',exact:true}).click();
  await editor.getByRole('status').filter({hasText:'Persönlichkeit gespeichert.'}).waitFor();
- await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
+ await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await openPersona();
  await presets.waitFor();assert(await presets.inputValue()==='guide','Reset not persistent');
  assert(errors.length===0,errors.join('\n'));
  return 'PASS: presets, live preview, customization, dirty navigation, failed save/conflict preserve draft, save/reload/reset, DE/EN, four widths, chat override/inheritance/new chat, no browser exceptions.';

@@ -1,7 +1,8 @@
-//! One search for all apps (`GET /api/search`): Chat & Meet, Notes, Gedächtnis and Drive, each as its own group,
+//! One search for all apps (`GET /api/search`): Chat, Notes, Gedächtnis, Drive, Mail, Kalender, Projekte and Aufgaben,
 //! the newest first. A plain read with the person's rights: row security decides for notes, memories and files;
 //! chat messages are found by `lumen_chat_find` (migration 294), which asks for membership itself, and are then
-//! read under row security like everywhere. No run, no model, no tool. Browser sessions only.
+//! read under row security like everywhere. New groups share `project_sources::matching` with the agent search.
+//! This HTTP route accepts browser sessions only; it never contacts a mail or calendar provider.
 
 use crate::{
     access::{Database, RequestTransaction, Scope},
@@ -19,7 +20,9 @@ use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
 /// The groups of an answer, in the order the page shows them.
-const APPS: [&str; 4] = ["chat", "note", "memory", "file"];
+const APPS: [&str; 8] = [
+    "chat", "note", "memory", "file", "mail", "event", "project", "task",
+];
 /// Hits of one group when several apps are asked, and of the one app asked alone.
 const FIRST: usize = 5;
 const PAGE: usize = 20;
@@ -46,7 +49,7 @@ struct Asked {
 }
 
 /// The words as LIKE patterns: each must be there, and `%`, `_` and `\` mean themselves.
-fn patterns(query: &str) -> Vec<String> {
+pub(crate) fn patterns(query: &str) -> Vec<String> {
     query
         .split_whitespace()
         .map(|word| {
@@ -110,6 +113,31 @@ pub(crate) async fn search(
             "file" => {
                 let offset = asked.before.unwrap_or(0);
                 let mut hits = files(&mut tx, &asked, offset, size + 1).await?;
+                let next = cut(&mut hits, size).then(|| json!(offset + size as i64));
+                (hits, next)
+            }
+            "mail" | "event" | "project" | "task" => {
+                let offset = asked.before.unwrap_or(0);
+                let kinds: &[&str] = if app == "task" {
+                    &["project_task", "inbox_task", "task"]
+                } else {
+                    &[app]
+                };
+                let mut hits = crate::project_sources::matching(
+                    &mut tx,
+                    kinds,
+                    crate::project_sources::MatchPage {
+                        query: &asked.q,
+                        offset,
+                        most: (size + 1) as i64,
+                        category: "all",
+                        text: crate::project_sources::MatchText::Words,
+                        from: asked.from.as_deref(),
+                        to: asked.to.as_deref(),
+                        task_origin: Some(db.origin()),
+                    },
+                )
+                .await?;
                 let next = cut(&mut hits, size).then(|| json!(offset + size as i64));
                 (hits, next)
             }

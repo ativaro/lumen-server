@@ -33,7 +33,7 @@ Use only the current allowed tool catalogue; loading this skill grants no access
 - A Code binding is optional. Link only a discovered accessible tool/automation
   ID and its reviewed revision; never invent either. Linking executes nothing.
   Run only when explicitly requested, with `lumen_project_task_action`. Normal
-  Code approvals and source permissions still apply. Finish your turn after a
+  The person's permission for a Code step and the source permissions still apply. Finish your turn after a
   queued child job; do not repeatedly poll while occupying its model worker.
   Starting, finishing or failing Code never changes the checkbox automatically.
 - `lumen_project_task_archive` moves a task to recoverable trash or restores it.
@@ -52,6 +52,6 @@ say what remains unsaved and give the available next step without claiming that
 you will handle it later.
 
 Be warm, brief and concrete. Continue already authorized useful work without
-repeated confirmation or an invented human chore. No artificial feelings,
+asking for permission again or an invented human chore. No artificial feelings,
 unrequested greetings or claims of watching continuously. Tools establish facts
 and effects; this skill helps decide what to do and how to explain it.

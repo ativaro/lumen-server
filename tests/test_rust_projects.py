@@ -296,34 +296,21 @@ def test_project_paired_creation_and_disconnected_write(rust_server):
         assert db.execute('SELECT count(*) AS n FROM project_collections WHERE id=%s',(new_id,)).fetchone()['n']==1
 
 
-def test_project_edit_preserves_running_work_and_pauses_attached_routines(rust_server):
+def test_project_edit_keeps_the_planned_root_in_step(rust_server):
     from test_projects import create as planned
-    owner, user = account()
+    owner, _ = account()
     project = owner.post('/api/project-collections',json={'id':str(uuid4()),'title':'Before'}).json()
     root = project['id']
-    parent = planned(owner,root,root,'Section')
-    child = planned(owner,root,parent['id'],'Work','analysis')
-    routine, task = uuid4(),uuid4()
-    with connection() as db:
-        db.execute("INSERT INTO routines(id,data_owner,user_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,project_id,project_item_id,enabled) VALUES(%s,%s,%s,'Attached','assistant','Test','interval',60,'0 9 * * *','Europe/Zurich',%s,%s,true)",(routine,user['data_owner'],user['id'],root,child['id']))
-        db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,'Running','Fixture','assistant','running',%s,'fixture',%s)",(task,user['data_owner'],user['id'],str(task),task))
-        db.execute("INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,'{}')",(task,root,child['id'],uuid4()))
+    planned(owner,root,root,'Section')
     path='/api/project-collections/'+root
     project=owner.get(path).json()['project']
     body={'revision':project['revision'],'title':'After','notes':'Updated','archived':True}
-    blocked=rust_server.put(path,headers=auth(owner),json=body)
-    assert blocked.status_code==409 and 'läuft noch' in blocked.json()['detail'],blocked.text
-    assert owner.get(path).json()['project']==project
-    with connection() as db:
-        assert db.execute('SELECT enabled FROM routines WHERE id=%s',(routine,)).fetchone()['enabled']
-        db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task,))
     result=rust_server.put(path,headers=auth(owner),json=body)
     assert result.status_code==200,result.text
     assert result.json()==owner.get(path).json()['project']
     with connection() as db:
         item=db.execute('SELECT title,notes,archived FROM project_items WHERE id=%s',(root,)).fetchone()
         assert item=={'title':'After','notes':'Updated','archived':True}
-        assert not db.execute('SELECT enabled FROM routines WHERE id=%s',(routine,)).fetchone()['enabled']
         assert db.execute("SELECT count(*) AS n FROM events WHERE project_id=%s AND kind='project.changed' AND payload->>'id'=%s",(root,root)).fetchone()['n']>=1
     conflict=rust_server.put(path,headers=auth(owner),json=body)
     assert conflict.status_code==409

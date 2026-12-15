@@ -231,7 +231,7 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
                 }
             );
             let body = format!(
-                "Details unter Einstellungen → Server → Updates. {}",
+                "Details unter Einstellungen → Verwaltung → Serverupdates. {}",
                 if held {
                     "Der bisherige Stand bleibt aktiv; diese Version wird nicht automatisch erneut installiert."
                 } else {

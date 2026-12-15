@@ -25,7 +25,7 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
 }
 async fn read_note(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
     let result:Option<(SqlJson<Value>,bool)>=sqlx::query_as(r#"
-        SELECT jsonb_build_object('id',id,'title',title,'body',left(body,16000),'revision',revision),
+        SELECT jsonb_build_object('id',id,'title',title,'body',left(body,16000),'revision',revision,'holds_foreign',lumen_document_foreign(d)),
           NOT EXISTS(SELECT 1 FROM lumen_data_members($2::text::lumen_data_owner) recipient
             WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(d.data_owner) allowed WHERE allowed.user_id=recipient.user_id))
         FROM documents d WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted

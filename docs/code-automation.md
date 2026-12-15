@@ -60,7 +60,8 @@ Code shows when a newer web client is available and reloads only on request. If
 the browser cannot retain a draft, the update action refuses to discard it.
 Tabs opened before this update need one normal reload to gain version detection.
 
-The Git tab inspects the actual repository on the selected SSH target, including
+The Git tab inspects the actual repository where the project's commands run (Lumen's
+computer, or the selected SSH target), including
 its source URL, commit, working branch and uncommitted changes. Creating a branch
 checks the previously inspected commit and does not reset or discard existing
 work. The same operation is available to OpenCode as `lumen_code_git`; its process
@@ -77,7 +78,7 @@ destination and remote branch; the confirmation names the commit and branch.
 The push checks both again, rejects diverged history and changed remote refs,
 and sends only that branch without automatic tags or submodule pushes. The
 typed model tool can prepare this action; its actual push is confirmed in the UI.
-Git still runs with the selected SSH build account's existing privileges.
+On an SSH target Git runs with that build account's existing privileges.
 
 Processes run ordinary builds, package installations, tests and development
 servers. Use $PORT for the main app and named project ports such as $API_PORT
@@ -86,7 +87,7 @@ port, can be enabled under Processes or with lumen_code_ports(connect=[5432]).
 Internal Lumen ports and ports leased to private projects cannot be granted.
 New project processes receive the grant immediately; an already running OpenCode
 engine receives it on its next turn. The private browser preview supports HTML/JS/CSS,
-assets, HTTP and WebSocket on the selected SSH target's main $PORT. It requires the
+assets, HTTP and WebSocket on the app server's main $PORT. It requires the
 operator-configured preview domain and opens a separate random origin for each launch.
 Live development updates use the same expiring, revocable preview grant as HTTP.
 Static previews do not open WebSockets. Network access is confined by the preview
@@ -109,8 +110,8 @@ and the user's Git metadata; app publication excludes Git metadata.
 ## Von Lumen gesetzte Wecken (01.12.2026)
 
 Ein Lauf kann sich selbst einen späteren Start setzen, ändern und beenden: das Werkzeug `lumen_wake`
-(Zielbild, Punkt 5 des einen Lauf-Wegs; Entscheidung 5). Die Person stimmt nicht jedem Wecken zu. Statt
-eines Ja gelten für jedes Wecken dieselben Leitplanken, und jedes steht in der Liste **Routinen → Von
+(Zielbild, Punkt 5 des einen Lauf-Wegs; Entscheidung 5). Die Person erlaubt nicht jedes Wecken einzeln. Statt
+einer Erlaubnis gelten für jedes Wecken dieselben Leitplanken, und jedes steht in der Liste **Routinen → Von
 Lumen gesetzt**, mit dem Namen, den Lumen ihm gab (`titel`, Pflicht beim Setzen, eine Zeile, höchstens 80
 Zeichen; er steht in `routines.name`, ein älteres Wecken behält den Anfang seines Textes als Namen und
 zeigt sich wie bisher), dem Auftragstext im Wortlaut, dem nächsten Start, einem Link in das Gespräch und
@@ -127,7 +128,7 @@ lehnen ein Wecken ab. Löschen in der Liste beendet es und hält einen eingereih
 (ausgeschaltet, Revision erhöht); `lumen_wake end` lässt den eigenen Lauf weiterlaufen. Ein angehaltenes
 Wecken lässt die Person mit „Weiterlaufen lassen“ weiterlaufen, das Modell kann das nicht. Ein beendetes
 Wecken bleibt zwei Tage, damit seine Läufe im Budget der letzten 24 Stunden zählen; die Uhr entfernt es
-dann, aber nicht, solange ein Lauf von ihm noch arbeitet oder auf das Ja wartet. Sie beendet auch Wecken
+dann, aber nicht, solange ein Lauf von ihm noch arbeitet oder auf die Erlaubnis wartet. Sie beendet auch Wecken
 mit abgelaufenem Enddatum oder gelöschtem Gespräch.
 
 **Rückweg.** Vor einem Rückbau auf ein älteres Programm müssen die Zeilen mit Herkunft „lumen“ entfernt
@@ -139,7 +140,7 @@ origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')
 
 **Werkzeug.** `action` ist `set`, `change` oder `end`. Der Start ist genau eines aus `at` (ein
 Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
-(`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Benachrichtigungen; kein Abstand
+(`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Ich → Meldungen und Ruhezeit; kein Abstand
 im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `mail.received`,
 `chat.message`, `external`, `computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
 und unsichtbare Zeichen werden abgelehnt), `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
@@ -171,7 +172,8 @@ Antwort in das Gespräch. Eine Mitteilung entsteht nur, wenn er
 den Auftragstext noch den Ereignistext eines geweckten Zuges als Worte der Person.
 
 **Fremder Inhalt.** Setzt ein Lauf ein Wecken oder ändert er dessen Auftrag, nachdem das Gespräch fremden
-Inhalt gelesen hat (dieselbe Feststellung wie in `outflow`), trägt das Wecken `after_foreign` dauerhaft, die
+Inhalt gelesen hat (dieselbe Feststellung wie in `outflow`: `lumen_run_foreign`; Notizen zählen nur, wenn sie
+selbst Fremdes enthalten), trägt das Wecken `after_foreign` dauerhaft, die
 Liste zeigt „Nach gelesenem fremdem Inhalt gesetzt“, und die Person bekommt einmal je Wecken eine Mitteilung
 mit dem Auftrag im Wortlaut (Schlüssel aus der Kennung des Weckens; höchstens zehn solche Mitteilungen je
 Person und Tag, weil der Text von fremdem Inhalt beeinflusst sein kann). Ein geänderter Auftrag zeigt in der
@@ -182,7 +184,7 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 | Regel | Wert und Grund |
 | --- | --- |
 | Ruhezeit | Ein Wecken in der Ruhezeit der Person startet nach deren Ende, und die Antwort von `lumen_wake` nennt dann diesen Start; Routinen der Person laufen wie bisher zu ihrer Zeit. Ein externes Ereignis in der Ruhezeit wird angenommen und wartet; mehrere ergeben danach einen Lauf (Entdoppelung über den Ereignisschlüssel; ein Ereignis, das schon einen Lauf gestartet hat, startet keinen zweiten; über 20 wartende gelten die ältesten ehrlich als „nicht übernommen“). |
-| Budget | Jeder geweckte Lauf zählt im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Zusammen verbrauchen alle Wecken einer Person höchstens die Hälfte des Tagesbudgets, abgerundet ohne Mindestwert (änderbar); Routinen der Person und die Infrastruktur behalten ihren Teil. Bei einem Tageslimit von eins startet kein Wecken: `lumen_wake set` lehnt es ab, und die Liste sagt es der Person. |
+| Budget | Die Token jedes geweckten Laufs und seiner Teilaufträge zählen im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Zusammen verbrauchen alle Wecken einer Person höchstens die Hälfte des Tagesbudgets in Token (änderbar); Routinen der Person und die Infrastruktur behalten ihren Teil. Ist die Hälfte kleiner als ein Lauf mindestens kostet (20 000 Token), startet kein Wecken: `lumen_wake set` lehnt es ab. |
 | Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
 | Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
 | Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person; mit den beendeten der letzten zwei Tage höchstens 100 Zeilen, damit eine Setzen-und-Beenden-Schleife nicht unbegrenzt Zeilen erzeugt. |
@@ -206,7 +208,7 @@ manuell“ erst beim Abrufen), danach sieht die Uhr alle 15 Sekunden nach. Mehre
 Lauf; solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden. Für ein Wecken gelten
 dazu Ruhezeit, 15 Minuten Abstand je Gespräch und der halbe Tagesanteil; eine Routine der Person kennt davon nur
 das Tagesbudget und den Burst-Schutz. Der Lauf ist ein gewöhnlicher Lauf ohne Zuschauer: Ändern kann er nur über
-`lumen_act`, und nach gelesener Mail wartet jeder Schritt auf das Ja.
+`lumen_act`, und nach gelesener Mail wartet jeder Schritt auf die Erlaubnis.
 
 ## Nur Mail von … (09.12.2026)
 
@@ -215,7 +217,7 @@ Texten; leer heißt jede Mail). Eine Routine der Person (`senders`, Web: „Nur 
 ein Wecken (`senders` zu `on: mail.received`, `change` ersetzt die Liste, eine leere nimmt sie weg) laufen durch
 dieselbe Stelle (`routine_jobs::ordinary`). Ein Stück der Absenderzeile genügt (Adresse, `@firma.de`, Name; Groß- und
 Kleinschreibung gilt nicht; höchstens 10 Stücke zu je 100 Zeichen). Vor dem Start fragt der Server ohne Modelllauf,
-ob eine der neuen Mails dazu passt; passt keine, startet nichts, kein Platz im Budget wird belegt, und die Mails
+ob eine der neuen Mails dazu passt; passt keine, startet nichts, nichts vom Budget wird verbraucht, und die Mails
 gelten als gesehen (`last_event` rückt vor). Passt eine, steht unter dem Auftragstext nur, was passt. Die Absenderzeile
 ist, was die Mail angibt, nicht beglaubigt. Der Filter gehört zu `mail.received` und zu keinem anderen Start; wer den
 Start wechselt, verliert die Liste. Einen Ordner gibt es nicht: `mail.received` meldet nur den Eingang
@@ -232,13 +234,13 @@ Nachricht), Migration 312, rein ergänzend; `senders` gilt hier als Stück des N
 * **Rechte.** Beobachten kann nur, wer selbst im Chat ist (`chat::room`, sonst 404 wie für einen Chat, den es nicht gibt; bei
   Routine, Wecken und `lumen_routine_prepare` gleich). Der Lauf hat die Rechte der Person, die ihn eingerichtet hat,
   nie die der schreibenden. Was andere schreiben, steht als Daten unter dem Auftragstext (nur Chat und Nummern, nie der
-  Wortlaut); liest der Lauf den Chat (`lumen_chat_read`, „Fremdes gelesen“), wartet jeder weitere ändernde Schritt auf das Ja.
+  Wortlaut); liest der Lauf den Chat (`lumen_chat_read`, „Fremdes gelesen“), wartet jeder weitere ändernde Schritt auf die Erlaubnis.
 * **Wer weckt.** `chat::store` (Nachricht einer Person, auch Weiterleitung) schreibt für jede aktive Routine oder jedes Wecken, die diesen
   Chat beobachten, dessen Person Mitglied ist und die Nachricht lesen darf (`chat_members.since`), und die nicht selbst
   geschrieben hat, genau ein Ereignis `chat.message` mit `{id: Chat, seq, routine}` (Zugriff wie `chat_announce` über
   `RESET ROLE`, siehe `access/share.rs::chat_message`). Die Eingrenzung (Name, Stichworte; ohne Groß-/Kleinschreibung) wird
-  dort geprüft: Passt eine Nachricht nicht, entsteht kein Ereignis, kein Lauf und kein Platz im Budget. Ein Chat, den niemand
-  beobachtet, kostet eine Abfrage eines Index. Was Lumen nach dem Ja einer Person sendet (`chat::deliver`), schreibt kein
+  dort geprüft: Passt eine Nachricht nicht, entsteht kein Ereignis, kein Lauf und nichts vom Budget. Ein Chat, den niemand
+  beobachtet, kostet eine Abfrage eines Index. Was Lumen mit der Erlaubnis einer Person sendet (`chat::deliver`), schreibt kein
   Ereignis: Kein Lumen weckt über einen Chat ein anderes oder sich selbst.
 * **Wie oft.** Ab dem Ereignis gelten die Regeln der gemeinsamen Stelle unverändert: Takt von 15 Sekunden, Verschmelzen
   (solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden; unter dem Auftragstext stehen je
@@ -266,7 +268,7 @@ Eine Routine mit Takt oder Zeitplan kann „nur wenn es Neues gibt“ starten (`
 Person sieht: `document.changed` (ohne Gedächtnis), `file.created`, `file.updated`, `project.changed`,
 `calendar.changed` und `mail.received` (nur Post, die im Eingang wirklich neu ankam, nicht die Erstbefüllung und
 nicht jeder Abgleich). Was die Routine selbst bewirkt hat (`automation_origin`), zählt nicht. Ohne Neues entsteht
-kein Auftrag und kein Platz im Budget wird belegt. Der erste Start eines Tages (Zeitzone der Routine) läuft immer,
+kein Auftrag, und nichts vom Budget wird verbraucht. Der erste Start eines Tages (Zeitzone der Routine) läuft immer,
 ebenso der nach einem gescheiterten Lauf. Was neu ist (Art und Kennungen, höchstens 50, dazu die Anzahl der
 weiteren) steht als Daten unter dem Auftragstext. Speichert ein Programm eine Routine ohne das Feld, bleibt der Haken erhalten.
 

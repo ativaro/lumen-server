@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 
 import native_worker
 from rust_tool_fixture import document_invoke, drive_tools as drive_tools, running
@@ -81,7 +82,12 @@ def test_worker_serves_one_model_to_api_and_tools_and_rechecks_rights(tmp_path, 
             json=dict(title=note["title"], body=note["body"], revision=note["revision"], ai_allowed=False),
         )
         denied.raise_for_status()
-        assert document_invoke(task, "lumen_notes_search", dict(query=query), uuid4()) == []
+        # The previous run already read the note. Withdrawing consent ends its tool connection.
+        with pytest.raises(HTTPException) as closed:
+            document_invoke(task, "lumen_notes_search", dict(query=query), uuid4())
+        assert (closed.value.status_code, closed.value.detail) == (503, "Die Werkzeugverbindung ist beendet.")
+        fresh = running(owner, user)
+        assert document_invoke(fresh, "lumen_notes_search", dict(query=query), uuid4()) == []
         assert exchange(data, dict(op="status"))["pid"] == worker.pid
     finally:
         worker.terminate()

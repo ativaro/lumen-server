@@ -225,10 +225,7 @@ async fn own(tx: &mut RequestTransaction, id: Uuid, revision: i64) -> Result<(),
             "Routine inzwischen geändert. Bitte neu laden.",
         ));
     }
-    if row["trigger"] != "external"
-        || !row["project_item_id"].is_null()
-        || row["code_plan"].as_object().is_some_and(|v| !v.is_empty())
-    {
+    if row["trigger"] != "external" {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Zuerst den Start „Externes Ereignis“ wählen und speichern.",

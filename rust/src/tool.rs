@@ -215,6 +215,16 @@ pub(crate) async fn execute_with(
         call.finish().await?;
         return Ok((reach, limit));
     }
+    if call.name == "lumen_inbox_draft" {
+        return crate::inbox_draft_tool::create(
+            database,
+            call,
+            operation.ok_or_else(invalid)?,
+            input,
+        )
+        .await
+        .map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
             database,
@@ -298,12 +308,7 @@ pub(crate) async fn execute_with(
     }
     if matches!(
         call.name.as_str(),
-        "lumen_code_ports"
-            | "lumen_code_git"
-            | "lumen_code_process_start"
-            | "lumen_code_process_status"
-            | "lumen_code_process_stop"
-            | "lumen_code_result"
+        "lumen_code_ports" | "lumen_code_git" | "lumen_code_result"
     ) {
         return crate::code_tools::project(database, call, operation, input)
             .await
@@ -498,9 +503,6 @@ pub(crate) async fn execute_with(
             crate::inbox_messages::organize_in(&mut call.request, args.message_id, args.changes)
                 .await?
         }
-        "lumen_inbox_draft" => {
-            crate::inbox_draft_tool::create(&mut call, operation.ok_or_else(invalid)?).await?
-        }
         "lumen_tasks_list" => {
             empty(&call.arguments)?;
             let destination = call.destination.clone();
@@ -687,6 +689,23 @@ pub(crate) async fn proposal(
         .remove("seconds")
         .and_then(|seconds| seconds.as_u64())
         .ok_or_else(denied)?;
+    // This sealed worker request only refreshes the desktop switches. It must never
+    // enter execute_with, even for a malformed or expired receipt.
+    if let Some(confirm) = value.get("confirm") {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Confirmation {
+            actor: Uuid,
+            devices: Vec<Uuid>,
+        }
+        let request: Confirmation =
+            serde_json::from_value(confirm.clone()).map_err(|_| denied())?;
+        if value.as_object().is_none_or(|o| o.len() != 1) {
+            return Err(denied());
+        }
+        let current = crate::mcp_desktop::confirm(request.actor, &request.devices).await;
+        return Ok(axum::Json(json!({"current":current})));
+    }
     let input = serde_json::to_vec(&value).map_err(|_| denied())?;
     tokio::time::timeout(
         std::time::Duration::from_secs(seconds),

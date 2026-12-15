@@ -1,7 +1,7 @@
 //! The outflow guard, the same for every run. Once a conversation has read content that is not
 //! the person's (a tool with `reads_foreign` in the tool contract, an answer of a remote service,
-//! an external event that started a run, attachments or sources handed to it, the systems of the
-//! Infrastructure app), a tool that carries text out of Lumen (`carries_out`) fetches only an
+//! an external event that started a run, attachments or sources handed to it, system content included
+//! in the request, an answer whose rows say they hold such content), a tool that carries text out of Lumen (`carries_out`) fetches only an
 //! address the conversation has seen, never one Lumen put together or cut from one it wrote, and
 //! sends a search of at most 200 characters. So what was read cannot travel out in a path or a
 //! query. Before anything foreign was read, nothing changes.
@@ -52,19 +52,18 @@ pub(crate) const HANDED_NOTICE: &str =
 /// The text of a woken turn and of a subtask is Lumen's (`lumen_wrote_text`), and so is the text of
 /// a task that Lumen began on its own without a routine (`tasks.asked`: the buttons and schedules of
 /// the Infrastructure app, an event of a system, a Störfall). A text the server put together around
-/// other content holds none of her words either: a handed mail or notice, a run of a task of a
-/// project. Where the maker of a task knows better, it says which words are hers
-/// (`engine_trace.words`, `stated`): her answer to a notice, what she typed into the field of a
-/// button. Of a routine that an event started only the text of the routine is hers: what the event
-/// brought stands below it, from `engine_trace.event_from` on (`routine_jobs::publish`), and the
-/// sender wrote that. What she wrote while a run worked (`tasks.said`) is hers in every run, unless
+/// other content holds none of her words either: a handed mail or notice. Where the maker of a task
+/// knows better, it says which words are hers (`engine_trace.words`, `stated`): her answer to a
+/// notice, what she typed into the field of a button. Of a routine that an event started only the
+/// text of the routine is hers: what the event brought stands below it, from
+/// `engine_trace.event_from` on (`routine_jobs::publish`), and the sender wrote that. What she wrote while a run worked (`tasks.said`) is hers in every run, unless
 /// it is a handed mail or notice.
-const WORDS: &str = "SELECT CASE WHEN jsonb_exists(t.engine_trace,'words') THEN t.engine_trace->>'words' WHEN starts_with(t.prompt,$2) OR starts_with(t.prompt,$3) OR EXISTS(SELECT 1 FROM project_runs r WHERE r.task_id=t.id) THEN '' WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t) AND (t.asked OR t.routine_id IS NOT NULL OR jsonb_exists(t.engine_trace,'words')) UNION ALL SELECT s->>'text' FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.said) s WHERE t.id IN (SELECT lumen_family($1)) AND NOT starts_with(s->>'text',$2) AND NOT starts_with(s->>'text',$3)";
+const WORDS: &str = "SELECT CASE WHEN jsonb_exists(t.engine_trace,'words') THEN t.engine_trace->>'words' WHEN starts_with(t.prompt,$2) OR starts_with(t.prompt,$3) THEN '' WHEN jsonb_exists(t.engine_trace,'event_from') THEN left(coalesce(t.prompt,''),(t.engine_trace->>'event_from')::int) ELSE coalesce(t.prompt,'') END FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND NOT lumen_wrote_text(t) AND (t.asked OR t.routine_id IS NOT NULL OR jsonb_exists(t.engine_trace,'words')) UNION ALL SELECT s->>'text' FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.said) s WHERE t.id IN (SELECT lumen_family($1)) AND NOT starts_with(s->>'text',$2) AND NOT starts_with(s->>'text',$3)";
 
 /// What the person wrote themselves behind this task: their words decide the language of its answer, their setting
 /// only where there are none. Theirs are what they typed (into a conversation or the field of a button), the text of
-/// a routine (without what an event brought below it) and title and goal of a task of their project. A woken turn
-/// goes back to the last such words of its conversation from before the wake was set. None stand behind a button
+/// a routine (without what an event brought below it). A woken turn goes back to the last such words of its
+/// conversation from before the wake was set. None stand behind a button
 /// without words of theirs, a handed mail or notice, a subtask, a text transformation or another text of Lumen.
 /// What the maker of a task stated goes first. Only a wake has a `wake_conversation`, and the woken turn itself is
 /// Lumen's text; the join stays a plain OR so that both sides use an index.
@@ -72,7 +71,7 @@ pub(crate) async fn own_words(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<String, sqlx::Error> {
-    let words: Option<String> = sqlx::query_scalar("SELECT w.words FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id JOIN tasks p ON p.id=t.id OR (p.conversation_id=r.wake_conversation AND p.created<=r.created) CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(p.engine_trace,'words') THEN p.engine_trace->>'words' WHEN starts_with(p.prompt,$2) OR starts_with(p.prompt,$3) OR p.kind='text_transform' THEN '' WHEN EXISTS(SELECT 1 FROM project_runs x WHERE x.task_id=p.id) THEN (SELECT concat_ws(E'\\n',i.title,nullif(i.goal,'')) FROM project_runs x JOIN project_items i ON i.id=x.item_id WHERE x.task_id=p.id) WHEN p.routine_id IS NOT NULL THEN left(p.prompt,coalesce((p.engine_trace->>'event_from')::int,length(p.prompt))) WHEN p.asked THEN p.prompt END AS words) w WHERE t.id=$1 AND NOT lumen_wrote_text(p) AND btrim(w.words)<>'' ORDER BY p.created DESC LIMIT 1")
+    let words: Option<String> = sqlx::query_scalar("SELECT w.words FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id JOIN tasks p ON p.id=t.id OR (p.conversation_id=r.wake_conversation AND p.created<=r.created) CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_exists(p.engine_trace,'words') THEN p.engine_trace->>'words' WHEN starts_with(p.prompt,$2) OR starts_with(p.prompt,$3) OR p.kind='text_transform' THEN '' WHEN p.routine_id IS NOT NULL THEN left(p.prompt,coalesce((p.engine_trace->>'event_from')::int,length(p.prompt))) WHEN p.asked THEN p.prompt END AS words) w WHERE t.id=$1 AND NOT lumen_wrote_text(p) AND btrim(w.words)<>'' ORDER BY p.created DESC LIMIT 1")
         .bind(task)
         .bind(HANDED_MAIL)
         .bind(HANDED_NOTICE)
@@ -89,7 +88,8 @@ fn stating(key: &str) -> Vec<&'static str> {
         .map(|(name, _)| name.as_str())
         .collect()
 }
-/// The tools whose result can carry content that is not the person's.
+/// The tools whose result always counts as content that is not the person's. A tool with
+/// `reads_foreign: "content"` is none of them: it counts by what it delivered (`delivered`).
 static FOREIGN: LazyLock<Vec<&'static str>> = LazyLock::new(|| stating("reads_foreign"));
 /// The tools whose result shows what stands outside Lumen, as it stands there, in all or for some
 /// value of an argument.
@@ -442,20 +442,24 @@ fn names(request: &str, address: &str) -> bool {
     })
 }
 
+/// The tools whose result always counts as foreign content (`reads_foreign: true`), by name: what
+/// `lumen_run_foreign` takes, the contract being no business of the database.
+pub(crate) fn always() -> &'static [&'static str] {
+    &FOREIGN
+}
+
 /// Whether the family of the task (`lumen_family`: its conversation, and the subtasks its run handed work to or
-/// that handed work to it) has read content that is not the person's: a run of the Infrastructure app (its
-/// first context names what the systems delivered), attachments or sources handed to a task of it, a run an
-/// external event started, a mail or notice the server put into its text (`HANDED_MAIL`, `HANDED_NOTICE`), a
-/// repeat that took such content over (`engine_trace.foreign`, `repeated`), a completed call of a tool that reads
-/// such content or has been removed since (`tool_contract::names`), or an answer of a remote service (also its error). A subtask knows what its run read, and its
-/// run what the subtask read.
+/// that handed work to it) has read content that is not the person's: a handoff with foreign content or
+/// unknown Infrastructure context, attachments or sources handed to a task of it, a run an
+/// external event started, a completed call of a tool that reads such content, or an answer of a remote
+/// service (also its error). A subtask knows what its run read, and its run what the subtask read. The one
+/// definition is the SQL function `lumen_run_foreign` (migration 324), the same for every reader.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT lumen_family($1))) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.attachments<>'[]'::jsonb OR t.context_ids<>'[]'::jsonb OR starts_with(t.prompt,$3) OR starts_with(t.prompt,$4) OR EXISTS(SELECT 1 FROM jsonb_array_elements(t.said) s WHERE starts_with(s->>'text',$3) OR starts_with(s->>'text',$4)) OR jsonb_exists(t.engine_trace,'foreign') OR EXISTS(SELECT 1 FROM routine_events e WHERE e.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($5) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')) OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))")
+    Ok(sqlx::query_scalar("SELECT lumen_run_foreign($1,$2,$3,$4)")
         .bind(task)
-        .bind(&*FOREIGN)
-        .bind(HANDED_MAIL)
-        .bind(HANDED_NOTICE)
+        .bind(always())
         .bind(tool_contract::names())
+        .bind([HANDED_MAIL, HANDED_NOTICE].as_slice())
         .fetch_one(tx.connection())
         .await?)
 }
@@ -477,6 +481,11 @@ static HERE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 });
 /// The tools whose answer from the person's own computer (`computer` set) is not foreign there.
 static OWN_COMPUTER: LazyLock<Vec<&'static str>> = LazyLock::new(|| owning("computer"));
+
+/// The tools that show the person's own computer when `computer` is set (`own_if: computer` in the contract).
+pub(crate) fn own_computer() -> &'static [&'static str] {
+    &OWN_COMPUTER
+}
 
 fn owning(by: &str) -> Vec<&'static str> {
     tool_contract::all()
@@ -506,9 +515,8 @@ fn from_mail(id: &str, text: &str) -> String {
 /// Whether the note or memory `d` is surely hers.
 fn her_document() -> String {
     format!(
-        "d.author_id=lumen_uid() AND {} AND NOT {}",
-        hers("d.data_owner"),
-        from_mail("d.id", "d.body")
+        "NOT lumen_document_foreign(d) AND d.author_id=lumen_uid() AND {}",
+        hers("d.data_owner")
     )
 }
 
@@ -516,7 +524,7 @@ fn her_document() -> String {
 /// read mail, web, the answer of a service or what others shared? The signals of `foreign`, narrower in two
 /// places, and only here: the output of her own computer is not foreign, and a read of her own stores is not
 /// where the server saw that all of it was hers (`own_read`; `OWN_READ` on the receipt). Without that mark it is.
-/// Without a tool: the systems of the Infrastructure app, attachments, a handed mail or notice, the text of an
+/// Without a tool: foreign or unverified Infrastructure context, attachments, a handed mail or notice, the text of an
 /// external event and a taken-over repeat stay foreign; notes and memory handed to a run count where one of
 /// them is not hers. Web and changes in Lumen keep `foreign`.
 pub(crate) async fn foreign_here(
@@ -524,8 +532,9 @@ pub(crate) async fn foreign_here(
     tasks: &[Uuid],
 ) -> Result<bool, ApiError> {
     let sql = format!(
-        "WITH family AS (SELECT DISTINCT f.id FROM unnest($1::uuid[]) s(id) CROSS JOIN LATERAL lumen_family(s.id) f(id))
-         SELECT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id IN (SELECT id FROM family))
+        "WITH families AS (SELECT ARRAY(SELECT lumen_family(s.id)) AS ids FROM unnest($1::uuid[]) s(id)),
+              family AS (SELECT DISTINCT unnest(ids) AS id FROM families)
+         SELECT EXISTS(SELECT 1 FROM families WHERE lumen_infrastructure_unknown(ids))
           OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT id FROM family) AND (
             t.attachments<>'[]'::jsonb
             OR starts_with(t.prompt,$4) OR starts_with(t.prompt,$5) OR strpos(t.prompt,$6)>0
@@ -535,7 +544,8 @@ pub(crate) async fn foreign_here(
             OR EXISTS(SELECT 1 FROM (SELECT v AS id FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.context_sources) v) given
                  WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=given.id::uuid AND {document}))
             OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND (
-                 c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'{mark}')
+                 c.state='completed' AND (c.delivered_foreign OR c.delivered_foreign IS NULL AND c.name='lumen_news_since')
+                 OR c.state='completed' AND c.name=ANY($2) AND NOT jsonb_exists(c.source_revisions,'{mark}')
                    AND NOT (c.name=ANY($3) AND coalesce(c.arguments->>'computer','')<>'')
                  OR c.state='completed' AND c.name<>ALL($7) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')
                  OR jsonb_exists(c.source_revisions,'_remote_mcp') AND c.state IN ('completed','failed') AND c.result->>'status' IN ('success','error')))))",
@@ -603,10 +613,13 @@ pub(crate) async fn own_read(
         listed.push(id(&arguments["project_id"]));
     }
     match name {
-        // The project hits that stand before the notes of a search.
+        // Resource hits that stand before the notes of the common search.
         "lumen_notes_search" => {
             for row in rows(result) {
                 match row["kind"].as_str() {
+                    // Inbox content keeps the foreign-content rule of its existing read tools.
+                    Some("mail" | "event" | "inbox_task") => return Ok(false),
+                    Some("task") => runs.push(id(&row["id"])),
                     Some("project") => listed.push(id(&row["id"])),
                     Some("project_task") => {
                         listed.push(id(&row["project_id"]));
@@ -692,6 +705,39 @@ pub(crate) async fn stated(
         .bind(task)
         .bind(SqlJson(said))
         .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// Whether the answer of a tool with `reads_foreign: "content"` holds content that is not the person's: the tool says
+/// `holds_foreign` on the answer, or on each row of it. What it does not say counts as foreign, and so does a row that is
+/// no object; a list with no rows delivered nothing. Measured on the whole answer, before it is cut for the model.
+pub(crate) fn delivered(answer: &Value) -> bool {
+    match answer {
+        Value::Array(rows) => rows.iter().any(|row| row["holds_foreign"] != false),
+        answer => answer["holds_foreign"] != false,
+    }
+}
+
+/// Says what the writes of this transaction hold, from here on, to the trigger `note_origin` of `documents`
+/// (`lumen.origin`, local to the transaction): `person` if the family of the task has read nothing that is not
+/// the person's, else `foreign`. For every writer that writes on behalf of a run: a tool call, and her yes to what a run
+/// proposed (a yes does not make foreign content hers). A writer that never says is foreign.
+pub(crate) async fn stamp(connection: &mut sqlx::PgConnection, task: Uuid) -> Result<(), ApiError> {
+    sqlx::query("SELECT set_config('lumen.origin',CASE WHEN lumen_run_foreign($1,$2,$3,$4) THEN 'foreign' ELSE 'person' END,true)")
+        .bind(task)
+        .bind(always())
+        .bind(tool_contract::names())
+        .bind([HANDED_MAIL, HANDED_NOTICE].as_slice())
+        .execute(connection)
+        .await?;
+    Ok(())
+}
+
+/// What the transaction writes from here on is foreign, whoever asks: it copies content that is not the person's.
+pub(crate) async fn stamp_foreign(connection: &mut sqlx::PgConnection) -> Result<(), ApiError> {
+    sqlx::query("SELECT set_config('lumen.origin','foreign',true)")
+        .execute(connection)
         .await?;
     Ok(())
 }
@@ -918,7 +964,7 @@ mod tests {
                             })
                         })
                 });
-                !(spec["reads_foreign"].is_boolean()
+                !((spec["reads_foreign"].is_boolean() || spec["reads_foreign"] == "content")
                     && spec["carries_out"].is_boolean()
                     && spec["from_web"].is_boolean()
                     && (place.is_boolean() || by_argument))
@@ -1054,12 +1100,19 @@ mod tests {
             "wrong":{"reads_foreign":true,"carries_out":false,"from_outside":{"area":["post"]},"from_web":false,
                 "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}},
             "lost":{"reads_foreign":true,"carries_out":false,"from_outside":{"kind":["mail"]},"from_web":false,
-                "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}}});
+                "inputSchema":{"properties":{"area":{"enum":["mail","tasks"]}}}},
+            // By content: a third value, placed like any other; it is no tool from outside (that implies `true`), and only
+            // the word `content` says it.
+            "content":{"reads_foreign":"content","carries_out":false,"from_outside":false,"from_web":false},
+            "content_outside":{"reads_foreign":"content","carries_out":false,"from_outside":true,"from_web":false},
+            "content_misspelt":{"reads_foreign":"contents","carries_out":false,"from_outside":false,"from_web":false}});
         let mut found = unplaced(tools.as_object().unwrap());
         found.sort_unstable();
         assert_eq!(
             found,
             [
+                "content_misspelt",
+                "content_outside",
                 "half",
                 "lost",
                 "mute",
@@ -1069,6 +1122,27 @@ mod tests {
                 "wrong"
             ]
         );
+    }
+
+    #[test]
+    fn an_answer_is_foreign_unless_every_row_of_it_says_otherwise() {
+        // A list says it on each row, anything else on itself. What is not said is foreign.
+        assert!(!delivered(&json!([])));
+        assert!(!delivered(
+            &json!([{"id":1,"holds_foreign":false},{"id":2,"holds_foreign":false}])
+        ));
+        assert!(delivered(
+            &json!([{"id":1,"holds_foreign":false},{"id":2,"holds_foreign":true}])
+        ));
+        assert!(delivered(&json!([{"id":1,"holds_foreign":false},{"id":2}])));
+        assert!(delivered(&json!([{"id":1,"holds_foreign":false}, "text"])));
+        assert!(delivered(&json!([{"id":1,"holds_foreign":"false"}])));
+        assert!(!delivered(&json!({"items":[],"holds_foreign":false})));
+        assert!(delivered(&json!({"items":[],"holds_foreign":true})));
+        assert!(delivered(&json!({"items":[]})));
+        assert!(delivered(&json!({"holds_foreign":null})));
+        assert!(delivered(&json!("text")));
+        assert!(delivered(&Value::Null));
     }
 
     #[test]

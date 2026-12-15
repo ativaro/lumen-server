@@ -50,6 +50,29 @@ async fn within(
     }
 }
 
+pub(crate) fn selected_skills(learning: bool) -> Result<Vec<Value>, ApiError> {
+    let known: Value = serde_json::from_str(include_str!("../../server/native_skills.json"))
+        .map_err(|_| invalid())?;
+    let selected = known[if learning { "learning" } else { "normal" }]
+        .as_array()
+        .ok_or_else(invalid)?;
+    Ok(selected.clone())
+}
+
+pub(crate) fn rules(selected: &[Value], remote: &[String]) -> Vec<Value> {
+    let mut permissions = vec![json!({"permission":"*","pattern":"*","action":"deny"})];
+    permissions.extend(
+        selected
+            .iter()
+            .map(|name| json!({"permission":"skill","pattern":name,"action":"allow"})),
+    );
+    permissions.push(json!({"permission":"lumen_*","pattern":"*","action":"allow"}));
+    for name in remote {
+        permissions.push(json!({"permission":format!("{name}_*"),"pattern":"*","action":"allow"}));
+    }
+    permissions
+}
+
 pub(crate) async fn create(
     engine: &Engine,
     setup: &Setup,
@@ -74,10 +97,26 @@ pub(crate) async fn create(
     let deadline = deadline.into();
     let mut permissions = vec![json!({"permission":"*","pattern":"*","action":"deny"})];
     if setup.native {
-        let (statuses, skills) = tokio::try_join!(
-            within(deadline, engine.mcp()),
-            within(deadline, engine.skills())
-        )?;
+        // V2 reports pending while it negotiates MCP. Only wait for outstanding
+        // connections, bounded by the exchange and the startup budget.
+        let connections = async {
+            let limit = Instant::now() + Duration::from_secs(15);
+            let until = deadline.map_or(limit, |end| end.min(limit));
+            loop {
+                let statuses = within(Some(until), engine.mcp()).await?;
+                if statuses["lumen"]["status"] != "pending"
+                    && (statuses["lumen"]["status"] != "connected"
+                        || !setup
+                            .remote
+                            .iter()
+                            .any(|name| statuses[name]["status"] == "pending"))
+                {
+                    break Ok(statuses);
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        let (statuses, skills) = tokio::try_join!(connections, within(deadline, engine.skills()))?;
         observer.phase("mcp_ready").await?;
         let connected = |name: &str| statuses[name]["status"] == "connected";
         if !connected("lumen") {
@@ -86,15 +125,13 @@ pub(crate) async fn create(
                 "Die Engine unterstützt die native Werkzeugverbindung nicht oder konnte sie nicht öffnen.",
             ));
         }
-        let known: Value = serde_json::from_str(include_str!("../../server/native_skills.json"))
-            .map_err(|_| invalid())?;
-        let selected = known[if setup.learning { "learning" } else { "normal" }]
-            .as_array()
-            .ok_or_else(invalid)?;
+        let selected = selected_skills(setup.learning)?;
         if selected.iter().any(|name| {
-            skills
-                .as_array()
-                .is_none_or(|rows| !rows.iter().any(|r| r["name"] == *name))
+            skills.as_array().is_none_or(|rows| {
+                !rows
+                    .iter()
+                    .any(|r| r.get("id").unwrap_or(&r["name"]) == name)
+            })
         }) {
             return Err(ApiError(
                 StatusCode::BAD_GATEWAY,
@@ -102,16 +139,9 @@ pub(crate) async fn create(
             ));
         }
         observer.phase("skills_ready").await?;
-        permissions.extend(
-            selected
-                .iter()
-                .map(|name| json!({"permission":"skill","pattern":name,"action":"allow"})),
-        );
-        permissions.push(json!({"permission":"lumen_*","pattern":"*","action":"allow"}));
+        permissions = rules(&selected, &setup.remote);
         let mut unavailable = serde_json::Map::new();
         for name in &setup.remote {
-            permissions
-                .push(json!({"permission":format!("{name}_*"),"pattern":"*","action":"allow"}));
             if !connected(name) {
                 let status = statuses[name]["status"]
                     .as_str()
@@ -134,6 +164,22 @@ pub(crate) async fn create(
         }
     }
     observer.check().await?;
+    let mut request = json!({"title":setup.title,"permission":permissions});
+    if engine.is_v2() {
+        if payload["messageID"].is_null() {
+            payload["messageID"] = json!(crate::taskexec_resume::message_id(&[]));
+        }
+        if payload["agent"].is_null() {
+            payload["agent"] = json!("lumen-native");
+        }
+        let provider = id(&payload["model"]["providerID"])?;
+        let model = payload["model"]["modelID"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(invalid)?;
+        request["model"] = json!({"providerID":provider,"id":model});
+        request["agent"] = payload["agent"].clone();
+    }
     if let Some(session) = &setup.resume {
         let found = within(deadline, engine.session(session))
             .await
@@ -143,16 +189,12 @@ pub(crate) async fn create(
             _ => Err(GONE),
         };
     }
-    let response = within(
-        deadline,
-        engine.create_session(json!({"title":setup.title,"permission":permissions})),
-    )
-    .await?;
+    let response = within(deadline, engine.create_session(request)).await?;
     id(&response["id"])
 }
 
 fn usage(value: &Value, session: &str) -> Option<Value> {
-    let data = &value["data"];
+    let data = value.get("data").unwrap_or(value);
     if data["id"] != session {
         return None;
     }

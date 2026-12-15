@@ -79,7 +79,7 @@ pub(crate) async fn overview(
         .await?
         .0;
     value["ready"] = json!(crate::photo_catalog::models_ready(false));
-    value["model"] = json!("dlib-resnet-v1-clip-laion2b-v1");
+    value["model"] = json!(crate::photo_catalog::ANALYSIS_MODEL);
     let mut states = json!({"pending":0,"queued":0,"running":0,"paused":0,"cancelled":0,"retry_waiting":0,"failed":0,"disabled":0,"read_only":0});
     states.as_object_mut().expect("constructed object").extend(
         value["analysis"]

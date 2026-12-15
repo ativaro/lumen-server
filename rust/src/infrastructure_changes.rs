@@ -48,8 +48,6 @@ const LOG: &str = "Änderungsprotokoll";
 const fn refused(text: &'static str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, text)
 }
-const OUTSIDE: ApiError =
-    refused("Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.");
 const READ_ONLY: ApiError = refused(
     "Leitplanke Infrastruktur: Dieses System steht auf „nur lesen“. Ändern erlaubt nur der Besitzer, in der Infrastruktur-App. Nichts wurde vorgeschlagen oder ausgeführt.",
 );
@@ -65,7 +63,7 @@ const NOT_OPEN: ApiError = ApiError(
     "Ersetzen kannst du nur offene Vorschläge für die Systeme dieses Plans. Lies den Stand mit lumen_infrastructure_read. Nichts wurde vorgeschlagen.",
 );
 /// What a replaced proposal says about its end.
-const REPLACED: &str = "Durch einen neueren Vorschlag ersetzt.";
+pub(crate) const REPLACED: &str = "Durch einen neueren Vorschlag ersetzt.";
 const DECIDED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Der Vorschlag ist abgelaufen, abgelehnt oder bereits entschieden.",
@@ -421,7 +419,7 @@ const NEVER: ApiError = refused(
 );
 const NOT_PASSED: ApiError = ApiError(
     StatusCode::CONFLICT,
-    "Ohne Rückfrage erlauben kannst du nur einen Schritt, der mit deinem Ja gelaufen ist und dessen Nachprüfung bestanden ist.",
+    "Ohne Rückfrage erlauben kannst du nur einen Schritt, der mit deiner Erlaubnis gelaufen ist und dessen Nachprüfung bestanden ist.",
 );
 const NO_ALLOWANCE: ApiError = ApiError(StatusCode::NOT_FOUND, "Erlaubnis nicht gefunden.");
 
@@ -506,11 +504,12 @@ pub(crate) fn allowable(row: &Value, notes: &[Value]) -> Option<usize> {
 /// The allowance a new proposal runs under without asking, if every point holds: its one change is
 /// exactly an allowed line of this system (the same approved content, the same line), it names an
 /// open finding „Hinweis“ or „Wichtig“ of this system (or of the part the allowance names), the
-/// system stands on „mit Ja ändern“ and is not locked, the emergency stop is off, the allowance does
+/// system stands on „mit Erlaubnis ändern“ and is not locked, the emergency stop is off, the allowance does
 /// not rest after a run that did not end well, it last ran an hour ago or longer, and no change runs
 /// on the system. Otherwise the proposal waits for the yes as any other.
 async fn allowance(
     tx: &mut RequestTransaction,
+    task: Uuid,
     system: Uuid,
     finding: Option<Uuid>,
     series: &str,
@@ -519,6 +518,11 @@ async fn allowance(
     let Some(finding) = finding else {
         return Ok(None);
     };
+    // The owner allowed this line for runs started in the Infrastructure app.
+    // A proposal from another conversation waits for the owner's approval of this particular plan.
+    if !crate::infrastructure::run(tx, task).await? {
+        return Ok(None);
+    }
     let notes = guides::notes(tx, Some(system)).await?;
     let Some(index) = unasked_step("", series, steps, &notes, false) else {
         return Ok(None);
@@ -666,6 +670,27 @@ pub(crate) async fn revoke(
     }
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
+}
+
+/// The proposal turn can contain several plans for different systems. Keep its session
+/// even if a quick decision has already settled a plan before the model finishes the turn.
+pub(crate) async fn proposed(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM infrastructure_proposals WHERE task_id=$1 AND task_generation=$2)")
+        .bind(task).bind(generation).fetch_one(tx.connection()).await?)
+}
+
+/// On recovery, carry all outcomes of the interrupted turn along with any still-open plan.
+pub(crate) async fn adopt(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query("UPDATE infrastructure_proposals SET task_generation=$2 WHERE task_id=$1 AND task_generation IN (SELECT task_generation FROM infrastructure_proposals WHERE task_id=$1 AND task_generation IS NOT NULL AND state IN ('pending','executing'))")
+        .bind(task).bind(generation).execute(tx.connection()).await?.rows_affected() > 0)
 }
 
 /// The clock's part: proposals taken without asking are checked again like at a yes, here in the
@@ -852,14 +877,14 @@ async fn announce(
 /// `lumen_infrastructure_propose`: Lumen proposes a plan, or one changing line of an approved
 /// guide, for one system, or one plan with the same lines for several systems. The same checks as
 /// for reading for every line at every system, a line of the plan's own in the form of a line of a
-/// guide; each system must stand on "mit Ja ändern" and the emergency stop must be off. A plan with
+/// guide; each system must stand on "mit Erlaubnis ändern" and the emergency stop must be off. A plan with
 /// lines of its own rests on what this conversation read, at each of its systems. Nothing is
 /// executed. The owner is told by a notice of the server.
 pub(crate) async fn propose(
     call: &mut ToolCall,
     operation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
-    let task = call.task_id().ok_or(OUTSIDE)?;
+    let (task, generation) = call.run().ok_or(crate::access::Error::Scope)?;
     let id = operation.ok_or_else(invalid)?;
     let body: Propose = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let reason = body.reason.trim();
@@ -869,9 +894,6 @@ pub(crate) async fn propose(
         return Err(invalid());
     }
     let tx = &mut call.request;
-    if !crate::infrastructure::run(tx, task).await? {
-        return Err(OUTSIDE);
-    }
     expire(tx).await?;
     // One system, or one plan over several: the same lines at each, one after the other.
     let systems = match (body.system_id, body.systems.len()) {
@@ -1025,7 +1047,7 @@ pub(crate) async fn propose(
             .ok_or(NO_CHANGE)?;
         // The order of a plan over several systems is the order they were made in: the clock, not the
         // transaction's one moment.
-        let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series,finding_id,risk,rollback,sources,created) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp()) ON CONFLICT(id) DO NOTHING")
+        let created = sqlx::query("INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,values,line,reason,steps,series,finding_id,risk,rollback,sources,created,task_generation) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,clock_timestamp(),$17) ON CONFLICT(id) DO NOTHING")
             .bind(proposal)
             .bind(system)
             .bind(task)
@@ -1042,6 +1064,7 @@ pub(crate) async fn propose(
             .bind(&body.risk)
             .bind(body.rollback.trim())
             .bind(SqlJson(&sources))
+            .bind(generation)
             .execute(tx.connection())
             .await?
             .rows_affected();
@@ -1052,7 +1075,7 @@ pub(crate) async fn propose(
     // A line the owner allowed to run without asking, for an open finding: taken at once, the
     // API sends it on its next tick over the same way as after a yes. Never for several systems.
     let unasked = if made[0].1 && !several {
-        allowance(tx, systems[0], body.finding, &series, steps).await?
+        allowance(tx, task, systems[0], body.finding, &series, steps).await?
     } else {
         None
     };
@@ -1073,7 +1096,7 @@ pub(crate) async fn propose(
         crate::infrastructure_incidents::entry(tx, incident, "limits", said, None, None).await?;
     }
     if let crate::infrastructure_standing::Verdict::Take(standing, _) = standing {
-        sqlx::query("UPDATE infrastructure_proposals SET standing_id=$2,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
+        sqlx::query("UPDATE infrastructure_proposals SET standing_id=$2,task_generation=NULL,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
             .bind(id)
             .bind(standing)
             .execute(tx.connection())
@@ -1084,7 +1107,7 @@ pub(crate) async fn propose(
         );
     }
     if let Some(allowance) = unasked {
-        sqlx::query("UPDATE infrastructure_proposals SET allowance_id=$2,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
+        sqlx::query("UPDATE infrastructure_proposals SET allowance_id=$2,task_generation=NULL,unasked=true,state='executing',decided=now(),decided_name='' WHERE id=$1")
             .bind(id)
             .bind(allowance)
             .execute(tx.connection())
@@ -1123,9 +1146,9 @@ pub(crate) async fn propose(
             Notice {
                 task_id: Some(task),
                 title: if several {
-                    "Infrastruktur: Ein Plan über mehrere Systeme wartet auf dein Ja"
+                    "Infrastruktur: Ein Plan über mehrere Systeme wartet auf deine Erlaubnis"
                 } else {
-                    "Infrastruktur: Eine Änderung wartet auf dein Ja"
+                    "Infrastruktur: Eine Änderung wartet auf deine Erlaubnis"
                 },
                 body: "Lumen schlägt eine Änderung vor. Öffne die Infrastruktur-App, sieh dir die genauen Zeilen an und entscheide. Bis dahin wird nichts ausgeführt; der Vorschlag verfällt nach sieben Tagen.",
                 kind: "decision",
@@ -1148,12 +1171,12 @@ pub(crate) async fn propose(
             .collect();
         return Ok(
             json!({"id":id,"status":"proposed","executed":false,"series":body.series,"plans":names,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
-                "note":"Nothing was executed. Only the user can say yes, in the app, once for this plan at all its systems, with exactly these lines in this order at each. The systems run one after the other in the order given; one that does not end well stops the plan there. lumen_infrastructure_read shows what became of each; never say a change was made unless its state there is completed."}),
+                "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, once for this plan at all its systems, with exactly these lines in this order at each. The systems run one after the other in the order given; one that does not end well stops the plan there. lumen_infrastructure_read shows what became of each; never say a change was made unless its state there is completed."}),
         );
     }
     Ok(
         json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
-            "note":"Nothing was executed. Only the user can say yes, in the app, for exactly these lines in this order. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
+            "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, for exactly these lines in this order. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
     )
 }
 
@@ -2389,7 +2412,7 @@ async fn finish(
     report: Vec<String>,
 ) -> Result<(), ApiError> {
     let mut tx = db.mcp_actor(owner).await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',coalesce(d.granted_name,a.granted_name),'granted',to_char(coalesce(d.granted,a.granted) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'standing',d.guide) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id LEFT JOIN infrastructure_standing d ON d.id=p.standing_id WHERE p.id=$1 AND p.state='executing'")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('note',s.note_id,'guide',p.guide,'action',p.action,'part',coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(p.steps) v WHERE v->>'kind'='changes'),CASE WHEN p.action<>'' THEN s.name END),'finished',to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'unasked',p.unasked,'granted_name',coalesce(d.granted_name,a.granted_name),'granted',to_char(coalesce(d.granted,a.granted) AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI'),'standing',d.guide,'task',p.task_id) FROM infrastructure_proposals p JOIN infrastructure_systems s ON s.id=p.system_id LEFT JOIN infrastructure_allowances a ON a.id=p.allowance_id LEFT JOIN infrastructure_standing d ON d.id=p.standing_id WHERE p.id=$1 AND p.state='executing'")
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
@@ -2426,10 +2449,7 @@ async fn finish(
             row["granted"].as_str().unwrap_or("?")
         )
     } else {
-        format!(
-            "Zugestimmt: {} (im Browser)",
-            name.replace(['\n', '`'], " ")
-        )
+        format!("Erlaubt: {} (im Browser)", name.replace(['\n', '`'], " "))
     };
     let entry = format!(
         "\n### {} UTC · {}\n\n- {consent}{}\n- Ausgang: {}\n{}\n\nAusgaben sind Auszüge und ungeprüfte Daten des Systems.\n",
@@ -2461,7 +2481,14 @@ async fn finish(
     );
     let mut tx = db.mcp_actor(owner).await?;
     let logged = match row["note"].as_str().and_then(|id| id.parse().ok()) {
-        Some(note) => log(&mut tx, note, &entry).await,
+        Some(note) => match log(&mut tx, note, &entry).await {
+            // The run that proposed the plan may have read the note: its own plan's entry does not make that read stale.
+            Ok((from, to)) => match row["task"].as_str().and_then(|task| task.parse().ok()) {
+                Some(task) => crate::proposal_sources::written(&mut tx, task, note, from, to).await,
+                None => Ok(()),
+            },
+            Err(error) => Err(error),
+        },
         None => Err(invalid()),
     };
     if logged.is_ok() {
@@ -2493,7 +2520,7 @@ async fn finish(
 
 /// Append an entry to the system's note, whose last section is its change log.
 // one note per system; start a second note when a log ever nears the size a note may have.
-async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(), ApiError> {
+async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(i64, i64), ApiError> {
     use crate::document_write::{Write, edit_in};
     let owner = crate::file_upload::Owner(tx.session.id, None);
     let found: Option<(String, String, i32)> = sqlx::query_as("SELECT title,body,revision FROM documents WHERE id=$1 AND kind='note' AND NOT deleted AND data_owner=$2::text::lumen_data_owner")
@@ -2512,8 +2539,11 @@ async fn log(tx: &mut RequestTransaction, note: Uuid, entry: &str) -> Result<(),
         json!({"title":title,"body":format!("{}{heading}\n{entry}", body.trim_end()),"revision":revision}),
         false,
     )?;
-    edit_in(tx, note, &owner, &write, false).await?;
-    Ok(())
+    let written = edit_in(tx, note, &owner, &write, false).await?;
+    Ok((
+        i64::from(revision),
+        written["revision"].as_i64().ok_or_else(invalid)?,
+    ))
 }
 
 /// `POST /api/infrastructure/proposals/{id}/decline`: the owner says no. Nothing runs.
@@ -2585,7 +2615,7 @@ pub(crate) async fn stop(
     Ok(Json(json!({"stopped":body.stopped})))
 }
 
-/// `POST /api/infrastructure/systems/{id}/level`: "nur lesen" or "mit Ja ändern", for a system
+/// `POST /api/infrastructure/systems/{id}/level`: "nur lesen" or "mit Erlaubnis ändern", for a system
 /// reached over SSH or a web interface, set by its owner in the browser. Back on "nur lesen",
 /// the system's open proposals are closed.
 pub(crate) async fn level(

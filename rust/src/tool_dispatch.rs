@@ -10,7 +10,7 @@ use crate::{
     api::{ApiError, invalid},
     conversation_read::{bare, part, receipt},
     file_upload::{Owner, python_json},
-    taskexec_engine::{Failure, LIMITS, WRITES},
+    taskexec_engine::{Failure, LIMITS, Suggestions, WRITES},
     tool_contract, tool_lazy,
 };
 use axum::http::StatusCode;
@@ -199,7 +199,7 @@ fn resource(name: &str) -> Option<&'static str> {
 fn mode(name: &str) -> (&'static str, u64) {
     match name {
         "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read" => ("task-context", 40),
-        "lumen_inbox_draft" => ("inbox-draft", 20),
+        "lumen_inbox_draft" => ("inbox-draft", 260),
         "lumen_notes_create" => ("note-create", 20),
         "lumen_files_read"
         | "lumen_files_describe"
@@ -216,7 +216,6 @@ fn mode(name: &str) -> (&'static str, u64) {
         // These wait for a computer and end that wait themselves, below this time.
         _ if name.starts_with("lumen_computer_")
             || name == "lumen_files_transfer"
-            || name.starts_with("lumen_code_process_")
             || matches!(name, "lumen_code_ports" | "lumen_code_git") =>
         {
             ("tool", 200)
@@ -361,11 +360,7 @@ impl Tools {
         // rights. It gets what belongs to both, the tools of the shared context and those the contract names
         // for members (`members`; the notes tools of a draft, held to a system's collection by the guard of the
         // app), nothing private of the owner and no direct change.
-        if self.member
-            && !(spec["shared"] == true
-                || spec["needs"] == "infrastructure"
-                || spec["members"] == true)
-        {
+        if self.member && !(spec["shared"] == true || spec["members"] == true) {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
                 "Diese Frage stellt ein Mitglied im geteilten Bestand des Besitzers. Der Lauf arbeitet mit den Rechten des Besitzers und bekommt darum nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.",
@@ -378,9 +373,6 @@ impl Tools {
                 .fetch_optional(tx.connection())
                 .await?;
         match spec["needs"].as_str() {
-            Some("infrastructure") if !crate::infrastructure::run(tx, self.task).await? => {
-                return Err(crate::infrastructure::OUTSIDE);
-            }
             Some("project") if project.is_none() => {
                 return Err(crate::access::Error::Scope.into());
             }
@@ -444,8 +436,8 @@ impl Tools {
                 }
             }
         }
-        // Others read the result of a project conversation, of a run of a project and what is asked of
-        // Lumen in a chat: no tool that carries anything of the person's own.
+        // Others read the result of a project conversation and what is asked of Lumen in a chat: no
+        // tool that carries anything of the person's own.
         if !tool_contract::shared(name)
             && !crate::project_chat::readers(tx, self.task)
                 .await?
@@ -520,18 +512,24 @@ impl Tools {
         Ok(())
     }
 
-    /// Whether this run is told to propose guides (Zielbild, Punkt 7): the person's memory, learning and guides are
-    /// on, and the run has the memory's writing tool by the rules every tool follows.
-    pub(crate) async fn proposes_guides(&self) -> Result<bool, ApiError> {
+    /// The learning instruction follows the same tool rights as an explicit request.
+    pub(crate) async fn suggestions(&self) -> Result<Suggestions, ApiError> {
         let mut tx = self.actor().await?;
         let settings = crate::memory_preferences::load(&mut tx).await?;
-        Ok(["enabled", "learn", "solutions"]
-            .iter()
-            .all(|key| settings[key] == true)
-            && self
+        if settings["enabled"] != true
+            || settings["learn"] != true
+            || self
                 .permitted(&mut tx, "lumen_memory_propose")
                 .await
-                .is_ok())
+                .is_err()
+        {
+            return Ok(Suggestions::Off);
+        }
+        Ok(if settings["solutions"] == true {
+            Suggestions::WithGuides
+        } else {
+            Suggestions::Personal
+        })
     }
 
     /// The definition of one tool as the engine is offered it, when this run may use the tool right now, else `None`.
@@ -933,10 +931,10 @@ impl Tools {
         let rows = || result.as_array().into_iter().flatten();
         let (refs, expected): (Vec<String>, Vec<(String, Value)>) = match name {
             "lumen_notes_search" | "lumen_memory_list" => {
-                // The project hits of the notes search are no notes: none of them is a bound source.
+                // Resource hits are not documents: only notes/memories can bind a document source.
                 let notes = || {
                     rows().filter(|row| {
-                        !matches!(row["kind"].as_str(), Some("project" | "project_task"))
+                        matches!(row["kind"].as_str(), None | Some("note" | "memory"))
                     })
                 };
                 (
@@ -1102,14 +1100,24 @@ impl Tools {
     ) -> Result<Value, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
-        let stored = sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) SELECT $1,t.id,t.data_owner,t.actor_id,$4,$5 FROM tasks t WHERE t.id=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND t.generation=$3 AND t.lease_until>clock_timestamp()")
+        let stored = sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,delivered_foreign) SELECT $1,t.id,t.data_owner,t.actor_id,$4,$5,false FROM tasks t WHERE t.id=$2 AND t.actor_id=lumen_uid() AND t.state='running' AND t.generation=$3 AND t.lease_until>clock_timestamp() FOR SHARE OF t")
             .bind(call).bind(self.task).bind(self.generation).bind(name).bind(SqlJson(arguments)).execute(tx.connection()).await?;
         if stored.rows_affected() != 1 {
             return Err(INACTIVE);
         }
+        let spec = tool_contract::get(name)?;
+        let writes = spec["writes"] == true;
+        let hold = if self.generation > 1 && writes && spec["external"] != true {
+            crate::tool_approval::repeat(&mut tx, self.task, self.generation, call, name, arguments)
+                .await?
+        } else {
+            None
+        };
         self.changed(&mut tx).await?;
         tx.commit().await?;
-        let writes = tool_contract::get(name)?["writes"] == true;
+        if let Some(error) = hold {
+            return Ok(json!({"error":error}));
+        }
         let mut outcome = self.run(name, arguments, call).await;
         let mut refs = vec![];
         let mut revisions = Map::new();
@@ -1119,6 +1127,10 @@ impl Tools {
                 Err(error) => outcome = Err(error.into()),
             }
         }
+        // What the call delivered, measured on its whole answer before it is cut for the model and kept: only a tool
+        // that counts by content says it (`reads_foreign: "content"`), a call that failed delivered nothing.
+        let delivered =
+            tool_contract::content(name) && outcome.as_ref().is_ok_and(crate::outflow::delivered);
         let (mut result, mut error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
@@ -1187,9 +1199,9 @@ impl Tools {
             result.clone()
         };
         if owned.is_some() {
-            sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,finished=now() WHERE id=$6 AND state='started'")
+            sqlx::query("UPDATE assistant_tool_calls SET result=$1,sources=$2,source_revisions=$3,state=$4,error=$5,delivered_foreign=$7,finished=now() WHERE id=$6 AND state='started'")
                 .bind(SqlJson(&sealed)).bind(SqlJson(&refs)).bind(SqlJson(&revisions))
-                .bind(if error.is_some() { "failed" } else { "completed" }).bind(error).bind(call)
+                .bind(if error.is_some() { "failed" } else { "completed" }).bind(error).bind(call).bind(delivered)
                 .execute(tx.connection()).await?;
             self.changed(&mut tx).await?;
         }
@@ -1331,6 +1343,38 @@ impl Tools {
     /// The answer of one listener operation (`check`, `list`, `call`).
     pub(crate) async fn dispatch(&self, operation: &str, data: Value) -> Result<Value, ApiError> {
         match operation {
+            "confirm" => {
+                self.validate().await?;
+                let devices: Vec<Uuid> = serde_json::from_value(data).map_err(|_| ENDED)?;
+                let proof = json!({"confirm":{"actor":self.actor,"devices":devices}});
+                let answer = crate::worker::clock::internal(
+                    proof,
+                    crate::mcp_desktop::HOLD.as_secs(),
+                    COMPUTER_DOWN,
+                )
+                .await?;
+                self.validate().await?;
+                if answer["current"] != true {
+                    return Ok(json!(false));
+                }
+                // Recheck ownership and device control *after* the desktop round trip.
+                // Never hold a database transaction while waiting for the computer.
+                let mut tx = self.actor().await?;
+                if !crate::own_computer::her_run(&mut tx, self.task).await?.1 {
+                    return Err(ENDED);
+                }
+                if let Some(source) = self.device
+                    && devices.iter().any(|target| *target != source)
+                {
+                    crate::code_content::device(&mut tx, source, &["tasks", "device_control"])
+                        .await?;
+                }
+                let owned = crate::mcp_desktop::desktops(&mut tx).await?;
+                tx.commit().await?;
+                Ok(json!(
+                    !devices.is_empty() && devices.iter().all(|id| owned.contains_key(id))
+                ))
+            }
             "check" if !self.open() => Ok(json!(false)),
             "check" => Ok(match (self.check)().await {
                 Ok(()) => json!(true),
@@ -1350,9 +1394,20 @@ impl Tools {
                     json!({"content":[{"type":"text","text":python_json(&json!({"error":error}))}],"isError":true})
                 }
                 Ok((data, loaded)) => match self.call(&data, loaded).await {
-                    Ok(result) => {
+                    Ok(mut result) => {
                         let failed = result.get("error").is_some() || result["isError"] == true;
-                        json!({"content":content(data["name"].as_str().unwrap_or(""), &result),"isError":failed})
+                        let name = data["name"].as_str().ok_or(ENDED)?;
+                        let devices = tool_contract::computers(name, &data["arguments"], &result)?;
+                        if let Some(fields) = result.as_object_mut() {
+                            fields.remove("_confirm_computers");
+                        }
+                        let mut reply = json!({"content":content(name,&result),"isError":failed});
+                        if !devices.is_empty() {
+                            let call =
+                                Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
+                            reply["_delivery"] = json!([call, devices]);
+                        }
+                        reply
                     }
                     Err(_) => {
                         self.failed.store(true, Ordering::Release);
@@ -1405,10 +1460,12 @@ fn uuid(value: &Value) -> Result<Uuid, ApiError> {
         .ok_or_else(invalid)
 }
 
-/// A page picture is no text: it stays with an answer or a receipt whatever its text is cut to.
-fn carry_image(to: &mut Value, from: &Value) {
-    if let Some(image) = from.get("_image") {
-        to["_image"] = image.clone();
+/// Truncating the visible text must not discard its image or its confirmation requirements.
+fn carry_metadata(to: &mut Value, from: &Value) {
+    for key in ["_image", "_confirm_computers"] {
+        if let Some(value) = from.get(key) {
+            to[key] = value.clone();
+        }
     }
 }
 
@@ -1422,7 +1479,7 @@ fn kept(result: Value) -> Value {
     }
     let mut cut = json!({"truncated":true,"kept":KEPT_LIMIT,"size":size,
         "text":text.chars().take(KEPT_LIMIT).collect::<String>()});
-    carry_image(&mut cut, &result);
+    carry_metadata(&mut cut, &result);
     cut
 }
 
@@ -1438,8 +1495,20 @@ pub(crate) fn answer(call: Uuid, arguments: &Value, result: &Value) -> Value {
     // `offset`, not `next_offset`: a tool's own `next_offset` pages that tool and stays inside the text.
     let mut shown = json!({"truncated":true,"size":size,"call":call,"offset":next,"text":head,
         "hint":format!("Only the beginning is shown; the whole result is kept. Read on with lumen_conversation_read (view=call, id={call}, offset=this offset); each part names the next offset until it is null. This offset reads the receipt; it is not a page of the tool.")});
-    carry_image(&mut shown, result);
+    carry_metadata(&mut shown, result);
     shown
+}
+
+#[test]
+fn delivery_metadata_is_never_text_and_survives_both_cuts() {
+    let device = Uuid::new_v4();
+    let stored = kept(json!({"text":"a".repeat(KEPT_LIMIT+5),"_confirm_computers":[device]}));
+    let displayed = answer(Uuid::new_v4(), &json!({}), &stored);
+    for result in [stored, displayed] {
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["_confirm_computers"], json!([device]));
+        assert!(!receipt(&json!({}), &result).0.contains(&device.to_string()));
+    }
 }
 
 /// MCP content of a result: its JSON text, and page images as image parts.

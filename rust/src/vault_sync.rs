@@ -198,7 +198,7 @@ pub(crate) async fn store(
 ) -> Result<(String, String), ApiError> {
     let target = db.vault_destination().await?;
     let key = format!("vault-{}", Uuid::new_v4().simple());
-    db.register_vault_publication(&target.id, &key).await?;
+    db.register_object_publication(&target.id, &key).await?;
     tx.vault_publication_lock(&target.id, &key).await?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
         .execute(tx.connection())
@@ -432,6 +432,16 @@ async fn upload(
     drop(tx);
     let id = uuid(&id)?;
     let expected = optional_uuid(&uri, "expected")?;
+    let source = match (
+        optional_uuid(&uri, "from_message")?,
+        optional_uuid(&uri, "entry")?,
+    ) {
+        (None, None) => None,
+        (Some(message), Some(entry)) if !bridge && device == Device::Browser => {
+            Some((message, entry))
+        }
+        _ => return Err(invalid()),
+    };
     let upload = receive(&db, body).await?;
     let mut tx = reauthorize(&db, &headers, bridge, &device).await?;
     locked(&mut tx).await?;
@@ -471,6 +481,9 @@ async fn upload(
     .bind(&target).bind(&key).bind(upload.size as i64)
     .fetch_optional(tx.connection()).await?;
     let version = inserted.ok_or(TAKEN)?.0;
+    if let Some((message, entry)) = source.filter(|_| applied) {
+        crate::chat_links::record(&mut tx, message, "vault_entry", entry).await?;
+    }
     tx.vault_publish(&target, &key).await?;
     tx.commit().await?;
     let head = if applied {

@@ -40,7 +40,7 @@ pub(crate) async fn browse(
 pub(crate) async fn source(
     tx: &mut RequestTransaction,
     id: Uuid,
-    revision: i32,
+    revision: Option<i32>,
     origin: &str,
 ) -> Result<Value, ApiError> {
     grant(tx).await?;
@@ -57,15 +57,7 @@ pub(crate) async fn source(
             .fetch_one(tx.connection())
             .await?;
     if direct {
-        sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
-            .bind(owner.sql())
-            .execute(tx.connection())
-            .await?;
-        sqlx::query("SELECT id FROM files WHERE id=$1 FOR SHARE")
-            .bind(id)
-            .fetch_optional(tx.connection())
-            .await?
-            .ok_or(ApiError(StatusCode::NOT_FOUND, "Datei nicht gefunden."))?;
+        tx.lock_project_material("file", id).await?;
     } else {
         sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))")
             .bind(owner.key())
@@ -75,7 +67,7 @@ pub(crate) async fn source(
     let binding = crate::file_read::binding(tx, id).await?;
     let (row, _) = crate::file_read::file(tx, id, binding, origin).await?;
     if row["data_owner"] != initial["data_owner"]
-        || row["revision"] != revision
+        || revision.is_some_and(|r| row["revision"] != r)
         || row["current"] != true
         || row["trashed"] != false
     {
@@ -103,7 +95,7 @@ pub(crate) async fn link(
         return Err(invalid());
     }
     let mut tx = inbox_drafts::begin(&db, &headers, &Method::GET).await?;
-    let row = source(&mut tx, id, query.revision, db.origin()).await?;
+    let row = source(&mut tx, id, Some(query.revision), db.origin()).await?;
     tx.commit().await?;
     Ok(Json(
         json!({"url":format!("{}/?app=reader&file={id}",db.origin()),"name":row["name"],"id":id,"revision":row["revision"]}),
@@ -157,7 +149,7 @@ pub(crate) async fn attach(
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
                 .execute(tx.connection())
                 .await?;
-            let row = source(&mut tx, file, body.file_revision, db.origin()).await?;
+            let row = source(&mut tx, file, Some(body.file_revision), db.origin()).await?;
             let size = row["size"].as_u64().ok_or_else(invalid)?;
             let target = tx.app_data_target().await?;
             uploads::capacity(&mut tx, &target, size, false).await?;

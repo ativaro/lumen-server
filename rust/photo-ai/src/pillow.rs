@@ -305,18 +305,16 @@ mod tests {
             .collect()
     }
 
-    /// Hashes of Pillow 13.0.0 for the same noise: `Image.thumbnail((1600, 1600))`, then
-    /// torchvision's `Resize(224, BICUBIC)` and `CenterCrop(224)`.
+    /// Hashes of Pillow 13.0.0 for the same noise: `Image.thumbnail((1600, 1600))`.
     #[test]
     fn the_pixels_are_pillows() {
-        for (w, h, size, thumb, crop) in [
+        for (w, h, size, thumb) in [
             // Rows first.
             (
                 2400,
                 1700,
                 (1600, 1133),
                 "d9bc673c4e3c4093c4ec3738c8121fa65ad901d3ffc08d6c89eea53cfc3355e5",
-                "907308162896bb332a5f84ed210e59f2300b32f423d20e95a74316f7d989334d",
             ),
             // Reduced by 2 with a narrower last column, then columns first.
             (
@@ -324,7 +322,6 @@ mod tests {
                 7003,
                 (228, 1600),
                 "6e1ce9bd10bdc70134ddc1909d18a0584f1ef32818ddbb7e9b2536ca577cf182",
-                "b6ec62418d1b98df325480594a1ac1e21b004aaa1326a76f2173c30a1bf7a6c4",
             ),
             // Reduced by 3.
             (
@@ -332,21 +329,18 @@ mod tests {
                 700,
                 (1600, 102),
                 "0ee556fcb6d7231981cd27606b36904aac5096c910ad7210c700fc721a9bdd47",
-                "f3312398a92497cf6d2df94069197fa6c2ae61df6b6af5eebbd88e4cc4527956",
             ),
-            // Already small enough: only the crop resamples.
+            // Already small enough: the thumbnail keeps the pixels.
             (
                 640,
                 480,
                 (640, 480),
                 "9a1f29d451f4540cfcf031763ff3e03fb9d51db20ba5b898e6e9052ebd0c6aab",
-                "8a3c5baf6f05ae5378e2e2ec45692dea7e62d72b81d84f4bdf3b91dde9ad19d0",
             ),
         ] {
             let image = thumbnail(noise(w, h), 1600);
             assert_eq!((image.width, image.height), size);
             assert_eq!(hash(&image), thumb, "thumbnail of {w}x{h}");
-            assert_eq!(hash(&crate::clip::crop(&image)), crop, "crop of {w}x{h}");
         }
     }
 

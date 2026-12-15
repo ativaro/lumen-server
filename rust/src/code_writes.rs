@@ -30,13 +30,10 @@ fn truthy(definition: &Map<String, Value>, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
 }
-/// `json.loads(flow).get('version')`, the separation between routines and block plans.
+/// The block plan version of a saved flow.
 fn version(flow: &str) -> Result<Value, ApiError> {
     let plan: Value = serde_json::from_str(flow).map_err(|_| invalid())?;
     Ok(plan.get("version").cloned().unwrap_or(Value::Null))
-}
-fn blocks(version: &Value) -> bool {
-    matches!(version.as_i64(), Some(2 | 3))
 }
 
 /// A validated definition, exactly as `code_library_contract.definition` returns it.
@@ -75,6 +72,7 @@ fn definition(
     title: &Value,
     description: &Value,
     value: &Map<String, Value>,
+    english: bool,
 ) -> Result<Entry, &'static str> {
     let kind = kind
         .as_str()
@@ -140,7 +138,7 @@ fn definition(
         if kind != "tool" {
             return Err("Werkzeugregeln gehören zu einem Werkzeug.");
         }
-        let prompt = crate::code_authoring::instructions(&spec).map_err(|e| e.1)?;
+        let prompt = crate::code_authoring::instructions(&spec, english).map_err(|e| e.1)?;
         if chars(&prompt) > 20000 {
             return Err("Werkzeugregeln sind zu lang.");
         }
@@ -160,7 +158,7 @@ fn definition(
         if kind != "automation" {
             return Err("Abläufe gehören zu einer Automation.");
         }
-        let plan = parse(flow).map_err(|_| "Ungültiger Ablauf.")?;
+        let plan = crate::code_plan::parse(flow).map_err(|_| "Ungültiger Ablauf.")?;
         let nodes = plan["nodes"].as_array().cloned().unwrap_or_default();
         let any = |names: &[&str]| {
             nodes
@@ -210,113 +208,8 @@ fn definition(
     })
 }
 
-/// A saved flow: block plans through the shared native parser, routine plans strictly as before.
-fn parse(flow: &str) -> Result<Value, ApiError> {
-    let plan: Value = serde_json::from_str(flow).map_err(|_| invalid())?;
-    if blocks(&plan["version"]) {
-        return crate::code_plan::parse(flow);
-    }
-    let object = plan.as_object().ok_or_else(invalid)?;
-    const KEYS: [&str; 10] = [
-        "trigger",
-        "minutes",
-        "watch",
-        "cron",
-        "timezone",
-        "steps",
-        "condition",
-        "outputs",
-        "source_ids",
-        "service_ids",
-    ];
-    if !KEYS.iter().all(|k| object.contains_key(*k))
-        || object
-            .keys()
-            .any(|k| !KEYS.contains(&k.as_str()) && k != "clock")
-    {
-        return Err(invalid());
-    }
-    let integer = |v: &Value| v.as_i64().filter(|_| v.is_i64() || v.is_u64());
-    let trigger = plan["trigger"].as_str().unwrap_or("");
-    if !matches!(trigger, "interval" | "directory" | "schedule")
-        || !integer(&plan["minutes"]).is_some_and(|m| (15..=525600).contains(&m))
-    {
-        return Err(invalid());
-    }
-    for (key, limit) in [("watch", 4096), ("cron", 100), ("timezone", 80)] {
-        if !plan[key]
-            .as_str()
-            .is_some_and(|v| chars(v) <= limit && !v.contains('\0'))
-        {
-            return Err(invalid());
-        }
-    }
-    let watch = plan["watch"].as_str().unwrap_or("");
-    if trigger == "directory"
-        && (watch.trim().is_empty() || !(watch.starts_with('/') || watch.starts_with('~')))
-    {
-        return Err(invalid());
-    }
-    let outputs = plan["outputs"].as_array().ok_or_else(invalid)?;
-    let mut seen = std::collections::HashSet::new();
-    if !matches!(plan["condition"].as_str(), Some("always" | "changed"))
-        || !(1..=3).contains(&outputs.len())
-        || outputs.iter().any(|o| {
-            !matches!(o.as_str(), Some("notify" | "task_draft" | "note"))
-                || !seen.insert(o.as_str())
-        })
-    {
-        return Err(invalid());
-    }
-    let steps = plan["steps"]
-        .as_array()
-        .filter(|s| (1..=5).contains(&s.len()))
-        .ok_or_else(invalid)?;
-    for step in steps {
-        let fields = step.as_object().ok_or_else(invalid)?;
-        if !fields.contains_key("title")
-            || !fields.contains_key("prompt")
-            || fields
-                .keys()
-                .any(|k| !matches!(k.as_str(), "title" | "prompt" | "tool_id" | "tool_revision"))
-            || fields.contains_key("tool_id") != fields.contains_key("tool_revision")
-        {
-            return Err(invalid());
-        }
-        if fields.contains_key("tool_id")
-            && (!step["tool_id"].as_str().is_some_and(uuid_text)
-                || !integer(&step["tool_revision"]).is_some_and(|r| r >= 1))
-        {
-            return Err(invalid());
-        }
-        for (key, limit) in [("title", 160), ("prompt", 3500)] {
-            if !step[key]
-                .as_str()
-                .is_some_and(|v| !v.trim().is_empty() && chars(v) <= limit && !v.contains('\0'))
-            {
-                return Err(invalid());
-            }
-        }
-    }
-    for (key, limit) in [("source_ids", 20), ("service_ids", 5)] {
-        let ids = plan[key]
-            .as_array()
-            .filter(|v| v.len() <= limit)
-            .ok_or_else(invalid)?;
-        if ids.iter().any(|v| !v.as_str().is_some_and(uuid_text)) {
-            return Err(invalid());
-        }
-    }
-    if let Some(clock) = plan.get("clock")
-        && !crate::routine_clock::valid_clock(clock)
-    {
-        return Err(invalid());
-    }
-    Ok(plan)
-}
-
 /// `Entry`: request validation failures keep the generic input text.
-fn checked(body: &Map<String, Value>, extra: &[&str]) -> Result<Entry, ApiError> {
+fn checked(body: &Map<String, Value>, extra: &[&str], english: bool) -> Result<Entry, ApiError> {
     if body.keys().any(|k| {
         !matches!(
             k.as_str(),
@@ -343,6 +236,7 @@ fn checked(body: &Map<String, Value>, extra: &[&str]) -> Result<Entry, ApiError>
         title,
         &description,
         value,
+        english,
     )
     .map_err(|_| invalid())?;
     item.project_id = match body.get("project_id") {
@@ -357,10 +251,7 @@ fn checked(body: &Map<String, Value>, extra: &[&str]) -> Result<Entry, ApiError>
     if truthy(d, "workflow_id").is_some() {
         return Err(invalid());
     }
-    if let Some(flow) = truthy(d, "flow")
-        && blocks(&version(&flow)?)
-        && truthy(d, "routine_id").is_some()
-    {
+    if truthy(d, "flow").is_some() && truthy(d, "routine_id").is_some() {
         return Err(invalid());
     }
     for key in ["routine_id", "source_task"] {
@@ -399,8 +290,12 @@ async fn bindings(
         })
     };
     if let Some(routine) = changed("routine_id") {
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
-            .bind(identity(&routine)?).fetch_optional(tx.connection()).await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() FOR UPDATE",
+        )
+        .bind(identity(&routine)?)
+        .fetch_optional(tx.connection())
+        .await?;
         if found.is_none() {
             return Err(ApiError(
                 StatusCode::NOT_FOUND,
@@ -418,61 +313,6 @@ async fn bindings(
         .await?;
     }
     Ok(())
-}
-
-/// The routine of a v1 flow lives on the native routine owner and starts disabled.
-async fn configure(
-    tx: &mut RequestTransaction,
-    body: &Entry,
-    routine: Option<&str>,
-) -> Result<Uuid, ApiError> {
-    let flow = truthy(&body.definition, "flow").ok_or_else(invalid)?;
-    let plan = parse(&flow)?;
-    let (mut trigger, mut cron) = (plan["trigger"].clone(), plan["cron"].clone());
-    if let Some(clock) = plan.get("clock") {
-        trigger = json!(
-            if matches!(clock["kind"].as_str(), Some("manual" | "interval")) {
-                "interval"
-            } else {
-                "schedule"
-            }
-        );
-        cron = json!("0 9 * * *");
-    }
-    if plan["trigger"] == "directory" || plan["watch"].as_str().is_some_and(|w| !w.is_empty()) {
-        return Err(rejected(
-            "Ordnerauslöser werden in Lumen Desktop eingerichtet.",
-        ));
-    }
-    let minutes = plan
-        .get("clock")
-        .and_then(|c| c.get("minutes"))
-        .unwrap_or(&plan["minutes"])
-        .clone();
-    let name: String = body.title.chars().take(100).collect();
-    let prompt = crate::code_library::portable_prompt(&flow)?;
-    let refs = crate::routines::code_flow_refs(
-        tx,
-        json!({"name":name,"kind":"assistant","prompt":prompt,"trigger":trigger,"interval_minutes":minutes,"cron":cron,"timezone":plan["timezone"],"source_ids":plan["source_ids"],"service_ids":plan["service_ids"]}),
-    )
-    .await?;
-    if let Some(routine) = routine {
-        let id = identity(routine)?;
-        let found: Option<Uuid> = sqlx::query_scalar("SELECT id FROM routines WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
-            .bind(id).fetch_optional(tx.connection()).await?;
-        if found.is_none() {
-            return Err(conflict("Die eigene Routine ist nicht mehr verfügbar."));
-        }
-        sqlx::query("UPDATE routines SET name=$2,prompt=$3,trigger=$4,interval_minutes=$5,cron=$6,timezone=$7,source_ids=$8,service_refs=$9,code_plan=$10,enabled=false,revision=revision+1 WHERE id=$1")
-            .bind(id).bind(&name).bind(&prompt).bind(trigger.as_str()).bind(minutes.as_i64().map(|v| v as i32)).bind(cron.as_str()).bind(plan["timezone"].as_str()).bind(SqlJson(&plan["source_ids"])).bind(SqlJson(&refs)).bind(SqlJson(&plan))
-            .execute(tx.connection()).await?;
-        return Ok(id);
-    }
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,code_plan) VALUES($1,lumen_uid(),$2::text::lumen_data_owner,$3,'assistant',$4,$5,$6,$7,$8,$9,$10,$11)")
-        .bind(id).bind(crate::file_upload::Owner(tx.session.id, None).sql()).bind(&name).bind(&prompt).bind(trigger.as_str()).bind(minutes.as_i64().map(|v| v as i32)).bind(cron.as_str()).bind(plan["timezone"].as_str()).bind(SqlJson(&plan["source_ids"])).bind(SqlJson(&refs)).bind(SqlJson(&plan))
-        .execute(tx.connection()).await?;
-    Ok(id)
 }
 
 /// Every saved block plan starts its trigger again from off; open runs pause.
@@ -496,7 +336,7 @@ pub(crate) async fn insert(
     id: Option<Uuid>,
     allow_app: bool,
 ) -> Result<Value, ApiError> {
-    let mut body = checked(body, &[])?;
+    let body = checked(body, &[], crate::english::chosen(tx).await?)?;
     if let Some(id) = id {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("code-draft:{id}"))
@@ -540,13 +380,10 @@ pub(crate) async fn insert(
         ));
     }
     bindings(db, tx, &body, None).await?;
-    let flow = truthy(&body.definition, "flow");
-    let plan_version = flow.as_deref().map(version).transpose()?;
-    if plan_version.as_ref().is_some_and(|v| !blocks(v)) {
-        let routine = configure(tx, &body, None).await?;
-        body.definition
-            .insert("routine_id".into(), json!(routine.to_string()));
-    }
+    let plan_version = truthy(&body.definition, "flow")
+        .as_deref()
+        .map(version)
+        .transpose()?;
     let row: SqlJson<Value> = sqlx::query_scalar("INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6) RETURNING to_jsonb(code_library)-'owner_id'")
         .bind(id.unwrap_or_else(Uuid::new_v4)).bind(&body.kind).bind(&body.title).bind(&body.description).bind(SqlJson(Value::Object(body.definition))).bind(body.project_id)
         .fetch_one(tx.connection()).await?;
@@ -661,7 +498,11 @@ pub(crate) async fn create(
     Query(params): Query<HashMap<String, String>>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, uri, value) = input(&db, request, Route::Create).await?;
+    let (headers, uri, mut value) = input(&db, request, Route::Create).await?;
+    let origin = crate::chat_links::take_origin(&mut value)?;
+    if origin.is_some() && value["kind"] != "code" {
+        return Err(invalid());
+    }
     let operation = params
         .get("operation_id")
         .map(|v| v.parse::<Uuid>().map_err(|_| invalid()))
@@ -672,7 +513,8 @@ pub(crate) async fn create(
     let id = match (signed, operation) {
         (Some(id), _) => Some(id),
         (None, Some(operation)) => {
-            bindings(&db, &mut tx, &checked(body, &[])?, None).await?;
+            let english = crate::english::chosen(&mut tx).await?;
+            bindings(&db, &mut tx, &checked(body, &[], english)?, None).await?;
             Some(Uuid::new_v5(
                 &tx.session.id,
                 format!("code-create:{operation}").as_bytes(),
@@ -682,6 +524,10 @@ pub(crate) async fn create(
     };
     // A reviewed app version is saved by the Code project's own publish route only.
     let row = insert(&db, &mut tx, body, id, false).await?;
+    if let Some(message) = origin {
+        let id = serde_json::from_value(row["id"].clone()).map_err(|_| invalid())?;
+        crate::chat_links::record(&mut tx, message, "code", id).await?;
+    }
     current(&db, &mut tx).await?;
     tx.commit().await?;
     Ok(Json(row))
@@ -710,6 +556,7 @@ fn template(value: &Value) -> Result<Map<String, Value>, ApiError> {
         &object["title"],
         &object["description"],
         portable,
+        false,
     )
     .map_err(rejected)?;
     let mut body = Map::new();
@@ -844,16 +691,17 @@ pub(crate) async fn edit(
     let (headers, uri, value) = input(&db, request, Route::Edit).await?;
     let id = identity(&id)?;
     let raw = value.as_object().ok_or_else(invalid)?;
-    let mut body = checked(
+    let mut tx = begin(&db, &headers, &Method::PUT, &uri, Route::Edit).await?;
+    let body = checked(
         raw,
         &[
             "revision",
             "favorite",
             "archived",
-            "adopt",
             "event_settings_version",
             "paused_trigger_revision",
         ],
+        crate::english::chosen(&mut tx).await?,
     )?;
     let revision = positive(raw.get("revision"))?;
     let (favorite, archived) = (flag(raw.get("favorite"))?, flag(raw.get("archived"))?);
@@ -862,32 +710,10 @@ pub(crate) async fn edit(
         Some(v) if v.as_i64() == Some(1) => Some(1),
         Some(_) => return Err(invalid()),
     };
-    let mut adopt = Vec::new();
-    for item in raw
-        .get("adopt")
-        .map(|v| v.as_array().filter(|a| a.len() <= 100).ok_or_else(invalid))
-        .transpose()?
-        .into_iter()
-        .flatten()
-    {
-        let fields = item
-            .as_object()
-            .filter(|o| o.keys().all(|k| k == "id" || k == "revision"));
-        let fields = fields.ok_or_else(invalid)?;
-        let target: Uuid = fields
-            .get("id")
-            .and_then(Value::as_str)
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(invalid)?;
-        adopt.push((target, positive(fields.get("revision"))?));
-    }
-    let mut tx = begin(&db, &headers, &Method::PUT, &uri, Route::Edit).await?;
-    let mut ids = vec![id];
-    ids.extend(adopt.iter().map(|a| a.0));
     let routines = truthy(&body.definition, "routine_id")
         .into_iter()
         .collect::<Vec<_>>();
-    let entries = lock_entries(&mut tx, &ids, &routines).await?;
+    let entries = lock_entries(&mut tx, &[id], &routines).await?;
     let old = entries
         .into_iter()
         .find(|r| r["id"] == json!(id))
@@ -946,7 +772,7 @@ pub(crate) async fn edit(
     if archived && old["archived"] != true || old_routine != new_routine {
         check_archive(&mut tx, &old, &body.definition).await?;
     }
-    if old_flow.is_some() && (new_flow.is_none() || old_routine != new_routine) {
+    if old_flow.is_some() && new_flow.is_none() {
         return Err(rejected(
             "Die verknüpfte Routine eines Ablaufs bleibt erhalten.",
         ));
@@ -959,80 +785,7 @@ pub(crate) async fn edit(
         ));
     }
     bindings(&db, &mut tx, &body, Some(&old)).await?;
-    if !adopt.is_empty() {
-        if body.kind != "tool" || archived {
-            return Err(rejected(
-                "Nur verfügbare Werkzeuge können übernommen werden.",
-            ));
-        }
-        let mut unique = adopt.iter().map(|a| a.0).collect::<Vec<_>>();
-        unique.sort();
-        unique.dedup();
-        if unique.len() != adopt.len() {
-            return Err(rejected("Routine doppelt ausgewählt."));
-        }
-        adopt.sort_by_key(|a| a.0.to_string());
-        for (target_id, target_revision) in &adopt {
-            let target = crate::code_library::locked(&mut tx, *target_id).await?;
-            if target["revision"].as_i64() != Some(*target_revision) {
-                return Err(conflict("Routine inzwischen geändert. Bitte neu laden."));
-            }
-            if target["kind"] != "automation" || target["archived"] == true {
-                return Err(conflict("Routine nicht verfügbar."));
-            }
-            let mut plan = parse(target["definition"]["flow"].as_str().unwrap_or(""))?;
-            let tool = id.to_string();
-            let mut used = false;
-            for step in plan["steps"].as_array_mut().into_iter().flatten() {
-                if step["tool_id"] == tool.as_str() {
-                    used = true;
-                    step["title"] = json!(body.title);
-                    step["prompt"] = json!(
-                        body.definition
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                    );
-                    step["tool_revision"] = json!(revision + 1);
-                }
-            }
-            if !used {
-                return Err(conflict(
-                    "Die Routine verwendet diese Werkzeugfassung nicht.",
-                ));
-            }
-            let flow = crate::file_upload::python_compact(&plan);
-            parse(&flow)?;
-            let mut value = target["definition"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            value.insert("flow".into(), json!(flow));
-            let adopted = Entry {
-                kind: "automation".into(),
-                title: target["title"].as_str().unwrap_or("").into(),
-                description: String::new(),
-                definition: value.clone(),
-                project_id: None,
-            };
-            configure(
-                &mut tx,
-                &adopted,
-                value.get("routine_id").and_then(Value::as_str),
-            )
-            .await?;
-            sqlx::query("UPDATE code_library SET definition=$1,revision=revision+1,updated=now() WHERE id=$2")
-                .bind(SqlJson(Value::Object(value))).bind(target_id).execute(tx.connection()).await?;
-        }
-    }
     let new_version = new_flow.as_deref().map(version).transpose()?;
-    if new_version.as_ref().is_some_and(|v| !blocks(v))
-        && (new_flow != old_flow || old["title"] != body.title.as_str())
-    {
-        let routine = configure(&mut tx, &body, old_routine.as_deref()).await?;
-        body.definition
-            .insert("routine_id".into(), json!(routine.to_string()));
-    }
     if archived || old["archived"] == true {
         let new_routine = body
             .definition
@@ -1044,7 +797,7 @@ pub(crate) async fn edit(
             .flatten()
             .filter(|v| !v.is_empty())
         {
-            sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1 AND user_id=lumen_uid() AND project_item_id IS NULL AND enabled")
+            sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE id=$1 AND user_id=lumen_uid() AND enabled")
                 .bind(identity(&routine)?).execute(tx.connection()).await?;
         }
     }
@@ -1092,23 +845,23 @@ mod tests {
     }
 
     #[test]
-    fn routine_flows_keep_their_strict_fields() {
+    fn a_flow_without_block_version_is_not_saved() {
         let flow = json!({"trigger":"interval","minutes":60,"watch":"","cron":"0 9 * * *","timezone":"Europe/Zurich",
             "steps":[{"title":"Lesen","prompt":"Fasse zusammen"}],"condition":"always","outputs":["notify"],
             "source_ids":[],"service_ids":[]});
-        assert!(parse(&flow.to_string()).is_ok());
-        for (key, value) in [
-            ("minutes", json!(14)),
-            ("minutes", json!(true)),
-            ("outputs", json!(["notify", "notify"])),
-            ("steps", json!([{"title":" ","prompt":"x"}])),
-            ("trigger", json!("directory")),
-            ("extra", json!(1)),
-        ] {
-            let mut wrong = flow.clone();
-            wrong[key] = value;
-            assert!(parse(&wrong.to_string()).is_err(), "{key}");
-        }
+        let mut value = Map::new();
+        value.insert("flow".into(), json!(flow.to_string()));
+        assert_eq!(
+            definition(
+                &json!("automation"),
+                &json!("Alt"),
+                &json!(""),
+                &value,
+                false
+            )
+            .err(),
+            Some("Ungültiger Ablauf.")
+        );
     }
 
     #[test]

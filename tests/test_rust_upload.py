@@ -123,7 +123,7 @@ def test_photos_registry_mobile_scope_and_library_change(destination, request):
     assert disabled.status_code == 409, disabled.text
 
 
-@pytest.mark.parametrize('destination',['s3'],indirect=True)
+@pytest.mark.parametrize('destination',[pytest.param('s3-in-process', id='s3')],indirect=True)
 def test_disconnected_upload_keeps_publication_fence_and_exact_retry(destination, request, monkeypatch):
     import socket
     import threading
@@ -247,7 +247,7 @@ def test_ten_people_save_a_file_at_the_same_moment(destination, request):
     assert [answer.status_code for answer in answers] == [200] * 10, [answer.text for answer in answers]
 
 
-@pytest.mark.parametrize('destination',['s3'],indirect=True)
+@pytest.mark.parametrize('destination',[pytest.param('s3-in-process', id='s3')],indirect=True)
 @pytest.mark.parametrize('collect',[False,True])
 @pytest.mark.parametrize('staged',[False,True])
 def test_process_kill_during_upload_never_publishes_half_file(destination, request, monkeypatch, collect, staged):

@@ -13,10 +13,9 @@ keine neue Tabelle, Queue oder Kontext-Engine.
 - Fotos bleiben visuelles Material. Weder Bildbytes noch Foto-Titel/IDs werden
   durch diese Anhänge in den Modellkontext geschrieben. Der Text-Kontextpfad
   bleibt auf die bisherigen Typen beschränkt. Bildverständnis ist weiterhin D2.
-- Vor manuellem Start und Aktivierung/Ausführung einer Projekt-Automation wird
-  die Fotoreferenz erneut geprüft. Fremde, gelöschte, ersetzte und im Papierkorb
-  liegende Dateien gelten nicht als verfügbares Material. Keine automatische
-  Aktualisierung auf eine neue Version. Alte Verweise bleiben entfernbar.
+- Fremde, gelöschte, ersetzte und im Papierkorb liegende Dateien gelten nicht als
+  verfügbares Material. Keine automatische Aktualisierung auf eine neue Version.
+  Alte Verweise bleiben entfernbar.
 - Lesezugriff erlaubt Vorschau/Öffnen, aber keine Materialänderung. Gesperrte
   private Fotos sind keine Drive-Fotos und tauchen nicht im Auswahldialog auf.
 - Der historische native Projektabgleich behielt `server_attachments` einschließlich

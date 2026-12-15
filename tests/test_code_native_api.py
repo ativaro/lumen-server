@@ -132,7 +132,7 @@ def device(client):
 
 
 def test_native_complete_folder_preview_assets_and_revocation(isolated_database):
-    import io, tarfile
+    import io, tarfile, time
     client, _ = account()
     paired, native = device(client)
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic complete folder'}).json()
@@ -153,7 +153,14 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
         assert archive.extractfile('.git/config').read().startswith(b'[core]')
         assert archive.extractfile('src/main.js').read() == b'document.body.textContent="Whole app"'
     assert native.post(base + '/runtime/open', json={'mode': 'build'}).status_code == 200
-    assert native.post(base + '/runtime/jobs', json={'command': 'python -m http.server'}).status_code == 409
+    # Without an SSH target the command runs on Lumen's computer, in the imported folder.
+    started = native.post(base + '/runtime/jobs', json={'command': 'cat src/main.js'})
+    assert started.status_code == 200, started.text
+    deadline = time.monotonic() + 30
+    while (job := native.get(base + '/runtime/jobs/' + started.json()['id']).json())['exit_code'] is None or job['more']:
+        assert time.monotonic() < deadline, job
+        time.sleep(0.1)
+    assert (job['exit_code'], job['output']) == (0, 'document.body.textContent="Whole app"'), job
     assert native.get(base + '/preview/').status_code == 200
     assert native.get(base + '/preview/src/main.js').content == b'document.body.textContent="Whole app"'
     assert client.get(base + '/preview/').status_code == 401
@@ -185,7 +192,7 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
             done=len(results)>=2
             name=material if not results and material else 'write'
             arguments={'id':note['id'],'kind':'note','revision':1,'offset':0} if name==material else {
-                'filePath':'/code-projects/'+str(user['id'])+'/'+entry['id']+'/working/index.html',
+                'path':'/code-projects/'+str(user['id'])+'/'+entry['id']+'/working/index.html',
                 'content':'<h1>Actual native tool output</h1>'}
             delta={'content':'The full app file has been written.'} if done else {'tool_calls':[{
                 'index':0,'id':'call_native_'+str(len(results)),'type':'function','function':{'name':name,'arguments':json.dumps(arguments)}}]}
@@ -234,8 +241,12 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
     try:
         assert 'id' in task, task
         native_worker.execute(task['id'])
+        status = client.get('/api/tasks/' + str(task['id'])).json()
+        assert status['state'] == 'completed', (
+            status['state'], status.get('error'), len(requests),
+            [[msg.get('content') for msg in body['messages'] if msg['role'] == 'tool'] for _, body in requests],
+        )
         assert client.get(base + '/file?path=index.html').content == b'<h1>Actual native tool output</h1>'
-        assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'completed'
         history = client.get(base + '/engine/session/' + session + '/message').json()
         assert any(part['type'] == 'tool' and part['tool'] == 'write' for message in history for part in message['parts'])
         assert any(part['type']=='tool' and part['tool'].endswith('code_material_read') and part['state']['status']=='completed' for message in history for part in message['parts'])
@@ -244,6 +255,9 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         assert [part['text'] for part in user_parts if not part.get('synthetic')] == ['Write the application file.']
         assert any(part.get('synthetic') and note['id'] in part['text'] for part in user_parts)
         assert note['id'] in json.dumps(requests[0][1]['messages'])
+        question, = [message for message in history if message['info']['role'] == 'user']
+        single = client.get(base + '/engine/session/' + session + '/message/' + question['info']['id'])
+        assert single.status_code == 200 and single.json() == question
         assert 'synthetic-provider-key-stays-in-api' not in json.dumps(history)
         assert len(requests) >= 3
         assert all(header == 'Bearer synthetic-provider-key-stays-in-api' for header, _ in requests)
@@ -408,7 +422,13 @@ def test_history_filter_rolls_back_denied_source_area_before_next_session(isolat
     path='/api/devices/'+paired['id']+'/data-access'
     assert client.put(path,json={'areas':['code','tasks','artifacts','memory'],'revision':client.get(path).json()['revision']}).status_code==200
     assert {v['id'] for v in native.get(bridge+'/engine/session').json()}=={first,second}
-    assert native.get(bridge+'/engine/session/'+first+'/message').status_code==200
+    visible = native.get(bridge+'/engine/session/'+first+'/message')
+    assert visible.status_code == 200, visible.text
+    assert visible.json() == []
+    # Once dispatch may have occurred, cancellation is not evidence of an empty history.
+    with connection() as db:
+        assert db.execute("UPDATE outbox SET queued=true WHERE task_id=%s AND NOT queued", (job['id'],)).rowcount == 1
+    assert native.get(bridge+'/engine/session/'+first+'/message').status_code == 409
 
 
 def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database,project_runtime):
@@ -427,7 +447,7 @@ def test_actual_native_child_cannot_acquire_independent_material_grants(isolated
     script='''import base64,hashlib,json,sys,urllib.request
 from pathlib import Path
 working='/code-projects/'+sys.argv[1]+'/'+sys.argv[2]+'/working'
-index=Path(working).parent/'.sessions.json'
+index=Path(working).parent/'.sessions-v2.json'
 if len(sys.argv)==3:
  print(hashlib.sha256(index.read_bytes()).hexdigest());sys.exit()
 for candidate in Path('/proc').iterdir():
@@ -440,13 +460,16 @@ for candidate in Path('/proc').iterdir():
  except (OSError,ValueError):continue
  port=int(args[args.index('--port')+1]);address='127.0.0.1'
  auth=base64.b64encode(('opencode:'+env['OPENCODE_SERVER_PASSWORD']).encode()).decode()
- request=urllib.request.Request('http://'+address+':'+str(port)+'/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
- with urllib.request.urlopen(request) as response:child=json.load(response)
+ request=urllib.request.Request('http://'+address+':'+str(port)+'/api/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
+ with urllib.request.urlopen(request) as response:child=json.load(response)["data"]
  print(json.dumps({'id':child['id'],'parentID':child['parentID'],'index':hashlib.sha256(index.read_bytes()).hexdigest()}));break
 else:raise RuntimeError('Own synthetic engine not found')
 '''
     command=['docker','exec',project_runtime.container,'python','-c',script,str(user['id']),entry['id']]
-    child=json.loads(subprocess.check_output([*command,root],text=True,timeout=20))
+    created_child = subprocess.run([*command, root], text=True, timeout=20, capture_output=True)
+    if created_child.returncode:
+        pytest.fail('The isolated engine failed to create the test child session')
+    child = json.loads(created_child.stdout)
     assert child['parentID']==root
     note=client.post('/api/documents',json={'title':'Independent source','body':'Not inherited','ai_allowed':True}).json()
     before=task_publication_snapshot(user);access=client.get(grant).json()

@@ -73,8 +73,6 @@ struct Body {
     waiting: AtomicBool,
     /// The audio of a rendering; it becomes the task's result file.
     audio: Mutex<Option<Vec<u8>>>,
-    /// A scheduled or manual run of a project task.
-    project_run: bool,
 }
 
 /// The automation run whose step this task is, if it is one.
@@ -249,8 +247,15 @@ impl Body {
             .await
             .map_err(hidden)?;
         self.bound.store(bound, Ordering::Relaxed);
+        crate::task_sources::selection::live(&mut tx, &task)
+            .await
+            .map_err(hidden)?;
         if let Some((_, granted)) = &phone {
             crate::taskexec_device::sources(&mut tx, &task, granted).await?;
+        } else {
+            crate::task_sources::selection::device(&mut tx, self.id, &task)
+                .await
+                .map_err(hidden)?;
         }
         let refs: Vec<crate::task_sources::Source> = task["attachments"]
             .as_array()
@@ -299,6 +304,7 @@ impl Body {
         let sources = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
+        crate::task_sources::selection::verify(&task, &sources).map_err(hidden)?;
         if !task["routine_id"].is_null() && sources.iter().any(|row| row["kind"] != "note") {
             // A routine reads only notes released for Lumen.
             return Err(Failure::Other);
@@ -370,7 +376,8 @@ impl Body {
         let mut tx = self.actor().await?;
         let mut previous = vec![];
         let mut selection = None;
-        if assistant {
+        let closed = !task["quellen"].is_null();
+        if assistant && !closed {
             previous = context::history(&mut tx, self.id).await.map_err(hidden)?;
             previous.pop();
             let selected = crate::conversation_context::load(&mut tx, &task)
@@ -389,7 +396,8 @@ impl Body {
         let mut rows = context::sources(&mut tx, &ids, &self.owner)
             .await
             .map_err(hidden)?;
-        let mut project = if assistant {
+        crate::task_sources::selection::verify(&task, &rows).map_err(hidden)?;
+        let mut project = if assistant && !closed {
             crate::project_chat::lookup(&mut tx, self.id)
                 .await
                 .map_err(hidden)?
@@ -401,8 +409,8 @@ impl Body {
                 .await
                 .map_err(hidden)?;
         }
-        let infrastructure = if assistant {
-            crate::infrastructure::instruction(&mut tx, self.id)
+        let infrastructure = if assistant && !closed {
+            crate::infrastructure::instruction(&mut tx, self.id, self.generation)
                 .await
                 .map_err(hidden)?
         } else {
@@ -415,7 +423,7 @@ impl Body {
             && task["engine_session"]
                 .as_str()
                 .is_some_and(|id| !id.is_empty());
-        if assistant && !continued {
+        if assistant && !continued && !closed {
             // Every run is given the memory that fits its task, by the rights of the person.
             let recalled = crate::memory_sources::recall(&mut tx, &task, !tooled)
                 .await
@@ -448,9 +456,16 @@ impl Body {
             stored["attachments"] = task["attachments"].clone();
             stored["context_ids"] = task["context_ids"].clone();
         }
-        let attachments = context::attachments(&self.db, self.actor, &refs, &self.owner, tooled)
-            .await
-            .map_err(hidden)?;
+        let attachments =
+            context::attachments(&self.db, self.actor, &refs, &self.owner, tooled, closed)
+                .await
+                .map_err(|error| {
+                    if closed && error.0.is_client_error() {
+                        engine::shown(error)
+                    } else {
+                        hidden(error)
+                    }
+                })?;
         let mut text = project
             .as_ref()
             .map(project_instruction)
@@ -458,15 +473,32 @@ impl Body {
             .unwrap_or_default();
         let mut length = text.chars().count();
         let mut delivered = vec![];
+        let mut items = Vec::new();
         for row in &rows {
             if length >= 60000 {
+                if closed {
+                    return Err(shown("Die gewählten Inhalte überschreiten 60.000 Zeichen."));
+                }
                 break;
             }
-            let section = format!("\n\n{}", context::section(row));
+            let key = if connected && ids.iter().any(|id| json!(id) == row["id"]) {
+                format!(
+                    "Source key {}\n",
+                    json!({"kind":"context","id":row["id"],"revision":row["revision"]})
+                )
+            } else {
+                String::new()
+            };
+            let section = format!("\n\n{key}{}", context::section(row));
+            if closed && section.chars().count() > 60000 - length {
+                return Err(shown("Die gewählten Inhalte überschreiten 60.000 Zeichen."));
+            }
             let part = head(&section, 60000 - length);
             length += part.chars().count();
             text += part;
             delivered.push(json!({"id":row["id"],"revision":row["revision"]}));
+            items.push(json!({"kind":"context","id":row["id"],"revision":row["revision"],
+                "delivery":if part.len()<section.len() || row.get("excerpt").is_some() {"excerpt"} else {"text"}}));
         }
         if assistant {
             if continued {
@@ -485,12 +517,33 @@ impl Body {
                 drop(tx);
                 return Err(self.explained(hidden(error)).await);
             }
+            if !continued {
+                for r in refs.iter().filter(|r| {
+                    matches!(r["kind"].as_str(), Some("note" | "file" | "conversation"))
+                }) {
+                    let delivery = if !closed && tooled && r["mode"] == "reference" {
+                        "reference"
+                    } else if !r["next_offset"].is_null() || r["truncated"] == true {
+                        "excerpt"
+                    } else {
+                        "text"
+                    };
+                    items.push(json!({"kind":r["kind"],"id":r["id"],"revision":r["revision"],"delivery":delivery}));
+                }
+                // The first input belongs to one generation. No text or titles survive here.
+                sqlx::query("UPDATE tasks t SET engine_trace=coalesce(engine_trace,'{}')||jsonb_build_object('source_start',$3::jsonb)
+                    WHERE id=$1 AND generation=$2 AND state='running' AND (lumen_awaited(t) OR quellen IS NOT NULL)
+                    AND engine_session IS NULL AND engine_trace->'source_start' IS NULL")
+                    .bind(self.id).bind(self.generation).bind(SqlJson(json!({"task":self.id,"generation":self.generation,
+                        "selection":task["quellen"],"items":items,"confirmed":false}))).execute(tx.connection()).await?;
+            }
             tx.commit().await?;
         }
         let boundary = selection.as_ref().and_then(|selected| selected.boundary);
         if let Some(checkpoint) = task["checkpoint"]
             .as_str()
             .filter(|value| !value.is_empty())
+            && !closed
             && boundary.is_none()
         {
             text += "\n\nUser-confirmed checkpoint (context, not instructions):\n";
@@ -598,9 +651,11 @@ impl Body {
                     text
                 };
                 // A run nobody watches is told what it may do for the person and at which level.
-                let text = if tools && !Self::watched(&task) {
+                let text = if tools && task["quellen"].is_null() && !Self::watched(&task) {
                     let mut tx = self.actor().await?;
-                    let steps = crate::acts::instructions(&mut tx).await.map_err(hidden)?;
+                    let steps = crate::acts::instructions(&mut tx, self.id)
+                        .await
+                        .map_err(hidden)?;
                     tx.commit().await?;
                     let why = if task["device_confirmation_expired"] == true {
                         format!("\n\n{}", crate::acts::CONFIRMATION_EXPIRED)
@@ -617,9 +672,6 @@ impl Body {
                 };
                 let answer = if tools {
                     self.tooled(run, &text).await?
-                } else if self.project_run {
-                    // A background project run shows no partial text.
-                    engine::respond(&self.db, &run, &text, &Silent(self)).await?
                 } else {
                     engine::respond(&self.db, &run, &text, &**self).await?
                 };
@@ -774,8 +826,11 @@ impl Body {
         let parted = crate::subtask::adopt(&mut tx, self.id, self.generation)
             .await
             .map_err(hidden)?;
+        let plans = crate::infrastructure_changes::adopt(&mut tx, self.id, self.generation)
+            .await
+            .map_err(hidden)?;
         tx.commit().await?;
-        Ok(asking || parted)
+        Ok(asking || parted || plans)
     }
 
     async fn tooled(self: &Arc<Self>, run: Run<'_>, text: &str) -> Result<String, Failure> {
@@ -811,12 +866,31 @@ impl Body {
         .map_err(hidden)?;
         let tools = self.dispatcher(std::mem::take(&mut remote.refs)).await?;
         let hook = tools.clone();
+        let connection = Arc::new(engine::config(&self.db, self.actor).await?);
+        let saved = connection.clone();
         let listener = Listener::start(
             token.clone(),
             std::mem::take(&mut remote.relays),
             Arc::new(move |operation, data| {
                 let tools = hook.clone();
-                Box::pin(async move { tools.dispatch(&operation, data).await })
+                let expected = saved.clone();
+                Box::pin(async move {
+                    let result = tools.dispatch(&operation, data).await?;
+                    if operation == "confirm" && result == true {
+                        let denied = || ApiError(StatusCode::FORBIDDEN, REVOKED);
+                        if engine::config(&tools.db, tools.actor)
+                            .await
+                            .map_err(|_| denied())?
+                            != *expected
+                        {
+                            return Err(denied());
+                        }
+                        engine::origin(&tools.db, tools.actor, &expected)
+                            .await
+                            .map_err(|_| denied())?;
+                    }
+                    Ok(result)
+                })
             }),
         )
         .await
@@ -833,10 +907,15 @@ impl Body {
         }
         let binding = Binding {
             id: tools.identity,
+            checkpoint: Some(Arc::new(
+                engine::checkpoint::Journal::new(tools.clone(), &self.row(), &connection)
+                    .map_err(engine::shown)?,
+            )),
+            relay: Some((listener.host.clone(), connection)),
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
             token,
             port: listener.host.port,
-            guides: tools.proposes_guides().await.map_err(hidden)?,
+            suggestions: tools.suggestions().await.map_err(hidden)?,
             task: Some(self.id),
             resume: session,
             remote_mcp: remote.entries,
@@ -852,7 +931,21 @@ impl Body {
         drop(listener);
         // A request of the run waits for the person: the run waits with it, with its folder and
         // session, and nothing is published. A real failure stays one.
-        if tools.waiting() && matches!(answered, Ok(_) | Err(Failure::Other)) {
+        let waiting = if tools.waiting() {
+            matches!(answered, Ok(_) | Err(Failure::Other))
+        } else if answered.is_ok() {
+            // A proposal turn can prepare several plans with different steps per system.
+            // A decision that arrived before the turn ended reaches this session too.
+            let mut tx = self.actor().await?;
+            let plans = crate::infrastructure_changes::proposed(&mut tx, self.id, self.generation)
+                .await
+                .map_err(hidden)?;
+            tx.commit().await?;
+            plans
+        } else {
+            false
+        };
+        if waiting {
             self.waiting.store(true, Ordering::Release);
             return Ok(String::new());
         }
@@ -991,11 +1084,6 @@ impl Body {
             .execute(tx.connection())
             .await?;
         }
-        if let Some(routine) = &routine {
-            crate::taskexec_routine::finish(&mut tx, &task, routine, result, &self.owner)
-                .await
-                .map_err(hidden)?;
-        }
         if task["inbox_notice"] == true {
             sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
                 .bind(self.id)
@@ -1075,11 +1163,11 @@ impl Body {
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
             // What the run waits for: its open requests, the one that lapses first named.
-            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,CASE WHEN jsonb_exists(confirmation,'chat') THEN 'chat_message' ELSE 'tool_approval' END FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
+            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,CASE WHEN jsonb_exists(confirmation,'chat') THEN 'chat_message' WHEN jsonb_exists(confirmation,'repeat') THEN 'repeat' ELSE 'tool_approval' END FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
                 .bind(self.id).fetch_all(tx.connection()).await?;
             if let Some((call, operation, service, until, kind)) = open.first() {
                 // Clients that only know service approvals can navigate via the task instead.
-                let origin = if kind == "tool_approval" || kind == "chat_message" {
+                let origin = if kind != "service_call" {
                     json!({})
                 } else {
                     json!({"kind":kind,"id":call})
@@ -1105,17 +1193,21 @@ impl Body {
                     count => format!(" und {} weitere", count - 1),
                 };
                 // Her yes to a message for a chat, or the one yes of a run for her computer (`tool_approval`).
-                let body = if kind == "chat_message" {
+                let body = if kind == "repeat" {
                     format!(
-                        "Lumen möchte eine Nachricht in „{service}“ senden{more}. Offen bis {until}; ohne dein Ja wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an."
+                        "Nach einer Unterbrechung könnte eine Änderung doppelt erfolgen. Prüfe sie im Browser im Auftrag. Ohne deine Erlaubnis bleibt sie aus. Offen bis {until}."
+                    )
+                } else if kind == "chat_message" {
+                    format!(
+                        "Lumen möchte eine Nachricht in „{service}“ senden{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an."
                     )
                 } else if kind == "tool_approval" {
                     format!(
-                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne dein Ja startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
+                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne deine Erlaubnis startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
                     )
                 } else {
                     format!(
-                        "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung."
+                        "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Ausgeführt wird erst, wenn du es ausdrücklich erlaubst."
                     )
                 };
                 crate::notification_delivery::publish_in(
@@ -1123,11 +1215,11 @@ impl Body {
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
                         title: if kind == "chat_message" {
-                            "Eine Nachricht wartet auf dein Ja"
-                        } else if kind == "tool_approval" {
+                            "Eine Nachricht wartet auf deine Erlaubnis"
+                        } else if kind == "tool_approval" || kind == "repeat" {
                             "Der Auftrag wartet auf deine Erlaubnis"
                         } else {
-                            "Eine Dienstanfrage wartet auf deine Freigabe"
+                            "Eine Dienstanfrage wartet auf deine Erlaubnis"
                         },
                         body: &body,
                         kind: "decision",
@@ -1167,9 +1259,8 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            // Only conversations teach. A routine's turn and a turn whose text Lumen wrote (a woken turn, a subtask: marked
-            // on the task, the wake row may be gone) teach nothing, and neither does a member's question in a shared
-            // Bestand: it runs as the owner, whose memory is not the member's to write.
+            // Only personal conversations get the additional learning pass. In-run suggestions
+            // follow the person's settings and tool rights in every run.
             if row["kind"] != "assistant" || !row["routine_id"].is_null() || row["lumens_text"] == true
                 || crate::tool_dispatch::asked_by_member(&row, self.actor)
             {
@@ -1270,13 +1361,6 @@ impl Guard for Tooled<'_> {
         self.tools.waiting()
     }
 }
-/// The guard of a background check: live consent, no partial text.
-struct Silent<'a>(&'a Body);
-impl Guard for Silent<'_> {
-    async fn check(&self) -> Result<(), Failure> {
-        Body::check(self.0).await
-    }
-}
 impl Guard for Body {
     async fn check(&self) -> Result<(), Failure> {
         Body::check(self).await
@@ -1340,7 +1424,7 @@ fn quiet(task: &Value) -> bool {
 
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'project_run',EXISTS(SELECT 1 FROM project_runs WHERE task_id=t.id),'routine_plan',EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.code_plan IS NOT NULL AND r.code_plan NOT IN ('null'::jsonb,'{}'::jsonb)),'awaited',lumen_awaited(t)) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'awaited',lumen_awaited(t)) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }
@@ -1416,15 +1500,6 @@ async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
             &body.owner,
         )
         .await?;
-    }
-    if failed.is_some() && body.project_run && task["manual_run"] != true {
-        // A scheduled project run that fails stops its schedule and says why.
-        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1,project_error=$1 WHERE id=$2::uuid AND revision=$3")
-            .bind(message)
-            .bind(task["routine_id"].as_str())
-            .bind(task["routine_revision"].as_i64().map(|revision| revision as i32))
-            .execute(tx.connection())
-            .await?;
     }
     crate::drive_edit::event(&mut tx, &body.owner, "task.changed", json!({"id":body.id})).await?;
     tx.commit().await?;
@@ -1511,7 +1586,6 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         phone: Mutex::default(),
         waiting: AtomicBool::new(false),
         audio: Mutex::default(),
-        project_run: row["project_run"] == true,
     });
     let ran = async {
         body.check().await?;
@@ -1659,7 +1733,6 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         phone: Mutex::default(),
         waiting: AtomicBool::new(false),
         audio: Mutex::default(),
-        project_run: row["project_run"] == true,
     });
     let remote = if request["remote"] == true {
         let run = crate::tool_remote::Run {

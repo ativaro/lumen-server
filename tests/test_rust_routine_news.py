@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 import native_worker
+from automation_policy_oracle import LEAST
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, invoke, running
 from test_auth import account
@@ -21,7 +22,7 @@ from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_mail_body import leaf
 from test_rust_mail_folders import imap_server as imap_server, mailbox
 from test_rust_mail_messages import messages
-from test_rust_routine_scheduler import clock as clock, probe as probe, ready
+from test_rust_routine_scheduler import clock as clock, ready
 from test_rust_wake import conversation, finish, row as stored, tasks_of, wake
 from test_taskexec import note
 
@@ -270,7 +271,8 @@ def test_new_mail_starts_the_routine_and_a_hundred_mails_are_one_run(imap_server
     assert data["neu"][0]["id"] == reference(user, cfg, 104)
     end(second)
     assert tick(clock, row) is None
-    assert owner.get("/api/automation-budget").json()["remaining"] == budget - 2
+    # Two finished runs that reported no counters: each counts the least a run costs.
+    assert owner.get("/api/automation-budget").json()["remaining"] == budget - 2 * LEAST
 
 
 def test_lumen_prepares_it_and_the_person_switches_it_on_changes_and_deletes_it(imap_server, clock, monkeypatch, tmp_path):
@@ -420,7 +422,7 @@ def test_mail_from_other_senders_starts_nothing_and_costs_no_budget(imap_server,
     assert "weitere" not in below(first)
     end(first)
     assert tick(clock, row) is None
-    assert owner.get("/api/automation-budget").json()["remaining"] == budget - 1
+    assert owner.get("/api/automation-budget").json()["remaining"] == budget - LEAST
 
 
 def test_a_hundred_mails_of_the_senders_are_still_one_run_and_the_others_are_not_counted(imap_server, clock, monkeypatch, tmp_path):

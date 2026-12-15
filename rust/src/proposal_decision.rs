@@ -19,11 +19,6 @@ use uuid::Uuid;
 struct Decision {
     allow: bool,
 }
-#[derive(Clone, Copy)]
-pub(crate) enum Automatic {
-    Memory(i32),
-    Note(i32),
-}
 fn missing() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden.")
 }
@@ -69,25 +64,6 @@ pub(crate) async fn reply(
     Ok(Json(result))
 }
 
-pub(crate) async fn automatic_memory(
-    db: &Database,
-    tx: &mut RequestTransaction,
-    task: Uuid,
-    id: Uuid,
-    generation: i32,
-) -> Result<Value, ApiError> {
-    apply(
-        db,
-        tx,
-        task,
-        id,
-        true,
-        Some(Automatic::Memory(generation)),
-        false,
-    )
-    .await
-}
-
 pub(crate) async fn finish(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -121,16 +97,7 @@ pub(crate) async fn finish(
         sqlx::query("SAVEPOINT automatic_note")
             .execute(tx.connection())
             .await?;
-        let result = apply(
-            db,
-            tx,
-            task_id,
-            id,
-            true,
-            Some(Automatic::Note(generation)),
-            false,
-        )
-        .await;
+        let result = apply(db, tx, task_id, id, true, Some(generation), false).await;
         match result {
             Ok(value) if !value.is_null() => {
                 applied += 1;
@@ -239,7 +206,7 @@ pub(crate) async fn apply(
     task: Uuid,
     id: Uuid,
     allow: bool,
-    automatic: Option<Automatic>,
+    automatic_note_generation: Option<i32>,
     wait_for_target: bool,
 ) -> Result<Value, ApiError> {
     let visible: SqlJson<Value> =
@@ -294,47 +261,20 @@ pub(crate) async fn apply(
     owner_lock(tx, &source_owner).await?;
     owner_lock(tx, &target).await?;
     let task_row = authorize(db, tx, task, &visible, true, false).await?;
-    if let Some(mode) = automatic {
-        let generation = match mode {
-            Automatic::Memory(value) | Automatic::Note(value) => value,
-        };
+    if let Some(generation) = automatic_note_generation {
         if task_row["generation"] != generation
             || task_row["state"] != "completed"
             || visible["operation"] != "remember"
+            || visible["before"]["kind"] != "note"
         {
             return Err(changed());
         }
-        match mode {
-            Automatic::Memory(_) => {
-                if task_row["memory_learning"] != "running"
-                    || source_owner != Owner(tx.session.id, None)
-                    || visible["memory_meta"]["automatic"] != true
-                    || visible["before"]["kind"]
-                        .as_str()
-                        .is_some_and(|kind| kind != "memory")
-                {
-                    return Err(changed());
-                }
-                let settings = crate::memory_preferences::load(tx).await?;
-                if settings["enabled"] != true
-                    || settings["learn"] != true
-                    || settings["automatic"] != true
-                {
-                    return Ok(Value::Null);
-                }
-            }
-            Automatic::Note(_) => {
-                if visible["before"]["kind"] != "note" {
-                    return Err(changed());
-                }
-                let allowed:bool=sqlx::query_scalar("SELECT coalesce((SELECT edit_notes FROM knowledge_permissions p WHERE p.data_owner=d.data_owner AND p.allowed IS NOT NULL AND (p.collection=d.collection OR starts_with(d.collection,p.collection||'/')) ORDER BY length(p.collection) DESC LIMIT 1),false) FROM documents d WHERE d.id=$1 AND d.kind='note' AND d.ai_allowed AND NOT d.deleted FOR SHARE OF d")
-                    .bind(document).fetch_optional(tx.connection()).await?.unwrap_or(false);
-                if !allowed {
-                    return Ok(Value::Null);
-                }
-                crate::proposal_sources::conversation(db, tx, &task_row, &[]).await?;
-            }
+        let allowed:bool=sqlx::query_scalar("SELECT coalesce((SELECT edit_notes FROM knowledge_permissions p WHERE p.data_owner=d.data_owner AND p.allowed IS NOT NULL AND (p.collection=d.collection OR starts_with(d.collection,p.collection||'/')) ORDER BY length(p.collection) DESC LIMIT 1),false) FROM documents d WHERE d.id=$1 AND d.kind='note' AND d.ai_allowed AND NOT d.deleted FOR SHARE OF d")
+            .bind(document).fetch_optional(tx.connection()).await?.unwrap_or(false);
+        if !allowed {
+            return Ok(Value::Null);
         }
+        crate::proposal_sources::conversation(db, tx, &task_row, &[]).await?;
     }
     let saved:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('valid',expires>clock_timestamp()) FROM proposals p WHERE id=$1 AND task_id=$2 FOR UPDATE").bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or_else(missing)?;
     let saved = saved.0;
@@ -361,11 +301,11 @@ pub(crate) async fn apply(
         ));
     }
     let review = &saved["before"]["review"];
-    if automatic.is_some() && review["manual"] == true {
+    if automatic_note_generation.is_some() && review["manual"] == true {
         return Ok(Value::Null);
     }
     if let Err(error) = crate::task_read::audience(tx, &source_owner.sql(), &target.sql()).await
-        && (automatic.is_some()
+        && (automatic_note_generation.is_some()
             || error.0 != StatusCode::FORBIDDEN
             || review["audience_expanded"] != true)
     {
@@ -405,6 +345,9 @@ pub(crate) async fn apply(
         }
     }
     let revision = saved["document_revision"].as_i64().ok_or_else(invalid)?;
+    // The person's yes, or the end of a run that takes a proposal over, writes what the run proposed: it holds what the
+    // run had read, never more and never less than hers. A yes does not make content that is not hers her own.
+    crate::outflow::stamp(tx.connection(), task).await?;
     let row = if saved["operation"] == "forget" {
         let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(&saved))?;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(documents)").bind(document).fetch_one(tx.connection()).await?;
@@ -422,7 +365,7 @@ pub(crate) async fn apply(
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
-    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=$4 WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).bind(automatic.is_some()).execute(tx.connection()).await?;
+    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=$4 WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).bind(automatic_note_generation.is_some()).execute(tx.connection()).await?;
     crate::drive_edit::event(
         tx,
         &target,

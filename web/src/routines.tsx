@@ -3,7 +3,6 @@ import { Clock, Plus } from "lucide-react";
 import type { Entry } from "./code-library";
 import { api, states } from "./api";
 import { AutomationBudget } from "./automation-budget";
-import { clockLabel } from "./code-clock-editor";
 import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { RoutineDetail } from "./routine-detail";
@@ -20,7 +19,7 @@ export type Routine = {
   senders?: string[];
   /** For a start on a chat message: the one chat it watches, and words of the message it is narrowed to. */
   chat_id?: string | null; words?: string[];
-  code_plan?: { clock?: unknown; steps?: unknown }; code_entry_id?: string | null; event_key: boolean;
+  code_entry_id?: string | null; event_key: boolean;
   event_last?: { at: string; event: string; outcome: string } | null; last_run?: { state: string; created: string } | null;
   /** "lumen": a wake Lumen set for itself in the conversation `wake_conversation`; otherwise set up by the person. */
   origin?: string; wake_conversation?: string | null; once?: boolean; until?: string | null;
@@ -48,7 +47,7 @@ export const eventOutcomes: Record<string, string> = {
 
 /** The start of the Herzschlag template: every hour from 8 to 21. */
 export const daytime = "0 8-21 * * *";
-export const isEvent = (routine: Routine) => routine.trigger === "external" && !routine.code_plan?.clock;
+export const isEvent = (routine: Routine) => routine.trigger === "external";
 /** A start on something new (a note, a file, a mail): it has no time of its own, its next_run only paces the look. */
 export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received", "chat.message"].includes(routine.trigger);
 
@@ -57,7 +56,6 @@ export function startLabel(routine: Routine): [string, string] {
   return [kind, routine.only_new && ["schedule", "interval"].includes(routine.trigger) ? text + " · " + tr("nur wenn es Neues gibt") : text];
 }
 function begins(routine: Routine): [string, string] {
-  if (routine.code_plan?.clock) return [tr("Zeitplan"), clockLabel(routine.code_plan as never)];
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
   if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
@@ -111,7 +109,7 @@ export function Routines({ canCreate, action, openCode, openConversation, ask, o
       onClose={id => { onDirty(false); void action(load); setPage(id ? { kind: "detail", id } : { kind: "list" }); }} />;
   const shown = rows.find(row => page.kind === "detail" && row.id === page.id);
   if (shown)
-    return <RoutineDetail routine={shown} action={action} reload={load} openCode={openCode}
+    return <RoutineDetail routine={shown} action={action} reload={load}
       onBack={() => setPage({ kind: "list" })} onEdit={() => setPage({ kind: "edit", id: shown.id })} />;
 
   // The wakes Lumen set for itself have their own list below; the views are the person's routines.

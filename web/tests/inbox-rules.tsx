@@ -18,7 +18,7 @@ window.fetch=async(input:any,init?:RequestInit)=>{
  if(path==='/api/code-library/event-sources')return response({items:!url.searchParams.get('account_id')?[{id:account,title:'Synthetisches Postfach'}]:!url.searchParams.get('mailbox')?[{id:'INBOX',title:'Posteingang'},{id:'QXJjaGl2',title:'Archiv'}]:[{id:'12',title:'Mara · Offerte',config:{trigger:{sample:{uid:12,validity:'9'}}}}]});
  if(path==='/api/inbox/rules'&&method==='POST'){
   const entry={id:body.id,revision:1,title:body.name,kind:'automation',definition:{flow:JSON.stringify(body.plan),...(body.policy?{assistant_policy:body.policy}:{})},archived:false,favorite:false,description:'',project_id:null,manual_blocks:true};
-  entries.set(entry.id,entry);runs.set(entry.id,[]);triggers.set(entry.id,{entry_id:entry.id,entry_revision:1,revision:1,enabled:false,test_run_id:null,daily_budget:24,max_parallel:1});return response(entry);
+  entries.set(entry.id,entry);runs.set(entry.id,[]);triggers.set(entry.id,{entry_id:entry.id,entry_revision:1,revision:1,enabled:false,test_run_id:null,daily_budget:480000000,max_parallel:1});return response(entry);
  }
  if(path==='/api/inbox/rules'||path==='/api/code-library')return response({items:[...entries.values()].filter(e=>e.archived===(url.searchParams.get('archived')==='true')&&url.searchParams.get('kind')!=='tool'),next:null});
  const parts=path.split('/'),id=parts[path.startsWith('/api/inbox/rules/')?4:3],entry=entries.get(id),action=parts[4];

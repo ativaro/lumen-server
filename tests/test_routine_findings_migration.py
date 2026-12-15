@@ -73,7 +73,7 @@ def test_an_empty_table_is_dropped_and_the_routines_stay(before):
     migrate()
     assert not exists()
     with connection() as db:
-        # The routine and its fingerprint (still read by an approved flow plan and a project run) are as they were.
+        # The routine and its fingerprint are as 267 found them (322 removes the column later).
         assert db.execute("SELECT name,last_fingerprint FROM routines").fetchone() == dict(name="Ordinary", last_fingerprint="abc")
 
 

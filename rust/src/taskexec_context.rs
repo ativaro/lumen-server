@@ -197,6 +197,7 @@ pub(crate) async fn attachments(
     refs: &[Value],
     destination: &Owner,
     tool_references: bool,
+    closed: bool,
 ) -> Result<String, ApiError> {
     let mut parts = vec![];
     let mut total = 0;
@@ -210,7 +211,7 @@ pub(crate) async fn attachments(
             ));
         }
         let referenced = reference["mode"] == "reference";
-        let deferred = tool_references && referenced;
+        let deferred = !closed && tool_references && referenced;
         let (kind, id, revision) = (
             reference["kind"].as_str().unwrap_or(""),
             reference["id"].as_str().unwrap_or(""),
@@ -247,7 +248,34 @@ pub(crate) async fn attachments(
                 "Die gewählten Inhalte überschreiten 60.000 Zeichen.",
             ));
         }
+        if closed
+            && (text.trim().is_empty()
+                || !portion.value["next_offset"].is_null()
+                || portion.value["truncated"] == true
+                || portion.value["coverage"]["content_read"] == false
+                || referenced
+                    && kind == "file"
+                    && (portion.value["coverage"]["text_extraction_performed"] != true
+                        || ["pages_without_text", "pages_unreadable"]
+                            .iter()
+                            .any(|key| {
+                                portion.value["coverage"][key]
+                                    .as_array()
+                                    .is_some_and(|pages| !pages.is_empty())
+                            })))
+        {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Die gewählte Quelle konnte nicht vollständig gelesen werden.",
+            ));
+        }
         let mut header = portion.title.clone();
+        if tool_references && matches!(kind, "note" | "file" | "conversation") {
+            header += &format!(
+                "\nSource key {}",
+                json!({"kind":kind,"id":id,"revision":revision})
+            );
+        }
         if deferred {
             parts.push(format!("{header}\nExplicit {kind} source, id {id}, revision {revision}. Content has not been read. Read it with the applicable source tool before answering; follow next_offset until null for complete coverage. Use lumen_project_source_read in a project, lumen_files_read for Drive files, or the matching Notes/conversation source tool."));
             continue;

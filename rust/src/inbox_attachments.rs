@@ -91,7 +91,7 @@ pub(crate) async fn selected(
         .collect::<Result<std::collections::BTreeMap<Uuid, Value>, ApiError>>()?;
     let images = details["body_html"]
         .as_str()
-        .map(crate::mail_document::document)
+        .map(|html| crate::mail_document::document(html, false))
         .transpose()?
         .map(|d| d.images)
         .unwrap_or_default();
@@ -203,7 +203,7 @@ pub(crate) async fn remove(
         let attachment:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(a) FROM inbox_draft_attachments a WHERE id=$1 AND draft_id=$2 AND NOT removed FOR UPDATE")
             .bind(id).bind(draft).fetch_optional(tx.connection()).await?.ok_or(MISSING)?;
         if let Some(html)=row["details"]["body_html"].as_str()
-            && crate::mail_document::document(html)?.images.contains(&id) {return Err(ApiError(StatusCode::CONFLICT,"Das Bild zuerst aus dem Nachrichtentext entfernen."));}
+            && crate::mail_document::document(html, false)?.images.contains(&id) {return Err(ApiError(StatusCode::CONFLICT,"Das Bild zuerst aus dem Nachrichtentext entfernen."));}
         sqlx::query("UPDATE inbox_draft_attachments SET removed=true WHERE id=$1").bind(id).execute(tx.connection()).await?;
         let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'size',size) FROM inbox_draft_attachments WHERE draft_id=$1 AND ready AND NOT removed ORDER BY created,id")
             .bind(draft).fetch_all(tx.connection()).await?;

@@ -4,11 +4,11 @@ async page => {
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
   const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[],resumes=[],requested=[];
-  const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:{},code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
+  const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
-  let rows=[once,stopped,changes],next=1,budgetLimit=8;
+  let rows=[once,stopped,changes],next=1;
   const stamp=()=>new Date().toISOString();
   // The runs of a routine with the answer of each: a long one is cut and says so.
   const runs=[
@@ -26,7 +26,7 @@ async page => {
     if(path==='/api/routines'&&method==='GET')return send(rows);
     if(path==='/api/routines'&&method==='POST'){
       const body=request.postDataJSON();posts.push(body);
-      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_plan:null,code_entry_id:null};
+      const row={id:'50000000-0000-4000-8000-00000000000'+next++,...body,enabled:false,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null};
       rows.push(row);return send(row);
     }
     if(found&&path==='/api/routines/'+found.id&&method==='DELETE'){deletes.push(found.id);rows=rows.filter(row=>row!==found);return send({ok:true});}
@@ -39,7 +39,7 @@ async page => {
     if(found&&path.endsWith('/history'))return send(runs);
     if(found&&path.endsWith('/events'))return send([]);
     if(path==='/api/chats')return send({chats:[],names:{}});
-    if(path==='/api/automation-budget')return send({remaining:Math.min(5,budgetLimit),limit:budgetLimit});
+    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
@@ -223,12 +223,6 @@ async page => {
   rows=kept_rows;
   await page.goto(origin+'/?app=routines');
   await main.getByRole('button',{name:'Neue Routine'}).click();
-  // A daily budget of one leaves nothing to the wakes, and the list says so; with eight it says nothing.
-  assert(!(await page.locator('#main-content').innerText()).includes('erlaubt nur einen Lauf am Tag'),'No budget note with a budget of eight');
-  budgetLimit=1;
-  await page.goto(origin+'/?app=routines');
-  await main.getByText('Dein KI-Budget erlaubt nur einen Lauf am Tag',{exact:false}).waitFor();
-  budgetLimit=8;
   // A wake that waits for a computer or a command says for what, and names no time.
   const kept=rows;
   rows=[wake('60000000-0000-4000-8000-000000000004',{prompt:'Erledige es.',trigger:'computer.back',once:true,awaits:{name:'Büro'}}),

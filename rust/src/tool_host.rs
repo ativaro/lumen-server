@@ -30,6 +30,7 @@ use tokio::{
 fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "Ungültige Werkzeuganfrage.")
 }
+mod delivery;
 const LIMIT: usize = 8 * 1024 * 1024;
 /// A domain callback is answered, or ends the listener, within this; waiting for its turn counts.
 pub(crate) const CALL: Duration = Duration::from_secs(180);
@@ -50,7 +51,7 @@ pub(crate) struct Relay {
     pub url: String,
     pub token: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Provider {
     pub base_url: String,
@@ -80,11 +81,15 @@ enum Dispatch {
 }
 pub(crate) struct Host {
     pub input: Input,
+    pub provider: std::sync::OnceLock<Provider>,
     pub port: u16,
     pub client: reqwest::Client,
+    deliveries: delivery::Deliveries,
+    pub(crate) checkpoint: std::sync::OnceLock<Arc<crate::taskexec_engine::checkpoint::Journal>>,
     dispatch: Arc<Mutex<Dispatch>>,
     sequence: AtomicU64,
     active: AtomicBool,
+    failure: std::sync::OnceLock<&'static str>,
     stopped: Notify,
     /// Model requests and a connection's standalone stream: four at once, one more is refused.
     requests: Arc<Semaphore>,
@@ -115,6 +120,17 @@ fn emit(value: &Value) -> Result<(), ApiError> {
         .map_err(|_| ENDED)
 }
 impl Host {
+    /// Task sessions select their model after the listener starts. It can never
+    /// be replaced by a later connection or an instruction from the engine.
+    pub(crate) fn bind_provider(&self, target: Provider) -> Result<(), ApiError> {
+        crate::tool_proxy::validate(&self.input.remotes, Some(&target)).map_err(|_| ENDED)?;
+        if let Err(other) = self.provider.set(target)
+            && self.provider.get() != Some(&other)
+        {
+            return Err(ENDED);
+        }
+        Ok(())
+    }
     /// Waits for the dispatcher: domain callbacks run one at a time, as the single reply pipe
     /// always enforced. The caller waits in its own future, so whoever gives up meanwhile never
     /// runs.
@@ -181,6 +197,7 @@ impl Host {
             } = turn;
             let exchange = host.exchange(&mut dispatch, &operation, data);
             match tokio::time::timeout_at(until, exchange).await {
+                Ok(Ok(reply)) if operation == "call" => host.deliveries.hold(reply),
                 Ok(result) => result,
                 Err(_) => {
                     host.stop();
@@ -200,6 +217,9 @@ impl Host {
         if !self.active.load(Ordering::Acquire) {
             return Err(ENDED);
         }
+        if operation == "call" {
+            self.before_action().await?;
+        }
         let replies = match dispatch {
             Dispatch::Local(call) => return call(operation.to_owned(), data).await,
             Dispatch::Pipe(replies) => replies,
@@ -216,6 +236,28 @@ impl Host {
                 Err(ENDED)
             }
         }
+    }
+    // A failed checkpoint must end this attempt. Returning an HTTP error alone
+    // lets the engine retry the request or ask the model to do something else.
+    pub(super) async fn before_action(&self) -> Result<(), ApiError> {
+        if let Some(journal) = self.checkpoint.get() {
+            journal.save().await.map_err(|_| self.fail(ApiError(
+                StatusCode::CONFLICT,
+                "Lumen konnte den Arbeitsstand nicht sicher speichern. Der Auftrag wurde angehalten. Bitte prüfe die bisherigen Schritte.",
+            )))?;
+        }
+        if !self.is_active() {
+            return Err(ENDED);
+        }
+        Ok(())
+    }
+    pub(super) fn fail(&self, error: ApiError) -> ApiError {
+        self.failure.get_or_init(|| error.1);
+        self.stop();
+        error
+    }
+    pub(super) fn failure(&self) -> Option<&'static str> {
+        self.failure.get().copied()
     }
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
@@ -449,7 +491,7 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
 use axum::response::IntoResponse;
 async fn serve(State(host): State<Arc<Host>>, request: Request) -> Result<Response, ApiError> {
     let path = request.uri().path().to_owned();
-    let model = path.starts_with("/model/") && host.input.provider.is_some();
+    let model = path.starts_with("/model/") && host.provider.get().is_some();
     host.authorize(request.headers(), model)?;
     if path == "/mcp"
         || path
@@ -477,7 +519,7 @@ async fn serve(State(host): State<Arc<Host>>, request: Request) -> Result<Respon
     crate::tool_proxy::forward(host, request, permit).await
 }
 async fn bind(
-    input: Input,
+    mut input: Input,
     dispatch: Dispatch,
 ) -> Result<(Arc<Host>, tokio::net::TcpListener), ApiError> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -485,6 +527,8 @@ async fn bind(
         .map_err(|_| ENDED)?;
     let port = listener.local_addr().map_err(|_| ENDED)?.port();
     let host = Arc::new(Host {
+        provider: input.provider.take().map(Into::into).unwrap_or_default(),
+        checkpoint: Default::default(),
         input,
         port,
         client: reqwest::Client::builder()
@@ -496,8 +540,10 @@ async fn bind(
             .build()
             .map_err(|_| ENDED)?,
         dispatch: Arc::new(Mutex::new(dispatch)),
+        deliveries: Default::default(),
         sequence: AtomicU64::new(1),
         active: AtomicBool::new(true),
+        failure: Default::default(),
         stopped: Notify::new(),
         requests: Arc::new(Semaphore::new(4)),
         places: Arc::new(Semaphore::new(4)),
@@ -640,6 +686,7 @@ mod tests {
     /// A listener whose tool calls stay open until the test lets one end. `log` holds, in order, the
     /// id of every call that reached the dispatcher and a 0 for every grant check.
     struct Bench {
+        host: Arc<Host>,
         port: u16,
         log: Arc<std::sync::Mutex<Vec<u64>>>,
         done: Arc<Semaphore>,
@@ -678,11 +725,12 @@ mod tests {
             };
             let (host, listener) = bind(input, Dispatch::Local(dispatch)).await.ok().unwrap();
             let port = host.port;
-            let router = Router::new().fallback(any(serve)).with_state(host);
+            let router = Router::new().fallback(any(serve)).with_state(host.clone());
             let server = tokio::spawn(async move {
                 let _ = axum::serve(listener, router).await;
             });
             Self {
+                host,
                 port,
                 log,
                 done,
@@ -787,6 +835,32 @@ mod tests {
         assert_eq!(bench.calls(), [1, 4, 8]);
     }
 
+    #[tokio::test]
+    async fn a_local_limit_stops_the_attempt_before_any_followup_tool_can_run() {
+        let bench = Bench::start(
+            Some(Provider {
+                base_url: "http://127.0.0.1:1".into(),
+                api_key: String::new(),
+            }),
+            BTreeMap::new(),
+        )
+        .await;
+        let request = axum::http::Request::post("/model/chat/completions")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::from(vec![0u8; 16 * 1024 * 1024 + 1]))
+            .unwrap();
+        let failure = serve(State(bench.host.clone()), request).await.unwrap_err();
+        assert_eq!(failure.0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(failure.1.contains("16 MiB"));
+        assert!(!bench.host.is_active());
+        assert!(bench.host.before_action().await.is_err());
+        bench.host.fail(ENDED);
+        assert_eq!(bench.host.failure(), Some(failure.1));
+        bench.done.add_permits(1);
+        assert!(!ran(&soon(bench.call(1)).await));
+        assert!(bench.calls().is_empty());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn model_requests_do_not_stand_behind_waiting_tool_calls() {
         let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -878,3 +952,6 @@ mod tests {
         served.abort();
     }
 }
+
+#[cfg(test)]
+mod delivery_tests;

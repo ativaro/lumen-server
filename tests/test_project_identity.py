@@ -1,5 +1,4 @@
 from database import DataOwner
-from uuid import uuid4
 
 from test_auth import account
 from test_project_collections import create as collection
@@ -51,45 +50,6 @@ def test_project_permissions_do_not_depend_on_storage_membership():
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (identity, person["id"]))
     assert reader.get(f"/api/projects/{identity}").status_code == 404
-    assert reader.get(f"/api/project-collections/resources/project-task/{task['id']}").status_code == 404
-
-
-def test_run_uses_personal_destination_and_collection_identity():
-    owner, user = account()
-    project = collection(owner)
-    identity = project["id"]
-    initiative = create(owner, identity, identity, "Plan")
-    task = create(owner, identity, initiative["id"], "Research", "research")
-    task = save(owner, identity, task, goal="List missing evidence").json()
-    request = {"revision": task["revision"], "request_id": str(uuid4())}
-    url = f"/api/projects/{identity}/items/{task['id']}/runs"
-    response = owner.post(url, json=request)
-    assert response.status_code == 200, response.text
-    run = response.json()
-    assert owner.post(url, json=request).json()["id"] == run["id"]
-    with connection() as db:
-        result = db.execute("SELECT t.data_owner,r.project_id FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE t.id=%s", (run["id"],)).fetchone()
-        assert str(result["project_id"]) == identity
-        assert result["data_owner"] == DataOwner(user['id'])
-        assert db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s", (run["id"],)).fetchone()["n"] == 1
-    assert save(owner, identity, task, goal="Cannot replace live goal").status_code == 409
-
-
-def test_project_automation_has_independent_project_reference():
-    owner, user = account()
-    project = collection(owner)
-    identity = project["id"]
-    initiative = create(owner, identity, identity, "Plan")
-    task = create(owner, identity, initiative["id"], "Analyse", "analysis")
-    task = save(owner, identity, task, goal="Describe missing material").json()
-    response = owner.put(f"/api/projects/{identity}/items/{task['id']}/automation", json={"revision": task["revision"], "enabled": True})
-    assert response.status_code == 200, response.text
-    with connection() as db:
-        routine = db.execute("SELECT * FROM routines WHERE project_item_id=%s", (task["id"],)).fetchone()
-        assert str(routine["project_id"]) == identity and routine["data_owner"] == DataOwner(user['id'])
-    assert save(owner, identity, task, goal="New question").status_code == 200
-    with connection() as db:
-        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (routine["id"],)).fetchone()["enabled"]
 
 
 def test_project_member_management_never_grants_original_source_access():
@@ -117,24 +77,6 @@ def test_project_member_management_never_grants_original_source_access():
     assert owner.get("/api/documents/" + note["id"]).json()["body"] == "Private content"
 
 
-def test_other_project_editor_cannot_start_concurrent_private_run():
-    owner, user = account()
-    editor, person = account()
-    project = collection(owner)
-    identity = project["id"]
-    with connection() as db:
-        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (identity, person["id"]))
-    initiative = create(owner, identity, identity, "Plan")
-    task = create(owner, identity, initiative["id"], "Analyse", "analysis")
-    task = save(owner, identity, task, goal="Describe missing evidence").json()
-    url = f"/api/projects/{identity}/items/{task['id']}/runs"
-    first = owner.post(url, json={"revision": task["revision"], "request_id": str(uuid4())})
-    assert first.status_code == 200, first.text
-    assert editor.get("/api/tasks/" + first.json()["id"]).status_code in (403, 404)
-    assert editor.post(url, json={"revision": task["revision"], "request_id": str(uuid4())}).status_code == 409
-    assert editor.get(url).json() == []
-
-
 def test_private_attachment_titles_are_masked_in_every_project_item_response():
     owner, user = account()
     reader, person = account()
@@ -146,15 +88,17 @@ def test_private_attachment_titles_are_masked_in_every_project_item_response():
     task = save(owner, identity, task, attachments=[{"kind": "note", "id": note["id"], "revision": note["revision"], "mode": "reference"}]).json()
     with connection() as db:
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (identity, person["id"]))
-    url = f"/api/project-collections/resources/project-task/{task['id']}"
+    view = f"/api/projects/{identity}"
+    def this(payload):
+        return next(i for i in payload["items"] if i["id"] == task["id"])
     def masked(response):
         assert response.status_code == 200, response.text
         assert "Private source title" not in response.text and "Private content" not in response.text
         return response.json()
-    exposed = masked(reader.get(url))["item"]
+    exposed = this(masked(reader.get(view)))
     assert not exposed["attachments"][0]["available"]
     updated = masked(save(reader, identity, exposed, notes="Reader can edit the plan"))
     archived = masked(reader.patch(f"/api/projects/{identity}/items/{task['id']}/archive", json={"revision": updated["revision"], "archived": True}))
     # The owner retains access and the stored source metadata is not destroyed.
-    assert owner.get(url).json()["item"]["attachments"][0]["title"] == "Private source title"
+    assert this(owner.get(view).json())["attachments"][0]["title"] == "Private source title"
     assert reader.get("/api/documents/" + note["id"]).status_code in (403, 404)

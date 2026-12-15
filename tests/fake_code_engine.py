@@ -13,8 +13,7 @@ SESSIONS = {}
 
 
 def laid():
-    """What the profile holds the moment the engine starts: the engine installs its plugin packages from the
-    network unless the manifests and the link to the packaged tree are already there."""
+    """Record any stale V1 dependency files at V2 startup."""
     folder = os.path.join(os.environ["HOME"], "config/opencode")
     link = os.path.join(folder, "node_modules")
     found = {"node_modules": os.readlink(link) if os.path.islink(link) else None}
@@ -29,7 +28,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, value, status=200):
-        raw = json.dumps(value).encode()
+        raw = json.dumps(value if self.path == "/api/info" or status != 200 else {"data": value}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
@@ -42,52 +41,84 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "unauthorized"}, 401)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = self.path.split("?")[0]
-        if path == "/global/health":
-            return self.reply({"healthy": True})
-        if path == "/session" and self.command == "POST":
+        if path == "/api/info":
+            return self.reply({"version": "2.4.6"})
+        if path == "/api/session" and self.command == "GET":
+            return self.reply([])
+        if path == "/api/plugin":
+            fault = CONFIG.get("plugin_fault")
+            if fault == "missing":
+                return self.reply([])
+            origin = CONFIG["plugins"][-1].removeprefix("file://")
+            return self.reply([{"id": "lumen-continuity", "state": {"status": "inactive" if fault == "inactive" else "active"},
+                                "source": {"type": "local", "path": "/elsewhere" if fault == "wrong_source" else origin}}])
+        if path == "/api/agent":
+            return self.reply([{"name": "lumen-code"}])
+        if path == "/api/session/active":
+            return self.reply({})
+        if path == "/api/session" and self.command == "POST":
+            from uuid import uuid4
             title = json.loads(body or b"{}").get("title")
             if title == "second, slowly":
-                time.sleep(1.5)  # the real engine needs seconds until a new conversation stands
-            # Every conversation starts its own engine here, which counts from one again: a test that needs two names one.
-            identity = "ses_second" if title in ("second", "second, slowly") else "ses_fake%d" % (len(SESSIONS) + 1)
-            SESSIONS[identity] = {"id": identity, "title": title, "time": {"updated": time.time()}}
-            return self.reply(SESSIONS[identity])
-        if path.startswith("/session/") and path.count("/") == 2 and self.command == "GET":
-            identity = path.split("/")[2]
-            if (SESSIONS.get(identity) or {}).get("title") == "slow":
-                time.sleep(3)
-            return self.reply(SESSIONS.get(identity) or {"id": identity, "time": {"updated": time.time()}})
-        if path.endswith("/message") and self.command == "POST":
-            return self.reply({"echo": json.loads(body), "config": json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]),
-                               "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME", "LUMEN_CODE_WORKLOAD_URL", "LUMEN_CODE_WORKLOAD_TOKEN", "PORT", "LUMEN_CODE_RUNTIME_TOKEN")},
-                               "start": START, "path": self.path, "profile": PROFILE})
-        if path in ("/permission", "/question") and self.command == "GET":
-            return self.reply([{"id": "perm1", "sessionID": "ses_fake1"}])
-        if path.startswith("/permission/") and self.command == "POST":
-            return self.reply({"replied": path, "body": json.loads(body or b"{}")})
-        if path == "/event":
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            session = next(iter(SESSIONS), "ses_fake1")
-            for event in ({"type": "message.updated", "properties": {"sessionID": session, "text": "mine"}},
-                          {"type": "message.updated", "properties": {"sessionID": "ses_other", "text": "foreign"}},
-                          {"type": "server.secret", "properties": {"sessionID": session}},
-                          {"type": "mcp.status.changed", "properties": {"sessionID": session}},
-                          {"type": "message.updated", "properties": None},
-                          {"type": "session.idle", "properties": {"sessionID": session}}):
-                self.wfile.write(b"data: " + json.dumps(event).encode() + b"\n\n")
-                self.wfile.flush()
-            return
+                time.sleep(1.5)
+            sid = "ses_second" if title in ("second", "second, slowly") else "ses_" + uuid4().hex
+            info = {"id": sid, "title": title, "time": {"updated": int(time.time()*1000)},
+                    "projectID": "project", "location": {"directory": os.environ["LUMEN_CODE_DIRECTORY"]}}
+            SESSIONS[sid] = {"info": info, "messages": []}
+            return self.reply(info)
+        if path == "/api/experimental/session/import":
+            saved = json.loads(body)
+            SESSIONS[saved["info"]["id"]] = saved
+            return self.reply(saved["info"])
+        if path.startswith("/api/experimental/session/"):
+            sid = path.split("/")[4]
+            if path.endswith("/export"):
+                return self.reply(SESSIONS[sid])
+            if path.endswith("/instructions/entries/lumen") and self.command == "PUT":
+                self.server.instruction = json.loads(body)["value"]
+                return self.reply({})
+        if path == "/api/form":
+            return self.reply([])
+        if path == "/api/permission/request":
+            return self.reply([{"id": "perm1", "sessionID": next(iter(SESSIONS)), "action": "read",
+                                "resources": ["x"], "metadata": {}},
+                               {"id": "perm9", "sessionID": "ses_other", "action": "foreign"}])
+        if path.startswith("/api/session/"):
+            sid = path.split("/")[3]
+            if sid not in SESSIONS:
+                return self.reply({"_tag": "SessionNotFoundError", "sessionID": sid}, 404)
+            saved = SESSIONS[sid]
+            if path == "/api/session/" + sid:
+                if saved["info"].get("title") == "slow":
+                    time.sleep(3)
+                return self.reply(saved["info"])
+            if path.endswith("/permission/perm1/reply"):
+                return self.reply({"replied": path, "body": json.loads(body)})
+            if path.endswith("/message"):
+                return self.reply(saved["messages"][::-1])
+            if path.endswith("/prompt") and self.command == "POST":
+                prompt = json.loads(body)
+                diagnostics = {"echo": prompt, "config": CONFIG, "start": START, "profile": PROFILE,
+                               "instruction": self.server.instruction, "path": path,
+                               "env": {k: os.environ.get(k) for k in ("SHELL", "LUMEN_CODE_MODE", "HOME",
+                                       "LUMEN_CODE_WORKLOAD_URL", "LUMEN_CODE_WORKLOAD_TOKEN", "PORT",
+                                       "LUMEN_CODE_RUNTIME_TOKEN", "OPENCODE_DB")}}
+                saved["messages"].extend([
+                    {**prompt, "type": "user", "time": {"created": 29}},
+                    {"id": "msg_reply", "type": "assistant", "time": {"created": 30}, "finish": "stop",
+                     "content": [{"type": "text", "text": json.dumps(diagnostics)}]},
+                    {"id": "idle", "type": "idle", "time": {"created": 32}, "outcome": "succeeded"}])
+                return self.reply({"id": prompt["id"], "sessionID": sid})
         self.reply({"error": "unknown"}, 404)
 
-    do_GET = do_POST = do_DELETE = do_PATCH = answer
+    do_GET = do_PUT = do_POST = do_DELETE = do_PATCH = answer
 
 
 if __name__ == "__main__":
     assert sys.argv[1] == "isolate" and len(sys.argv) == 3
     START = json.loads(sys.argv[2])
     PROFILE = laid()
+    CONFIG = json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
     # The real engine takes seconds to listen; a test that asks meanwhile sets how long.
-    time.sleep(json.loads(os.environ["OPENCODE_CONFIG_CONTENT"]).get("start_seconds", 0))
+    time.sleep(CONFIG.get("start_seconds", 0))
     ThreadingHTTPServer(("127.0.0.1", START["scope"]["port"]), Handler).serve_forever()

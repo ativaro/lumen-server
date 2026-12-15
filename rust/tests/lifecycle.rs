@@ -47,22 +47,39 @@ fn start(database: &str) -> (Running, String) {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(&address).is_err() {
+    // The API binds before it migrates the database. Only a served request
+    // proves that it can handle traffic and observe shutdown signals.
+    let stream = loop {
+        if let Ok(stream) = TcpStream::connect(&address) {
+            break stream;
+        }
         assert!(
             process.0.try_wait().unwrap().is_none(),
             "process exited before readiness"
         );
         assert!(Instant::now() < deadline, "readiness timeout");
         thread::sleep(Duration::from_millis(10));
-    }
+    };
+    let ready = get(
+        stream,
+        "/readyz",
+        deadline.saturating_duration_since(Instant::now()),
+    );
+    assert!(ready.starts_with("HTTP/1.1 204"), "API not ready");
+    assert!(Instant::now() < deadline, "readiness timeout");
     (process, address)
 }
 
 fn request(address: &str, path: &str) -> String {
-    let mut stream = TcpStream::connect(address).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    get(
+        TcpStream::connect(address).unwrap(),
+        path,
+        Duration::from_secs(2),
+    )
+}
+
+fn get(mut stream: TcpStream, path: &str, timeout: Duration) -> String {
+    stream.set_read_timeout(Some(timeout)).unwrap();
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"

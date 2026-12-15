@@ -13,12 +13,15 @@ use tokio::process::Child;
 pub mod frames;
 pub mod python;
 mod response;
+mod v2;
 pub use response::{Observer, answers, asked_at, provider_error, response};
+pub use v2::{SessionSnapshot, TRANSFER_LIMIT, V2_VERSION};
 
 /// The OpenCode release this code is written against.
 pub const VERSION: &str = "1.18.34";
-/// The compaction plugin both sides load into every engine.
+/// The plugin both sides load into every engine: what long conversations need from its hooks.
 pub const PLUGIN: &str = include_str!("lumen-continuity.mjs");
+pub const PLUGIN_V2: &str = include_str!("lumen-continuity-v2.mjs");
 
 /// A failure with its HTTP status and a fixed user-facing text; never an engine or provider body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +74,9 @@ pub struct Client {
     client: reqwest::Client,
     directory: Option<String>,
     limit: usize,
+    history_limit: Option<usize>,
     page: Option<u32>,
+    v2: bool,
 }
 
 impl Client {
@@ -103,7 +108,9 @@ impl Client {
                 .map_err(|_| FAILED)?,
             directory: None,
             limit: 2 * 1024 * 1024,
+            history_limit: None,
             page: None,
+            v2: false,
         })
     }
 
@@ -145,11 +152,26 @@ impl Client {
 
     /// Every call below goes through here; no method and path of a caller's own reach it from
     /// outside the crate (`setup_call` is the one exception).
-    pub(crate) async fn request(
+    pub(crate) async fn wire(
         &self,
         method: Method,
         path: &str,
         body: Option<Value>,
+    ) -> Result<Answer, Error> {
+        let bytes = body
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| FAILED)?;
+        self.exchange_bytes(method, path, bytes, self.limit).await
+    }
+
+    async fn exchange_bytes(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Vec<u8>>,
+        limit: usize,
     ) -> Result<Answer, Error> {
         let mut request = self
             .client
@@ -159,7 +181,7 @@ impl Client {
         if let Some(body) = body {
             request = request
                 .header("Content-Type", "application/json")
-                .body(serde_json::to_vec(&body).map_err(|_| FAILED)?);
+                .body(body);
         }
         let mut response = request.send().await.map_err(|_| FAILED)?;
         let status = response.status();
@@ -171,7 +193,7 @@ impl Client {
             .to_owned();
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| FAILED)? {
-            if data.len() + chunk.len() > self.limit {
+            if data.len() + chunk.len() > limit {
                 return Err(FAILED);
             }
             data.extend_from_slice(&chunk);
@@ -193,6 +215,19 @@ impl Client {
         body: Option<Value>,
     ) -> Result<Answer, Error> {
         self.request(method, path, body).await
+    }
+
+    pub(crate) async fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Answer, Error> {
+        if self.v2 {
+            self.v2_request(method, path, body).await
+        } else {
+            self.wire(method, path, body).await
+        }
     }
 
     async fn get(&self, path: &str) -> Result<Answer, Error> {
@@ -325,13 +360,27 @@ impl Client {
 
     /// Whether the engine answers its health check within `limit`.
     pub async fn health(&self, limit: Duration) -> bool {
-        self.client
-            .get(self.address("/global/health"))
-            .basic_auth("opencode", Some(&self.password))
-            .timeout(limit)
-            .send()
-            .await
-            .is_ok_and(|r| r.status().is_success())
+        let path = if self.v2 {
+            "/api/info"
+        } else {
+            "/global/health"
+        };
+        tokio::time::timeout(limit, async {
+            let Ok(value) = self
+                .wire(Method::GET, path, None)
+                .await
+                .and_then(|a| a.json())
+            else {
+                return false;
+            };
+            if self.v2 {
+                value["version"] == V2_VERSION
+            } else {
+                value["healthy"] == true
+            }
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// The engine's event stream, or `None` for an engine without one. It ends after 190 s; the

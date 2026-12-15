@@ -14,6 +14,11 @@ pub(crate) const EXCHANGE: Duration = Duration::from_secs(120);
 
 pub(crate) trait Authority: Send + Sync + 'static {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>>;
+    /// Whatever the client sends that is no tool call (`resources/read`, `prompts/get`, a notification, an answer
+    /// without a method, named ""): its parameters are text to the service too.
+    fn message(&self, _method: &str) -> BoxFuture<'_, Result<(), ApiError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>>;
     fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>>;
     fn finish(&self) -> BoxFuture<'_, ()>;
@@ -278,6 +283,8 @@ async fn announce(
         return Err(invalid());
     }
     if payload["method"] != "tools/call" {
+        let method = payload["method"].as_str().unwrap_or_default();
+        watch.wait(resources.authority.message(method)).await?;
         return Ok(());
     }
     let name = payload["params"]["name"].as_str().ok_or_else(invalid)?;

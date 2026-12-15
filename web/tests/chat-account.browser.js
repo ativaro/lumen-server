@@ -61,6 +61,8 @@ async page => {
   };
   const bubble=text=>main.getByRole('article').filter({hasText:text});
   const discard=text=>bubble(text).getByRole('button',{name:'Verwerfen'});
+  const select=name=>main.locator('.ch-composer input[type=file]').setInputFiles({name,mimeType:'text/plain',buffer:Buffer.from(name)});
+  const drafts=main.locator('.ch-waiting');
   await open();
   await write('Von Anna');
   await main.getByRole('button',{name:'Erneut senden'}).waitFor();
@@ -77,7 +79,10 @@ async page => {
   await bubble('Doch nicht').waitFor({state:'detached'});
   assert(await bubble('Danach').count()===1&&!posts.length,'Discarding a waiting message sends nothing: '+JSON.stringify(posts));
 
+  await select('Anna.txt');await drafts.waitFor();
   await change(bert);
+  await main.getByRole('button',{name:'Sprachnachricht aufnehmen'}).and(page.locator(':enabled')).waitFor();
+  assert(!await drafts.count(),'The same chat in the second account has no draft');
   await write('Von Bert');
   await page.waitForTimeout(1000);
   assert(JSON.stringify(posts)===JSON.stringify([['Bert','Von Bert']]),'Bert is held back or sent more than his own: '+JSON.stringify(posts));
@@ -85,7 +90,11 @@ async page => {
   assert(await main.getByRole('button',{name:'Erneut senden'}).count()===0,'Bert is offered to send what is not his');
 
   refusing=false;
+  await select('Bert.txt');await drafts.waitFor();
   await change(anna);
+  await drafts.getByText('Anna.txt').waitFor();
+  assert(await drafts.count()===1,'Only the first account’s draft returns');
+  await drafts.getByRole('button',{name:'Anhang entfernen'}).click();
   await main.getByRole('button',{name:'Erneut senden'}).click();
   await page.waitForTimeout(1000);
   assert(JSON.stringify(posts.slice(1))===JSON.stringify([['Anna','Von Anna'],['Anna','Danach']]),'Anna’s waiting messages in order, the discarded one never: '+JSON.stringify(posts));
@@ -99,7 +108,7 @@ async page => {
   refusing=true;
   await write('Bleibt nicht');
   await main.getByRole('button',{name:'Erneut senden'}).waitFor();
-  await field.fill('Nur ein Entwurf');
+  await field.fill('Nur ein Entwurf');await select('Löschen.txt');await drafts.waitFor();
   assert((await signOut(false)).includes('wartet noch etwas'),'Signing out with something waiting does not ask');
   assert(await bubble('Bleibt nicht').count()===1&&await field.inputValue()==='Nur ein Entwurf','Saying no loses something');
   if(await page.locator('.account-menu[open]').count())await page.locator('.account-menu > summary').click();
@@ -107,6 +116,9 @@ async page => {
   await signIn(anna);
   await page.waitForTimeout(1000);
   assert(await bubble('Bleibt nicht').count()===0&&await field.inputValue()===''&&!posts.some(([,text])=>text==='Bleibt nicht'),'Something of the signed out account is still here');
+  assert(!await drafts.count(),'Signing out clears the picked file');
+  await change(bert);await drafts.getByText('Bert.txt').waitFor();
+  assert(await drafts.count()===1,'Signing out leaves the other account’s draft alone');
   assert(!errors.length,'Page errors: '+errors.join('; '));
   return {passed:true,waitingDiscardable:true,inFlightNotDiscardable:true,secondAccountNotHeld:true,nothingShownAcrossAccounts:true,firstAccountStillSends:true,signingOutAsksAndTakesAway:true};
 }

@@ -458,8 +458,10 @@ async fn code_entry(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiErro
             .await?;
     let routine = routine.ok_or_else(missing)?.filter(|v| !v.is_empty());
     if let Some(routine) = &routine {
-        sqlx::query("SELECT id FROM routines WHERE id::text=$1 AND user_id=lumen_uid() AND project_item_id IS NULL FOR UPDATE")
-            .bind(routine).fetch_all(tx.connection()).await?;
+        sqlx::query("SELECT id FROM routines WHERE id::text=$1 AND user_id=lumen_uid() FOR UPDATE")
+            .bind(routine)
+            .fetch_all(tx.connection())
+            .await?;
     }
     let row: SqlJson<Value> =
         sqlx::query_scalar("SELECT to_jsonb(c) FROM code_library c WHERE id=$1 FOR UPDATE")
@@ -530,7 +532,6 @@ async fn delegate(
                 if row.is_none_or(|SqlJson(row)| {
                     row["data_owner"] != owner.as_str()
                         || row["kind"] != "assistant"
-                        || truthy(&row["project_item_id"])
                         || truthy(&row["service_refs"])
                 }) {
                     return Err(ApiError(

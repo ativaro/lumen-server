@@ -60,6 +60,8 @@ def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monk
     import native_worker as worker
     owner,user,device,client=paired
     settings=enable(owner,automatic=True)
+    with connection() as db:
+        db.execute('UPDATE memory_preferences SET automatic=true WHERE user_id=%s',(user['id'],))
     body=event(settings,previous_answer=dict(id='synthetic-answer',answer='An earlier authorized answer.'))
     response=client.post('/bridge/memory-learning',json=body);response.raise_for_status()
     task_id=response.json()['task_id']
@@ -85,7 +87,13 @@ def test_durable_queue_calls_only_private_learner_then_shared_recall(paired,monk
     worker.memory_learn(task_id);worker.memory_learn(task_id)
     assert len(calls)==1
     status=client.get('/bridge/memory-learning/'+task_id).json()
-    assert status['state']=='completed' and status['saved']==1
+    assert status['state']=='completed' and status['saved']==0 and status['pending']==1
+    context=client.get('/bridge/memories/context',params={'q':'Answer length'}).json()
+    assert context['preferences']==dict(settings,automatic=False) and context['items']==[]
+    proposal,=owner.get('/api/memory/review').json()['proposals']
+    assert proposal['task_id']==task_id
+    owner.post('/api/proposals/'+proposal['id']+'/approve',json={}).raise_for_status()
+    assert client.get('/bridge/memory-learning/'+task_id).json()['saved']==1
     memory=owner.get('/api/documents',params={'kind':'memory'}).json()[0]
     assert client.get('/bridge/memories/context',params={'q':'Answer length'}).json()['items'][0]['id']==memory['id']
     assert memory['memory_meta']['automatic']

@@ -2,7 +2,7 @@
 
 ## Ziel und Vertrag
 
-Ein Administrator kann unter **Einstellungen → Server → Updates** eine signierte
+Ein Administrator kann unter **Einstellungen → Verwaltung → Serverupdates** eine signierte
 Version prüfen, vorab herunterladen und installieren. Die Modi sind Benachrichtigen,
 Vorab herunterladen und Automatisch im gewählten täglichen UTC-Zeitfenster.
 Standard ist Benachrichtigen. Eine laufende Aufgabe verschiebt die Installation.

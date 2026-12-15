@@ -3,20 +3,19 @@ from uuid import uuid4
 
 from database import connection
 from test_auth import account
-from test_projects import collection, create, save
+from test_projects import collection
 from test_project_sync import paired
 from test_rust_api import rust_server as rust_server
 
 
 def test_paired_project_task_cancel_and_rerun_keep_project_and_task_grants(rust_server):
-    owner, user = account()
+    owner, _ = account()
     project = collection(owner)['id']
-    parent = create(owner, project, project, 'Preparation')
-    item = create(owner, project, parent['id'], 'Analysis', 'analysis')
-    item = save(owner, project, item, goal='Summarize the evidence.').json()
-    task = owner.post(f"/api/projects/{project}/items/{item['id']}/runs", json={'revision': item['revision'], 'request_id': str(uuid4())})
+    task = owner.post('/api/tasks', json={'prompt': 'Summarize the evidence.', 'idempotency_key': str(uuid4())})
     assert task.status_code == 200, task.text
     task = task.json()
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'task',%s)", (project, task['id']))
     path = f"/bridge/projects/{project}/tasks/{task['id']}"
     limited, _ = paired(owner, ['projects'])
     reader, device = paired(owner, ['projects', 'tasks'])

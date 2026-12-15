@@ -40,6 +40,13 @@ pub(crate) fn get(name: &str) -> Result<&'static Value, ApiError> {
     ))
 }
 
+/// Whether a call of the tool is foreign by what it delivered, not by its name (`reads_foreign: "content"`): the tool says
+/// on its answer, or on every row of it, whether that holds content that is not the person's (`holds_foreign`), and the
+/// receipt keeps it (`delivered_foreign`). A tool with `true` is foreign whatever it answers, one with `false` never.
+pub(crate) fn content(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["reads_foreign"] == "content")
+}
+
 /// A tool whose call changes nothing and reaches no other service: it neither writes nor is
 /// external. Calling it again is harmless, so an interrupted call of it ends nothing
 /// (`tool_dispatch`, `taskexec_resume`). `external` is part of it: `lumen_infrastructure_run` and
@@ -68,6 +75,43 @@ pub(crate) fn for_call(name: &str, in_run: bool) -> Result<&'static Value, ApiEr
         ));
     }
     Ok(spec)
+}
+
+/// Receipt reads inherit the actual sources, including a receipt of a receipt.
+/// A local target has no paired computer. A malformed reference never downgrades one.
+pub(crate) fn computers(
+    name: &str,
+    arguments: &Value,
+    result: &Value,
+) -> Result<Vec<uuid::Uuid>, ApiError> {
+    let invalid = || {
+        ApiError(
+            StatusCode::FORBIDDEN,
+            "Die Herkunft des Ergebnisses ist unklar.",
+        )
+    };
+    let mut devices: Vec<uuid::Uuid> = match result.get("_confirm_computers") {
+        Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| invalid())?,
+        None => Vec::new(),
+    };
+    if let Some(paths) = CONTRACTS
+        .runs
+        .get(name)
+        .and_then(|s| s.get("confirm_computers"))
+    {
+        for path in paths.as_array().ok_or_else(invalid)? {
+            let Some(target) = arguments.pointer(path.as_str().ok_or_else(invalid)?) else {
+                continue;
+            };
+            let id = target.as_str().ok_or_else(invalid)?;
+            if !id.is_empty() {
+                devices.push(id.parse().map_err(|_| invalid())?);
+            }
+        }
+    }
+    devices.sort_unstable();
+    devices.dedup();
+    Ok(devices)
 }
 
 fn classified(spec: &Value) -> bool {
@@ -180,7 +224,6 @@ pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError>
             | "lumen_wait"
             | "lumen_conversation_read"
             | "lumen_code_material_read"
-            | "lumen_code_process_status"
     );
     Ok(matches!(policy, "read" | "inbox_tasks")
         && (spec["writes"] == false && (local || read)
@@ -237,7 +280,6 @@ mod policy_tests {
             "lumen_computer_run",
             "lumen_output_submit",
             "lumen_code_git",
-            "lumen_code_process_start",
             "lumen_vault_mcp_propose",
         ] {
             assert!(super::direct(&super::all()[name]), "{name}");
@@ -312,9 +354,6 @@ mod policy_tests {
                 "lumen_code_git",
                 "lumen_code_material_read",
                 "lumen_code_ports",
-                "lumen_code_process_start",
-                "lumen_code_process_status",
-                "lumen_code_process_stop",
                 "lumen_code_result",
             ]
         );
@@ -324,13 +363,9 @@ mod policy_tests {
             Some(true)
         );
         for name in project {
-            let reads = matches!(
-                name,
-                "lumen_code_material_read" | "lumen_code_process_status"
-            );
             assert_eq!(
                 super::permits_policy("read", name).ok(),
-                Some(reads),
+                Some(name == "lumen_code_material_read"),
                 "{name}"
             );
         }
@@ -338,13 +373,9 @@ mod policy_tests {
 
     #[test]
     fn a_project_tool_that_works_on_the_execution_target_is_external_and_repeats_freely() {
-        // A command, a process or a Git call on the target is no write inside Lumen: the same call may be made again
+        // A command or a Git call on the target is no write inside Lumen: the same call may be made again
         // (`git inspect` after a change) and is not carried over a continuation as written.
-        for name in [
-            "lumen_code_git",
-            "lumen_code_process_start",
-            "lumen_code_process_stop",
-        ] {
+        for name in ["lumen_code_git", "lumen_computer_run"] {
             let spec = &super::all()[name];
             assert!(spec["writes"] == true && spec["external"] == true, "{name}");
         }
@@ -501,4 +532,50 @@ mod policy_tests {
             assert!(!super::shared(name), "{name}");
         }
     }
+}
+
+#[test]
+fn confirmation_follows_the_target_and_survives_paging() {
+    use serde_json::json;
+    let device = uuid::Uuid::new_v4();
+    for name in [
+        "lumen_computer_run",
+        "lumen_computer_status",
+        "lumen_computer_stop",
+    ] {
+        assert!(
+            computers(name, &json!({"computer":""}), &Value::Null)
+                .map_err(|e| e.1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            computers(name, &json!({"computer":device}), &Value::Null)
+                .map_err(|e| e.1)
+                .unwrap(),
+            vec![device]
+        );
+        assert!(computers(name, &json!({"computer":"unknown"}), &Value::Null).is_err());
+    }
+    let end = json!({"computer":device,"place":"computer"});
+    assert_eq!(
+        computers(
+            "lumen_files_transfer",
+            &json!({"from":end,"to":end}),
+            &Value::Null
+        )
+        .map_err(|e| e.1)
+        .unwrap(),
+        vec![device]
+    );
+    assert_eq!(
+        computers(
+            "lumen_conversation_read",
+            &Value::Null,
+            &json!({"_confirm_computers":[device]})
+        )
+        .map_err(|e| e.1)
+        .unwrap(),
+        vec![device]
+    );
 }

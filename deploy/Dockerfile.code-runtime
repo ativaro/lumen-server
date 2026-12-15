@@ -29,29 +29,61 @@ RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /rust-notices/
 
 FROM node:24.22.3-bookworm@sha256:6b33b0be1647d1a577f9cebb6c8fc2587cc02c98c9956af8d0289df1791a3d10 AS node
-# npm 11.21.2 bundles the fixed undici, brace-expansion, ip-address and pacote; code projects run it.
-RUN curl -fsSL https://registry.npmjs.org/npm/-/npm-11.21.2.tgz -o /tmp/npm.tgz && \
-    echo "8ad8563b81e71b90ef405b140bccf3ba9b5e7884ab210bd49ee4e2f4bc6f61f5  /tmp/npm.tgz" | sha256sum -c - && \
-    npm install -g --no-audit --no-fund /tmp/npm.tgz && rm /tmp/npm.tgz && npm --version | grep -qx 11.21.2
-WORKDIR /sdk
-COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
-# A package ships its authors' instructions for coding agents; no published image carries them.
-RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && \
-    find /sdk \( -name AGENTS.md -o -name CLAUDE.md \) -delete && chmod -R a-w /sdk
-
+# npm bundles its own dependencies. Replace the complete packages, including their licenses.
+COPY deploy/code-runtime/npm-tar8.patch deploy/code-runtime/npm-glob.patch deploy/code-runtime/npm-packages.txt /tmp/
+RUN set -eu; \
+    curl -fsSL https://registry.npmjs.org/npm/-/npm-11.21.3.tgz -o /tmp/npm.tgz; \
+    echo "ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514  /tmp/npm.tgz" | sha256sum -c -; \
+    npm install -g --no-audit --no-fund /tmp/npm.tgz; \
+    cd /usr/local/lib/node_modules/npm; \
+    git apply /tmp/npm-tar8.patch; \
+    git apply /tmp/npm-glob.patch; \
+    while read -r name version digest; do \
+      curl -fsSL "https://registry.npmjs.org/$name/-/${name##*/}-$version.tgz" -o /tmp/pkg.tgz; \
+      echo "$digest  /tmp/pkg.tgz" | sha256sum -c -; \
+      if [ -d "node_modules/$name" ]; then mv "node_modules/$name" "/tmp/${name##*/}.old"; fi; \
+      mkdir -p "node_modules/$name"; \
+      tar -xzf /tmp/pkg.tgz --strip-components=1 --no-same-owner -C "node_modules/$name"; \
+      node -e 'const p = require("./node_modules/" + process.argv[1] + "/package.json"); require("node:assert/strict").equal(p.name+"@"+p.version, process.argv[1]+"@"+process.argv[2])' "$name" "$version"; \
+    done </tmp/npm-packages.txt; \
+    npm --version | grep -qx 11.21.3
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY deploy/engine /engine-inputs
-RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
+COPY deploy/engine/build-engine.py deploy/engine/upstream.json /engine-inputs/
+COPY licenses/opencode/ /engine-notices/
+RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output --notices /engine-notices
 
-FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
+FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS runtime-base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 && mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
-COPY deploy/pip-requirements-hashed.txt /tmp/pip-requirements.txt
-RUN pip install --no-cache-dir --require-hashes -r /tmp/pip-requirements.txt && rm /tmp/pip-requirements.txt
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 chromium-headless-shell && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium-headless-shell)" ge '156.0.8078.149-1~deb12u1' && \
+    mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
+# pip itself bundles pkg_resources only for Python <= 3.13. On this 3.14
+# runtime build without that backend, including the wheel used by new venvs.
+# Regenerate the vendor inventory with pip's own generator before building.
+FROM runtime-base AS pip-build
+COPY deploy/code-runtime/pip-build.txt /tmp/pip-build.txt
+WORKDIR /src
+RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/pip-build.txt && \
+    curl -fsSL https://files.pythonhosted.org/packages/a0/8b/08f444d34df3d628402a0ab6ba23de930808fe69f56f4a6cd25aecbf7609/pip-26.3.1.tar.gz -o /tmp/pip.tar.gz && \
+    echo "ee241985dd691cdaad474d27452e5014a546fb24b174c8b6419f8b77792c6a79  /tmp/pip.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/pip.tar.gz --strip-components=1 && \
+    grep -Fxq 'setuptools==70.3.0' src/pip/_vendor/vendor.txt && \
+    rm -r src/pip/_vendor/pkg_resources src/pip/_internal/metadata/pkg_resources.py && \
+    sed -i '/^setuptools==70\.3\.0$/d' src/pip/_vendor/vendor.txt && \
+    python -c 'from pathlib import Path; from vendoring.sbom import create_sbom_file; path = Path("src/pip/_vendor"); create_sbom_file("pip._vendor", path / "vendor.txt", path / "bom.cdx.json")' && \
+    python -m pip wheel --no-deps --no-build-isolation --no-index -w /wheels .
+
+FROM runtime-base
+RUN --mount=from=pip-build,source=/wheels,target=/wheels \
+    python -m pip install --no-cache-dir --no-index --no-deps /wheels/pip-26.3.1-py3-none-any.whl && \
+    python -m pip check && \
+    cd /usr/local/lib/python3.14/ensurepip && \
+    rm _bundled/pip-26.2.2-py3-none-any.whl && \
+    cp /wheels/pip-26.3.1-py3-none-any.whl _bundled/ && \
+    sed -i 's/^_PIP_VERSION = "26\.2\.2"$/_PIP_VERSION = "26.3.1"/' __init__.py && \
+    python -m ensurepip --version | grep -Fx 'pip 26.3.1'
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
-COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
-COPY --from=node /sdk /usr/local/lib/lumen-engine-sdk
+COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /app/licenses/opencode/build/
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 # Node.js's license with those of everything it links; npm's own lies in its folder.
@@ -69,11 +101,13 @@ COPY --from=runtime-build /build/rust/code-agent/target/aarch64-unknown-linux-mu
 COPY --from=runtime-build /build/rust/outpost/target/x86_64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/x86_64/
 COPY --from=runtime-build /build/rust/outpost/target/aarch64-unknown-linux-musl/release/lumen-outpost /usr/local/lib/lumen/outpost/aarch64/
 COPY rust/outpost/README.md /usr/local/lib/lumen/outpost/
-# The engine's shell is the same program under another name.
-RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell
+# The engine's shell and the browser of Lumen's computer (Debian's headless shell, started with what that
+# computer needs) are the same program under another name.
+RUN ln -sf lumen-backend /usr/local/bin/lumen-code-shell && ln -sf lumen-backend /usr/local/bin/chromium
 COPY server/skills/lumen-code /runner/skills/lumen-code
 COPY server/skills/lumen-service-access /runner/skills/lumen-service-access
 COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs
+COPY rust/shared/engine/src/lumen-continuity-v2.mjs /runner/plugins/continuity/index.mjs
 USER 10001:10001
 WORKDIR /runner
 ENV LUMEN_CODE_ROOT=/code-projects

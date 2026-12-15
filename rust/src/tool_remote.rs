@@ -418,8 +418,8 @@ pub(crate) async fn permits(db: &Database, run: Run, reference: &Value) -> Resul
     require(run, reference, kind(&cfg)).await
 }
 
-/// The readable part of a remote call's receipt, once the current run still holds the grant
-/// the call was made under.
+/// The test-only history view opens remote content only under the current grant.
+#[cfg(debug_assertions)]
 pub(crate) async fn receipt(db: &Database, run: Run, row: &Value) -> Result<Value, ApiError> {
     let reference = reference(
         run,

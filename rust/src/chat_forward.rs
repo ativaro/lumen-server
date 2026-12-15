@@ -2,12 +2,12 @@
 //! reading the message is being in its chat, writing the new one is being in the other, exactly as for any message.
 //! The words are copied by the server, never taken from the page, so nobody can put words into another's mouth; the
 //! message says whose they are (`forwarded`) and cannot be reworded. A file is copied into the caller's own Drive and
-//! opens there with her rights, never with those of the person it came from. One message in one chat: nothing is told
-//! to anyone outside the chat it goes to.
+//! opens there with her rights, never with those of the person it came from. A selection is read and stored together
+//! in source order; nothing is told to anyone outside the chat it goes to.
 
 use crate::{
     access::{Database, RequestTransaction},
-    api::ApiError,
+    api::{ApiError, invalid},
     chat::{self, Draft, NO_MESSAGE},
     chat_links, drive_edit, file_copy,
     file_storage::Object,
@@ -17,12 +17,12 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use uuid::Uuid;
 
 const NOTHING: ApiError = ApiError(
@@ -47,6 +47,7 @@ pub(crate) struct Forwarding {
 struct Source {
     chat: Uuid,
     message: Uuid,
+    seq: i64,
     sender: Uuid,
     lumen: bool,
     text: String,
@@ -60,14 +61,15 @@ struct Source {
 async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<Source, ApiError> {
     chat::room(tx, chat).await?;
     // Row security answers only what the caller can read.
-    let (sender, lumen, text, file, voice, forwarded): (
+    let (seq, sender, lumen, text, file, voice, forwarded): (
+        i64,
         Uuid,
         bool,
         String,
         bool,
         Option<i32>,
         Option<SqlJson<Value>>,
-    ) = sqlx::query_as("SELECT sender_id,lumen,body,file IS NOT NULL,voice,forwarded FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL")
+    ) = sqlx::query_as("SELECT seq,sender_id,lumen,body,file IS NOT NULL,voice,forwarded FROM chat_messages WHERE id=$1 AND chat_id=$2 AND note IS NULL AND withdrawn IS NULL")
         .bind(message)
         .bind(chat)
         .fetch_optional(tx.connection())
@@ -82,6 +84,7 @@ async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<
     Ok(Source {
         chat,
         message,
+        seq,
         sender,
         lumen,
         text,
@@ -107,32 +110,102 @@ async fn stored(
     .await?)
 }
 
-/// „Weiterleiten“ at a message of this chat: the same words, file and references as a new message of the caller in
-/// chat `to`, from whom they were is said on it.
+/// A destination is either an existing chat or a person, never both.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Selection {
+    messages: Vec<Uuid>,
+    to: Option<Uuid>,
+    person: Option<Uuid>,
+    key: Uuid,
+}
+
+enum Target {
+    Chat(Uuid),
+    Person(Uuid),
+}
+
+/// The existing single-message endpoint uses the very same copying and rights checks as a selection.
 pub(crate) async fn forward(
     State(db): State<Database>,
     Path((from, message)): Path<(Uuid, Uuid)>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let (headers, body, _slot) = chat::input::<Forwarding>(&db, request).await?;
+    let (_, seqs) = send(
+        db,
+        headers,
+        from,
+        vec![(message, body.key)],
+        Target::Chat(body.to),
+    )
+    .await?;
+    Ok(Json(json!({"seq": seqs[0]})))
+}
+
+pub(crate) async fn selection(
+    State(db): State<Database>,
+    Path(from): Path<Uuid>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let (headers, body, _slot) = chat::input::<Selection>(&db, request).await?;
+    let target = match (body.to, body.person) {
+        (Some(to), None) => Target::Chat(to),
+        (None, Some(person)) => Target::Person(person),
+        _ => return Err(invalid()),
+    };
+    let mut seen = HashSet::new();
+    if body.messages.is_empty() || body.messages.iter().any(|id| !seen.insert(*id)) {
+        return Err(invalid());
+    }
+    // One stable key per original, independent of click order; retries do not make another copy.
+    let messages = body
+        .messages
+        .into_iter()
+        .map(|id| (id, Uuid::new_v5(&body.key, id.as_bytes())))
+        .collect();
+    let (to, seqs) = send(db, headers, from, messages, target).await?;
+    Ok(Json(json!({"to": to, "seqs": seqs})))
+}
+
+async fn read_selection(
+    tx: &mut RequestTransaction,
+    from: Uuid,
+    messages: &[(Uuid, Uuid)],
+) -> Result<Vec<(Source, Uuid)>, ApiError> {
+    let mut sources = Vec::with_capacity(messages.len());
+    for &(message, key) in messages {
+        sources.push((read(tx, from, message).await?, key));
+    }
+    sources.sort_by_key(|(source, _)| source.seq);
+    Ok(sources)
+}
+
+async fn send(
+    db: Database,
+    headers: HeaderMap,
+    from: Uuid,
+    messages: Vec<(Uuid, Uuid)>,
+    target: Target,
+) -> Result<(Uuid, Vec<i64>), ApiError> {
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
-    let source = read(&mut tx, from, message).await?;
-    if !source.file {
-        let seq = pass(&db, &mut tx, source, &body).await?;
+    let sources = read_selection(&mut tx, from, &messages).await?;
+    if !sources.iter().any(|(source, _)| source.file) {
+        let result = pass(&db, &mut tx, sources, target).await?;
         tx.commit().await?;
-        return Ok(Json(json!({"seq": seq})));
+        return Ok(result);
     }
     tx.commit().await?;
-    // A file is copied while the caller holds no transaction in line for a place (two transfers run at once).
+    // No transaction waits in line for the existing file-transfer slot. Recheck every source afterwards.
     let slot = db.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = chat::begin(&db, &headers, Method::POST).await?;
-            let source = read(&mut tx, from, message).await?;
-            let seq = pass(&db, &mut tx, source, &body).await?;
+            let sources = read_selection(&mut tx, from, &messages).await?;
+            let result = pass(&db, &mut tx, sources, target).await?;
             tx.commit().await?;
-            Ok(Json(json!({"seq": seq})))
+            Ok(result)
         })
         .await
         .map_err(|_| STORAGE)?
@@ -140,51 +213,68 @@ pub(crate) async fn forward(
     .await
 }
 
-/// The new message. The chat is locked only at the end, once the file (the slow part) is in the caller's Drive: nobody
-/// writing there waits for it.
+/// Prepare every copy before locking the target chat (the upload-owner lock comes first). All messages and a
+/// newly opened direct chat commit together; a denied source or failed copy leaves no partial conversation.
 async fn pass(
     db: &Database,
     tx: &mut RequestTransaction,
-    source: Source,
-    body: &Forwarding,
-) -> Result<i64, ApiError> {
-    chat::room(tx, body.to).await?;
-    if let Some(seq) = stored(tx, body.to, body.key).await? {
-        return Ok(seq);
-    }
-    // Only what the caller sees of a reference goes on: it gives nobody a right, and one she cannot open says nothing.
-    let links = if source.links.is_empty() {
-        Vec::new()
-    } else {
-        chat_links::visible(tx, source.links).await?
+    sources: Vec<(Source, Uuid)>,
+    target: Target,
+) -> Result<(Uuid, Vec<i64>), ApiError> {
+    let to = match target {
+        Target::Chat(to) => to,
+        Target::Person(person) => chat::direct(tx, person).await?,
     };
-    if source.text.is_empty() && !source.file && links.is_empty() {
-        return Err(NOTHING);
+    chat::room(tx, to).await?;
+    let mut drafts = Vec::with_capacity(sources.len());
+    for (source, key) in sources {
+        if let Some(seq) = stored(tx, to, key).await? {
+            drafts.push((Some(seq), None));
+            continue;
+        }
+        // References carry no new right; invisible ones say nothing.
+        let links = chat_links::visible(tx, source.links).await?;
+        if source.text.is_empty() && !source.file && links.is_empty() {
+            return Err(NOTHING);
+        }
+        let file = if source.file {
+            Some(copy(db, tx, source.chat, source.message, key).await?)
+        } else {
+            None
+        };
+        let origin = source.forwarded.unwrap_or_else(
+            || json!({"sender": source.sender, "chat": source.chat, "lumen": source.lumen}),
+        );
+        drafts.push((
+            None,
+            Some(Draft {
+                text: source.text,
+                reply_to: None,
+                key,
+                file,
+                voice: source.voice,
+                links,
+                forwarded: Some(SqlJson(origin)),
+            }),
+        ));
     }
-    let file = match source.file {
-        true => Some(copy(db, tx, source.chat, source.message, body.key).await?),
-        false => None,
-    };
-    chat::lock(tx, &body.to.to_string()).await?;
-    chat::room(tx, body.to).await?;
-    if let Some(seq) = stored(tx, body.to, body.key).await? {
-        return Ok(seq);
-    }
+    chat::lock(tx, &to.to_string()).await?;
+    chat::room(tx, to).await?;
     let known = chat::names(tx).await?;
-    let origin = source.forwarded.unwrap_or_else(
-        || json!({"sender": source.sender, "chat": source.chat, "lumen": source.lumen}),
-    );
-    let draft = Draft {
-        text: source.text,
-        reply_to: None,
-        key: body.key,
-        file,
-        voice: source.voice,
-        links,
-        forwarded: Some(SqlJson(origin)),
-    };
-    // Whom the words name is not told: they were not written for this chat.
-    chat::store(tx, body.to, draft, &[], &known, None).await
+    let mut seqs = Vec::with_capacity(drafts.len());
+    for (previous, draft) in drafts {
+        if let Some(seq) = previous {
+            seqs.push(seq);
+        } else if let Some(draft) = draft {
+            let seq = match stored(tx, to, draft.key).await? {
+                Some(seq) => seq,
+                // Names in the copied words do not mention anyone in this chat.
+                None => chat::store(tx, to, draft, &[], &known, None).await?,
+            };
+            seqs.push(seq);
+        }
+    }
+    Ok((to, seqs))
 }
 
 /// The file of the message as a file of the caller's own Drive, which the new message carries. Read as the chat reads

@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "4b05109c72a6fb2ccf762d9d0683954a60b1ddaccc77091e8a49a937244df6b7",
+  "cargo_lock_sha256": "3c2467a3fe4f0b066ae1f486ac25dbdbc1640c864a0fd14e4dd8e5e822b8b99b",
   "scope": "Every package locked for the program of an Au\u00dfenposten (lumen-outpost); original notice texts. It links musl 1.2.5 of the Rust musl targets statically: musl-COPYRIGHT is https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5.",
   "packages": [
     {
@@ -1358,7 +1358,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.154",
+      "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/json",
       "notices": [

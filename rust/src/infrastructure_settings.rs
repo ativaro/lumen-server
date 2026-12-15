@@ -1008,7 +1008,7 @@ pub(crate) async fn reader(
     if body.own && system.level == "confirm" {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Das System steht auf „Mit Ja ändern“: Sein Zugang soll ändern können. Stelle es zuerst auf „Nur lesen“.",
+            "Das System steht auf „Mit Erlaubnis ändern“: Sein Zugang soll ändern können. Stelle es zuerst auf „Nur lesen“.",
         ));
     }
     let owner = tx.session.id;

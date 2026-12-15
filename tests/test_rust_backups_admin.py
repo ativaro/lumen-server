@@ -290,11 +290,11 @@ def test_restic_init_backup_check_and_restore(volume, rust_server, tmp_path):
     source.write_bytes(content)
 
     def restic(*args):
-        result = subprocess.run([str(binary), *args], env=env, capture_output=True, text=True, timeout=60)
+        result = subprocess.run([str(binary), *args], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stderr
 
     restic("init")
-    restic("backup", str(source))
+    restic("backup", source.name)
     restic("check", "--read-data")
     restore = tmp_path / "restore"
     restic("restore", "latest", "--target", str(restore))

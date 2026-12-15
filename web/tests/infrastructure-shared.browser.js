@@ -1,7 +1,7 @@
 // Lumen Infrastructure, block 2g, against synthetic responses: Außenposten under Regeln (connected, its key, a new one shown once,
 // a system entered at it, revoked), and who looks after a Bestand under Regeln (roles, „bekommt Mitteilungen“,
 // sharing by address), what is shared with one, and a shared Bestand opened with „lesen“ (no yes offered, the Not-Aus only on) and with
-// „mit Ja ändern“ (the yes goes to the owner's Bestand and the Verlauf names the person). All four themes, 1440 and 390 px.
+// „mit Erlaubnis ändern“ (the yes goes to the owner's Bestand and the Verlauf names the person). All four themes, 1440 and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
@@ -132,12 +132,12 @@ async (page, screenshot) => {
   await page.goto(origin + `/?app=infrastructure&owner=${ada}`);
   const banner = page.locator(".infra-shared");
   await banner.getByText("Bestand von Ada Owner").waitFor();
-  assert((await banner.innerText()).includes("Du darfst: lesen.") && (await banner.innerText()).includes("Ein Ja gibt, wer"), "The banner: " + await banner.innerText());
+  assert((await banner.innerText()).includes("Du darfst: lesen.") && (await banner.innerText()).includes("Erlauben darf, wer"), "The banner: " + await banner.innerText());
   assert(!await visible("Jetzt prüfen") && !await visible("Mit Lumen besprechen") && await visible("Not-Aus"), "Reading offers no check and no question, but the Not-Aus");
   await view.getByRole("button").filter({hasText: "systemctl restart postfix"}).first().click();
   const dialog = page.locator("dialog.infra-dialog");
   await dialog.getByText("systemctl restart postfix").first().waitFor();
-  const yesButton = dialog.getByRole("button", {name: /^(Ja – |Ausführen$)/});
+  const yesButton = dialog.getByRole("button", {name: /^(Plan |Alle |Ausführen$)/});
   await dialog.getByRole("button", {name: "Schließen"}).first().waitFor();
   assert(!await yesButton.count() || !await yesButton.first().isVisible(), "No yes with „lesen“");
   assert(!await dialog.getByRole("button", {name: "Ablehnen"}).isVisible(), "No no with „lesen“");
@@ -149,12 +149,12 @@ async (page, screenshot) => {
   assert(!await visible("Bestätigen") && !await visible("Verwerfen"), "No Soll is decided with „lesen“");
   await dialog.getByRole("button", {name: "Abbrechen"}).click();
 
-  // With „mit Ja ändern“ the yes is offered and goes to the owner's Bestand; the Verlauf names who gave it.
+  // With „mit Erlaubnis ändern“ the yes is offered and goes to the owner's Bestand; the Verlauf names who gave it.
   role = "change";
   await page.reload();
-  await banner.getByText("Du darfst: mit Ja ändern.").waitFor();
+  await banner.getByText("Du darfst: mit Erlaubnis ändern.").waitFor();
   await openSoll();
-  assert(await visible("Bestätigen") && await visible("Verwerfen"), "„mit Ja ändern“ decides a Soll");
+  assert(await visible("Bestätigen") && await visible("Verwerfen"), "„mit Erlaubnis ändern“ decides a Soll");
   await dialog.getByRole("button", {name: "Abbrechen"}).click();
   await view.getByRole("button").filter({hasText: "systemctl restart postfix"}).first().click();
   await yesButton.first().click();

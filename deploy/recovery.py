@@ -2,6 +2,7 @@
 """Consistent, restic-encrypted server recovery. Run as the Docker host operator."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import ipaddress
@@ -231,13 +232,35 @@ def backup(args, *, keep_stopped=False):
     return snapshot
 
 
+@contextmanager
+def empty_destination(destination):
+    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = os.open(destination, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if any(destination.iterdir()):
+            raise ValueError("Restore destination must be empty. Existing installations are never overwritten.")
+        yield
+    finally:
+        os.close(directory)
+
+
+def require_empty_engine():
+    # A new project name can still point at a Docker host that holds the old installation.
+    if run(["docker", "ps", "-aq"]) or run(["docker", "volume", "ls", "-q"]):
+        raise ValueError("Restore requires a fresh Docker host with no containers or volumes.")
+
+
 def restore(args):
     client = restic(args)
     destination = Path(args.destination).resolve()
     if destination.exists() and any(destination.iterdir()):
         raise ValueError("Restore destination must be empty. Existing installations are never overwritten.")
-    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tempfile.TemporaryDirectory(prefix="lumen-restore-", dir=destination.parent) as temporary:
+    project = args.project
+    if not project or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in project):
+        raise ValueError("Use a unique lowercase project name.")
+    require_empty_engine()
+    with empty_destination(destination), tempfile.TemporaryDirectory(prefix="lumen-restore-", dir=destination.parent) as temporary:
         staging = Path(temporary)
         client("restore", args.snapshot, "--tag", "lumen-server-recovery", "--target", str(staging))
         manifests = list(staging.rglob("bundle/manifest.json"))
@@ -252,6 +275,8 @@ def restore(args):
             item = bundle / name
             if item.is_symlink() or not item.is_file() or digest(item) != expected_digest:
                 raise ValueError("Recovery package integrity failed.")
+        if any(destination.iterdir()):
+            raise ValueError("Restore destination changed while reading the backup.")
         with tarfile.open(bundle / "source.tar") as archive:
             archive.extractall(destination, filter="data")
         run(["git", "init", "-q"], cwd=destination)
@@ -273,16 +298,7 @@ def restore(args):
         )
         shutil.copyfile(bundle / "server.env", destination / ".env")
         (destination / ".env").chmod(0o600)
-        # Compose project names are independent of paths; never touch existing volumes.
-        project = args.project
-        if not project or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in project):
-            raise ValueError("Use a unique lowercase project name.")
-        found = run(
-            ["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=" + project]
-        )
-        containers = run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project])
-        if found or containers:
-            raise ValueError("This Compose project already has data. Choose a fresh project name.")
+        require_empty_engine()
         save_override(destination, getattr(args, "proxy_network", None) or proxy_network())
 
         def dc(*items, **kwargs):

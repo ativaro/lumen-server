@@ -10,11 +10,11 @@
 //! starts the program behind `isolate`: offline, the job folder writable, models and library
 //! read-only, bounded memory and time.
 #![deny(unsafe_code)]
-mod clip;
 mod edit;
 mod faces;
 mod model;
 mod pillow;
+mod siglip;
 
 use model::verified;
 use pillow::Picture;
@@ -30,44 +30,8 @@ const FACE_MODEL: (&str, &str) = (
     "dlib_face_recognition_resnet_model_v1.dat",
     "55533b28a95800a551ba546ba62fe69625c7e95a7061c338adffead08719da30",
 );
-/// The LAION weights `clip-image.onnx` and the text features were made from.
-const CLIP_SOURCE: &str = "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6";
 /// The raster step's bound.
 const PIXELS: u64 = 8_000_000;
-
-struct Categories {
-    encoder: clip::Encoder,
-    keys: Vec<String>,
-    /// Text features of the categories' prompts.
-    text: Vec<Vec<f32>>,
-    /// PyTorch's image features of the self-check picture.
-    probe: Vec<f32>,
-}
-
-/// `clip.json` is written by the image build (`deploy/convert_photo_clip.py`): the export is not
-/// pinned upstream, so its checksum is the one recorded there, bound to the pinned weights.
-fn categories(models: &Path) -> Result<Categories, String> {
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(models.join("clip.json")).map_err(|_| "Missing model clip.json")?,
-    )
-    .map_err(|_| "Invalid clip.json")?;
-    let (keys, prompts): (Vec<String>, Vec<String>) = clip::categories().into_iter().unzip();
-    if manifest["source_sha256"] != CLIP_SOURCE || manifest["prompts"] != json!(prompts) {
-        return Err("clip.json belongs to other weights or prompts".into());
-    }
-    let expected = manifest["model_sha256"]
-        .as_str()
-        .ok_or("Invalid clip.json")?;
-    let model = verified(models, ("clip-image.onnx", expected))?;
-    let text = clip::vectors(&manifest["text"], keys.len())?;
-    let probe = clip::vectors(&json!([manifest["probe"]]), 1)?.remove(0);
-    Ok(Categories {
-        encoder: clip::Encoder::load(&model)?,
-        keys,
-        text,
-        probe,
-    })
-}
 
 /// 8-bit RGB of the PNG, as Pillow's `convert('RGB')`: alpha is dropped, grey repeated.
 fn picture(path: &Path) -> Result<Picture, String> {
@@ -129,40 +93,29 @@ fn analysis(directory: &Path, models: &Path) -> Result<Value, String> {
             })
         })
         .collect();
-    let mut clip = categories(models)?;
-    let features = clip.encoder.features(&clip::pixels(&image))?;
-    let scores: Vec<f32> = clip
-        .text
-        .iter()
-        .map(|row| clip::cosine(&features, row))
-        .collect();
-    Ok(json!({"faces": faces, "categories": clip::select(&clip.keys, &scores)}))
+    let categories = siglip::Classifier::load(models)?.predict(&image)?;
+    Ok(json!({"faces": faces, "categories": categories}))
 }
 
-/// The exports in `models` must give the values PyTorch gave the image build for the same inputs.
+/// Compare the packaged models with their reference outputs.
 fn check(models: &Path) -> Result<Value, String> {
     if models.join("edit.json").exists() {
         return edit::check(models);
     }
-    let mut clip = categories(models)?;
-    let features = clip.encoder.features(&clip::pixels(&clip::probe()))?;
-    let cosine = clip::cosine(&features, &clip.probe);
-    if cosine < 0.9999 {
-        return Err(format!(
-            "Encoder differs from its reference: cosine {cosine}"
-        ));
-    }
-    Ok(json!({"cosine": cosine}))
+    siglip::check(models)
 }
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let result = match arguments[..] {
+        ["prepare", models] => siglip::prepare(Path::new(models)),
         ["analysis", directory, models] => analysis(Path::new(directory), Path::new(models)),
         ["edit", directory, models] => edit::run(Path::new(directory), Path::new(models)),
         ["check", models] => check(Path::new(models)),
-        _ => Err("Usage: lumen-photo-ai analysis|edit DIR MODELS | check MODELS".into()),
+        _ => Err(
+            "Usage: lumen-photo-ai analysis|edit DIR MODELS | check MODELS | prepare MODELS".into(),
+        ),
     };
     match result {
         Ok(value) => println!("{value}"),

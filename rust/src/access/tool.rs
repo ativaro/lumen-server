@@ -242,6 +242,7 @@ impl Database {
                 session,
                 transaction: tx,
                 automation_origin: vec![],
+                tool_scope: None,
             },
             name,
             arguments,
@@ -299,7 +300,7 @@ impl Database {
         // Only a key lock on the task: generation and state are key columns (tasks_run_key), so a
         // stop, a completion, a takeover or an interruption waits for this call, while the run's
         // own writes of lease, progress and trace change no key column and do not wait.
-        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.watched,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=lumen_root(t.id) WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
+        let row = sqlx::query("SELECT c.name,c.arguments,t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.watched,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN tasks r ON r.id=(SELECT lumen_root($2)) WHERE c.id=$1 AND t.id=$2 AND c.actor_id=$3 AND t.actor_id=$3 AND c.data_owner=t.data_owner AND t.quellen IS NULL AND r.quellen IS NULL AND c.state='started' AND t.state='running' AND t.generation=$4 AND t.lease_until>clock_timestamp() FOR KEY SHARE OF t FOR SHARE OF c")
             .bind(call).bind(task).bind(actor).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let tool: String = row.try_get("name")?;
         let mut session = Session {
@@ -322,6 +323,9 @@ impl Database {
         if !live {
             return Err(INACTIVE);
         }
+        // Every tool of every run writes as its run reads: what a run that has read nothing foreign writes is its own,
+        // what any other writes is foreign (`outflow::stamp`).
+        crate::outflow::stamp(&mut tx, task).await?;
         let Json(arguments) = row.try_get("arguments")?;
         let Json(automation_origin): Json<Vec<String>> = row.try_get("automation_origin")?;
         if automation_origin.len() > 32
@@ -331,11 +335,12 @@ impl Database {
         {
             return Err(crate::api::invalid());
         }
-        Ok(ToolCall {
+        let mut call = ToolCall {
             request: RequestTransaction {
                 session,
                 transaction: tx,
                 automation_origin,
+                tool_scope: None,
             },
             name: tool,
             arguments,
@@ -343,7 +348,11 @@ impl Database {
             task: Some(task),
             generation: Some(generation),
             watched,
-        })
+        };
+        if row.try_get::<bool, _>("shared_member")? {
+            crate::infrastructure_shares::run_reader(&mut call.request, task).await?;
+        }
+        Ok(call)
     }
 }
 
@@ -499,9 +508,6 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_code_activation" => ("tasks", true, &[]),
         "lumen_code_ports"
         | "lumen_code_git"
-        | "lumen_code_process_start"
-        | "lumen_code_process_status"
-        | "lumen_code_process_stop"
         | "lumen_code_result"
         | "lumen_code_material_read" => ("code", true, &[]),
         "lumen_app_diagnose" => ("tasks", true, &["tasks"]),
@@ -677,7 +683,7 @@ pub(crate) async fn confirmation_authority(
     generation: i32,
     name: &str,
 ) -> Result<Session, ApiError> {
-    let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
+    let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
         .bind(task)
         .bind(generation)
         .fetch_optional(&mut *tx.transaction)

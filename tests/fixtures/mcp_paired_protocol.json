@@ -1748,12 +1748,106 @@
       "name": "lumen_inbox_rule_prepare"
      },
      {
-      "description": "Propose a fixed mail/reply draft with explicit cc/bcc and original source reference. Does NOT send: user reviews and approves in Inbox. Reuse request_id on retry.",
+      "description": "Propose a fixed mail/reply draft with explicit cc/bcc and original source reference. Does NOT send: user reviews and approves in Inbox. Reuse request_id on retry. For a new draft supply account_id, recipients, subject and body. To add files to an existing draft, supply draft and attachments with your request_id.",
       "inputSchema": {
        "properties": {
         "account_id": {
          "title": "Account Id",
          "type": "string"
+        },
+        "attachments": {
+         "description": "Files to copy into the draft. Use file with the file ID from Drive or project materials, conversation with a selected file ID in this conversation, chat with the chat ID and message number from lumen_chat_read, or mail with the message reference and zero-based attachment part.",
+         "items": {
+          "oneOf": [
+           {
+            "additionalProperties": false,
+            "properties": {
+             "id": {
+              "format": "uuid",
+              "type": "string"
+             },
+             "kind": {
+              "const": "file",
+              "type": "string"
+             }
+            },
+            "required": [
+             "kind",
+             "id"
+            ],
+            "type": "object"
+           },
+           {
+            "additionalProperties": false,
+            "properties": {
+             "id": {
+              "format": "uuid",
+              "type": "string"
+             },
+             "kind": {
+              "const": "conversation",
+              "type": "string"
+             }
+            },
+            "required": [
+             "kind",
+             "id"
+            ],
+            "type": "object"
+           },
+           {
+            "additionalProperties": false,
+            "properties": {
+             "chat": {
+              "format": "uuid",
+              "type": "string"
+             },
+             "kind": {
+              "const": "chat",
+              "type": "string"
+             },
+             "number": {
+              "minimum": 1,
+              "type": "integer"
+             }
+            },
+            "required": [
+             "kind",
+             "chat",
+             "number"
+            ],
+            "type": "object"
+           },
+           {
+            "additionalProperties": false,
+            "properties": {
+             "kind": {
+              "const": "mail",
+              "type": "string"
+             },
+             "message_id": {
+              "format": "uuid",
+              "type": "string"
+             },
+             "part": {
+              "maximum": 999,
+              "minimum": 0,
+              "type": "integer"
+             }
+            },
+            "required": [
+             "kind",
+             "message_id",
+             "part"
+            ],
+            "type": "object"
+           }
+          ],
+          "type": "object"
+         },
+         "maxItems": 1000,
+         "type": "array",
+         "uniqueItems": true
         },
         "bcc": {
          "anyOf": [
@@ -1789,6 +1883,25 @@
          "default": null,
          "title": "Cc"
         },
+        "draft": {
+         "additionalProperties": false,
+         "description": "Append attachments to this open draft. Read its id and revision in Inbox. Supply only draft and attachments for this operation.",
+         "properties": {
+          "id": {
+           "format": "uuid",
+           "type": "string"
+          },
+          "revision": {
+           "minimum": 1,
+           "type": "integer"
+          }
+         },
+         "required": [
+          "id",
+          "revision"
+         ],
+         "type": "object"
+        },
         "recipients": {
          "items": {
           "type": "string"
@@ -1818,11 +1931,7 @@
         }
        },
        "required": [
-        "account_id",
-        "request_id",
-        "recipients",
-        "subject",
-        "body"
+        "request_id"
        ],
        "title": "lumen_inbox_draftArguments",
        "type": "object"

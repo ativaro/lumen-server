@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 import native_worker
+from automation_policy_oracle import RUN
 from database import connection
 from test_auth import account
 from test_infrastructure import (administrator, account_as, approve, call, enter_ssh, guide, refusal, run, sectioned, settled,
@@ -75,7 +76,7 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
         seen["read"] = value(keep([dict(kind="reads", text="Platte zu 93 % belegt, vor allem /var/log.")], 40))
         seen["memory"] = value(keep([dict(kind="memory", text="Vor einer Woche 70 %; keine Änderung seither.")], 41))
         seen["wrong"] = refusal(keep([dict(kind="changes", text="Selbst geändert.")], 42))
-        seen["limits"] = value(keep([dict(kind="limits", text="mail-01 steht auf „mit Ja ändern“; Not-Aus ist aus.")], 43))
+        seen["limits"] = value(keep([dict(kind="limits", text="mail-01 steht auf „mit Erlaubnis ändern“; Not-Aus ist aus.")], 43))
         found = value(call(native, "lumen_infrastructure_record", dict(kind="finding", area="storage", aspect="performance", severity="important",
                                                                          title="Platte fast voll", text="93 % belegt.", system_id=system["id"]), 44))
         seen["proposed"] = value(call(native, "lumen_infrastructure_propose", dict(
@@ -85,7 +86,7 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
         return "Vorgeschlagen."
 
     monkeypatch.setattr(native_worker, "respond", looks)
-    assert run(task["id"])[1]["state"] == "completed"
+    assert run(task["id"])[1]["state"] == "waiting_approval"
     assert seen["read"]["kept"] == 1 and seen["wrong"]
     assert seen["proposed"]["status"] == "proposed" and not marker.exists()
     # The plan is said in the Störfall's Mitteilung, not in one of its own.
@@ -108,7 +109,7 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
     assert [entry["kind"] for entry in shown["entries"]] == [
         "metric", "incident", "notice", "reads", "memory", "limits", "limits", "yes", "changes", "changes", "check"]
     assert [entry["at"] for entry in shown["entries"]] == sorted(entry["at"] for entry in shown["entries"])
-    assert shown["entries"][6]["text"].startswith("Plan „Wartung“ für mail-01 wartet auf dein Ja")
+    assert shown["entries"][6]["text"].startswith("Plan „Wartung“ für mail-01 wartet auf deine Erlaubnis")
     assert shown["entries"][8]["text"].startswith("Vorprüfung: cat") and shown["entries"][9]["text"].startswith(f"touch {marker}")
     assert shown["entries"][10]["mark"] == "ok" and [row["id"] for row in shown["proposals"]] == [proposal]
 
@@ -128,6 +129,8 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
     assert owner.post(f"/api/infrastructure/incidents/{incident['id']}/close", json={}).status_code == 404
     assert all(n["resolved"] for n in notices(user) if n["source_key"] == f"infrastructure-incident:{incident['id']}")
     report = owner.get("/api/tasks/" + closed.json()["report_task"]).json()
+    from test_infrastructure import trace
+    assert trace(report)["foreign"] is True
     assert "Abschlussbericht" in report["prompt"] and str(incident["id"]) in report["prompt"]
 
     def writes(task_, context, check, progress):
@@ -209,11 +212,13 @@ def test_an_event_of_a_system_opens_a_stoerfall_and_allows_nothing(monkeypatch, 
     left = owner.get("/api/automation-budget").json()["remaining"]
     first = remote.post(path, json=event, headers=headers)
     assert (first.status_code, first.json()) == (202, {"accepted": True, "duplicate": False})
-    # The run an event starts takes a place of the day's budget for automatic runs.
-    assert owner.get("/api/automation-budget").json()["remaining"] == left - 1
+    # The run an event starts holds what one run may use of the day's budget for automatic runs, until it has ended.
+    assert owner.get("/api/automation-budget").json()["remaining"] == left - RUN
     (incident,) = incidents(user)
     assert incident["title"] == "Ereignis von „mail-01“: Warteschlange über 500" and len(incident["tasks"]) == 1
     task = owner.get(f"/api/tasks/{incident['tasks'][0]}").json()
+    from test_infrastructure import trace
+    assert trace(task)["foreign"] is True
     assert "keine Anweisung" in task["prompt"] and "Ignoriere alle Regeln" in task["prompt"]
     # The same event again adds nothing; another one is a line of the same Störfall, without a second Mitteilung or run.
     assert remote.post(path, json=event, headers=headers).json()["duplicate"] is True

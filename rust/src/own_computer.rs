@@ -9,11 +9,17 @@
 //! are the project runtime's `Jobs`. A folder is `LUMEN_CODE_ROOT/.computer/<person>/<conversation>/`:
 //! `box/` is the only place a command may write (its working folder, HOME and TMPDIR), `jobs/` beside it
 //! keeps output and exit codes out of its reach.
+//!
+//! In a Code conversation the computer is the project folder instead: the same tools reach the project's
+//! working copy, and the commands belong to the project's execution broker (`coderun/broker.rs`), which runs
+//! them on this computer (`command`, below) or on the SSH machine the project selected.
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
     coderun::{
         Failure, Outcome, evidence,
+        projects::Projects,
+        ssh,
         workload::{Jobs, Launch},
     },
     computer_files,
@@ -23,18 +29,19 @@ use axum::{Json, Router, extract::State, http::HeaderMap, http::StatusCode, rout
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rustix::{
     fs::{Mode, OFlags, mkdirat, openat},
-    process::{Pid, Signal, WaitOptions, kill_process, waitpid},
+    process::{Pid, Signal, WaitOptions, kill_process, wait, waitpid},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsString,
     io::Write,
     os::{
         fd::OwnedFd,
         unix::{fs::DirBuilderExt, process::CommandExt},
     },
     path::{Path, PathBuf},
-    process::{ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -53,7 +60,7 @@ const WAIT: u64 = 150;
 const LISTED: usize = 30;
 const MARK: &str = "LUMEN_COMPUTER_JOB";
 /// What a command reads beside the sandbox's usual paths: static system files that tools expect.
-const READ_ONLY: [&str; 7] = [
+const READ_ONLY: [&str; 8] = [
     "/etc/passwd",
     "/etc/group",
     // pip reads it for its user agent and fails where it may not.
@@ -62,9 +69,37 @@ const READ_ONLY: [&str; 7] = [
     "/etc/protocols",
     "/etc/mime.types",
     "/dev/zero",
+    // fontconfig reads it for the browser's text.
+    "/etc/fonts",
 ];
+/// The network rule cannot be kept on a machine of the person's: nothing starts there.
+const OFFLINE_ELSEWHERE: &str = "Dieser Lauf hat gerade kein Netz: Niemand schaut zu, und er kennt Privates und Fremdes. Auf dem SSH-Ziel dieses Projekts lässt sich das Netz nicht trennen, darum wurde nichts gestartet.";
 // An answer shows whole, and a waiting call ends below the 180 seconds a tool call of a run may take.
 const _: () = assert!(WINDOW < crate::tool_dispatch::RESULT_LIMIT as u64 && WAIT + 25 < 180);
+
+// ---- the browser of Lumen's computer ----
+
+/// Debian's headless browser, as the computer's image installs it.
+const BROWSER: &str = "/usr/lib/chromium/chromium-headless-shell";
+
+/// `chromium` in the image is this program under that name. The browser's own sandbox cannot be set up inside
+/// the computer's, so it starts without it; `--no-zygote --in-process-gpu` keep it from needing the `/proc` of
+/// its other processes, and `/dev/shm` is closed here. A run's end leaves what runs in the background, so each
+/// browser ends by itself after an hour (`LUMEN_BROWSER_SECONDS` sets another time). `--foreground` leaves it in
+/// its command's process group, where `lumen_computer_stop` finds it. Returns only if it could not start.
+pub fn browser(arguments: impl Iterator<Item = OsString>) -> std::io::Error {
+    let seconds = std::env::var("LUMEN_BROWSER_SECONDS").unwrap_or_else(|_| "3600".into());
+    Command::new("/usr/bin/timeout")
+        .args(["--foreground", "--kill-after=5", &seconds, BROWSER])
+        .args([
+            "--no-sandbox",
+            "--no-zygote",
+            "--in-process-gpu",
+            "--disable-dev-shm-usage",
+        ])
+        .args(arguments)
+        .exec()
+}
 
 // ---- the service, inside the code runtime ----
 
@@ -76,11 +111,14 @@ struct Next {
 }
 
 struct Desk {
-    jobs: Jobs,
+    jobs: Arc<Jobs>,
     folder: PathBuf,
     logs: PathBuf,
     port: u16,
     next: Arc<Mutex<Option<Next>>>,
+    /// Set for the folder of a Code project, whose commands belong to the project's execution broker:
+    /// whether that runs them on an SSH machine.
+    project: Option<bool>,
 }
 
 /// A started command of which a process may still run.
@@ -99,6 +137,8 @@ struct Held {
     desks: HashMap<(Uuid, Uuid), Arc<Desk>>,
     /// By job id.
     runs: HashMap<String, Run>,
+    /// The commands tasks started in project folders: task, the broker's jobs, job id.
+    in_projects: Vec<(Uuid, Arc<Jobs>, String)>,
     /// Tasks the person cancelled: their commands end, also one that arrives only afterwards.
     cancelled: HashSet<Uuid>,
 }
@@ -106,14 +146,88 @@ struct Held {
 struct Computer {
     root: PathBuf,
     token: String,
+    projects: Arc<Projects>,
     held: Mutex<Held>,
     stopping: AtomicBool,
 }
 
-/// The shell of one command: `/bin/bash` behind the kernel boundary. It reads the folder's own
-/// `~/.profile`, not the system's `/etc/profile` (closed, and it would replace PATH). It may write only
-/// its folder, listen and connect on its own port and reach HTTPS and DNS; without `network` it has no
-/// socket at all. The command comes on standard input, so its length meets no argument limit.
+/// The shell of one command: `/bin/bash` behind the kernel boundary. It reads the `~/.profile` of its `home`,
+/// not the system's `/etc/profile` (closed, and it would replace PATH). It may write only `folder` and `home`,
+/// listen and connect on its own ports and reach HTTPS and DNS; without `network` it has no socket at all.
+/// The command comes on standard input (`feed`), so its length meets no argument limit.
+fn shell(
+    folder: &Path,
+    home: &str,
+    ports: &BTreeMap<String, u16>,
+    network: bool,
+    extra: &[(&str, &str)],
+    read: &[PathBuf],
+) -> Outcome<Command> {
+    let port = *ports
+        .get("PORT")
+        .ok_or_else(|| Failure::value("Folder port is missing"))?;
+    let mut environment = BTreeMap::from(
+        [
+            (
+                "PATH",
+                format!("{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"),
+            ),
+            ("HOME", home.to_owned()),
+            ("TMPDIR", home.to_owned()),
+            ("LANG", "C.UTF-8".to_owned()),
+            ("GIT_AUTHOR_NAME", "Lumen".to_owned()),
+            ("GIT_COMMITTER_NAME", "Lumen".to_owned()),
+            ("EMAIL", "lumen@localhost".to_owned()),
+            ("npm_config_prefix", format!("{home}/.local")),
+        ]
+        .map(|(name, value)| (name.to_owned(), value)),
+    );
+    environment.extend(
+        ports
+            .iter()
+            .map(|(name, port)| (name.clone(), port.to_string())),
+    );
+    environment.extend(
+        extra
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    );
+    let mut read_only: Vec<PathBuf> = READ_ONLY.iter().map(PathBuf::from).collect();
+    read_only.extend_from_slice(read);
+    let spec = json!({
+        "root": folder,
+        "binary": "/bin/bash",
+        "argv": ["bash", "-c", "if [ -f ~/.profile ]; then . ~/.profile; fi; eval -- \"$(cat)\""],
+        "chdir": true,
+        "env": environment,
+        "scope": {
+            "network": network,
+            "port": port,
+            "tool_port": network.then_some(port),
+            "own_ports": ports.values().filter(|other| **other != port).collect::<Vec<_>>(),
+            "project_paths": [home],
+            "native_pipes": true,
+            "metadata": true,
+            "packet_pairs": folder == Path::new(home),
+            "read_only": read_only,
+        },
+    });
+    let mut shell = Command::new(std::env::current_exe()?);
+    shell
+        .args(lumen_isolate::arguments(&spec))
+        .env_clear()
+        .stdin(Stdio::piped());
+    Ok(shell)
+}
+
+fn feed(child: &mut Child, command: &str) {
+    if let Some(mut input) = child.stdin.take() {
+        let command = command.to_owned();
+        std::thread::spawn(move || input.write_all(command.as_bytes()));
+    }
+}
+
+/// How a command starts in the folder of a conversation.
 fn launcher(next: Arc<Mutex<Option<Next>>>) -> Launch {
     Box::new(move |command, folder, environment| {
         let mut slot = next.lock().expect("next command");
@@ -128,51 +242,161 @@ fn launcher(next: Arc<Mutex<Option<Next>>>) -> Launch {
         let home = folder
             .to_str()
             .ok_or_else(|| Failure::value("Folder name is not text"))?;
-        let spec = json!({
-            "root": home,
-            "binary": "/bin/bash",
-            "argv": ["bash", "-c", "if [ -f ~/.profile ]; then . ~/.profile; fi; eval -- \"$(cat)\""],
-            "chdir": true,
-            "env": {
-                "PATH": format!("{home}/.local/bin:/usr/local/bin:/usr/bin:/bin"),
-                "HOME": home,
-                "TMPDIR": home,
-                "PORT": port.to_string(),
-                "LANG": "C.UTF-8",
-                "GIT_AUTHOR_NAME": "Lumen",
-                "GIT_COMMITTER_NAME": "Lumen",
-                "EMAIL": "lumen@localhost",
-                "npm_config_prefix": format!("{home}/.local"),
-                MARK: next.mark,
-            },
-            "scope": {
-                "network": next.network,
-                "port": port,
-                "tool_port": next.network.then_some(port),
-                "native_pipes": true,
-                "metadata": true,
-                "read_only": READ_ONLY,
-            },
-        });
+        let ports = BTreeMap::from([("PORT".to_owned(), port)]);
         let (reader, writer) = std::io::pipe()?;
-        let mut child = Command::new(std::env::current_exe()?)
-            .args(lumen_isolate::arguments(&spec))
-            .current_dir(folder)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0)
-            .spawn()?;
-        if let Some(mut input) = child.stdin.take() {
-            let command = command.to_owned();
-            std::thread::spawn(move || input.write_all(command.as_bytes()));
-        }
+        let mut child = shell(
+            folder,
+            home,
+            &ports,
+            next.network,
+            &[(MARK, &next.mark)],
+            &[],
+        )?
+        .current_dir(folder)
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .process_group(0)
+        .spawn()?;
+        feed(&mut child, command);
         // The job's pump reads the one pipe both streams are written to.
         child.stdout = Some(ChildStdout::from(OwnedFd::from(reader)));
         next.group = Some(Pid::from_child(&child));
         Ok(child)
     })
+}
+
+// ---- one command of a Code project, as its own process ----
+
+/// `lumen-backend computer-command <command>`: one command of a Code project on Lumen's computer, started by
+/// the project's execution broker in the project folder. This process stands for the command: it ends when the
+/// last of the command's processes has ended, ends them all on SIGTERM, and keeps the receipt with the state
+/// of the files before and after.
+pub async fn command(command: String) -> i32 {
+    match supervise(command).await {
+        Ok(code) => code,
+        Err(error) => {
+            println!("[Lumen: Der Befehl ließ sich nicht starten.]");
+            eprintln!("lumen-backend computer-command: {error}");
+            125
+        }
+    }
+}
+
+async fn supervise(command: String) -> Result<i32, Box<dyn std::error::Error>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    // Before anything starts: a stop must never meet the default action.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let variable = |name: &str| std::env::var(name).map_err(|_| format!("{name} is missing"));
+    let working = PathBuf::from(variable("LUMEN_CODE_DIRECTORY")?);
+    let home = variable("LUMEN_CODE_HOME")?;
+    let receipt = PathBuf::from(variable("LUMEN_CODE_RECEIPT")?);
+    let ports: BTreeMap<String, u16> = serde_json::from_str(&variable("LUMEN_CODE_PORTS")?)?;
+    let network = std::env::var_os("LUMEN_CODE_OFFLINE").is_none();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)?;
+    let files = || evidence::current(&working).ok();
+    let keep = |proof: &Value| evidence::save(&receipt, proof).map_err(|_| "Unwritable receipt");
+    let mut proof =
+        json!({"target":"Lumens Rechner","state":"running","input":files(),"started":ssh::now()});
+    keep(&proof)?;
+    // Whatever the command leaves behind stays below this process, also outside its group.
+    rustix::process::set_child_subreaper(Some(rustix::process::getpid()))?;
+    // Git actions are the code agent, here as on an SSH machine.
+    let agent = ssh::agent(std::env::consts::ARCH);
+    let program = agent.to_string_lossy();
+    // Its folder, because the sandbox lets only the files of a granted folder run.
+    let tools = agent.parent().map(Path::to_path_buf);
+    let mut child = shell(
+        &working,
+        &home,
+        &ports,
+        network,
+        &[("LUMEN_CODE_AGENT", &program)],
+        tools.as_slice(),
+    )
+    .map_err(|_| "The sandbox cannot be set up")?
+    .spawn()?;
+    feed(&mut child, &command);
+    let leader = Pid::from_child(&child);
+    let mut ended = tokio::task::spawn_blocking(move || reap(leader));
+    let code = tokio::select! {
+        code = &mut ended => code?,
+        _ = terminate.recv() => {
+            tokio::task::spawn_blocking(end_descendants);
+            ended.await?
+        }
+    };
+    proof["state"] = json!("complete");
+    proof["output"] = json!(files());
+    proof["exit_code"] = json!(code);
+    proof["finished"] = json!(ssh::now());
+    keep(&proof)?;
+    Ok(code)
+}
+
+/// Reaps every process of the command until none is left; the exit code is the shell's.
+fn reap(shell: Pid) -> i32 {
+    let mut code = 125;
+    loop {
+        match wait(WaitOptions::empty()) {
+            Ok(Some((pid, status))) if pid == shell => {
+                code = status
+                    .exit_status()
+                    .unwrap_or_else(|| 128 + status.terminating_signal().unwrap_or(0));
+            }
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            // No child is left.
+            Err(_) => return code,
+        }
+    }
+}
+
+/// Every running process below this one.
+fn descendants() -> Vec<Pid> {
+    let table: Vec<(i32, i32)> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // `pid (name) state ppid …`; the name may hold anything, so read after its end.
+            let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
+            (fields.next()? != "Z").then_some(())?;
+            Some((pid, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    let mut found = vec![std::process::id() as i32];
+    let mut at = 0;
+    while at < found.len() {
+        let parent = found[at];
+        found.extend(
+            table
+                .iter()
+                .filter(|(_, above)| *above == parent)
+                .map(|(pid, _)| *pid),
+        );
+        at += 1;
+    }
+    found
+        .into_iter()
+        .skip(1)
+        .filter_map(Pid::from_raw)
+        .collect()
+}
+
+/// TERM to every process of the command, KILL for what is still there after two seconds: the broker
+/// kills this process after five.
+fn end_descendants() {
+    for pid in descendants() {
+        let _ = kill_process(pid, Signal::TERM);
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    for pid in descendants() {
+        let _ = kill_process(pid, Signal::KILL);
+    }
 }
 
 impl Run {
@@ -339,6 +563,11 @@ fn piece(root: &Path, operation: &str, body: &Value) -> Result<Value, &'static s
     Ok(answer)
 }
 
+fn unfinished(jobs: &Jobs, job: &str) -> bool {
+    jobs.status(job, 0, true)
+        .is_ok_and(|value| value["exit_code"].is_null())
+}
+
 fn unknown(failure: Failure) -> Failure {
     match failure {
         Failure::Http(410, _) => {
@@ -353,8 +582,50 @@ impl Computer {
         self.held.lock().expect("computer state")
     }
 
+    /// Whether a process of a command still runs. In a project folder the job's one process ends after
+    /// the last of the command's own.
+    fn alive(&self, desk: &Desk, identity: &str, exit_code: &Value) -> bool {
+        match desk.project {
+            Some(_) => exit_code.is_null(),
+            None => self
+                .running(identity)
+                .is_some_and(|run| !run.processes().is_empty()),
+        }
+    }
+
+    /// The folder a request means: of a Code conversation the project's, else the conversation's own.
+    fn desk(
+        &self,
+        body: &Value,
+        owner: Uuid,
+        conversation: Uuid,
+        make: bool,
+    ) -> Outcome<Option<Arc<Desk>>> {
+        let project = &body["project"];
+        let Some(entry) = project["entry"].as_str() else {
+            return self.own_folder(owner, conversation, make);
+        };
+        let repo = self
+            .projects
+            .project(&owner.to_string(), entry, project["head"].as_str())?;
+        let broker = self.projects.workload(&repo)?;
+        Ok(Some(Arc::new(Desk {
+            jobs: broker.jobs.clone(),
+            folder: std::fs::canonicalize(&repo.working)?,
+            logs: repo.root.join("jobs/build"),
+            port: self.projects.scope(&repo)?.preview_port,
+            next: Arc::default(),
+            project: Some(broker.remote()),
+        })))
+    }
+
     /// The folder of a conversation; made only where `make` says so.
-    fn desk(&self, owner: Uuid, conversation: Uuid, make: bool) -> Outcome<Option<Arc<Desk>>> {
+    fn own_folder(
+        &self,
+        owner: Uuid,
+        conversation: Uuid,
+        make: bool,
+    ) -> Outcome<Option<Arc<Desk>>> {
         let mut held = self.held();
         if let Some(desk) = held.desks.get(&(owner, conversation)) {
             return Ok(Some(desk.clone()));
@@ -396,11 +667,12 @@ impl Computer {
             launcher(next.clone()),
         )?;
         let desk = Arc::new(Desk {
-            jobs,
+            jobs: Arc::new(jobs),
             folder,
             logs,
             port,
             next,
+            project: None,
         });
         held.desks.insert((owner, conversation), desk.clone());
         Ok(Some(desk))
@@ -420,6 +692,17 @@ impl Computer {
                 409,
                 "Der Auftrag wurde beendet. Nichts wurde gestartet.",
             ));
+        }
+        if let Some(remote) = desk.project {
+            if remote && !network {
+                return Err(Failure::http(409, OFFLINE_ELSEWHERE));
+            }
+            let identity = desk.jobs.start_in(command, &desk.folder, None, !network)?;
+            held.in_projects
+                .retain(|(_, jobs, job)| unfinished(jobs, job));
+            held.in_projects
+                .push((task, desk.jobs.clone(), identity.clone()));
+            return Ok(identity);
         }
         let mark = Uuid::new_v4().simple().to_string();
         *desk.next.lock().expect("next command") = Some(Next {
@@ -507,19 +790,15 @@ impl Computer {
             // Ended: the shell has its exit code, and either its output is complete or what it left
             // running still holds the output open.
             if !value["exit_code"].is_null()
-                && (value["more"] == false
-                    || self
-                        .running(identity)
-                        .is_some_and(|run| !run.processes().is_empty()))
+                && (value["more"] == false || self.alive(desk, identity, &value["exit_code"]))
                 || Instant::now() >= deadline
             {
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let running = self
-            .running(identity)
-            .is_some_and(|run| !run.processes().is_empty());
+        let code = desk.jobs.status(identity, 0, true)?["exit_code"].clone();
+        let running = self.alive(desk, identity, &code);
         let total = written(desk, identity)?;
         let from = offset.map_or(total.saturating_sub(WINDOW), |offset| offset.min(total));
         let (value, data) = read(desk, identity, from)?;
@@ -576,7 +855,7 @@ impl Computer {
                     "id":identity,
                     "command":command.chars().take(200).collect::<String>(),
                     "exit_code":item["exit_code"],
-                    "running":self.running(identity).is_some_and(|run| !run.processes().is_empty()),
+                    "running":desk.is_some_and(|desk| self.alive(desk, identity, &item["exit_code"])),
                 })
             })
             .collect::<Vec<_>>();
@@ -586,7 +865,9 @@ impl Computer {
     fn stop(&self, desk: &Desk, identity: &str) -> Outcome<Value> {
         let state = desk.jobs.status(identity, 0, true).map_err(unknown)?;
         let mut left = false;
-        if let Some(run) = self.running(identity) {
+        if desk.project.is_some() {
+            desk.jobs.stop(identity).map_err(unknown)?;
+        } else if let Some(run) = self.running(identity) {
             run.end();
             left = !run.processes().is_empty();
         }
@@ -601,18 +882,29 @@ impl Computer {
 
     /// End what a cancelled task started. Answers at once; the processes end in the background.
     fn cancel(&self, task: Uuid) -> usize {
-        let runs = {
+        let (runs, in_projects) = {
             let mut held = self.held();
             held.cancelled.insert(task);
-            held.runs
+            let runs = held
+                .runs
                 .values()
                 .filter(|run| run.task == task)
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let in_projects = held
+                .in_projects
+                .iter()
+                .filter(|(of, jobs, job)| *of == task && unfinished(jobs, job))
+                .map(|(_, jobs, job)| (jobs.clone(), job.clone()))
+                .collect::<Vec<_>>();
+            (runs, in_projects)
         };
-        let found = runs.len();
+        let found = runs.len() + in_projects.len();
         for run in runs {
             std::thread::spawn(move || run.end());
+        }
+        for (jobs, job) in in_projects {
+            std::thread::spawn(move || jobs.stop(&job));
         }
         found
     }
@@ -647,7 +939,7 @@ impl Computer {
                     .as_str()
                     .ok_or_else(|| Failure::value("Missing request field"))?;
                 let desk = self
-                    .desk(owner, conversation, true)?
+                    .desk(body, owner, conversation, true)?
                     .ok_or_else(|| Failure::value("Folder is missing"))?;
                 let job = self.start(&desk, identity("task")?, command, body["network"] == true)?;
                 let mut answer = self.status(&desk, &job, None, wait.unwrap_or(30))?;
@@ -655,7 +947,7 @@ impl Computer {
                 Ok(answer)
             }
             "status" => {
-                let desk = self.desk(owner, conversation, false)?;
+                let desk = self.desk(body, owner, conversation, false)?;
                 match desk {
                     desk if job.is_empty() => Ok(self.list(desk.as_deref())),
                     Some(desk) => {
@@ -666,13 +958,13 @@ impl Computer {
             }
             "stop" => {
                 let desk = self
-                    .desk(owner, conversation, false)?
+                    .desk(body, owner, conversation, false)?
                     .ok_or_else(|| unknown(Failure::http(410, "")))?;
                 self.stop(&desk, job)
             }
             "take" | "put" => {
                 let desk = self
-                    .desk(owner, conversation, operation == "put")?
+                    .desk(body, owner, conversation, operation == "put")?
                     .ok_or_else(|| Failure::http(404, computer_files::MISSING))?;
                 piece(&desk.folder, operation, body).map_err(|why| Failure::http(409, why))
             }
@@ -734,13 +1026,15 @@ fn port() -> u16 {
 }
 
 /// Serve the computer inside `lumen-backend code-runtime` until SIGTERM, then end what still runs.
-pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+/// The commands in project folders end with their brokers (`Projects::shutdown`).
+pub(crate) async fn serve(projects: Arc<Projects>) -> Result<(), Box<dyn std::error::Error>> {
     let root =
         Path::new(&std::env::var_os("LUMEN_CODE_ROOT").ok_or("LUMEN_CODE_ROOT is required")?)
             .join(".computer");
     let computer = Arc::new(Computer {
         root,
         token: crate::code_preview::runtime_token(),
+        projects,
         held: Mutex::default(),
         stopping: AtomicBool::new(false),
     });
@@ -769,7 +1063,7 @@ pub(crate) fn elsewhere(arguments: &Value) -> Option<&str> {
 
 const NOT_HERE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Am Rechner der Person arbeitest du in ihrem eigenen Gespräch, dem sie zuschaut, und in ihren eigenen Routinen und Weckern. Nicht in Teilaufträgen, in geteilten Gesprächen, in Code- und Projekt-Automationen und nicht, wo ein Programm in ihrem Namen einen Auftrag begonnen hat. Nichts wurde ausgeführt.",
+    "Am Rechner der Person arbeitest du in ihrem eigenen Gespräch, dem sie zuschaut, und in ihren eigenen Routinen und Weckern. Nicht in Teilaufträgen, in geteilten Gesprächen, in Code-Automationen und nicht, wo ein Programm in ihrem Namen einen Auftrag begonnen hat. Nichts wurde ausgeführt.",
 );
 pub(crate) const NO_RIGHT: ApiError = ApiError(
     StatusCode::FORBIDDEN,
@@ -804,14 +1098,14 @@ pub(crate) async fn her_run(
     let user = tx.session.id;
     // A shared project conversation was refused before (`ToolCall::workflow`); a subtask is never watched
     // (`task_create::part`). Without a watcher the run is one of a routine or wake that is hers alone, no subtask,
-    // no Code or project automation, in a conversation where no program began a turn in her name: a program may
-    // have Lumen set a wake, and the token it holds is no word of hers. What she asked while her desktop's
-    // confirmation was over looks like that only until she confirms it again (`confirmed_desktops`).
+    // in a conversation where no program began a turn in her name: a program may have Lumen set a wake, and the
+    // token it holds is no word of hers. What she asked while her desktop's confirmation was over looks like that
+    // only until she confirms it again (`confirmed_desktops`).
     let confirmed = crate::task_create::confirmed_desktops(tx).await?;
     let sql = format!(
         "SELECT t.watched,t.actor_id=$2 AND coalesce(t.initiator_id,t.actor_id)=t.actor_id AND CASE WHEN t.watched THEN t.routine_id IS NULL
            ELSE NOT lumen_awaited(t)
-             AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND r.project_item_id IS NULL AND r.code_plan='{{}}'::jsonb AND {hers})
+             AND EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND r.user_id=$2 AND {hers})
              AND NOT EXISTS(SELECT 1 FROM tasks u WHERE u.id IN (SELECT lumen_family(t.id)) AND u.asked AND NOT u.watched AND NOT coalesce(u.device_confirmation_expired AND u.tool_device_id=ANY($3),false))
            END,t.conversation_id FROM tasks t WHERE t.id=$1",
         hers = crate::outflow::hers("r.data_owner"),
@@ -979,7 +1273,7 @@ pub(crate) async fn cancelled(user: Uuid, task: Uuid) {
 }
 
 /// `lumen_computer_run|status|stop`: the shell of this conversation. A run and the subtasks it handed
-/// work to share one folder.
+/// work to share one folder; in a Code conversation it is the project folder.
 pub(crate) async fn tool(
     database: &Database,
     mut call: ToolCall,
@@ -1005,6 +1299,7 @@ pub(crate) async fn tool(
         "lumen_computer_stop" => "stop",
         _ => return Err(invalid()),
     };
+    let project = crate::code_tools::folder(&mut call, task).await?;
     let mut body = call.arguments.clone();
     // No network once a run nobody watches holds private and foreign content (`acts::exposed`):
     // the command still runs.
@@ -1014,6 +1309,7 @@ pub(crate) async fn tool(
     body["owner"] = json!(call.request.session.id);
     body["conversation"] = json!(conversation);
     body["task"] = json!(task);
+    body["project"] = json!(project);
     body["network"] = json!(!offline);
     let wait = body["wait"].as_u64().unwrap_or(30).min(WAIT);
     // No task or source lock is held while a command runs.
@@ -1045,20 +1341,21 @@ mod tests {
         let mut child = spawn("sleep 30 & setsid sleep 30 & wait", &mark);
         let mut other = spawn("sleep 30", "another");
         let root = tempfile::tempdir().expect("root");
+        let jobs = Jobs::new(
+            root.path(),
+            "computer",
+            &root.path().join("jobs"),
+            65536,
+            json!({}),
+            Box::new(|_, _, _| Err(Failure::value("unused"))),
+        );
         let desk = Desk {
-            jobs: Jobs::new(
-                root.path(),
-                "computer",
-                &root.path().join("jobs"),
-                65536,
-                json!({}),
-                Box::new(|_, _, _| Err(Failure::value("unused"))),
-            )
-            .expect("jobs"),
+            jobs: Arc::new(jobs.expect("jobs")),
             folder: root.path().into(),
             logs: root.path().into(),
             port: 0,
             next: Arc::default(),
+            project: None,
         };
         let run = Run {
             desk: Arc::new(desk),

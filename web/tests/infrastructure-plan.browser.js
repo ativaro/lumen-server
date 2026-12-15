@@ -98,7 +98,7 @@ async (page, screenshot) => {
   assert(await lines.nth(2).evaluate(node => node.classList.contains("changes") && getComputedStyle(node).borderLeftStyle === "solid"), "The changing line stands out");
   const text = await dialog.innerText();
   for (const part of ["infra-test · Plan von Lumen · 3 Zeilen aus keiner freigegebenen Aufgabe", "Risiko gering", "aus keiner freigegebenen Aufgabe · Quelle: Dienste verwalten – Herstellerdoku (hersteller.example)",
-    "aus der freigegebenen Aufgabe „Kennenlernen“", "Rückweg", open.rollback, "Quellen: Dienste verwalten – Herstellerdoku", "Begründung von Lumen", "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese 4 Zeilen aus, in dieser Reihenfolge."])
+    "aus der freigegebenen Aufgabe „Kennenlernen“", "Rückweg", open.rollback, "Quellen: Dienste verwalten – Herstellerdoku", "Begründung von Lumen", "Du erlaubst jede gezeigte Zeile, lesend oder ändernd: Lumen führt genau diese 4 Zeilen aus, in dieser Reihenfolge."])
     assert(text.includes(part), "The dialog says: " + part + "\n" + text);
   assert(await dialog.getByRole("link", {name: page1.title}).first().getAttribute("href") === page1.url, "The source opens the vendor's page");
   assert(/Vorschlag von Lumen [^\n]*· vor 3 Tagen/.test(text) && /Der Vorschlag verfällt am \d{1,2}\.\d{1,2}\./.test(text), "Age, date and until when: " + text);
@@ -111,7 +111,7 @@ async (page, screenshot) => {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling when narrow");
   assert(await dialog.evaluate(node => [...node.querySelectorAll(".infra-plan code")].every(code => code.scrollWidth <= code.clientWidth + 1
     && code.getBoundingClientRect().right <= node.getBoundingClientRect().right)), "Every line is readable within the dialog");
-  const yes = dialog.getByRole("button", {name: "Ja – Plan ausführen"});
+  const yes = dialog.getByRole("button", {name: "Plan erlauben"});
   assert(await yes.evaluate(node => { const box = node.getBoundingClientRect(); return box.right <= window.innerWidth && box.bottom <= window.innerHeight; }), "The yes is on screen");
   await shot("plan-schmal-dunkel");
   await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
@@ -144,7 +144,7 @@ async (page, screenshot) => {
   assert(calls.length === declined + 1 && calls.at(-1).path.endsWith("/decline"), "Only the decline: " + JSON.stringify(calls.slice(declined)));
   await dialog.getByRole("button", {name: "Schließen"}).click();
 
-  // A run: every plan of it with all its lines, before „Ja – alle 2 nacheinander“, which names both plans by their hashes.
+  // A run: every plan of it with all its lines, before „Alle 2 nacheinander erlauben“, which names both plans by their hashes.
   await needs.locator("li").filter({hasText: "touch /tmp/lauf-a"}).getByRole("button").click();
   await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
   const shownRun = await dialog.locator(".infra-series code.infra-cmd").allInnerTexts();
@@ -152,7 +152,7 @@ async (page, screenshot) => {
   assert((await dialog.innerText()).includes("Lumen führt genau diese 5 Zeilen aus"), "The yes says how many lines it releases");
   await shot("lauf");
   const ran0 = calls.length;
-  await dialog.getByRole("button", {name: "Ja – alle 2 nacheinander"}).click();
+  await dialog.getByRole("button", {name: "Alle 2 nacheinander erlauben"}).click();
   await page.waitForFunction(() => document.querySelector("dialog.infra-dialog h2")?.textContent === "Änderung");
   assert(calls.length === ran0 + 1 && calls.at(-1).path.endsWith("/approve-series") && Object.keys(calls.at(-1).input.plans).length === 2, "One yes for exactly the two plans shown: " + JSON.stringify(calls.slice(ran0)));
   await dialog.getByRole("button", {name: "Schließen"}).click();

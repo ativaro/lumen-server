@@ -31,9 +31,9 @@ async (page, screenshot) => {
     ["notice", 14, "An dich, Dringlichkeit „Dringend“: sofort; in deiner Ruhezeit erst danach."],
     ["reads", 12, "Zustand und Log von mail-01: Der Maildienst hängt seit 03:09. Platte und Arbeitsspeicher sind in Ordnung."],
     ["memory", 11, "Letzte Änderung an mail-01: Sicherheitsupdates heute 02:11, Nachprüfung bestanden."],
-    ["limits", 10, "mail-01 steht auf „mit Ja ändern“. Not-Aus ist aus. Ohne dein Ja ändert Lumen nichts."],
-    ["limits", 9, "Plan „Wartung“ für mail-01 wartet auf dein Ja. Ohne Ja ändert Lumen nichts."]].map(([kind, minutes, text]) => ({at: at(minutes), kind, text, mark: null}));
-  const done = [{at: at(6), kind: "yes", text: "Infra QA gibt im Browser das Ja für den Plan „Wartung“ an mail-01.", mark: null},
+    ["limits", 10, "mail-01 steht auf „mit Erlaubnis ändern“. Not-Aus ist aus. Ohne deine Erlaubnis ändert Lumen nichts."],
+    ["limits", 9, "Plan „Wartung“ für mail-01 wartet auf deine Erlaubnis. Ohne Erlaubnis ändert Lumen nichts."]].map(([kind, minutes, text]) => ({at: at(minutes), kind, text, mark: null}));
+  const done = [{at: at(6), kind: "yes", text: "Infra QA erlaubt im Browser den Plan „Wartung“ an mail-01.", mark: null},
     {at: at(6), kind: "changes", text: "Vorprüfung: postqueue -j – ausgeführt", mark: null}, {at: at(5), kind: "changes", text: "systemctl restart postfix – ausgeführt", mark: null},
     {at: at(4), kind: "check", text: "systemctl is-active postfix – ausgeführt", mark: "ok"}];
   let full = {id: incident, title, state: "open", urgency: "urgent", opened: at(14), closed: null, closed_name: "", note_id: null, report_task: null, report_state: null, tasks: [id("7", 1)],
@@ -102,7 +102,7 @@ async (page, screenshot) => {
   const words = await view.locator(".infra-timeline .infra-entry").allInnerTexts();
   assert(JSON.stringify(words.map(word => word.trim())) === JSON.stringify(["Messwert", "Störfall", "Mitteilung", "liest", "Gedächtnis", "Grenzen", "Grenzen"]), "Kinds in order: " + words);
   const article = await view.locator("article.infra-incident").innerText();
-  for (const part of ["betroffen", "Schwelle „Warteschlange“ über 500 Mails", "Dringlichkeit Dringend", "Wartet auf dein Ja", "systemctl restart postfix", "Störfall schließen"])
+  for (const part of ["betroffen", "Schwelle „Warteschlange“ über 500 Mails", "Dringlichkeit Dringend", "Wartet auf deine Erlaubnis", "systemctl restart postfix", "Störfall schließen"])
     assert(article.includes(part), "The Störfall says: " + part + "\n" + article);
   await everyTheme("stoerfall", false);
 
@@ -111,8 +111,8 @@ async (page, screenshot) => {
   await page.waitForTimeout(3300);
   await view.getByText("Behoben, nicht geschlossen").first().waitFor();
   const after = await view.locator(".infra-timeline .infra-entry").allInnerTexts();
-  assert(after.slice(-4).map(word => word.trim()).join() === "dein Ja,ändert,ändert,✓ Nachprüfung", "The yes, the steps and the check after: " + after);
-  assert(!(await view.locator("article.infra-incident").innerText()).includes("Wartet auf dein Ja"), "Nothing waits any more");
+  assert(after.slice(-4).map(word => word.trim()).join() === "deine Erlaubnis,ändert,ändert,✓ Nachprüfung", "The permission, the steps and the check after: " + after);
+  assert(!(await view.locator("article.infra-incident").innerText()).includes("Wartet auf deine Erlaubnis"), "Nothing waits any more");
   await everyTheme("stoerfall-behoben", false);
 
   // Closing: the report is Lumen's, in Notes.

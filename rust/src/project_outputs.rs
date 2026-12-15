@@ -89,11 +89,11 @@ pub(crate) async fn prepare(
         .and_then(|v| v.parse::<Uuid>().ok())
         .ok_or(Failure::Other)?;
     let mut tx = db.mcp_actor(actor).await?;
-    let validated = validate_submission(&mut tx, id, raw).await?;
-    tx.commit().await?;
-    let Some((project, document)) = validated else {
+    let Some((project, document)) = validate_submission(&mut tx, id, raw).await? else {
         return Ok(None);
     };
+    let english = crate::english::chosen(&mut tx).await?;
+    tx.commit().await?;
     guard.check().await?;
     guard
         .progress("Ausarbeitung wird geprüft und als Datei erstellt …")
@@ -105,9 +105,9 @@ pub(crate) async fn prepare(
         document: &document,
         outer: guard,
     };
-    let artifact = crate::project_output_media::render(db, task, &document, &live).await?;
+    let artifact = crate::project_output_media::render(db, task, &document, &live, english).await?;
     Ok(Some(Prepared {
-        text: markdown(&document),
+        text: markdown(&document, english),
         document,
         artifact,
     }))

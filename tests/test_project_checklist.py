@@ -32,8 +32,6 @@ def test_tasks_are_flat_manual_items_with_cas_and_recoverable_trash():
     assert owner.get(f'/api/project-collections/{project}/tasks').json()['items']==[]
     restored=owner.patch(url,json={'revision':trashed.json()['revision'],'archived':False})
     assert restored.status_code==200 and restored.json()['done']
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM project_runs WHERE item_id=%s',(item['id'],)).fetchone()
 
 
 def test_project_acl_and_personal_reminders_do_not_grant_edit_access():

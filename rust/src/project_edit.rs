@@ -6,7 +6,6 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,17 +45,8 @@ pub(crate) async fn apply(
             .fetch_one(tx.connection())
             .await?;
     if has_items {
-        let running:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_project_run_states($1) r JOIN project_items i ON i.id=r.item_id WHERE i.project_id=$1 AND r.state NOT IN ('completed','failed','cancelled','interrupted'))").bind(id).fetch_one(tx.connection()).await?;
-        if running {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
-            ));
-        }
         sqlx::query("UPDATE project_items SET title=$2,notes=$3,archived=$4,revision=revision+1,updated=now() WHERE id=$1")
                 .bind(id).bind(&title).bind(notes).bind(archived).execute(tx.connection()).await?;
-        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE enabled AND project_id=$1 AND project_item_id IN(SELECT id FROM project_items WHERE project_id=$1)")
-                .bind(id).execute(tx.connection()).await?;
     }
     sqlx::query("UPDATE project_collections SET title=$2,notes=$3,archived=$4,revision=revision+1,updated=now() WHERE id=$1")
             .bind(id).bind(&title).bind(notes).bind(archived).execute(tx.connection()).await?;

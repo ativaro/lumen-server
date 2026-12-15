@@ -7,7 +7,7 @@ async (page, screenshot, seen) => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) throw Error("Synthetic loopback browser only");
   function assert(value, message) { if (!value) throw Error(message); }
-  const limited = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI & Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
+  const limited = "Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist aufgebraucht. Später erneut versuchen oder unter Einstellungen → KI und Modelle ein anderes Modell oder einen anderen Modellanbieter wählen.";
   const now = Date.now(), at = offset => new Date(now + offset).toISOString(), id = "70000000-0000-4000-8000-000000000001";
   const row = (state, provider, error = null) => ({id, title: "Infrastruktur", prompt: "", state, result: null, error, revision: 1, created: at(-60e3), kind: "assistant",
     can_write: true, engine_trace: {provider}});
@@ -27,6 +27,7 @@ async (page, screenshot, seen) => {
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});
+    if (path === "/events/stream") return route.fulfill({contentType: "text/event-stream", body: ": fixture\n\n"});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state());
     if (path === "/tasks/" + id) return send(shown);

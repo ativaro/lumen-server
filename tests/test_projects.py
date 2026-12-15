@@ -98,60 +98,20 @@ def test_project_hierarchy_permissions_conflicts_and_archive():
         )
 
 
-def test_project_dependencies_runs_context_and_replay(monkeypatch, tmp_path):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, user = account()
+def test_project_dependencies_are_acyclic_and_hold_completion():
+    owner, _ = account()
     space = collection(owner)["id"]
     initiative = create(owner, space, space, "Plan")
     first = create(owner, space, initiative["id"], "Prepare", "manual")
-    second = create(owner, space, initiative["id"], "Analyse", "analysis")
-    second = save(owner, space, second, goal="Compare sources", depends=[first["id"]]).json()
+    second = create(owner, space, initiative["id"], "Analyse", "manual")
+    second = save(owner, space, second, depends=[first["id"]]).json()
     assert save(owner, space, first, depends=[second["id"]]).status_code == 400
     assert save(owner, space, first, depends=[first["id"]]).status_code == 400
-    start = f"/api/projects/{space}/items/{second['id']}/runs"
-    request = {"revision": second["revision"], "request_id": str(uuid4())}
-    assert owner.post(start, json=request).status_code == 409
+    assert save(owner, space, second, done=True).status_code == 409
     assert save(owner, space, first, done=True).status_code == 200
-    note = owner.post(
-        "/api/documents",
-        json={
-            "title": "Source",
-            "body": "Explicit synthetic material",
-            "ai_allowed": True,
-        },
-    ).json()
-    ref = {"id": note["id"], "kind": "note", "mode": "copy", "revision": note["revision"]}
-    root = owner.get(f"/api/projects/{space}").json()["project"]
-    assert save(owner, space, root, notes="Inherited project note", attachments=[ref]).status_code == 200
-    assert save(owner, space, initiative, notes="Inherited initiative note").status_code == 200
-    task_response = owner.post(start, json=request)
-    assert task_response.status_code == 200, task_response.text
-    task = task_response.json()
-    assert "Inherited project note" in task["prompt"] and "Inherited initiative note" in task["prompt"]
-    assert task["attachments"][0]["text"] == "Explicit synthetic material"
-    assert owner.post(start, json=request).json()["id"] == task["id"]
-    assert owner.post(start, json={**request, "request_id": str(uuid4())}).status_code == 409
-    assert save(owner, space, second, goal="Change during execution").status_code == 409
-    assert (
-        owner.patch(
-            f"/api/projects/{space}/items/{initiative['id']}/archive", json={"revision": 2, "archived": True}
-        ).status_code
-        == 409
-    )
-    with connection() as db:
-        assert (
-            db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s", (task["id"],)).fetchone()["n"]
-            == 1
-        )
-        db.execute("UPDATE tasks SET state='completed',result='Synthetic result' WHERE id=%s", (task["id"],))
-    history = owner.get(start).json()
-    assert len(history) == 1 and history[0]["result"] == "Synthetic result"
-    assert len(history[0]["snapshot"]) == 3
+    assert save(owner, space, second, done=True).status_code == 200
     items = owner.get(f"/api/projects/{space}").json()["items"]
     assert next(i for i in items if i["id"] == second["id"])["state"] == "completed"
-    again = owner.post(start, json={**request, "request_id": str(uuid4())})
-    assert again.status_code == 200 and again.json()["id"] != task["id"]
-    assert len(owner.get(start).json()) == 2
 
 
 def test_project_drafts_are_not_implicitly_shared_with_paired_mcp():

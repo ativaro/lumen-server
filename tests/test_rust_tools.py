@@ -2,27 +2,31 @@
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
-import time
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
-import tool_dispatch as tools
+import native_tool as tools
 from database import connection
 from test_auth import account
 from test_drive_sharing import create, grant
 from test_project_sync import paired
 from test_rust_access import rust_test_database_url
+from test_rust_api import auth, rust_server as rust_server
+from test_rust_provider_models import runtime as runtime
 from rust_tool_fixture import drive_tools as drive_tools, running, receipt
 from test_desktop_app_tasks import environment as environment
 from test_compose_pdf_jobs import ready as ready
 
 
-@pytest.mark.skipif(not os.getenv("LUMEN_BACKEND_API_IMAGE"), reason="Explicit packaged dispatcher qualification")
+@pytest.mark.skipif(
+    not os.getenv("LUMEN_BACKEND_API_IMAGE") and os.getenv("LUMEN_TEST_INSTALLED_PHOTOS") != "1",
+    reason="Requires the packaged backend image",
+)
 def test_packaged_api_worker_uses_fixed_native_binary():
     image = os.environ["LUMEN_BACKEND_API_IMAGE"]
     assert re.fullmatch(r"git\.example.com/lumen/server-api@sha256:[a-f0-9]{64}", image)
@@ -33,11 +37,17 @@ def test_packaged_api_worker_uses_fixed_native_binary():
     invocation = json.dumps({'task': str(task['id']), 'call': str(call), 'generation': task['generation']})
     environment = {key: os.environ[key] for key in ('PATH', 'HOME', 'LUMEN_ORIGIN', 'LUMEN_SECRET_KEY') if key in os.environ}
     environment['LUMEN_DATABASE_URL'] = rust_test_database_url()
-    command = ["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
-               "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
-               "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-i",
-               "-e", "LUMEN_DATABASE_URL", "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY",
-               "--entrypoint", "/usr/local/bin/lumen-backend", image, "tool"]
+    binary = "/usr/local/bin/lumen-backend"
+    if os.getenv("LUMEN_TEST_INSTALLED_PHOTOS") == "1":
+        # Already inside the verified API image. No nested daemon or host socket.
+        assert os.environ["LUMEN_RUST_TOOL_BINARY"] == binary
+        command = [binary, "tool"]
+    else:
+        command = ["docker", "run", "--rm", "--network", "host", "--read-only", "--cpus", "2",
+                   "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "128", "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,size=16m", "-i",
+                   "-e", "LUMEN_DATABASE_URL", "-e", "LUMEN_ORIGIN", "-e", "LUMEN_SECRET_KEY",
+                   "--entrypoint", binary, image, "tool"]
     proofs = []
     for _ in range(2):
         result = subprocess.run(command, input=invocation, env=environment, text=True, capture_output=True, timeout=35)
@@ -66,8 +76,6 @@ def direct(binary, job, call, **changes):
     )
     assert not result.stderr
     return json.loads(result.stdout)
-
-
 
 
 def test_shared_conversation_cannot_disclose_private_files(native):
@@ -138,35 +146,40 @@ def test_device_revocation_and_no_fallback(native, monkeypatch):
     assert direct(native, task, call)["status"] == 403
 
 
-def test_real_worker_uses_native_search(native, monkeypatch):
-    import native_worker as task_execution
-    client, user = account()
+def test_real_worker_uses_native_search(runtime, monkeypatch):
+    from native_worker import dispatch, drain
+    from test_rust_provider import allow
+
+    client, _ = runtime
+    monkeypatch.setenv("LUMEN_ENGINE_SKILLS", str(Path(__file__).resolve().parents[1] / "server/skills"))
+    owner, user = account()
+    allow(user)
+    client.post("/api/provider", headers=auth(owner), json={
+        "provider": "worker", "model": "one", "base_url": "https://model.test/v1",
+        "api_key": "synthetic-only-key",
+    }).raise_for_status()
     source = create(user, "Native-worker.txt")
-    monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-    from test_taskexec_tools import call, value
-
-    def search(task, *_):
-        value(call(task["_native"], "lumen_files_search", {"query": "Native-worker"}, 2))
-        return "Synthetic search completed"
-
-    monkeypatch.setattr(task_execution, "respond", search)
     response = client.post(
-        "/api/tasks", json=dict(prompt="Find the synthetic file", idempotency_key=str(uuid4()))
+        "/api/tasks", headers=auth(owner),
+        json=dict(prompt="Native worker acceptance", idempotency_key=str(uuid4()))
     )
     response.raise_for_status()
     task = response.json()
-    task_execution.execute(task["id"])
-    actual = client.get("/api/tasks/" + task["id"]).json()
-    assert actual["state"] == "completed", actual
+    assert dispatch() >= 1
+    assert drain("default") >= 1
+    actual = client.get("/api/tasks/" + task["id"], headers=auth(owner)).json()
+    assert actual["state"] == "completed", actual.get("error")
+    assert actual["result"] == "OK"
     with connection(user["id"]) as db:
-        call = db.execute(
-            "SELECT state,result FROM assistant_tool_calls WHERE task_id=%s", (task["id"],)
-        ).fetchone()
+        [call] = db.execute(
+            "SELECT name,state,result FROM assistant_tool_calls WHERE task_id=%s", (task["id"],)
+        ).fetchall()
+    assert call["name"] == "lumen_files_search"
     assert call["state"] == "completed", call
     assert call["result"][0]["id"] == str(source["id"])
 
 
-def test_folder_create_list_usage_and_exact_retry(native, monkeypatch):
+def test_folder_create_list_usage_and_exact_retry(native):
     client, user = account()
     _, foreign = account()
     create(user, "Own.txt")
@@ -174,14 +187,14 @@ def test_folder_create_list_usage_and_exact_retry(native, monkeypatch):
     task = running(client, user)
     args = {"name": "Native folder"}
     call = receipt(task, "lumen_drive_create_folder", args)
-    with monkeypatch.context() as enabled:
-        enabled.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-        created = tools.invoke(task, "lumen_drive_create_folder", args, call)
-        assert created["id"] == str(call)
-        assert tools.invoke(task, "lumen_drive_create_folder", args, call) == created
-    for name in ["lumen_drive_folders", "lumen_storage_usage"]:
+    created = tools.invoke(task, "lumen_drive_create_folder", args, call)
+    assert created["id"] == str(call)
+    assert tools.invoke(task, "lumen_drive_create_folder", args, call) == created
+    for name, path in [("lumen_drive_folders", "/api/file-folders"), ("lumen_storage_usage", "/api/files-storage")]:
         proof = receipt(task, name, {})
-        assert direct(native, task, proof) == {"result": tools.invoke(task, name, {}, proof)}
+        expected = client.get(path)
+        expected.raise_for_status()
+        assert direct(native, task, proof) == {"result": expected.json()}
     with connection(user["id"]) as db:
         assert db.execute("SELECT count(*) n FROM file_folders WHERE id=%s", (call,)).fetchone()["n"] == 1
         assert (
@@ -204,7 +217,13 @@ def test_file_metadata_and_versions_preserve_audience(native, name):
     task = running(client, user)
     args = {"id": str(file["id"])}
     call = receipt(task, name, args)
-    assert direct(native, task, call) == {"result": tools.invoke(task, name, args, call)}
+    suffix = "/versions" if name == "lumen_files_versions" else ""
+    expected = client.get("/api/files/" + args["id"] + suffix)
+    expected.raise_for_status()
+    fields = expected.json()
+    if name == "lumen_drive_info":
+        fields["open_url"] = "/?app=reader&file=" + args["id"]
+    assert direct(native, task, call) == {"result": fields}
     group = share(user, foreign)
     together = running(client, user, destination=group)
     assert direct(native, together, receipt(together, name, args))["status"] == 403
@@ -219,13 +238,15 @@ def test_native_versions_rechecks_artifact_provenance(native):
     task = running(client, user)
     args = {"id": str(identity)}
     proof = receipt(task, "lumen_files_versions", args)
-    assert direct(native, task, proof) == {"result": tools.invoke(task, "lumen_files_versions", args, proof)}
+    expected = client.get("/api/files/" + args["id"] + "/versions")
+    expected.raise_for_status()
+    assert direct(native, task, proof) == {"result": expected.json()}
     with connection(user["id"]) as db:
         db.execute("UPDATE tasks SET artifact_id=NULL WHERE id=%s", (previous["id"],))
     assert direct(native, task, receipt(task, "lumen_files_versions", args))["status"] == 404
 
 
-def test_native_edits_keep_revision_bytes_and_automation_origin(native, monkeypatch):
+def test_native_edits_keep_revision_bytes_and_automation_origin(native):
     client, user = account()
     file = create(user)
     folder = client.post("/api/file-folders", json={"name": "Destination"}).json()
@@ -235,7 +256,6 @@ def test_native_edits_keep_revision_bytes_and_automation_origin(native, monkeypa
         db.execute(
             "UPDATE tasks SET engine_trace=%s WHERE id=%s", (Jsonb({"automation_origin": origin}), task["id"])
         )
-    monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
     for action, extra in [
         ("rename", {"name": "Renamed.txt"}),
         ("move", {"folder_id": folder["id"]}),
@@ -271,7 +291,6 @@ def test_native_copy_exact_bytes_retry_and_permissions(native, ready, monkeypatc
     task = running(reader, recipient)
     args = {"id": str(original["id"]), "revision": original["revision"], "name": "Copy.pdf"}
     proof = receipt(task, "lumen_drive_copy", args)
-    monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
     copied = tools.invoke(task, "lumen_drive_copy", args, proof)
     assert copied == tools.invoke(task, "lumen_drive_copy", args, proof)
     assert copied["id"] == str(proof) and copied["saved_from"] == str(original["id"])
@@ -292,58 +311,58 @@ def test_native_copy_exact_bytes_retry_and_permissions(native, ready, monkeypatc
     assert reader.get("/api/files/" + copied["id"] + "/content").content == ready["raw"]
 
 
-def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, monkeypatch):
-    import paired_mcp as mcp
-    from paired_mcp import token_user
+def test_mcp_read_uses_native_device_authority_without_fake_tasks(native, rust_server):
+    from test_rust_mcp_paired import call, post, value
 
     client, user = account()
     _, device = paired(client, ["tasks", "drive", "artifacts"])
     file = create(user, "MCP.txt")
-    principal = token_user(device["token"])
-    token = mcp.caller.set(principal)
-    try:
-        names = {
-            "lumen_files_search": {},
-            "lumen_drive_search": {},
-            "lumen_files_versions": {"id": str(file["id"])},
-            "lumen_drive_info": {"id": str(file["id"])},
-            "lumen_storage_usage": {},
-            "lumen_drive_folders": {},
-        }
-        with connection() as db:
-            before = db.execute("SELECT count(*) n FROM tasks").fetchone()["n"]
-        monkeypatch.setenv("LUMEN_RUST_TOOL_BINARY", str(native))
-        results = {name: mcp.lumen_server_read(name, args)["result"] for name, args in names.items()}
-        for name in ("lumen_files_search", "lumen_drive_search", "lumen_files_versions"):
-            assert [r["id"] for r in results[name]] == [str(file["id"])]
-        assert results["lumen_drive_info"]["id"] == str(file["id"])
-        assert results["lumen_drive_folders"] == [] and results["lumen_storage_usage"]
-        with pytest.raises(HTTPException):
-            mcp.lumen_server_read("lumen_drive_create_folder", {"name": "No write"})
-        forged = {
-            "device": device["id"],
-            "name": "lumen_drive_create_folder",
-            "arguments": {"name": "No write"},
-        }
-        result = subprocess.run(
-            [str(native), "tool"],
-            input=json.dumps(forged),
-            text=True,
-            capture_output=True,
-            check=True,
-            timeout=20,
-        )
-        assert json.loads(result.stdout)["status"] == 403
-        with connection() as db:
-            assert db.execute("SELECT count(*) n FROM tasks").fetchone()["n"] == before
-            db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
-        with pytest.raises(HTTPException):
-            mcp.lumen_server_read("lumen_files_search", {})
-    finally:
-        mcp.caller.reset(token)
+
+    def read(name, arguments):
+        return call(rust_server, device, "lumen_server_read", {"name": name, "arguments": arguments})
+
+    names = {
+        "lumen_files_search": {},
+        "lumen_drive_search": {},
+        "lumen_files_versions": {"id": str(file["id"])},
+        "lumen_drive_info": {"id": str(file["id"])},
+        "lumen_storage_usage": {},
+        "lumen_drive_folders": {},
+    }
+    with connection() as db:
+        before = db.execute("SELECT count(*) n FROM tasks").fetchone()["n"]
+    results = {name: value(read(name, args))["result"] for name, args in names.items()}
+    for name in ("lumen_files_search", "lumen_drive_search", "lumen_files_versions"):
+        assert [r["id"] for r in results[name]] == [str(file["id"])]
+    assert results["lumen_drive_info"]["id"] == str(file["id"])
+    assert results["lumen_drive_folders"] == [] and results["lumen_storage_usage"]
+    assert read("lumen_drive_create_folder", {"name": "No write"})["isError"]
+    forged = {
+        "device": device["id"],
+        "name": "lumen_drive_create_folder",
+        "arguments": {"name": "No write"},
+    }
+    result = subprocess.run(
+        [str(native), "tool"],
+        input=json.dumps(forged),
+        text=True,
+        capture_output=True,
+        check=True,
+        timeout=20,
+    )
+    assert json.loads(result.stdout)["status"] == 403
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM tasks").fetchone()["n"] == before
+        db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
+
+    denied = post(rust_server, device, {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "lumen_server_read", "arguments": {"name": "lumen_files_search", "arguments": {}}},
+    })
+    assert denied.status_code == 401
 
 
-def test_mobile_tool_expiry_and_photo_grants(native, monkeypatch):
+def test_mobile_tool_expiry_and_photo_grants(native):
     from test_mobile_scopes import paired_mobile
 
     client, user, mobile, device = paired_mobile()
@@ -351,7 +370,10 @@ def test_mobile_tool_expiry_and_photo_grants(native, monkeypatch):
     task = running(client, user, device)
     args = {"id": str(file["id"])}
     proof = receipt(task, "lumen_drive_info", args)
-    assert direct(native, task, proof) == {"result": tools.invoke(task, "lumen_drive_info", args, proof)}
+    expected = mobile.get("/api/files/" + args["id"])
+    expected.raise_for_status()
+    fields = {**expected.json(), "open_url": "/?app=reader&file=" + args["id"]}
+    assert direct(native, task, proof) == {"result": fields}
     with connection() as db:
         db.execute(
             "UPDATE devices SET capabilities=ARRAY['tasks','drive','artifacts']::text[] WHERE id=%s",

@@ -1207,124 +1207,6 @@
     },
     {
       "name": "github.com/klauspost/compress",
-      "version": "v1.18.7",
-      "notices": [
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/LICENSE",
-          "file": "0d9e582ee4bff57bf1189c9e514e6da7ce277f9cd3bc2d488b22fbb39a6d87cf.txt",
-          "sha256": "0d9e582ee4bff57bf1189c9e514e6da7ce277f9cd3bc2d488b22fbb39a6d87cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/gzhttp/LICENSE",
-          "file": "2252a5b1e2b1d3663b53ea77051b8ed065cb9270a3d1174d5d6ead8a2de051b6.txt",
-          "sha256": "2252a5b1e2b1d3663b53ea77051b8ed065cb9270a3d1174d5d6ead8a2de051b6"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/internal/lz4ref/LICENSE",
-          "file": "6a358d2540ca14048f02d366f23787c0a480157e58f058113f0e27168dd4e447.txt",
-          "sha256": "6a358d2540ca14048f02d366f23787c0a480157e58f058113f0e27168dd4e447"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/internal/snapref/LICENSE",
-          "file": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf.txt",
-          "sha256": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/s2/LICENSE",
-          "file": "08683b14bda8ae3538abf19e1879e853a39e3b8276a8d673363b529d15a61c1a.txt",
-          "sha256": "08683b14bda8ae3538abf19e1879e853a39e3b8276a8d673363b529d15a61c1a"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/s2/cmd/internal/filepathx/LICENSE",
-          "file": "8582c87d9a6baa28f7827c5205b7d16c3179bc794ebd4c7cc287c49a89b7eaa1.txt",
-          "sha256": "8582c87d9a6baa28f7827c5205b7d16c3179bc794ebd4c7cc287c49a89b7eaa1"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/s2/cmd/internal/readahead/LICENSE",
-          "file": "10fa24a602fde465db603cd5d546e37e33642a73cd24ddf5910be81724fec8b2.txt",
-          "sha256": "10fa24a602fde465db603cd5d546e37e33642a73cd24ddf5910be81724fec8b2"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/snappy/LICENSE",
-          "file": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf.txt",
-          "sha256": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/snappy/xerial/LICENSE",
-          "file": "d4ff111fa30ac75e28dca3868de957a3b73ff50b76bc4b8fe5c3a1f008d26703.txt",
-          "sha256": "d4ff111fa30ac75e28dca3868de957a3b73ff50b76bc4b8fe5c3a1f008d26703"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.18.7/zstd/internal/xxhash/LICENSE.txt",
-          "file": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c.txt",
-          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c"
-        }
-      ],
-      "source": "https://proxy.golang.org/github.com/klauspost/compress/@v/v1.18.7.zip",
-      "archive_sha256": "4e5cef30576a158c16e824ebb9c1ded91d8331bf339655e95ebb19710050c39c",
-      "status": "texts-collected"
-    },
-    {
-      "name": "github.com/klauspost/compress",
-      "version": "v1.20.0",
-      "notices": [
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/LICENSE",
-          "file": "0d9e582ee4bff57bf1189c9e514e6da7ce277f9cd3bc2d488b22fbb39a6d87cf.txt",
-          "sha256": "0d9e582ee4bff57bf1189c9e514e6da7ce277f9cd3bc2d488b22fbb39a6d87cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/gzhttp/LICENSE",
-          "file": "2252a5b1e2b1d3663b53ea77051b8ed065cb9270a3d1174d5d6ead8a2de051b6.txt",
-          "sha256": "2252a5b1e2b1d3663b53ea77051b8ed065cb9270a3d1174d5d6ead8a2de051b6"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/internal/lz4ref/LICENSE",
-          "file": "6a358d2540ca14048f02d366f23787c0a480157e58f058113f0e27168dd4e447.txt",
-          "sha256": "6a358d2540ca14048f02d366f23787c0a480157e58f058113f0e27168dd4e447"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/internal/snapref/LICENSE",
-          "file": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf.txt",
-          "sha256": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/s2/LICENSE",
-          "file": "08683b14bda8ae3538abf19e1879e853a39e3b8276a8d673363b529d15a61c1a.txt",
-          "sha256": "08683b14bda8ae3538abf19e1879e853a39e3b8276a8d673363b529d15a61c1a"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/s2/cmd/internal/filepathx/LICENSE",
-          "file": "8582c87d9a6baa28f7827c5205b7d16c3179bc794ebd4c7cc287c49a89b7eaa1.txt",
-          "sha256": "8582c87d9a6baa28f7827c5205b7d16c3179bc794ebd4c7cc287c49a89b7eaa1"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/s2/cmd/internal/readahead/LICENSE",
-          "file": "10fa24a602fde465db603cd5d546e37e33642a73cd24ddf5910be81724fec8b2.txt",
-          "sha256": "10fa24a602fde465db603cd5d546e37e33642a73cd24ddf5910be81724fec8b2"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/snappy/LICENSE",
-          "file": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf.txt",
-          "sha256": "f69f157b0be75da373605dbc8bbf142e8924ee82d8f44f11bcaf351335bf98cf"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/snappy/xerial/LICENSE",
-          "file": "d4ff111fa30ac75e28dca3868de957a3b73ff50b76bc4b8fe5c3a1f008d26703.txt",
-          "sha256": "d4ff111fa30ac75e28dca3868de957a3b73ff50b76bc4b8fe5c3a1f008d26703"
-        },
-        {
-          "path": "github.com/klauspost/compress@v1.20.0/zstd/internal/xxhash/LICENSE.txt",
-          "file": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c.txt",
-          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c"
-        }
-      ],
-      "source": "https://proxy.golang.org/github.com/klauspost/compress/@v/v1.20.0.zip",
-      "archive_sha256": "a04654d049a3caf33bcb60ee45efd8ccecabb93eb8be88045ed0003b0ecb5773",
-      "status": "texts-collected"
-    },
-    {
-      "name": "github.com/klauspost/compress",
       "version": "v1.20.2",
       "notices": [
         {
@@ -2396,16 +2278,16 @@
     },
     {
       "name": "go.opentelemetry.io/otel",
-      "version": "v1.46.0",
+      "version": "v1.47.0",
       "notices": [
         {
-          "path": "go.opentelemetry.io/otel@v1.46.0/LICENSE",
+          "path": "go.opentelemetry.io/otel@v1.47.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/@v/v1.46.0.zip",
-      "archive_sha256": "5f1b7d702ee2e6e41880ef279a6c7ecae78f7867f5b3e92a3a87828d472501a9",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/@v/v1.47.0.zip",
+      "archive_sha256": "275ce19c11b3f26830a4b3d884e6a59f3e4ef51e519ef3fc3bcbcc5e71f9b37d",
       "status": "texts-collected"
     },
     {
@@ -2479,59 +2361,73 @@
       "status": "texts-collected"
     },
     {
-      "name": "go.opentelemetry.io/otel/metric",
-      "version": "v1.46.0",
+      "name": "go.opentelemetry.io/otel/log",
+      "version": "v1.47.0",
       "notices": [
         {
-          "path": "go.opentelemetry.io/otel/metric@v1.46.0/LICENSE",
+          "path": "go.opentelemetry.io/otel/log@v1.47.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/metric/@v/v1.46.0.zip",
-      "archive_sha256": "9dfefa696b083e8d923b4bb531e8c6d38328a1a859c69236434c0b2d36cfc4c4",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/log/@v/v1.47.0.zip",
+      "archive_sha256": "6f99ff1e779241c778d62872f651ea7bafce80246b5cfac321aa133f196ad811",
+      "status": "texts-collected"
+    },
+    {
+      "name": "go.opentelemetry.io/otel/metric",
+      "version": "v1.47.0",
+      "notices": [
+        {
+          "path": "go.opentelemetry.io/otel/metric@v1.47.0/LICENSE",
+          "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
+          "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
+        }
+      ],
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/metric/@v/v1.47.0.zip",
+      "archive_sha256": "cfa35ad1f540114d39a381cf8773ba7d2aab47f0fa42040d409e86dee9ab27f6",
       "status": "texts-collected"
     },
     {
       "name": "go.opentelemetry.io/otel/sdk",
-      "version": "v1.46.0",
+      "version": "v1.47.0",
       "notices": [
         {
-          "path": "go.opentelemetry.io/otel/sdk@v1.46.0/LICENSE",
+          "path": "go.opentelemetry.io/otel/sdk@v1.47.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/sdk/@v/v1.46.0.zip",
-      "archive_sha256": "3b190b8bd3e596b4f8496a1842898207f21416345c3228ca133231199bbb3e05",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/sdk/@v/v1.47.0.zip",
+      "archive_sha256": "c01b323e4173c1700ee0352533bdc26816d1e4fa33fb15a0c24b35f9978c4918",
       "status": "texts-collected"
     },
     {
       "name": "go.opentelemetry.io/otel/sdk/metric",
-      "version": "v1.46.0",
+      "version": "v1.47.0",
       "notices": [
         {
-          "path": "go.opentelemetry.io/otel/sdk/metric@v1.46.0/LICENSE",
+          "path": "go.opentelemetry.io/otel/sdk/metric@v1.47.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/sdk/metric/@v/v1.46.0.zip",
-      "archive_sha256": "df55dfb670650dc4e6ff2ac1e5e116e461bae85b4f11e3aff32c421fe492357c",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/sdk/metric/@v/v1.47.0.zip",
+      "archive_sha256": "0d63b5fa4f373296a54137ed76e74dfc0b267bb5e579f313d1e76eb1bd919c37",
       "status": "texts-collected"
     },
     {
       "name": "go.opentelemetry.io/otel/trace",
-      "version": "v1.46.0",
+      "version": "v1.47.0",
       "notices": [
         {
-          "path": "go.opentelemetry.io/otel/trace@v1.46.0/LICENSE",
+          "path": "go.opentelemetry.io/otel/trace@v1.47.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/trace/@v/v1.46.0.zip",
-      "archive_sha256": "00c882750676e787b00f1c0328d99ed7ad0546e19af86c7af546c1343481c25a",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/otel/trace/@v/v1.47.0.zip",
+      "archive_sha256": "dfffa6cb848954b5d3413007b6553ad3e508a9fc992a81ab4bd9026c236229be",
       "status": "texts-collected"
     },
     {
@@ -2963,14 +2859,14 @@
     },
     {
       "name": "stdlib",
-      "version": "go1.27.3",
+      "version": "go1.27.4",
       "notices": [
         {
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://raw.githubusercontent.com/golang/go/go1.27.3/LICENSE",
+      "source": "https://raw.githubusercontent.com/golang/go/go1.27.4/LICENSE",
       "status": "texts-collected"
     },
     {

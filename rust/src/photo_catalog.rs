@@ -60,6 +60,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 pub(crate) const CATALOG: &str = "f.current AND f.purpose='user' AND f.mime=ANY($2) AND lumen_photo_contains(f.data_owner,f.folder_id)";
+pub(crate) const ANALYSIS_MODEL: &str = "dlib-resnet-v1-siglip2-b16-224-v1";
 pub(crate) const CATEGORIES: &[&str] = &[
     "pet",
     "vehicle",
@@ -110,8 +111,8 @@ pub(crate) fn models_ready(editing: bool) -> bool {
             &[
                 "shape_predictor_5_face_landmarks.dat",
                 "dlib_face_recognition_resnet_model_v1.dat",
-                "clip-image.onnx",
-                "clip.json",
+                "siglip2-vision.onnx",
+                "siglip2.json",
             ],
         )
     };

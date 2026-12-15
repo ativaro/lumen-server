@@ -560,7 +560,7 @@ class SourceInstallerTests(unittest.TestCase):
                                    env=self.env, capture_output=True, text=True, timeout=20)
             self.assertEqual(again.returncode, 0, again.stderr)
             # Only an install, which a package would apply, says that the update service keeps the version, and where to update.
-            self.assertEqual("Einstellungen → Server → Updates" in again.stdout, action == "install", again.stdout)
+            self.assertEqual("Einstellungen → Verwaltung → Serverupdates" in again.stdout, action == "install", again.stdout)
             self.assertEqual(images.read_text(), updated, action + " rolled the update back")
             self.assertEqual(settings.read_text(), newer, action + " rolled the settings back")
             composed = [c for c in self.calls() if c[0] == "compose" and "--env-file" in c]

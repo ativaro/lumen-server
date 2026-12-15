@@ -1,4 +1,4 @@
-// Files that come from the device into a chat: chosen, pasted or dragged in, one or several. They wait above the input
+// Files that come from the device into a chat: chosen, pasted or dragged in, one or several. They wait below the input
 // until sent, and each then goes as a message of its own.
 import type { Waiting } from "./chat";
 

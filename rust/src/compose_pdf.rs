@@ -534,6 +534,14 @@ async fn process(db: &Database, job: Job) -> Result<Value, ApiError> {
                 .execute(tx.connection())
                 .await
                 .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+            // The completion function sealed this new result; store its program text in the person's
+            // language in the same transaction. Existing PDFs and their results are never rewritten.
+            let ready = crate::english::say(crate::english::chosen(&mut tx).await?, "PDF fertig.");
+            sqlx::query("UPDATE tasks SET result=$2 WHERE id=$1")
+                .bind(job.task)
+                .bind(ready)
+                .execute(tx.connection())
+                .await?;
             let user = tx.session.id;
             crate::drive_edit::event(
                 &mut tx,

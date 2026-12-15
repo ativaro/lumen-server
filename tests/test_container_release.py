@@ -399,9 +399,9 @@ def test_published_images_take_exactly_the_fixed_photo_models(tmp_path):
     root, state = tmp_path / "source", tmp_path / "state"
     (root / "deploy").mkdir(parents=True)
     (state / "opt/photo-models").mkdir(parents=True)
-    model = state / "opt/photo-models/clip-image.onnx"
+    model = state / "opt/photo-models/siglip2-vision.onnx"
     model.write_bytes(b"weights")
-    (root / m.PHOTO_PINS).write_text(hashlib.sha256(b"weights").hexdigest() + "  opt/photo-models/clip-image.onnx\n")
+    (root / m.PHOTO_PINS).write_text(hashlib.sha256(b"weights").hexdigest() + "  opt/photo-models/siglip2-vision.onnx\n")
     assert m.photo_state(state, root) == state
     (state / "opt/photo-models/extra").write_bytes(b"x")
     with pytest.raises(ValueError):
@@ -567,7 +567,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/code-library/clock-preview'),('POST','/api/code-library/service-inputs/{id}'),
                 ('DELETE','/api/code-library/service-inputs/{id}/events'),('POST','/api/code-library/service-events/{id}'),
                 ('POST','/api/code-library/creation-plan'),('GET','/api/code-library/creation-plan/{id}'),('POST','/api/code-library/{id}/tool-test'),
-                ('GET','/api/code-library/{id}/tool-usages'),('POST','/api/code-library/{id}/runs'),
+                ('POST','/api/code-library/{id}/runs'),
                 # R20b block runs, previews and drafts.
                 ('POST','/api/code-library/block-proposal'),('GET','/api/code-library/block-proposal/{id}'),
                 ('POST','/api/code-library/{id}/block-proposal'),('GET','/api/code-library/{id}/block-proposal/{task}'),
@@ -713,17 +713,16 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('POST','/{identity}/action'),('GET','/{identity}/action'),('GET','/{identity}/action/preview'),('POST','/{identity}/action/advance')]]
             routes += [('POST','/api/project-collections/{project_id}/source-preview')]  # code-content: Python handler retired.
             # code-content: retired Python project, project sync and source handlers.
-            routes += [(m,'/api/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/resources/project-task/{id}'),
+            routes += [(m,'/api/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),
                        ('GET','/{id}'),('PUT','/{id}'),('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/members'),('PUT','/{id}/members'),
                        ('DELETE','/{id}/members/{m}'),('POST','/{id}/capture'),('GET','/{id}/question-sources'),('POST','/{id}/questions'),
                        ('POST','/{id}/web-links'),('GET','/{id}/conversations/{t}/file-updates'),('POST','/{id}/conversations/{t}/file-updates')]]
             routes += [(m,'/bridge/project-collections'+p) for m,p in [('GET',''),('POST',''),('GET','/resources/search'),('GET','/{id}'),('PUT','/{id}'),
                        ('POST','/{id}/links'),('DELETE','/{id}/links'),('GET','/{id}/question-sources'),('POST','/{id}/questions')]]
             routes += [(m,'/bridge/projects'+p) for m,p in [('GET',''),('GET','/{p}'),('POST','/{p}'),('GET','/{p}/activity'),('POST','/{p}/links'),
-                       ('POST','/{p}/items'),('POST','/{p}/items/{i}'),('POST','/{p}/items/{i}/archive'),('POST','/{p}/items/{i}/automation'),
-                       ('GET','/{p}/items/{i}/runs'),('POST','/{p}/items/{i}/runs'),('POST','/{p}/tasks/{i}/cancel'),('POST','/{p}/tasks/{i}/rerun')]]
-            routes += [(m,'/api/projects/{p}'+p) for m,p in [('GET',''),('POST','/items'),('PUT','/items/{i}'),('PATCH','/items/{i}/archive'),
-                       ('PUT','/items/{i}/automation'),('GET','/items/{i}/runs'),('POST','/items/{i}/runs')]]
+                       ('POST','/{p}/items'),('POST','/{p}/items/{i}'),('POST','/{p}/items/{i}/archive'),
+                       ('POST','/{p}/tasks/{i}/cancel'),('POST','/{p}/tasks/{i}/rerun')]]
+            routes += [(m,'/api/projects/{p}'+p) for m,p in [('GET',''),('POST','/items'),('PUT','/items/{i}'),('PATCH','/items/{i}/archive')]]
             routes += [('GET','/api/source-options'),('GET','/api/sources'),('POST','/api/sources'),('DELETE','/api/sources/{i}'),
                        ('GET','/api/sources/{i}/browse'),('GET','/api/sources/{i}/content')]
         if group=='conversations':  # code-content: retired Python conversation residuals.
@@ -739,7 +738,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                        ('POST','/bridge/tasks/{id}/claim'),('POST','/bridge/tasks/{id}/lease'),('POST','/bridge/tasks/{id}/paused'),
                        ('POST','/api/tasks/{id}/handoff'),('GET','/api/tasks/{id}/handoffs'),('POST','/api/tasks/{id}/pause')]
         # audio: the two retired Python image setup handlers are appended below.
-        assert len(routes)>=(64 if group=='projects' else 27 if group=='conversations' else 35)
+        assert len(routes)>=(57 if group=='projects' else 27 if group=='conversations' else 35)
     if group=='inbox-read':
         routes += [('GET','/api/inbox/rules'),('GET','/api/inbox/rules/{id}'),('POST','/api/inbox/rules'),('GET','/api/inbox/rule-templates'),
                    ('GET','/api/inbox/task-templates'),('POST','/api/inbox/task-automations')]  # Python handlers retired in R20.

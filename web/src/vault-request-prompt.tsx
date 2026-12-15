@@ -70,7 +70,7 @@ export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unl
     onCancel={e => { e.preventDefault(); close(); }}>
     <header><h2 id="vault-request-title">{tr("Lumen Zugriff prüfen")}</h2>
       <button type="button" aria-label={tr("Zugriffsanfrage schließen")} onClick={close}>×</button></header>
-    <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.")}</p>
+    <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben im Tresor, bis du den Zugriff konkret erlaubst.")}</p>
     {error && <p role="alert">{error}</p>}
     <VaultRequestContent userId={userId} request={request}
       shared={shared.find(v => request.scope === "shared/" + v.id)} persistentUnlock

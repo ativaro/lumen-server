@@ -14,7 +14,7 @@ Lumen-owned code is licensed under [AGPL-3.0-only](LICENSE). Dependencies retain
 
 Container base images also carry their own bundled dependency notices. Published images name their source location and revision in `licenses/SOURCE.txt`. This inventory is not a legal certification of a distributed binary bundle.
 
-Docker services: PostgreSQL 18.7 (PostgreSQL License; the database image is an unchanged copy of the official `postgres:18.7-bookworm` image, see "PostgreSQL image" below), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 1.18.34 (MIT). Published images contain these components under their own licenses, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+Docker services: PostgreSQL 18.7 (PostgreSQL License; the database image is an unchanged copy of the official `postgres:18.7-bookworm` image, see "PostgreSQL image" below), Caddy 2.11.9 (Apache-2.0), rest-server 0.14.0 (BSD-2-Clause); rest-server is Lumen's own build of upstream commit ad130de0 (`deploy/rest-server/Dockerfile`) whose only source change is golang.org/x/crypto v0.55.0 instead of v0.38.0 (BSD-3-Clause); OpenCode 2.4.6 (MIT for the upstream project). Published images contain these components under their own licenses, not relicensed as Lumen; the OpenCode release below is unmodified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/media_models.json`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
@@ -39,14 +39,14 @@ retain their upstream licenses. The updater image also carries these texts under
 `/usr/share/doc/lumen-updater`.
 
 Its operational tools are security rebuilds of Docker CLI 29.9.3 and Compose
-5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.3. The final
+5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.4. The final
 image uses `scratch` and carries no Debian userspace, only the root certificate list of
 Mozilla's CA programme (MPL-2.0, as packaged by Alpine; notice and text in `licenses/updater/ca-certificates/`). Exact amended locks and
 build reports are in [deploy/updater-tools](deploy/updater-tools/README.md);
 transitive module notices are in
 [licenses/updater-tools/manifest.json](licenses/updater-tools/manifest.json).
 License texts, amended locks, build information and the build recipe, which names
-each upstream source archive with its checksum, also accompany the image. These builds are explicitly marked `lumen.1` and are
+each upstream source archive with its checksum, also accompany the image. These builds carry the suffix `lumen.1` (Docker) or `lumen.2` (Compose and restic) and are
 not unmodified upstream binaries. Sources: https://github.com/docker/cli,
 https://github.com/docker/compose and https://github.com/restic/restic.
 
@@ -338,7 +338,7 @@ memory contents are included in this repository.
 ## Local Lumen Fotos discovery
 
 - Photo analysis and the photo editing models are the separate program
-  `lumen-photo-ai` (`rust/photo-ai`). Its locked crates (all MIT, Apache-2.0, ISC, Zlib, 0BSD, Unlicense or Unicode-3.0)
+  `lumen-photo-ai` (`rust/photo-ai`). Its locked crates
   and their original notice texts are in `licenses/photo-ai/manifest.json`.
 - dlib 20.0.1: Boost Software License 1.0, compiled into `lumen-photo-ai` from the
   unchanged source archive named in `licenses/photos/dlib-provenance.json`.
@@ -350,18 +350,18 @@ memory contents are included in this repository.
   wheel is installed at `/opt/onnxruntime` with its original LICENSE and
   ThirdPartyNotices.txt; the license text is also at
   `licenses/photos/onnxruntime-LICENSE`.
-- LAION CLIP ViT-B/32 laion2B-s34B-b79K: model card declares MIT, frozen at
-  `1a25a446712ba5ee05982a381eed697ef9b435cf`; card retained at
-  `licenses/photos/clip-model-card.md`. The image build converts the image
-  encoder of these weights to ONNX and computes the text features of the fixed
-  prompts with OpenCLIP 3.3.0 (MIT). The weights file itself does not ship.
-  Published images take these exports and those of the editing models below from
-  one fixed state (`deploy/photo-models.sha256`).
-- No Python environment ships for the photo models. The image build converts the
-  models in a build stage with CPU PyTorch/Torchvision, OpenCLIP, Pillow, onnx
-  and their dependencies, pinned and hashed in
-  `deploy/photo-export-requirements-hashed.txt`; none of them is installed in
-  the image. No model download at runtime.
+- Google's [SigLIP 2 B/16-224](https://huggingface.co/google/siglip2-base-patch16-224)
+  supplies the category features. The Apache-2.0 model card for the [ONNX Community
+  conversion](https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/tree/dedd1e35000301332db9d8d769b3c0f9d5af72ad)
+  and the license text are in `licenses/photos/siglip2-model-card.md` and
+  `licenses/photos/Apache-2.0.txt`. The ONNX vision file ships unchanged. During
+  preparation, Lumen encodes ten English descriptions with the text model and
+  tokenizer from that same revision. File sizes, paths and SHA-256 sums are in
+  `deploy/fetch_photo_models.py`. Published images use the fixed state listed
+  in `deploy/photo-models.sha256`.
+- Only the editing models below need Python during the build. CPU PyTorch, ONNX
+  and their dependencies are pinned in `deploy/photo-export-requirements-hashed.txt`.
+  The final photo runtime runs offline.
 
 ## Offline photo locality names
 
@@ -431,108 +431,72 @@ Its package copyright and complete license notices are installed at
 `/usr/share/doc/ripgrep/copyright`; upstream: https://github.com/BurntSushi/ripgrep.
 No first-run download or sandbox permission expansion is required.
 
+## Browser of Lumen's computer
+
+The code runtime image includes Debian bookworm `chromium-headless-shell` and `chromium-common`
+(security updates; Chromium is BSD-3-Clause with many third-party parts) and the Debian libraries and
+fonts they depend on. Their complete copyright and license notices are installed at
+`/usr/share/doc/<package>/copyright`; exact versions are in
+`/usr/local/share/lumen/os-packages.txt`. Source: https://sources.debian.org/src/chromium/.
+
 ## Notes visual editor
 
 Tiptap / ProseMirror and their Markdown dependencies are bundled locally; their versions are in "Web runtime and fonts" above. Upstream: https://github.com/ueberdosis/tiptap and https://prosemirror.net/. Original license texts are retained under `licenses/web/`.
 
-### OpenCode MCP transport security rebuild
+## OpenCode 2.4.6 for Linux x64
 
-OpenCode 1.18.34 (MIT), exact upstream commit
-`aec0b9a6d8898f68f923aaf08b7306d931fd9d76`, is built from source with
-`@modelcontextprotocol/sdk` 1.32.0 (MIT), addressing
-[GHSA-6prh-2h8m-c8cw](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-6prh-2h8m-c8cw).
-OpenCode's existing SDK patch is retained with context rebased for 1.32.0;
-its functional added and removed lines are unchanged. No custom MCP transport
-or service adapter is added. `deploy/engine/` contains pinned source, Bun and
-model-catalogue digests plus the complete source delta and build recipe.
-`lumen-backend` compiles the same catalogue snapshot in.
-The images retain the source patches, catalogue snapshot, MIT notices and the
-measured build receipt, which names the upstream address and checksum, in
-`/app/licenses/opencode/build/`. Only Linux x64 has been qualified;
-other targets fail the recipe explicitly. Absolute build paths may change
-binary bytes; pinned inputs and a measured artifact digest are recorded.
+The API and Code images use the unmodified [baseline executable](https://github.com/anomalyco/opencode/releases/tag/v2.4.6).
+The [upstream project](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116)
+is covered by the [MIT license](licenses/opencode/OpenCode-LICENSE).
+This does not assign that license to embedded dependencies.
+The build verifies the archive, executable, reported version and notice inventory.
+See [pinned inputs](deploy/engine/upstream.json) and the installed receipt in
+`/app/licenses/opencode/build/receipt.json`. The upstream lock lists
+@modelcontextprotocol/sdk 1.32.2. Lumen installs no separate OpenCode plugin SDK.
 
-The model catalogue snapshot built into this program is from models.dev
-(https://github.com/sst/models.dev), MIT, Copyright (c) 2025 models.dev; license
-text in `licenses/models.dev/LICENSE`.
+[Bundled license inventory](licenses/opencode/manifest.json) includes 655 dependency entries
+and references to the runtime notices. This conservative list includes optional and
+platform-specific packages. An entry alone does not establish that its code executes.
+Bun 1.4.4 includes WebKit and TinyCC components. See [Bun notices](licenses/opencode/Bun-LICENSE.md),
+[JavaScriptCore](licenses/opencode/JavaScriptCore-COPYING.LIB),
+[TinyCC](licenses/opencode/tinycc-COPYING), [ripgrep](licenses/opencode/ripgrep-LICENSE-MIT),
+[models.dev](licenses/models.dev/LICENSE) and the [source offer](licenses/SOURCE-OFFER.txt).
 
-The program is compiled with Bun 1.3.14 (MIT), whose runtime it carries. Bun
-statically links JavaScriptCore and WebCore (LGPL-2) from its patched WebKit
-(https://github.com/oven-sh/webkit) and further libraries, listed in
-https://github.com/oven-sh/bun/blob/bun-v1.3.14/LICENSE.md; `deploy/engine/`
-rebuilds the program, also with another Bun. The npm packages that the program's
-production dependency tree installs (856 package versions, of the pinned source's `bun.lock`) are
-inventoried with their declared licenses and the license texts they ship in
-`licenses/opencode/manifest.json`; the list is a superset of what the compiled program contains.
-For 16 packages that ship no license file, the license file of their repository is taken (the entry
-says so); 9 packages have no text at all (the package ships none and the repository has none, or
-names no repository). The file LICENSE.md of Bun 1.3.14 above, which lists the libraries inside the
-Bun runtime and their licenses, is `licenses/opencode/Bun-LICENSE.md`; the texts of those
-libraries themselves are not collected here.
+The executable contains Claude Agent SDK 0.3.301 JavaScript. Its use is subject to
+[Anthropic's commercial terms](https://www.anthropic.com/legal/commercial-terms).
+The Linux native package is an optional dependency. Its inclusion has not been confirmed.
+The two SDK rows link to the corresponding upstream terms. For packages without an
+individual notice, the table identifies the repository license or standard license
+text and the author listed in the package metadata, where available. Generic texts
+are not package-specific copyright notices. This inventory is for internal qualification.
+External redistribution remains subject to review of those notices, SDK terms and corresponding sources.
 
-The nine packages without a text, with the license their own package declares (a declaration, not a
-license text; `licenses/opencode/manifest.json` records each with its note):
-
-| Package | Version | License declared by the package | Repository named by the package |
-|---|---|---|---|
-| @npmcli/agent | 4.0.2 | ISC | https://github.com/npm/agent |
-| @openauthjs/openauth | 0.0.0-172465074e9159e5 | none declared | none named |
-| @pierre/theming | 0.0.1 | apache-2.0 | none named |
-| abstract-logging | 2.0.1 | MIT | https://github.com/jsumners/abstract-logging |
-| data-uri-to-buffer | 4.0.1 | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
-| kubernetes-types | 1.30.0 | Apache-2.0 | https://github.com/silverlyra/kubernetes-types |
-| opentui-spinner | 0.0.7 | MIT | https://github.com/msmps/opentui-spinner |
-| spdx-exceptions | 2.5.0 | CC-BY-3.0 | https://github.com/kemitchell/spdx-exceptions.json |
-| spdx-license-ids | 3.0.23 | CC0-1.0 | https://github.com/jslicense/spdx-license-ids |
-
-For `@openauthjs/openauth` the license is not known: the package names none and no repository to take one from.
-
-## OpenCode plugin SDK
-
-The API and code images carry the OpenCode plugin SDK 1.18.34 with the npm packages of
-[`deploy/engine-sdk/package-lock.json`](deploy/engine-sdk/package-lock.json), installed
-with `npm ci --ignore-scripts --omit=dev` below `/usr/local/lib/lumen-engine-sdk`. Each package keeps the license
-file it ships in its own folder there. Packages of the same name also appear in
-`licenses/opencode/manifest.json` with their license texts. OpenCode's own packages
-(`@opencode-ai/plugin`, `@opencode-ai/sdk`) are MIT; the text is `OpenCode-MIT.txt` in `/app/licenses/opencode/build/`.
-
-| Package | Version | License |
-|---|---|---|
-| @ai-sdk/provider | 3.0.8 | Apache-2.0 |
-| @msgpackr-extract/msgpackr-extract-darwin-arm64 | 3.0.6 | MIT |
-| @msgpackr-extract/msgpackr-extract-darwin-x64 | 3.0.6 | MIT |
-| @msgpackr-extract/msgpackr-extract-linux-arm | 3.0.6 | MIT |
-| @msgpackr-extract/msgpackr-extract-linux-arm64 | 3.0.6 | MIT |
-| @msgpackr-extract/msgpackr-extract-linux-x64 | 3.0.6 | MIT |
-| @msgpackr-extract/msgpackr-extract-win32-x64 | 3.0.6 | MIT |
-| @opencode-ai/plugin | 1.18.34 | MIT |
-| @opencode-ai/sdk | 1.18.34 | MIT |
-| @standard-schema/spec | 1.1.0 | MIT |
-| cross-spawn | 7.0.6 | MIT |
-| detect-libc | 2.1.2 | Apache-2.0 |
-| effect | 4.0.0-beta.107 | MIT |
-| fast-check | 4.10.2 | MIT |
-| isexe | 2.0.0 | ISC |
-| json-schema | 0.4.0 | (AFL-2.1 OR BSD-3-Clause) |
-| kubernetes-types | 1.30.0 | Apache-2.0 |
-| msgpackr | 2.1.4 | MIT |
-| msgpackr-extract | 3.0.6 | MIT |
-| node-gyp-build-optional-packages | 5.2.2 | MIT |
-| path-key | 3.1.1 | MIT |
-| pure-rand | 8.4.2 | MIT |
-| shebang-command | 2.0.0 | MIT |
-| shebang-regex | 3.0.0 | MIT |
-| uuid | 14.0.3 | MIT |
-| which | 2.0.2 | ISC |
-| zod | 4.6.7 | MIT |
+| Package | Version | License | Author in metadata | Source | Reference |
+|---|---|---|---|---|---|
+| @anthropic-ai/claude-agent-sdk | 0.3.301 | SEE LICENSE IN README.md | Anthropic | [package](https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.301.tgz) | [SDK terms](licenses/opencode/728158fd1037143fad6907e8fa34804177e598b7326519503fe83cafdef849e6.txt) |
+| @anthropic-ai/claude-agent-sdk-linux-x64 | 0.3.301 | SEE LICENSE IN LICENSE.md | No author in package metadata | [package](https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk-linux-x64/-/claude-agent-sdk-linux-x64-0.3.301.tgz) | [SDK terms](licenses/opencode/728158fd1037143fad6907e8fa34804177e598b7326519503fe83cafdef849e6.txt) |
+| @aws-sdk/credential-provider-http | 3.972.71 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.71.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
+| @aws-sdk/credential-provider-login | 3.972.76 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/credential-provider-login/-/credential-provider-login-3.972.76.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
+| @aws-sdk/nested-clients | 3.997.43 | Apache-2.0 | AWS SDK for JavaScript Team | [package](https://registry.npmjs.org/@aws-sdk/nested-clients/-/nested-clients-3.997.43.tgz) | [Repository license](licenses/opencode/edea91454b811f127fbdea3d86f378f6719bd372ed440abf82b232f6fca06c3d.txt) |
+| @electron-internal/extract-zip | 1.0.5 | BSD-2-Clause | No author in package metadata | [package](https://registry.npmjs.org/@electron-internal/extract-zip/-/extract-zip-1.0.5.tgz) | [Declared license text](licenses/opencode/f32fb3b417a194167cfad068223fc975ba96c5960513a10f66a3c28720aec1df.txt) |
+| @napi-rs/lzma-linux-x64-gnu | 1.5.1 | MIT | No author in package metadata | [package](https://registry.npmjs.org/@napi-rs/lzma-linux-x64-gnu/-/lzma-linux-x64-gnu-1.5.1.tgz) | [Declared license text](licenses/opencode/d040359701c01996a017d5c515678929cd1b0625e64cb86db44025fbb6cdf1fc.txt) |
+| @npmcli/agent | 4.0.2 | ISC | GitHub Inc. | [package](https://registry.npmjs.org/@npmcli/agent/-/agent-4.0.2.tgz) | [Declared license text](licenses/opencode/029bf3ac760fb93537ed330e9f65dd4850ff1e1a3df5bc966d06609b7b58b482.txt) |
+| @solidjs/meta | 0.29.4 | MIT | Ryan Carniato | [package](https://registry.npmjs.org/@solidjs/meta/-/meta-0.29.4.tgz) | [Declared license text](licenses/opencode/d040359701c01996a017d5c515678929cd1b0625e64cb86db44025fbb6cdf1fc.txt) |
+| spdx-license-ids | 3.0.23 | CC0-1.0 | Shinnosuke Watanabe | [package](https://registry.npmjs.org/spdx-license-ids/-/spdx-license-ids-3.0.23.tgz) | [Declared license text](licenses/opencode/a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499.txt) |
+| vite-plugin-solid | 2.11.10 | MIT | Alexandre Mouton-Brady | [package](https://registry.npmjs.org/vite-plugin-solid/-/vite-plugin-solid-2.11.10.tgz) | [Declared license text](licenses/opencode/d040359701c01996a017d5c515678929cd1b0625e64cb86db44025fbb6cdf1fc.txt) |
 
 ## Other programs in the images
 
 - Node.js 24.22.3 (code image): MIT, with the licenses of everything it links in
-  `licenses/node/LICENSE` of that image. npm 11.21.2: Artistic-2.0, in its folder.
-- Caddy 2.11.9 (web image): Apache-2.0, Copyright 2015 Matthew Holt and The Caddy
+  `licenses/node/LICENSE` of that image. npm 11.21.3 (Artistic-2.0) with tar 8.1.8 (BlueOak-1.0.0).
+  The Lumen build adapts npm, pacote, libnpmdiff and node-gyp to tar 8 in
+  `deploy/code-runtime/npm-tar8.patch`. The matching dependency ranges in
+  `deploy/code-runtime/npm-glob.patch` use glob 14.0.9, minimatch 11.0.13,
+  path-scurry 3.0.3 and @isaacs/nonrecursive-glob-match 1.1.0 (BlueOak-1.0.0).
+  The archives are pinned in `deploy/code-runtime/npm-packages.txt`. Each package includes its license.
+- Caddy 2.11.9 (web image), rebuilt from its upstream main.go with the dependency locks in `deploy/caddy/`: Apache-2.0, Copyright 2015 Matthew Holt and The Caddy
   Authors; license text in `notices/caddy/LICENSE` of that image. The notices of
-  the Go modules inside Caddy's program (build information of the program, Go go1.27.3) are inventoried with their license texts in
+  the Go modules inside Caddy's program (build information of the program, Go go1.27.4) are inventoried with their license texts in
   `licenses/caddy/manifest.json`.
 - rest-server (backup image): its license, Go's and those of the modules compiled
   into the program are in `/usr/share/licenses/rest-server/` of that image.
@@ -541,7 +505,8 @@ file it ships in its own folder there. Packages of the same name also appear in
   `/usr/share/licenses/common/` of the backup image and
   `/usr/share/common-licenses/` of the Debian-based images.
 - Python 3.14.10 (code image only; the API image carries no Python): PSF License
-  Version 2, text in `/usr/local/lib/python3.14/LICENSE.txt` of that image. pip 26.3 and the
+  Version 2, text in `/usr/local/lib/python3.14/LICENSE.txt` of that image. pip 26.3.1 (MIT) is built for
+  Python 3.14 without the obsolete pkg_resources backend. pip and the
   packages it bundles keep their notices in their `.dist-info` folders.
 - Debian packages of the code image beside Python: git, GCC 12 and its toolchain (binutils, make,
   build-essential), curl, OpenSSH client, ripgrep and libseccomp2. Their copyright files are

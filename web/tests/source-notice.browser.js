@@ -1,5 +1,5 @@
 async (page, screenshot) => {
- // AGPL section 13: the link to the source code stands on the sign-in page and under Settings > About, at desktop and
+ // AGPL section 13: the link to the source code stands on the sign-in page and under Settings > Me > About Lumen, at desktop and
  // phone width, in a dark and a light theme. Every /api call is answered here with made-up data for one made-up account.
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback only');
@@ -57,13 +57,17 @@ async (page, screenshot) => {
   }
   {
    const {context,p}=await open(width,height,theme,'de',true,'/?app=settings&section=about');
-   await p.locator('.settings-main h1',{hasText:'Über'}).waitFor({timeout:15000});
+   await p.locator('.settings-main h1',{hasText:'Über Lumen'}).waitFor({timeout:15000});
    await link(p,'.settings-main','Quellcode','about '+tag,width);
    const row=p.locator('.settings-main .settings-row',{hasText:'Lizenz'});
    check(await row.getByText('AGPL-3.0',{exact:true}).count()===1,'about '+tag+': license row');
    check(await p.locator('.settings-main').innerText().then(t=>!/NOT-SET|ADDRESS/.test(t)),'about '+tag+': no placeholder on the page');
-   if(width>=1000)check(await p.locator('.settings-sidebar nav [aria-current=page]').innerText()==='Über','about '+tag+': the section is the current one');
-   else check((await p.locator('.settings-mobile-navigation').innerText()).includes('Über'),'about '+tag+': mobile navigation names it');
+   const selected=width>=1000?'.settings-sidebar nav [aria-current=page]':'.settings-mobile select option:checked';
+   check(await p.locator(selected).textContent()==='Ich','about '+tag+': current group is Ich');
+   await p.locator('.settings-main').getByRole('button',{name:'Ich',exact:true}).click();
+   await p.locator('.settings-overview').getByRole('button',{name:'Über Lumen',exact:true}).click();
+   await p.locator('.settings-heading h1',{hasText:'Über Lumen'}).waitFor();
+   await link(p,'.settings-main','Quellcode','via Ich '+tag,width);
    if(screenshot)await screenshot('ueber-'+tag);
    await context.close();
   }
@@ -71,11 +75,11 @@ async (page, screenshot) => {
  {
   // English texts, and a search for "Quellcode" in Settings finds the section.
   const {context,p}=await open(1280,800,'graphite','en',true,'/?app=settings&section=about');
-  await p.locator('.settings-main h1',{hasText:'About'}).waitFor({timeout:15000});
+  await p.locator('.settings-main h1',{hasText:'About Lumen'}).waitFor({timeout:15000});
   await link(p,'.settings-main','Source code','about en',1280);
   await p.locator('.settings-main').getByText('Where the source code of this version is and how to get it.').waitFor();
   await p.locator('.settings-search input').fill('Quellcode');
-  check(await p.locator('.settings-results').getByText('About').count()>=1,'settings search finds the section by "Quellcode"');
+  check(await p.locator('.settings-results').getByText('About Lumen').count()>=1,'settings search finds the section by "Quellcode"');
   if(screenshot)await screenshot('about-en-1280');
   await context.close();
  }

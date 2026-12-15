@@ -460,7 +460,7 @@ pub(crate) async fn change_value(
         if blocked {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Bitte zuerst die konkrete Anfrage bestätigen oder ablehnen.",
+                "Bitte zuerst die konkrete Anfrage erlauben oder ablehnen.",
             ));
         }
     }

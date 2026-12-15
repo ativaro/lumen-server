@@ -82,7 +82,7 @@ pub(crate) async fn status(
     Ok(Json(search(actor).await?))
 }
 
-/// The memory search of one account as Settings → Lokale Suche shows it; also read by `lumen_about`.
+/// The memory search of one account as Settings → Bedeutungssuche shows it; also read by `lumen_about`.
 pub(crate) async fn search(actor: uuid::Uuid) -> Result<Value, ApiError> {
     let data = data()?;
     let support = support(&crate::memory_model::location());

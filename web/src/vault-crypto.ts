@@ -58,6 +58,8 @@ const value = (entry: KdbxEntry) =>
     [...entry.fields].map(([key]) => [key, text(entry, key)]).sort(),
   );
 const all = (db: Kdbx) => [...db.getDefaultGroup().allEntries()];
+// Imported KDBX fields can hold arbitrary private text. Only a generated UUID may leave the vault as a chat reference.
+const chatEntryId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export type EntrySummary = {
   id: string;
   title: string;
@@ -66,6 +68,7 @@ export type EntrySummary = {
   favorite: boolean;
   trash: boolean;
   conflict: boolean;
+  chatLink?: string;
 };
 export type CredentialBundle = { password: string; keyFile: string };
 export class VaultSession {
@@ -139,6 +142,7 @@ export class VaultSession {
       trash:
         text(e, "LumenTrash") === "1" ||
         e.parentGroup?.uuid.id === this.db!.meta.recycleBinUuid?.id,
+      chatLink: text(e, "LumenChatLink").match(chatEntryId)?.[0],
       conflict: text(e, "LumenConflict") === "1",
     }));
   }

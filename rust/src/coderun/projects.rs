@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek},
-    os::unix::{fs::DirBuilderExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -88,33 +88,41 @@ pub(crate) struct Scope {
     pub(crate) connect_ports: Vec<u16>,
 }
 
+// Project edits must not also expose OpenCode's Git worktree removal.
+const EXCLUDED: &[&str] = &[
+    "opencode.provider.ollama",
+    "opencode.provider.lmstudio",
+    "opencode.provider.vllm",
+    "opencode.tools",
+];
+fn project_plugins(plugin: &str) -> Value {
+    Value::Array(
+        EXCLUDED
+            .iter()
+            .map(|name| json!(format!("-{name}")))
+            .chain([json!(plugin)])
+            .collect(),
+    )
+}
+
 pub(crate) struct Engine {
+    pub(crate) instruction: Value,
     child: Mutex<Child>,
     pub(crate) port: u16,
     pub(crate) preview_port: u16,
-    pub(crate) password: String,
-    fingerprint: String,
+    pub(crate) client: lumen_engine::Client,
     pub(crate) profile: PathBuf,
     pub(crate) session_id: Mutex<Option<String>>,
     pub(crate) busy: AtomicBool,
 }
 
 impl Engine {
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         matches!(self.child.lock().expect("engine").try_wait(), Ok(None))
     }
     fn stop(&self) {
         self.busy.store(false, Ordering::SeqCst);
         git::stop(&mut self.child.lock().expect("engine"));
-    }
-    pub(crate) fn authorization(&self) -> String {
-        format!(
-            "Basic {}",
-            STANDARD.encode(format!("opencode:{}", self.password))
-        )
-    }
-    pub(crate) fn url(&self, path: &str) -> String {
-        format!("http://127.0.0.1:{}{path}", self.port)
     }
     fn profile_name(&self) -> String {
         self.profile
@@ -137,6 +145,7 @@ struct State {
 /// How an engine is opened; the fields of the `open` request.
 #[derive(Default)]
 pub(crate) struct Opening {
+    pub(super) snapshot: Option<lumen_engine::SessionSnapshot>,
     pub(crate) configuration: Value,
     /// `None` keeps the project's current mode.
     pub(crate) mode: Option<String>,
@@ -388,7 +397,7 @@ impl Projects {
             .unwrap_or_default()
     }
 
-    /// The project's execution target; with `target` given, select it (an empty one selects none).
+    /// The project's execution target; with `target` given, select it (an empty one is Lumen's computer).
     pub(crate) fn execution(
         &self,
         repo: &Repository,
@@ -475,7 +484,7 @@ impl Projects {
             .unwrap_or_default();
         Ok(json!({
             "target":current,
-            "available":!current.is_empty() && allowed.contains_key(current),
+            "available":current.is_empty() || allowed.contains_key(current),
             "mcp":record.as_ref().and_then(|record| record.get("mcp")).cloned().unwrap_or_else(|| json!([])),
             "items":allowed.iter().map(|(key, target)| json!({
                 "id":key,"title":target["title"],"kind":"ssh",
@@ -491,13 +500,23 @@ impl Projects {
         repo: &Repository,
         mode: &str,
     ) -> Outcome<Arc<Broker>> {
+        if !repo.root.join(".ready").is_file() {
+            return Err(http(
+                409,
+                "Bitte zuerst einen Projektordner anlegen oder importieren.",
+            ));
+        }
+        // Without a selected SSH target this is Lumen's computer.
         let (target, settings) = self
             .registry
             .selected(&repo.root)
-            .map_err(|_| http(409, "Das gewählte Ausführungsziel ist nicht mehr freigegeben."))?
-            .ok_or_else(|| {
-                http(409, "Kein Build- und Testziel eingerichtet. Code und Dateien können weiter bearbeitet werden; zum Ausführen ein SSH-Ziel einrichten.")
-            })?;
+            .map_err(|_| {
+                http(
+                    409,
+                    "Das gewählte Ausführungsziel ist nicht mehr freigegeben.",
+                )
+            })?
+            .unwrap_or_default();
         let key = (repo.root.clone(), mode.to_owned());
         let fingerprint = digest(&settings);
         if let Some(broker) = state.brokers.get(&key) {
@@ -570,10 +589,26 @@ impl Projects {
         Ok(broker)
     }
 
+    // The previous runtime reads every entry in .sessions.json as a V1 profile.
+    // Keep its index intact, including when it adds conversations during a rollback.
+    const INDEX: &str = ".sessions-v2.json";
+
+    fn index(repo: &Repository, name: &str) -> Outcome<Map<String, Value>> {
+        match saved(&repo.root.join(name))? {
+            None => Ok(Map::new()),
+            Some(Value::Object(index)) => Ok(index),
+            Some(_) => Err(unavailable()),
+        }
+    }
+
     pub(crate) fn sessions(&self, repo: &Repository) -> Outcome<Map<String, Value>> {
-        Ok(saved(&repo.root.join(".sessions.json"))?
-            .and_then(|index| index.as_object().cloned())
-            .unwrap_or_default())
+        let mut sessions = Self::index(repo, ".sessions.json")?;
+        for (id, record) in Self::index(repo, Self::INDEX)? {
+            if sessions.insert(id, record).is_some() {
+                return Err(unavailable());
+            }
+        }
+        Ok(sessions)
     }
 
     pub(crate) fn session(&self, repo: &Repository, identity: &str) -> Outcome<Value> {
@@ -582,73 +617,61 @@ impl Projects {
             .ok_or_else(|| http(404, "OpenCode-Gespräch nicht gefunden."))
     }
 
-    /// A small JSON call to an engine from a blocking thread.
-    pub(crate) fn engine_json(
-        &self,
-        engine: &Engine,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<Vec<u8>>,
-        limit: Duration,
-    ) -> Outcome<Value> {
-        let mut request = self
-            .client
-            .request(method, engine.url(path))
-            .header("authorization", engine.authorization())
-            .header("content-type", "application/json")
-            .timeout(limit);
-        if let Some(body) = body {
-            request = request.body(body);
-        }
-        self.runtime.block_on(async {
-            let response = request.send().await.map_err(|_| http(503, CONNECTING))?;
-            if !response.status().is_success() {
-                return Err(job_failure(http(response.status().as_u16(), "")));
-            }
-            let text = response.bytes().await.map_err(|_| http(503, CONNECTING))?;
-            serde_json::from_slice(&text).map_err(|_| http(503, CONNECTING))
-        })
-    }
-
-    /// Record the engine's conversation in the project's session index.
+    /// Only store the initial identity here. A running process cannot publish history.
     pub(crate) fn remember(
         &self,
         repo: &Repository,
         engine: &Engine,
-        created: Option<&Value>,
+        session: &Value,
     ) -> Outcome<()> {
-        if let Some(created) = created.and_then(|created| created["id"].as_str()) {
-            *engine.session_id.lock().expect("engine session") = Some(created.to_owned());
+        let identity = session["id"]
+            .as_str()
+            .filter(|id| id.starts_with("ses_"))
+            .ok_or_else(unavailable)?;
+        if session["location"]["directory"] != json!(repo.working)
+            || !session["parentID"].is_null()
+            || session["projectID"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(unavailable());
         }
-        let Some(identity) = engine.session_id.lock().expect("engine session").clone() else {
-            return Ok(());
-        };
-        let session = self.engine_json(
-            engine,
-            reqwest::Method::GET,
-            &format!("/session/{identity}"),
-            None,
-            Duration::from_secs(10),
-        )?;
-        let _state = self.state();
-        let mut index = self.sessions(repo)?;
+        let state = self.state();
+        if !state
+            .engines
+            .get(&repo.root)
+            .is_some_and(|current| std::ptr::eq(current.as_ref(), engine))
+        {
+            return Err(unavailable());
+        }
+        let mut index = Self::index(repo, Self::INDEX)?;
+        if index.contains_key(identity)
+            || Self::index(repo, ".sessions.json")?.contains_key(identity)
+        {
+            return Err(unavailable());
+        }
+        let mut info = session.clone();
+        info["version"] = json!(lumen_engine::V2_VERSION);
         index.insert(
-            identity,
-            json!({"info":session,"profile":engine.profile_name()}),
+            identity.into(),
+            json!({"info":info,"profile":engine.profile_name()}),
         );
         replace(
             &repo.root,
-            ".sessions.json",
+            Self::INDEX,
             ".sessions-",
             &super::python(&Value::Object(index)),
-        )
+        )?;
+        *engine.session_id.lock().expect("engine session") = Some(identity.to_owned());
+        Ok(())
     }
 
-    /// Start, or reuse, the sandboxed engine of a project and wait until it answers.
+    /// A turn starts with an empty database. Only the server supplies the committed history.
     pub(crate) fn start(&self, repo: &Repository, opening: Opening) -> Outcome<Arc<Engine>> {
         // Asked first: the state stays locked from stopping the previous engine until the new one stands in its
         // place. A read in between started a second engine next to it.
         let execution = self.execution(repo, None, None)?;
+        let runner = std::env::var("LUMEN_CODE_RUNNER").unwrap_or_else(|_| "/runner".into());
+        let plugin = format!("file://{runner}/plugins/continuity/");
+        let mut snapshot = opening.snapshot;
         let engine = {
             let mut state = self.state();
             let previous = state.engines.get(&repo.root).cloned();
@@ -658,42 +681,77 @@ impl Projects {
                 return Err(http(422, "Unbekannter Projektmodus."));
             }
             let name = match &opening.session_id {
-                Some(session) => self.session(repo, session)?["profile"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
+                Some(session) => {
+                    let record = self.session(repo, session)?;
+                    let info = &record["info"];
+                    let profile = record["profile"]
+                        .as_str()
+                        .filter(|x| x.len() == 32 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+                        .ok_or_else(unavailable)?;
+                    if info["version"] != lumen_engine::V2_VERSION
+                        || info["id"] != *session
+                        || info["location"]["directory"] != json!(repo.working)
+                        || !info["parentID"].is_null()
+                    {
+                        return Err(unavailable());
+                    }
+                    let cfg = &opening.configuration;
+                    let (provider, model) = cfg["model"]
+                        .as_str()
+                        .and_then(|m| m.split_once('/'))
+                        .filter(|(p, m)| !p.is_empty() && !m.is_empty())
+                        .ok_or_else(unavailable)?;
+                    if cfg["enabled_providers"] != json!([provider]) {
+                        return Err(unavailable());
+                    }
+                    if snapshot.is_none() {
+                        let mut blank = info.clone();
+                        let fields = blank.as_object_mut().ok_or_else(unavailable)?;
+                        fields.remove("version");
+                        fields.remove("directory");
+                        blank["model"] =
+                            json!({"providerID":provider,"id":model,"variant":"default"});
+                        blank["agent"] = json!("lumen-code");
+                        blank["permissions"] = json!([]);
+                        let bytes = serde_json::to_vec(&json!({"info":blank,"messages":[]}))
+                            .map_err(|_| unavailable())?;
+                        snapshot = Some(
+                            lumen_engine::SessionSnapshot::decode(session, &bytes)
+                                .map_err(|_| unavailable())?,
+                        );
+                    }
+                    let stored = snapshot.as_ref().ok_or_else(unavailable)?.info();
+                    if stored["id"] != *session
+                        || stored["projectID"] != info["projectID"]
+                        || stored["location"] != info["location"]
+                        || stored["model"]["providerID"] != provider
+                        || stored["model"]["id"] != model
+                        || stored["agent"] != "lumen-code"
+                        || stored["permissions"] != json!([])
+                    {
+                        return Err(http(
+                            409,
+                            "Das Gespräch gehört zu einem anderen Projekt oder Modell. Bitte starte ein neues Gespräch.",
+                        ));
+                    }
+                    profile.to_owned()
+                }
                 None if opening.new_profile => Uuid::new_v4().simple().to_string(),
                 None => "metadata".to_owned(),
             };
-            let profile = repo.root.join("profiles").join(name);
-            std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(profile.join("tmp"))?;
-            let fingerprint = digest(&json!([
-                opening.configuration,
-                mode,
-                scope.ports,
-                scope.connect_ports
-            ]));
+            let profiles = repo.root.join("profiles");
+            let profile = profiles.join(name);
+            crate::engine_process::private_dir(&profiles).map_err(|_| unavailable())?;
+            crate::engine_process::private_dir(&profile).map_err(|_| unavailable())?;
             if let Some(previous) = &previous {
-                if previous.profile == profile
-                    && previous.running()
-                    && (opening.passive || previous.fingerprint == fingerprint)
-                {
-                    return Ok(previous.clone());
-                }
                 previous.stop();
                 state.allocated.remove(&previous.port);
             }
-            // The engine finds its plugin packages in its profile or installs them from the public registry,
-            // which can run it out of memory: the same packages and checks as every other engine of Lumen.
-            crate::engine_process::sdk(&profile).map_err(|_| {
-                http(
-                    503,
-                    "Die Engine-Pakete der Projektlaufzeit fehlen oder passen nicht zur Engine-Version.",
-                )
-            })?;
+            // A stopped engine may have left links or packages in its scratch
+            // folders. Use the worker's cleanup before starting the next process.
+            // Never touch the data directory (including archived conversations).
+            crate::engine_process::fresh(&profile).map_err(|_| unavailable())?;
+            crate::engine_process::private_dir(&profile.join("tmp")).map_err(|_| unavailable())?;
             let port = Self::allocate(&mut state)?;
             scope.mode = mode.clone();
             state.scopes.insert(repo.root.clone(), scope.clone());
@@ -704,25 +762,34 @@ impl Projects {
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
+            let instruction = configuration
+                .get_mut("agent")
+                .and_then(|agents| agents.get_mut("lumen-code"))
+                .and_then(Value::as_object_mut)
+                .and_then(|agent| agent.remove("prompt"))
+                .unwrap_or(Value::Null);
             let mut permission = configuration
                 .get("permission")
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
             permission.insert("external_directory".into(), json!("deny"));
-            let external = execution["available"] == true && mode == "build";
+            // The engine's own shell exists only for an SSH machine: on Lumen's computer a command goes
+            // through `lumen_computer_run`, where the rule about the network holds.
+            let external =
+                execution["target"] != "" && execution["available"] == true && mode == "build";
             if !external {
                 permission.insert("bash".into(), json!("deny"));
             }
             let shell = std::env::var("LUMEN_CODE_SHELL")
                 .unwrap_or_else(|_| "/usr/local/bin/lumen-code-shell".into());
-            let runner = std::env::var("LUMEN_CODE_RUNNER").unwrap_or_else(|_| "/runner".into());
             configuration.insert("permission".into(), Value::Object(permission));
             configuration.insert("shell".into(), json!(shell));
-            configuration.insert(
-                "plugin".into(),
-                json!([format!("file://{runner}/plugins/lumen-continuity.mjs")]),
-            );
+            configuration.remove("plugin");
+            configuration.insert("plugins".into(), project_plugins(&plugin));
+            if opening.new_profile {
+                configuration.insert("enabled_providers".into(), json!([]));
+            }
             let path = |name: &str| profile.join(name).display().to_string();
             let mut environment = vec![
                 (
@@ -731,6 +798,8 @@ impl Projects {
                 ),
                 ("OPENCODE_DISABLE_PROJECT_CONFIG", "true".into()),
                 ("OPENCODE_DISABLE_AUTOUPDATE", "true".into()),
+                ("OPENCODE_DISABLE_MODELS_FETCH", "true".into()),
+                ("OPENCODE_DB", ":memory:".into()),
                 ("OPENCODE_SERVER_PASSWORD", password.clone()),
                 ("PORT", scope.preview_port.to_string()),
                 ("LUMEN_CODE_DIRECTORY", repo.working.display().to_string()),
@@ -787,6 +856,12 @@ impl Projects {
                     "native_pipes": true,
                 },
             });
+            let client =
+                lumen_engine::Client::attached(&format!("http://127.0.0.1:{port}"), &password)
+                    .map_err(|_| unavailable())?
+                    .limit(crate::code_runtime::transfer::CONTROL)
+                    .history_limit(lumen_engine::TRANSFER_LIMIT)
+                    .into_v2();
             let child = Command::new(launcher)
                 .args(lumen_isolate::arguments(&spec))
                 .current_dir(&repo.working)
@@ -798,11 +873,11 @@ impl Projects {
                 .process_group(0)
                 .spawn()?;
             let engine = Arc::new(Engine {
+                instruction,
                 child: Mutex::new(child),
                 port,
                 preview_port: scope.preview_port,
-                password,
-                fingerprint,
+                client,
                 profile,
                 session_id: Mutex::new(opening.session_id.clone()),
                 // A turn opens the engine for its conversation, and a new conversation opens its own: both hold it
@@ -817,15 +892,26 @@ impl Projects {
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         while engine.running() && Instant::now() < deadline {
-            let health = self.engine_json(
-                &engine,
-                reqwest::Method::GET,
-                "/global/health",
-                None,
-                Duration::from_secs(1),
-            );
-            if !matches!(health, Err(Failure::Http(503, _))) {
-                return Ok(engine);
+            if self
+                .runtime
+                .block_on(engine.client.health(Duration::from_secs(1)))
+            {
+                let ready = self.runtime.block_on(async {
+                    if !engine.client.ready_v2_excluding(&plugin, EXCLUDED).await {
+                        return false;
+                    }
+                    match (&opening.session_id, &snapshot) {
+                        (Some(id), Some(history)) => {
+                            engine.client.import_session(id, history).await.is_ok()
+                        }
+                        (None, None) => true,
+                        _ => false,
+                    }
+                });
+                if ready {
+                    return Ok(engine);
+                }
+                break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1097,7 +1183,7 @@ impl Projects {
                 if settings["available"] != true {
                     return Err(http(
                         409,
-                        "Bitte zuerst ein Build- und Testziel für getrennte Git-Arbeitsbranches einrichten.",
+                        "Das gewählte Ausführungsziel ist nicht mehr freigegeben.",
                     ));
                 }
                 let mut archive = tempfile::tempfile_in(&source.root)?;
@@ -1226,5 +1312,325 @@ impl Projects {
     /// The current evidence digest of a project's working folder.
     pub(crate) fn evidence(&self, repo: &Repository) -> Outcome<String> {
         evidence::current(&repo.working)
+    }
+}
+
+/// A V1 index is only a locator. Never hand its ID to a new engine or open
+/// the original database with SQLite (even readers may update its SHM).
+pub(super) fn archived(record: &Value) -> bool {
+    record["info"]["version"]
+        .as_str()
+        .is_some_and(|v| v.starts_with("1."))
+}
+
+pub(super) fn archived_write() -> Failure {
+    http(
+        409,
+        "Dieses frühere Gespräch ist nur lesbar. Bitte ein neues Gespräch beginnen.",
+    )
+}
+
+fn unavailable() -> Failure {
+    http(404, "Das frühere Gespräch ist nicht verfügbar.")
+}
+
+pub(super) struct Archive {
+    connection: sqlx::SqliteConnection,
+    _copy: tempfile::TempDir,
+    session: String,
+}
+
+impl Archive {
+    /// Only stopped profiles indexed by this repository may be copied.
+    fn snapshot(root: &Path, name: &str) -> Outcome<tempfile::TempDir> {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        use std::{fs::File, os::unix::fs::MetadataExt};
+        let dir = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let mut folder = open(root, dir, Mode::empty()).map_err(|_| unavailable())?;
+        for part in ["profiles", name, "data", "opencode"] {
+            folder = openat(&folder, part, dir, Mode::empty()).map_err(|_| unavailable())?;
+        }
+        let copy = tempfile::tempdir()?;
+        let stamp = |m: std::fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.nlink(),
+                m.len(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        let read = |path: &str| -> Outcome<Option<File>> {
+            match openat(
+                &folder,
+                path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                Mode::empty(),
+            ) {
+                Ok(fd) => {
+                    let file = File::from(fd);
+                    let meta = file.metadata()?;
+                    if !meta.is_file() || meta.nlink() != 1 {
+                        return Err(unavailable());
+                    }
+                    Ok(Some(file))
+                }
+                Err(rustix::io::Errno::NOENT) => Ok(None),
+                Err(_) => Err(unavailable()),
+            }
+        };
+        let mut files = Vec::new();
+        for path in ["opencode.db", "opencode.db-wal", "opencode.db-journal"] {
+            let file = read(path)?;
+            let before = file.as_ref().map(File::metadata).transpose()?.map(stamp);
+            if (path == "opencode.db" && file.is_none())
+                || (path.ends_with("-journal") && file.is_some())
+            {
+                return Err(unavailable());
+            }
+            files.push((path, file, before));
+        }
+        for (path, file, before) in &mut files {
+            if let Some(source) = file {
+                let mut dest = File::create_new(copy.path().join(*path))?;
+                let len = before.ok_or_else(unavailable)?.3;
+                if std::io::copy(&mut source.take(len), &mut dest)? != len {
+                    return Err(unavailable());
+                }
+            }
+        }
+        for (path, _, before) in files {
+            if read(path)?
+                .as_ref()
+                .map(File::metadata)
+                .transpose()?
+                .map(stamp)
+                != before
+            {
+                return Err(unavailable());
+            }
+        }
+        Ok(copy)
+    }
+
+    pub(super) async fn open(repo: &Repository, record: &Value, session: &str) -> Outcome<Self> {
+        use sqlx::{Connection, sqlite::SqliteConnectOptions};
+        let info = &record["info"];
+        let profile = record["profile"].as_str().ok_or_else(unavailable)?;
+        let working = repo.working.to_str().ok_or_else(unavailable)?;
+        let project = info["projectID"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(unavailable)?;
+        let version = info["version"].as_str().ok_or_else(unavailable)?;
+        let parent = match &info["parentID"] {
+            Value::Null => None,
+            Value::String(s) if s.starts_with("ses_") && s != session => Some(s.as_str()),
+            _ => return Err(unavailable()),
+        };
+        if !archived(record)
+            || info["id"] != session
+            || info["directory"] != working
+            || profile.len() != 32
+            || !profile.bytes().all(|c| c.is_ascii_hexdigit())
+        {
+            return Err(unavailable());
+        }
+        let (root, name) = (repo.root.clone(), profile.to_owned());
+        let copy = tokio::task::spawn_blocking(move || Self::snapshot(&root, &name))
+            .await
+            .map_err(|_| unavailable())??;
+        let options = SqliteConnectOptions::new()
+            .filename(copy.path().join("opencode.db"))
+            .read_only(true)
+            .pragma("trusted_schema", "OFF")
+            .pragma("query_only", "ON");
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .map_err(|_| unavailable())?;
+        let matched: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM session WHERE id=? AND project_id=?
+             AND directory=? AND version=? AND parent_id IS ?",
+        )
+        .bind(session)
+        .bind(project)
+        .bind(working)
+        .bind(version)
+        .bind(parent)
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|_| unavailable())?;
+        if matched != 1 {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            connection,
+            _copy: copy,
+            session: session.to_owned(),
+        })
+    }
+
+    pub(super) async fn messages(
+        &mut self,
+        one: Option<&str>,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Outcome<Value> {
+        fn decode(raw: &str, id: &str, sid: &str, mid: Option<&str>) -> Outcome<Value> {
+            let mut value: Value = serde_json::from_str(raw).map_err(|_| unavailable())?;
+            let obj = value.as_object_mut().ok_or_else(unavailable)?;
+            for (key, expected) in [
+                ("id", Some(id)),
+                ("sessionID", Some(sid)),
+                ("messageID", mid),
+            ] {
+                if let Some(v) = expected
+                    && obj.insert(key.into(), json!(v)).is_some_and(|old| old != v)
+                {
+                    return Err(unavailable());
+                }
+            }
+            Ok(value)
+        }
+        let cursor = if let Some(id) = before {
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT time_created FROM message WHERE session_id=? AND id=?",
+                )
+                .bind(&self.session)
+                .bind(id)
+                .fetch_one(&mut self.connection)
+                .await
+                .map_err(|_| unavailable())?,
+            )
+        } else {
+            None
+        };
+        // Page messages before joining their parts. Pagination must never cut
+        // through a tool result or load the next page one message at a time.
+        let rows: Vec<(String,String,String)> = sqlx::query_as(
+            "WITH page AS (
+              SELECT id,data,time_created,session_id FROM message WHERE session_id=?
+              AND (? IS NULL OR id=?) AND (? IS NULL OR (time_created,id)<(?,?))
+              ORDER BY time_created DESC,id DESC LIMIT ?
+             )
+             SELECT m.id,m.data,
+               json_group_array(json_array(p.id,p.data) ORDER BY p.id) FILTER (WHERE p.id IS NOT NULL)
+             FROM page m LEFT JOIN part p ON p.session_id=m.session_id AND p.message_id=m.id
+             GROUP BY m.time_created,m.id ORDER BY m.time_created,m.id",
+        )
+        .bind(&self.session)
+        .bind(one)
+        .bind(one)
+        .bind(cursor)
+        .bind(cursor)
+        .bind(before)
+        .bind(i64::try_from(limit).map_err(|_| unavailable())?)
+        .fetch_all(&mut self.connection)
+        .await
+        .map_err(|_| unavailable())?;
+        let mut messages = Vec::with_capacity(rows.len());
+        for (id, raw, raw_parts) in rows {
+            let info = decode(&raw, &id, &self.session, None)?;
+            let parts: Vec<(String, String)> =
+                serde_json::from_str(&raw_parts).map_err(|_| unavailable())?;
+            let parts = parts
+                .into_iter()
+                .map(|(pid, data)| decode(&data, &pid, &self.session, Some(&id)))
+                .collect::<Outcome<Vec<_>>>()?;
+            messages.push(json!({"info":info,"parts":parts}));
+        }
+        if one.is_some() {
+            messages.pop().ok_or_else(unavailable)
+        } else {
+            Ok(Value::Array(messages))
+        }
+    }
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+    use sqlx::{Connection, sqlite::SqliteConnectOptions};
+
+    const PROFILE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[tokio::test]
+    async fn history_is_read_only_and_scoped_to_the_original_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = Repository::new(
+            &root.path().join("actor/project"),
+            Git::new(root.path()),
+            None,
+        );
+        let folder = repo
+            .root
+            .join("profiles")
+            .join(PROFILE)
+            .join("data/opencode");
+        std::fs::create_dir_all(&folder).unwrap();
+        let db = folder.join("opencode.db");
+        let mut conn = sqlx::SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(&db)
+                .create_if_missing(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE session (id,project_id,directory,version,parent_id);
+         CREATE TABLE message (id,data,time_created,session_id);
+         CREATE TABLE part (id,data,session_id,message_id);
+         INSERT INTO message VALUES ('msg_a','{\"role\":\"user\"}',1,'ses_test'),
+         ('msg_b','{\"role\":\"assistant\",\"time\":{\"created\":1}}',1,'ses_test'),
+         ('msg_other','{}',2,'ses_other');
+         INSERT INTO part VALUES ('prt_b','{\"type\":\"file\"}','ses_test','msg_a'),
+         ('prt_a','{\"type\":\"text\"}','ses_test','msg_a'),
+         ('prt_c','{\"type\":\"tool\",\"state\":{\"status\":\"completed\"}}','ses_test','msg_b'),
+         ('prt_extra','{}','ses_other','msg_b');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO session VALUES ('ses_test','test',?,'1.18.34','ses_parent')")
+            .bind(repo.working.to_str().unwrap())
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let record = json!({"profile":PROFILE,"info":{"id":"ses_test","projectID":"test","directory":repo.working,"version":"1.18.34","parentID":"ses_parent"}});
+        let hashes = || {
+            ["opencode.db", "opencode.db-wal", "opencode.db-shm"]
+                .map(|name| Sha256::digest(std::fs::read(folder.join(name)).unwrap()))
+        };
+        let original = hashes();
+        let mut archive = Archive::open(&repo, &record, "ses_test").await.unwrap();
+        let last = archive.messages(None, None, 1).await.unwrap();
+        assert_eq!(last[0]["info"]["id"], "msg_b");
+        assert!(last[0]["info"]["time"].get("completed").is_none());
+        assert_eq!(last[0]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(last[0]["parts"][0]["state"]["status"], "completed");
+        let first = archive.messages(None, Some("msg_b"), 1).await.unwrap();
+        assert_eq!(first[0]["parts"][0]["id"], "prt_a");
+        assert_eq!(first[0]["parts"][1]["messageID"], "msg_a");
+        assert_eq!(
+            first[0],
+            archive.messages(Some("msg_a"), None, 1).await.unwrap()
+        );
+        assert!(archive.messages(Some("msg_other"), None, 1).await.is_err());
+        assert!(archive.messages(None, Some("msg_other"), 1).await.is_err());
+        assert!(Archive::open(&repo, &record, "ses_other").await.is_err());
+        for field in ["parentID", "projectID", "directory", "version"] {
+            let mut other = record.clone();
+            other["info"][field] = json!("other");
+            assert!(Archive::open(&repo, &other, "ses_test").await.is_err());
+        }
+        assert_eq!(original, hashes());
+        conn.close().await.unwrap();
+        std::fs::rename(&db, folder.join("moved")).unwrap();
+        assert!(Archive::open(&repo, &record, "ses_test").await.is_err());
+        std::os::unix::fs::symlink("moved", &db).unwrap();
+        assert!(Archive::open(&repo, &record, "ses_test").await.is_err());
     }
 }

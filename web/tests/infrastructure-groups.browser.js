@@ -153,7 +153,7 @@ async (page, screenshot) => {
   assert(await dialog.getByRole("button", {name: "Nur dieses System"}).count() === 0, "One plan has one yes");
   await everyTheme("plan-mehrere", true);
   const ran0 = calls.length;
-  await dialog.getByRole("button", {name: "Ja – Plan an 2 Systemen ausführen"}).click();
+  await dialog.getByRole("button", {name: "Plan an 2 Systemen erlauben"}).click();
   await page.waitForTimeout(300);
   const whole = calls.slice(ran0).find(row => row.path.endsWith("/approve-series"));
   assert(whole && Object.keys(whole.input.plans).length === 2, "One yes for both plans by their hashes: " + JSON.stringify(calls.slice(ran0)));

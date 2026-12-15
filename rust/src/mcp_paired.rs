@@ -702,7 +702,14 @@ async fn reader(
         _ => 1024 * 1024,
     };
     let raw = serde_json::to_vec(&invocation).map_err(|_| invalid())?;
-    bounded(if calendar { 45 } else { 20 }, output, async {
+    let seconds = if name == "lumen_inbox_draft" {
+        260
+    } else if calendar {
+        45
+    } else {
+        20
+    };
+    bounded(seconds, output, async {
         Box::pin(crate::tool::execute_with(db, &raw, false))
             .await
             .map(|(value, _)| value)
@@ -1013,9 +1020,31 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         }
         "lumen_inbox_draft" => {
             let key = a.uuid("request_id")?;
+            if !a.get("draft").is_null() {
+                if [
+                    "account_id",
+                    "subject",
+                    "body",
+                    "recipients",
+                    "cc",
+                    "bcc",
+                    "source_id",
+                ]
+                .iter()
+                .any(|k| !a.get(k).is_null())
+                {
+                    return Err(invalid());
+                }
+                return inbox(
+                    "lumen_inbox_draft",
+                    a.pick(&["draft", "attachments"]),
+                    Some(key),
+                )
+                .await;
+            }
             let arguments = json!({"account_id":a.uuid("account_id")?.to_string(),"recipients":a.get("recipients"),
                 "subject":a.get("subject"),"body":a.get("body"),"cc":a.list("cc"),"bcc":a.list("bcc"),
-                "source_id":optional_uuid(&a.get("source_id"))?});
+                "source_id":optional_uuid(&a.get("source_id"))?,"attachments":a.list("attachments")});
             inbox("lumen_inbox_draft", arguments, Some(key)).await
         }
         "lumen_inbox_calendars" => inbox("lumen_inbox_calendars", json!({}), None).await,

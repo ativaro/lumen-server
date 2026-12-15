@@ -151,6 +151,19 @@ async fn submit(tx: &mut RequestTransaction, body: Body, origin: &str) -> Result
         crate::task_create::Start::Person,
     )
     .await?;
+    if created {
+        let label = match body.mode {
+            Mode::Translate => "Text übersetzen",
+            Mode::Rewrite => "Text überarbeiten",
+            Mode::Correct => "Text korrigieren",
+        };
+        let title = crate::english::say(crate::english::chosen(tx).await?, label);
+        sqlx::query("UPDATE tasks SET title=$2 WHERE id=$1")
+            .bind(id)
+            .bind(title)
+            .execute(tx.connection())
+            .await?;
+    }
     if created
         && let Device::Desktop {
             id: device,

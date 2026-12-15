@@ -6,17 +6,19 @@ copied from images whose bundled dependencies failed the container scan.
 
 | Program | Source | Lumen build |
 |---|---|---|
-| Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.1` |
-| Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.1` |
-| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.1` |
+| Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.2` |
+| Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.3` |
+| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.3` |
 
 `deploy/Dockerfile.updater` records the upstream archive SHA-256 values and the
-pinned Go 1.27.3 builder. Each directory here holds the complete amended module
+pinned Go 1.27.4 builder. Each directory here holds the complete amended module
 locks. `build-info.txt` records the modules in the resulting binary, not every
 optional module in the upstream source tree. The original upstream archives,
 amended locks and upstream notices accompany the image.
 
-Security changes include x/net 0.62.0, the x/crypto fix commit
+The gateway and these tools use Go 1.27.4 and the OpenTelemetry SDK and trace modules at 1.47.0. The gateway also uses the log SDK at 1.47.0. Regenerate the build reports from the binaries before regenerating the source inventory.
+
+Security changes include klauspost/compress 1.20.2 for all three tools, x/net 0.62.0, the x/crypto fix commit
 `v0.58.1-0.20261009181718-2f1f834330b2`, and for restic the corrected
 go-jose 4.1.6, compression and OpenTelemetry dependencies. restic is built without
 its optional self-update command and with its upstream `disable_grpc_modules`

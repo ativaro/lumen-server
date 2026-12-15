@@ -140,3 +140,37 @@ def test_native_start_creates_the_service_key_only_for_a_new_installation(databa
     result = native(saved, LUMEN_SERVICE_KEY_FILE=str(lost), LUMEN_DATA=str(tmp_path / "data"), LUMEN_SECRET_KEY="synthetic")
     assert result.returncode == 0 and "service key is missing" in result.stderr
     assert not lost.exists()
+
+
+def test_people_history_starts_empty_on_fresh_and_existing_accounts(databases):
+    from pathlib import Path
+
+    fresh, existing, _ = databases
+    assert native(fresh).returncode == 0
+    with psycopg.connect(existing) as db:
+        db.execute("CREATE TABLE schema_migrations(version text PRIMARY KEY)")
+        for path in sorted((Path(__file__).parents[1] / "server/migrations").glob("*.sql")):
+            if path.name >= "324":
+                break
+            db.execute(path.read_text())
+            db.execute("INSERT INTO schema_migrations VALUES(%s)", (path.name,))
+        db.execute("INSERT INTO users(id,name,email,password_hash,admin,active) "
+                   "SELECT gen_random_uuid(),'Alex',n||'@example.invalid','-',n<3,n<>2 FROM generate_series(1,3) n")
+        snapshot = "SELECT xmin::text, * FROM users ORDER BY id"
+        accounts = db.execute(snapshot).fetchall()
+    assert native(existing).returncode == 0
+    for url in [fresh, existing]:
+        assert native(url).stdout.strip() == "0"
+        with psycopg.connect(url) as db:
+            assert db.execute("SELECT left(version,3) FROM schema_migrations WHERE left(version,3) BETWEEN '323' AND '325' ORDER BY version").fetchall() == [('323',), ('324',), ('325',)]
+            assert db.execute(snapshot).fetchall() == (accounts if url == existing else [])
+            assert db.execute("SELECT * FROM people_history").fetchall() == []
+            assert not db.execute("SELECT has_table_privilege('lumen_app','people_history','SELECT,INSERT,UPDATE,DELETE')").fetchone()[0]
+
+
+def test_source_selection_is_nullable_and_accepts_only_arrays(databases):
+    url = databases[0]
+    assert native(url).returncode == 0
+    with psycopg.connect(url) as db:
+        assert db.execute("SELECT data_type,is_nullable,column_default FROM information_schema.columns WHERE table_name='tasks' AND column_name='quellen'").fetchone() == ("jsonb", "YES", None)
+        assert db.execute("SELECT 1 FROM pg_constraint WHERE conrelid='tasks'::regclass AND pg_get_constraintdef(oid) LIKE '%jsonb_typeof(quellen)%array%'").fetchone()

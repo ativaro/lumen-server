@@ -26,7 +26,7 @@ def configured(request,monkeypatch,tmp_path):
     monkeypatch.setenv("LUMEN_PHOTO_OCR_BIN",str(binary))
     monkeypatch.setenv("LUMEN_PHOTO_AI_BIN",str(binary))
     monkeypatch.setenv("LUMEN_ONNX_RUNTIME",str(binary))
-    for variable,names in [("LUMEN_PHOTO_MODELS",["shape_predictor_5_face_landmarks.dat","dlib_face_recognition_resnet_model_v1.dat","clip-image.onnx","clip.json"]),("LUMEN_PHOTO_EDIT_MODELS",["birefnet-lite.onnx","realesr.onnx","edit.json"])]:
+    for variable,names in [("LUMEN_PHOTO_MODELS",["shape_predictor_5_face_landmarks.dat","dlib_face_recognition_resnet_model_v1.dat","siglip2-vision.onnx","siglip2.json"]),("LUMEN_PHOTO_EDIT_MODELS",["birefnet-lite.onnx","realesr.onnx","edit.json"])]:
         root=tmp_path/variable
         root.mkdir()
         for name in names:
@@ -76,7 +76,7 @@ def test_native_mobile_photo_task_requires_photos_area(configured):
 def test_native_photo_analysis_missing_model_does_not_queue(configured):
     owner,user=account()
     photo=upload(owner,private_owner(user))
-    Path(os.environ["LUMEN_PHOTO_MODELS"],"clip-image.onnx").unlink()
+    Path(os.environ["LUMEN_PHOTO_MODELS"],"siglip2-vision.onnx").unlink()
     response=configured.post("/api/tasks",headers=auth(owner),json=body(kind="photo_analyze",media_file=photo["id"]))
     assert response.status_code==503,response.text
     with connection() as db:

@@ -5,19 +5,19 @@ import { FileText, X } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { Face, mmss, stamp } from "./chat-face";
-import { cardTitle, openPage, type Card } from "./chat-links";
+import { cardTitle, openPage, openThing, type Card } from "./chat-links";
 import { plain } from "./chat-words";
 import { tr } from "./i18n";
 import "./search.css";
 
-type App = "chat" | "note" | "memory" | "file";
-const apps: [App, string, string][] = [["chat", "Chat & Meet", "chat"], ["note", "Notes", "wissen"], ["memory", "Gedächtnis", "mark"], ["file", "Drive", "drive"]];
-/** A hit: a chat message, or a note, memory or file. */
+type App = "chat" | "note" | "memory" | "file" | "mail" | "event" | "project" | "task";
+const apps: [App, string, string][] = [["chat", "Chat & Meet", "chat"], ["note", "Notes", "wissen"], ["memory", "Gedächtnis", "mark"], ["file", "Drive", "drive"], ["mail", "E-Mail", "inbox"], ["event", "Kalender", "inbox"], ["project", "Projekte", "workbench"], ["task", "Aufgaben", "mark"]];
+/** Each resource hit keeps its kind and parent IDs so its existing detail route opens exactly that item. */
 type Hit = {
   id: string; text: string;
   chat: string; sender: string; lumen: boolean; file: { name: string } | null; voice: number | null; created: string;
   group: boolean; name: string; icon: string; peer: string | null; link?: Card;
-  title: string; updated: string;
+  title: string; updated: string; kind?: Card["kind"] | "task"; project_id?: string; calendar_id?: string; calendar?: string;
 };
 type Group = { app: App; hits: Hit[]; next: number | null };
 type Found = { groups: Group[]; names: Record<string, string> };
@@ -130,6 +130,8 @@ export function Search({ me }: { me: string }) {
   function open(kind: App, hit: Hit) {
     dialog.current!.close();
     if (kind === "chat") openPage("chat", { kind: "chat", id: hit.chat, task: hit.id });
+    else if (hit.kind === "task") openPage("tasks", { kind: "task", id: hit.id });
+    else if (hit.kind) openThing({ kind: hit.kind, id: hit.id, project_id: hit.project_id, calendar_id: hit.calendar_id });
     else openPage(kind === "file" ? "files" : kind, { kind, id: hit.id });
   }
 
@@ -142,7 +144,7 @@ export function Search({ me }: { me: string }) {
     if (kind !== "chat") return <>
       <span className="sx-app"><AppIcon name={glyph} size={28} /></span>
       <span className="sx-text"><span><b>{marked(hit.title || tr("Ohne Titel"), words)}</b><small>{stamp(hit.updated)}</small></span>
-        <span className="sx-line">{marked(hit.text, words)}</span></span>
+        <span className="sx-line">{marked(hit.text || hit.calendar || "", words)}</span></span>
     </>;
     const title = hit.group ? hit.name : nameOf(hit.peer!);
     const sender = hit.lumen ? "Lumen" : hit.sender === me ? tr("Du") : nameOf(hit.sender);
@@ -192,6 +194,7 @@ export function Search({ me }: { me: string }) {
           {chat && <button type="button" className="sx-chip" aria-label={say("In „{0}“ entfernen", chat.name)}
             onClick={() => { setChat(undefined); field.current!.focus(); }}>{say("In „{0}“", chat.name)} <X size={14} aria-hidden="true" /></button>}
         </div>
+        {!only && (!app || app === "mail" || app === "event") && <p className="sx-only">{tr("E-Mail und Kalender: bereits geladene Einträge.")}</p>}
         {only && <p className="sx-only">{tr("Person, Anhang und „In …“ gibt es nur in Chats; die anderen Apps sind ausgeblendet.")}</p>}
       </div>
       <div className="sx-results" aria-busy={stale || !!asked && !found && !failed}>

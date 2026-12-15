@@ -28,7 +28,7 @@ type Call = {
   expires: string;
 };
 const callStates: Record<string, string> = {
-  pending: "Freigabe erforderlich",
+  pending: "Wartet auf deine Erlaubnis",
   executing: "Wird ausgeführt",
   completed: "Vom Dienst angenommen",
   uncertain: "Ausgang unklar – im Dienst prüfen",
@@ -256,7 +256,7 @@ export function Services({
               </label>
               <p>
                 {tr(
-                  "Lumen darf nur die hier festgelegten Aktionen verwenden. Änderungen warten auf deine Freigabe.",
+                  "Lumen darf nur die hier festgelegten Aktionen verwenden. Eine Änderung führt es erst aus, wenn du sie erlaubst.",
                 )}
               </p>
               <button className="primary" disabled={busy}>
@@ -408,7 +408,7 @@ export function Services({
           <h3>{tr("Erlaubte Aktionen")}</h3>
           <p>
             {tr(
-              "Jede Aktion hat einen festen Pfad. Lesen läuft direkt; Änderungen benötigen deine Bestätigung.",
+              "Jede Aktion hat einen festen Pfad. Lesen läuft direkt; jede Änderung erlaubst du.",
             )}
           </p>
           {operations.map((op, index) => (
@@ -491,7 +491,7 @@ export function Services({
           </label>
           <p className="muted">
             {tr(
-              "Ohne diese Auswahl sperrt ein Neustart den Zugang. Schreibaktionen benötigen weiterhin eine einzelne Bestätigung.",
+              "Ohne diese Auswahl sperrt ein Neustart den Zugang. Jede Schreibaktion erlaubst du weiterhin einzeln.",
             )}
           </p>
           <div className="inline-form">

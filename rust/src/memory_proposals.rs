@@ -146,9 +146,13 @@ pub(crate) async fn create(
             "Erinnerung zuerst lesen.",
         ));
     }
+    // The answer shows the entry the change is for as it is now (`before`) and the titles of the notes it links: it holds
+    // content that is not the person's if one of them does (`holds_foreign`, as a tool with `reads_foreign: "content"` says).
+    let mut shown_foreign = false;
     let mut before = if let Some(id) = body.document_id {
-        let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('title',title,'body',body,'revision',revision,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed)||CASE WHEN kind='memory' THEN jsonb_build_object('memory_kind',coalesce(memory_meta->>'kind','fact')) ELSE '{}'::jsonb END FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND NOT deleted AND kind IN ('note','memory')")
+        let (row, foreign):(SqlJson<Value>,bool)=sqlx::query_as("SELECT jsonb_build_object('title',title,'body',body,'revision',revision,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed)||CASE WHEN kind='memory' THEN jsonb_build_object('memory_kind',coalesce(memory_meta->>'kind','fact')) ELSE '{}'::jsonb END,lumen_document_foreign(documents) FROM documents WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND NOT deleted AND kind IN ('note','memory')")
             .bind(id).bind(target.sql()).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Freigegebener Eintrag nicht gefunden."))?;
+        shown_foreign |= foreign;
         let row = row.0;
         if if row["kind"] == "note" {
             row["ai_allowed"] != true
@@ -195,8 +199,9 @@ pub(crate) async fn create(
                     "Verknüpfungsziel fehlt oder ist nicht freigegeben.",
                 ));
             }
-            let row:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'revision',revision) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted")
+            let (row,foreign):(SqlJson<Value>,bool)=sqlx::query_as("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'revision',revision),lumen_document_foreign(documents) FROM documents WHERE id=$1 AND kind='note' AND ai_allowed AND NOT deleted")
                 .bind(id).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Verknüpfungsziel fehlt oder ist nicht freigegeben."))?;
+            shown_foreign |= foreign;
             let owner = crate::photo_publish::owner(&row.0)?;
             crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
             crate::task_read::audience(tx, &owner.sql(), &target.sql()).await?;
@@ -219,5 +224,7 @@ pub(crate) async fn create(
         json!({"id":id,"task_id":task}),
     )
     .await?;
-    Ok(crate::file_read::public(row.0))
+    let mut shown = crate::file_read::public(row.0);
+    shown["holds_foreign"] = json!(shown_foreign);
+    Ok(shown)
 }

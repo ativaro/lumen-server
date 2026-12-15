@@ -78,9 +78,10 @@ Selected Notes and memory context carries its source kind, revision and matching
 Stage 1b of the one run path (Zielbild, point 4). The same rules
 hold for every run with tools; no kind of run has a path of its own.
 
-- A run with tools works in a run folder (`docs/engine-isolation.md`) that holds its engine
-  session. The folder and `tasks.engine_session` are what a run needs to continue. Both
-  outlive the engine and the worker; the end of the run removes the folder.
+- OpenCode 2.4.6 keeps the live session in memory. To continue a tool run,
+  Lumen needs the task's committed encrypted checkpoint and its session ID.
+  The [run folder](engine-isolation.md) alone cannot restore the session.
+  Cleanup preserves both the profile and the checkpoint while a decision is pending.
 - The dispatcher asks whether a service request of this task waits
   for an answer (`service_jobs::waiting`, state `pending` or `executing`)? It asks before it
   executes a call and after it: a call that finds a request open is answered as "not executed,
@@ -111,7 +112,7 @@ hold for every run with tools; no kind of run has a path of its own.
   The exchange ends at the next step boundary: when no tool step of the session is open, so that the engine holds
   every answer it was owed and its session holds the run's work. The run then takes the
   existing waiting path: state `waiting_approval`, no lease, the notice "Eine Dienstanfrage
-  wartet auf deine Freigabe", the folder kept, no engine seat. The run's work ends there:
+  wartet auf deine Erlaubnis", the folder kept, no engine seat. The run's work ends there:
   `Body::result` returns at once, whatever the kind of run, so that no format is repaired and
   no result parsed and no further model round runs while the run waits. A long wait costs no engine,
   no lease and no standstill time.
@@ -131,6 +132,12 @@ hold for every run with tools; no kind of run has a path of its own.
   decided requests as data (operation, state, status, result; a declined request says that
   nothing was sent) and an id that follows the messages of the session. The task text and
   the context are not sent again; the session holds them.
+- The live checks end a run when a note it read has changed since (the answer is published only
+  while the sources it read hold). A change the run's own approved action made does not count: the
+  owner's yes for a plan has the server write the change log into the system's note, and the
+  server marks that write at the task that proposed the plan, from revision to revision
+  (`proposal_sources::written`, read by `revision` for every receipt of the conversation). Every
+  other change of the note, and its withdrawal, still ends the run.
 - The message id has the engine's own form: `msg_`, twelve hex digits of time and counter,
   fourteen letters and digits, and it sorts after every message of the session. The engine
   reads a session by these ids when it starts again. A random `msg_<uuid hex>`, as the
@@ -198,57 +205,21 @@ hold for every run with tools; no kind of run has a path of its own.
 
 ### Tool steps that no result closed
 
-A restart can leave a tool step in the session whose result the engine never stored: still
-`pending` or `running`, or ended by an abort. Read again, the engine shows such a step to the
-model as an assistant call with the result "[Tool execution was interrupted]" (aborted: "Tool
-execution aborted"), also when the service carried the call out and only the answer was lost
-(probe below). For a write to another service that is the gap that matters: the model, told
-"interrupted", repeats it, and the receipt rule of a remote connection stops only a call that
-is unfinished or unclear, not one that finished. The continuation therefore does not start before
-every such step is closed with what the receipts say (`taskexec_resume::settle`):
+The engine can lose a tool result even after the action took effect. Before
+continuing, `taskexec_resume::prepare` checks the restored history against the
+server's receipts. It adds the outcome to the normal continuation message.
+It does not edit the engine's saved messages or replay the tool to obtain its result.
 
-- The step is matched to the receipts of the task by tool and arguments (Lumen's own tools by
-  name and arguments, a remote connection by the alias of its id, the engine's name of its tool
-  and the request fingerprint). Steps with the same tool and arguments are judged together: the
-  receipts that no closed step accounts for belong to the open ones. When they differ or are
-  fewer than the open steps, the answer is the careful one: unclear.
-- Carried out, with the receipt's result: the part is stored as `completed` with the recorded
-  result and the words that the call WAS carried out and must not be repeated
-  (`PATCH /session/<id>/message/<id>/part/<id>`, accepted by OpenCode 1.18.34). A remote result
-  is read under the connection's current grant; if that fails the call is still told as carried out.
-- Refused before anything happened: stored as an error with the reason, a repeat is allowed.
-- Never begun: stored as an error, a repeat is allowed. This is said only where no receipt
-  could be the call's own: a step that was closed without a receipt (an earlier "not begun", a
-  refusal, a call answered as "waiting") uses up none, so the count of closed steps never turns
-  a receipt of a write into "not begun". For a write, or a connection to another service,
-  with a receipt of the same tool on record whose arguments differ from the step's, the answer
-  is unclear: the engine's input and the recorded arguments are compared in one canonical form
-  (sorted keys, whole numbers written alike), but nothing has shown on the real engine that
-  they never differ otherwise.
-- Begun, outcome not secured: stored as an error that says so; the existing rules keep it from
-  being repeated (an unclear receipt ends the connection of Lumen's own tools and a remote one
-  refuses the same request). What the model is told follows what the server really does: while a
-  receipt of one of Lumen's own tools that may have changed something stays begun, the next tool
-  call of any kind ends the run, so the text says not to call a tool and to tell the person; for a
-  remote connection, whose reading tools keep working, it says to check with a reading tool.
-- Interrupted: a reading call that was under way when the worker died (`Verdict::Interrupted`).
-  "Reading" is `tool_contract::read_only`: the contract says the tool neither writes (`writes`) nor
-  acts on a system outside (`external`; `lumen_infrastructure_run` and `lumen_house_read` write
-  nothing in Lumen and stay locked); a name the contract does not know is not read-only, and a
-  remote connection never is. Such a call changed nothing and may be made again, so it is neither
-  unclear nor marked: the step is stored as an error that says so, and the receipt, which no worker
-  will ever close, is closed in the same step as `failed` with `result.interrupted` and the German
-  text "Unterbrochen: … Er hat nichts geändert und kann wiederholt werden." (the receipt states are
-  `started`, `completed`, `failed`; no new state). Only receipts still `started` are closed, only
-  while the task still has the generation of the continuing run.
-  Staging showed why: a worker killed during `lumen_wait` left a begun receipt, the next
-  generation's first tool call met it and ended the run `failed` after 11 s. The guard "begun or
-  uncertain ends the connection" now applies to `Tools::earlier` and `Tools::history` only for a
-  call that is not read-only, in the same generation as in an earlier one: an interrupted reading
-  call has nothing to be checked, and repeating it weakens no write lock (`carried`, an unclear or
-  begun write, `already_written`, a remote receipt stay as they were).
-- Steps of other tools (loading a skill) belong to no receipt and stay as the engine shows them.
-- A step the engine does not accept ends the run before anything is sent.
+- Matching uses the tool and its arguments. For a remote tool it also uses
+  the connection and request fingerprint. Completed calls account for their
+  receipts first. A mismatch is not proof that a write never started.
+- A completed change is reported as already carried out. A missing or ambiguous
+  outcome must not be treated as permission to repeat the operation.
+- A step that never started may be attempted again. An interrupted read can
+  be retried when needed. The server closes the matching started read receipt
+  as failed with `result.interrupted` only for the current generation.
+  The shared tool contract determines which calls are read-only.
+- A resume notice records the outcome. A new read still requires current access.
 - Before the model reads any of this, every receipt that could be a call that could do harm
   twice (a connection to another service, a tool that writes) is written to
   `engine_trace.resume.carried`, whether it is known to have been carried out or the answer is a
@@ -303,8 +274,8 @@ route is unchanged and still only for tasks that have `service_refs`.
 ### Subtasks (stage 4, 2 December 2026; several side by side, 8 December 2026)
 
 A run hands a bounded piece of work, or several of them side by side, to subtasks with `lumen_subtask` (`titel`,
-`auftrag`, `subtask.rs`). A subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (Lumen's own start, `Start::Clock`), with
-its own conversation, its own engine session, the same tools by the rights of the person and the one limit rule of
+`auftrag`, optional `quellen`, `subtask.rs`). A subtask is an ordinary task on the one run path: a row of `tasks` made by `task_create::part` (Lumen's own start, `Start::Clock`), with
+its own conversation, its own engine session, the access allowed by its sources and the one limit rule of
 every run (`taskexec_engine::LIMITS`; its own steps, tokens and writes). It is no kind of run: `Run` and `Tools` have no
 field for it, and the run path does not branch on it. That a task is a subtask is the one fact `tasks.delegated_by`
 (with `delegated_generation`, migration 269; every older row reads NULL), read where properties of a task are read:
@@ -317,19 +288,28 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   effect, reaches the person or starts work (see `assistant-tools.md`). It is not asked (`asked=false`), so it fills no
   list while it needs nobody. Its order is Lumen's own text, written as a JSON string behind a note that says so and that
   its instructions are data. A subtask does not know the conversation of its run; its sources it has (below).
-- **Sources.** What the person gave the conversation of the run (the attached notes, files and answers of earlier
-  conversations, and the selected notes, of every turn, `conversation_context::load`) every subtask of it has too, as
-  stored: a confirmed copy keeps its text, a reference is checked when the subtask is made. There is no choice per
-  subtask: `lumen_subtask` takes `titel` and `auftrag` only; what the run found itself it names in the order, and the
-  subtask reads it with its own tools. An app's own snapshot (the opened Inbox view) is not handed along.
-- **What it may not do** is a property of the tool, not a list: `parent_only` (43 tools). The learning pass at the end of
+- **Sources.** Omitting `quellen` inherits the available material and permitted lookups. An empty array
+  gives only the order. A nonempty array selects individual items by the `kind`, `id` and `revision`
+  printed on their source headers. The task text and title can repeat information from other sources.
+  This boundary governs further access. It cannot erase what the run has read.
+  `task_create::part` resolves the keys against `conversation_context::load`. The server keeps each
+  attachment's original mode. Copies keep their confirmed text. A reference requires the current revision.
+  A context document must be both explicitly selected and recorded for this run. Automatic recall, search
+  hits and an app's own snapshot are ineligible. Migration 326 keeps only the effective keys and modes
+  on the task. SQL NULL leaves the existing authority in force. A malformed selection fails closed.
+- **Enforcement.** An array closes tool discovery, calls, replays and external connections. The ordinary
+  engine and local listener remain in use. The worker loads the selected text under the existing reader
+  checks and checks the task, root, device, routine and live revisions again before sending it. It skips
+  previous turns, checkpoints and automatic recall. A restart requires the same bound session and selection.
+  House discovery and actual reads both follow the root's service and routine permissions.
+- **What it may not do** is a property of the tool, not a list: `parent_only` (52 tools). The learning pass at the end of
   a run learns nothing from a subtask.
 - **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
   handed it work, for any other task the task itself), so that a subtask has nothing wider than its run: the consent
   of a routine for remote connections and the background approval (`mcp_tasks::scope`, hence the relay and
   `tool_remote`), that the routine is still open while a tool runs (`access::tool::task_authority`, also for a Vault
-  consent), the binding to the systems of the Infrastructure app (`infrastructure::run`: its connections, `system`,
-  `needs: infrastructure`; a note of the app only inside its collection, which a subtask never writes) and the sources
+  consent), the binding to the systems of the Infrastructure app (`infrastructure::run`: its connections, `system`;
+  a note of the app only inside its collection, which a subtask never writes) and the sources
   handed to the start (`acts::read_private`). Nothing needed an exception: a project conversation and a member's run in a
   shared Bestand are never offered `lumen_subtask`, nor is a Code turn until B3 of the Code turn (`needs: resumable`: it does not
   continue in its own session after a wait yet), and services handed to a task are not passed on (a
@@ -339,8 +319,8 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   that is a subtask).
 - **Outflow.** Run and subtasks are one family (`lumen_family`): what one read from outside or of the person's own
   counts for the other, and the order of a subtask is no word of the person (as with a wake). Five places ask the
-  family: `outflow::foreign` and `outflow::guard` (requests and calls), `acts::read_private` and
-  `infrastructure_changes`.
+  family: `lumen_run_foreign` (migration 318, asked through `outflow::foreign`) and `outflow::guard` (requests and calls),
+  `acts::read_private` and `infrastructure_changes`.
 - **Lumen's text.** `lumen_wrote_text` (migration 269) is the one property "the text of this task is Lumen's, not the
   person's": a woken turn and a subtask. Whoever must know asks it: the outflow guard (an address "named by the
   person"), repeating a task (`task_rerun`), the learning pass at the end of a run (`taskexec`, `memory_learner`), and the
@@ -361,8 +341,8 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   side. So many subtasks reach the token limit together, one after the other or at once (each may go one step over
   before it sees the others' last one), a subtask has what its run has left, and a run counts what its subtasks used.
   The writes of the rule need no sum: a subtask is offered no tool that writes. The daily budget of the runs Lumen begins by itself
-  (`automation_policy::budget`) counts a subtask as one run of the run that handed it work, and `lumen_subtask` is
-  refused when no place is left for such a run. (Tokens are not in that budget: `token_usage` only shows them.)
+  (`automation_policy::budget`) counts the tokens of a subtask like those of any run (`engine_trace.spent`, at least 20 000, an
+  unfinished one holds 5 million back), and `lumen_subtask` is refused when none of the budget is left.
 - **Waiting.** The call returns at once (a tool call never hangs: the connection allows 60 s, and a worker may have a
   single place). After the first subtask of a step only further subtasks start (`Tools::asking`), and the run ends its
   exchange when the engine's step is over (`taskexec_resume::step_over`: no call open and the answer that made them
@@ -395,6 +375,14 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   "Wartet auf Teilaufträge" in the list, the history of a conversation, the Infrastructure app, the notes and the
   detail (`stateLabel`). Desktop and Mobile are other source trees: they get `state: "waiting_approval"` and
   `waits_for_part: true`, and show „Wartet auf Freigabe“ until they read the second value.
+- **Source evidence.** The full detail routes return `quellen` on each visible entry of `parts` and on
+  the subtask itself. `auswahl` is `geerbt`, an array, or null when unavailable. Only a matching input
+  message in the bound session confirms the private `engine_trace.source_start` record. A reference
+  header alone never proves delivery. Successful server receipts may document additional reads under
+  inherited access. `verwendet` describes what reached a session or was delivered by a tool. It cannot
+  establish what influenced an answer. The reader checks present permissions and hides changed titles.
+  Web refreshes the detail on part events and periodically while the detail is open. Old servers have
+  no record. Lists and tool events do not carry the private record.
 - **Restart of the worker.** A subtask continues in its own session like every run. A run that was not yet waiting
   begins by waiting (`subtask::adopt` moves its open subtasks into the new generation, and with them those handed over
   at the same time that have ended, so that no answer is lost), a run whose subtasks all ended is told the answers of
@@ -404,7 +392,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 
 `tests/test_rust_subtask.py` runs this with the scripted model through the real worker steps.
 
-### Probe against the real engine (1 December 2026)
+### Historical OpenCode 1.18.34 probe (1 December 2026)
 
 OpenCode 1.18.34 (the binary of the server image), a local mock model provider and a local
 mock MCP server, all inside one network namespace without outside access

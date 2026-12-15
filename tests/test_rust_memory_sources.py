@@ -172,3 +172,18 @@ def test_automatic_recall_skips_busy_note_but_explicit_receipt_remains_strict(dr
             task_context(task, 'memory_sources_record', [dict(id=note['id'], revision=2)])
         assert stale.value.status_code == 409
     assert [r['id'] for r in task_context(task, 'memory_recall', {})] == [note['id']]
+
+
+def test_closed_selection_never_recalls_matching_notes_or_memories(isolated_database, drive_tools):
+    from native_tool import task_context
+    owner, user = account()
+    for kind in ("note", "memory"):
+        owner.post("/api/documents", json=dict(title="Cobalt", body="Cobalt hidden", kind=kind,
+                                              confirmed=True, ai_allowed=True)).raise_for_status()
+    task = running(owner, user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET prompt='Cobalt' WHERE id=%s", (task["id"],))
+    assert task_context(task, "memory_recall", {})
+    with connection() as db:
+        db.execute("UPDATE tasks SET quellen='[]' WHERE id=%s", (task["id"],))
+    assert task_context(task, "memory_recall", {}) == []

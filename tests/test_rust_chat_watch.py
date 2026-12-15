@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 
 import tool_dispatch
+from automation_policy_oracle import LEAST
 from database import connection
 from native_worker import running_task
 from rust_tool_fixture import invoke
@@ -18,7 +19,7 @@ from test_chat import CHATS, group, ok, send, show, texts
 from test_chat_lumen import decide, person, waiting
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_routine_news import HEAD, asking, below, end, news, tick
-from test_rust_routine_scheduler import clock as clock, probe as probe, ready
+from test_rust_routine_scheduler import clock as clock, ready
 from test_rust_wake import conversation, finish, row as stored, tasks_of, wake
 
 
@@ -76,7 +77,8 @@ def test_a_message_of_another_starts_the_routine_and_the_run_is_told_the_chat_an
     second = tick(clock, row)
     assert news(second) == [dict(art="chat.message", id=chat, ab=first_seq + 1, bis=last)]
     end(second)
-    assert tick(clock, row) is None and budget(anna) == spent - 2
+    # Two finished runs that reported no counters: each counts the least a run costs.
+    assert tick(clock, row) is None and budget(anna) == spent - 2 * LEAST
 
 
 def test_only_a_chat_the_person_is_in_can_be_watched_and_leaving_it_stops_it(clock, people):

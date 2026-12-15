@@ -42,6 +42,8 @@ def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     assert response.status_code == 200, response.text
     note = response.json()
     assert note["ai_allowed"] is False and note["ai_override"] is False
+    # The text stood in an editable field and she saved what she saw (here corrected by hand): hers, unlike a note the server copies.
+    assert note["holds_foreign"] is False
     assert note["collection"] == "Fotos" and note["updated"]
     assert (
         "13. Oktober 2026" in note["body"]

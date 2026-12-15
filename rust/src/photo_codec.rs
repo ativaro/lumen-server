@@ -318,7 +318,7 @@ impl Job<'_> {
             })?;
         }
         if self.kind == "analysis" {
-            // Faces (dlib) and categories (CLIP image encoder on ONNX Runtime) of the raster.
+            // Faces (dlib) and categories (SigLIP 2 image encoder on ONNX Runtime) of the raster.
             self.stage("analysis_source")?;
             self.raster("decode.log", "analysis", 16).await?;
             self.stage("analysis")?;

@@ -231,7 +231,31 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         # three of their reactions (283), 225 with the three of their links (284), 227 with the two for changing and
         # taking back a message (288), 230 with the three of pinned messages (290), 233 with the three of meetings (293),
         # 235 with the two of the runs asked from a chat (297).
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==235
+        # 322 dropped project_runs (2), code_flow_receipts (1) and the two project rules of the routines (230).
+        # 315 added two restrictive reads when a conversation was deleted.
+        extra=db.execute("SELECT tablename,cmd,permissive FROM pg_policies WHERE schemaname='public' AND policyname='conversation_visible'").fetchall()
+        assert set(extra)=={('notifications','SELECT','RESTRICTIVE'),('project_collection_links','SELECT','RESTRICTIVE')}
+        # Migration 319 adds thirteen read restrictions for shared infrastructure runs.
+        expected_run_reads = {
+            "visible_run": {"infrastructure_" + table for table in (
+                "plans", "proposals", "findings", "desired_results", "states", "objects", "advisory_systems", "metrics"
+            )},
+            "visible_runs": {"infrastructure_incidents"},
+            "visible_proposal": {"infrastructure_desired", "infrastructure_thresholds"},
+            "shared_run_visible": {"notifications"},
+            "shared_infrastructure_note": {"documents"},
+        }
+        run_reads = db.execute("""SELECT policyname, tablename, cmd, permissive FROM pg_policies
+            WHERE schemaname='public' AND policyname=ANY(%s)""", (list(expected_run_reads),)).fetchall()
+        assert set(run_reads) == {
+            (policy, table, 'SELECT', 'RESTRICTIVE')
+            for policy, tables in expected_run_reads.items() for table in tables
+        }
+        # Migration 323 can only narrow the existing event reads for the application role.
+        candidates = db.execute("""SELECT tablename,cmd,permissive,roles::text FROM pg_policies
+            WHERE schemaname='public' AND policyname='event_candidates'""").fetchall()
+        assert candidates == [('events', 'SELECT', 'RESTRICTIVE', '{lumen_app}')]
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

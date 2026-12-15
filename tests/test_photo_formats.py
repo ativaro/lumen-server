@@ -199,7 +199,7 @@ assert image.getpixel((90,32))[3]>=247 and image.getpixel((5,32))[3]<=8
 def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path,format,extension,mime):
     from test_auth import account
     from test_photos import configure,start
-    from native_worker import execute
+    from native_worker import dispatch, drain
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
     client, user = account()
     folder = configure(client, private_owner(user))
@@ -212,7 +212,8 @@ def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path
     photo = response.json()
     assert photo['mime'] == mime
     task = start(client, photo).json()
-    execute(task['id'])
+    assert dispatch() >= 1
+    assert drain('default') >= 1
     state = client.get('/api/tasks/' + task['id']).json()
     assert state['state'] == 'completed', state
     detail = client.get('/api/photos/' + photo['id']).json()

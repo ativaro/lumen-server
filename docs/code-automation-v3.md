@@ -4,7 +4,7 @@ Dieser Quellvertrag gehört zum Ausbau der Desktop-/Server-Parität. Er ist kein
 Nachweis einer Veröffentlichung; kombinierte UI-Abnahme, Staging und Produktion
 haben getrennte Freigaben und Belege.
 
-Gespeicherte v1-Routinen und v2-Bausteine behalten ihre Daten, IDs und Laufstände.
+Gespeicherte v2-Bausteine behalten ihre Daten, IDs und Laufstände.
 Neue v3-Pläne verwenden dieselbe Code-Sammlung und `code_block_runs`. Die additive
 Migration `116_code_v3.sql` ergänzt ausschließlich private Auslöserkonfigurationen.
 Bestehende Speicher-/ACL-Kompatibilität wird nicht zu einem neuen Produktmodell.
@@ -86,10 +86,14 @@ Höchstens 1.000 tatsächliche Bausteinausführungen je Lauf bleiben einschließ
 Retries gespeichert; es gibt keine zusätzliche 20-KI-Schritte-Grenze. Warten ist
 auf 3.600 Sekunden je Schritt begrenzt und speichert die Frist ohne Schlafen in
 einem Worker/SQL-Lock. Pro Konto dürfen zehn Läufe offen sein, pro Automation ein automatischer Lauf.
-Ein automatischer KI-Schritt verwendet das KI-Budget des Kontos: automatisch gestartete
-Modellaufträge über rollierende 24 Stunden (Standard 96, Betreiber: `LUMEN_AUTOMATIC_MODEL_BUDGET`,
-Obergrenze `LUMEN_AUTOMATIC_MODEL_MAX`, ab Werk 512, höchstens 4096). Manuelle Aufträge, einfache
-Erinnerungen und modellfreie Routineberichte verbrauchen keinen Platz.
+Ein automatischer KI-Schritt verwendet das KI-Budget des Kontos: die Token (verbrauchte Textmenge, auch aus dem
+Zwischenspeicher gelesene), die automatisch gestartete Modellaufträge in den letzten 24 Stunden verbrauchten. Standard
+480 Millionen Token, das sind 96 Läufe zu höchstens 5 Millionen Token, der Grenze für einen Lauf (Betreiber:
+`LUMEN_AUTOMATIC_MODEL_TOKENS`, Obergrenze `LUMEN_AUTOMATIC_MODEL_TOKENS_MAX`, ab Werk 512 solche Läufe). Ein
+Lauf zählt, was er verbrauchte, mindestens 20 000 Token (ein Schritt mit Werkzeugen); ein noch nicht beendeter Lauf
+hält 5 Millionen Token zurück, bis er endet, damit gleichzeitig begonnene Läufe das Budget nicht gemeinsam überziehen.
+Ein Lauf beginnt nur, solange etwas vom Budget frei ist; der letzte darf zu Ende laufen. Manuelle Aufträge, einfache
+Erinnerungen und modellfreie Routineberichte verbrauchen nichts.
 Text, Benachrichtigungen und andere Schritte ohne Modell laufen auch bei ausgeschöpftem
 Budget weiter, soweit sie kein noch ausstehendes KI-Ergebnis brauchen. Das Kontolimit
 steht unter Routinen → KI-Budget. Erreicht eine Kette interner

@@ -66,8 +66,7 @@ def _answer(stream, failures):
         asked = json.loads(stream.readline())
         with connection() as db:
             task = db.execute("SELECT * FROM tasks WHERE id=%s", (asked["task"],)).fetchone() or {}
-            project_run = bool(db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (asked["task"],)).fetchone())
-        task = dict(task, prompt=asked["prompt"], title=asked["title"], project_run=project_run)
+        task = dict(task, prompt=asked["prompt"], title=asked["title"])
         check = lambda: ask({"op": "check"})  # noqa: E731
         if asked["native"]:
             task["_native"] = dict(asked["native"], check=check)
@@ -255,15 +254,6 @@ def routine_tick(now=None):
     if now is not None:
         arguments["now"] = now.isoformat()
     return _run("routines", arguments, mode="routine-jobs")["queued"]
-
-
-def capture_watch(routine_id, revision, occurrence=None):
-    """Body of `lumen.watch.capture`, as the native queue owner runs it."""
-    from native_tool import _run
-    value = dict(operation="probe", id=str(routine_id), revision=revision)
-    if occurrence is not None:
-        value["occurrence"] = occurrence
-    return _run("routines", value, mode="routine-jobs")["task_id"]
 
 
 def vault_cleanup(db=None):

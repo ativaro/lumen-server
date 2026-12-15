@@ -70,7 +70,7 @@ def test_save_publication_guards(source,rust_server,fault):
         assert copy_row(source) is None
 
 
-@pytest.mark.parametrize('destination',['s3'],indirect=True)
+@pytest.mark.parametrize('destination',[pytest.param('s3-in-process', id='s3')],indirect=True)
 @pytest.mark.parametrize('change',['logout','name','proof','target_expiry'])
 def test_save_rechecks_real_reader_after_storage_io(source,destination,request,monkeypatch,change):
     from concurrent.futures import ThreadPoolExecutor

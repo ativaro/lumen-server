@@ -94,11 +94,13 @@ def test_a_refused_changing_tool_names_the_reason_and_the_way_only_when_the_key_
 
 def test_what_a_code_turn_without_the_key_loses_and_what_it_keeps():
     """The Code app's own file and shell tools belong to the engine, not to the catalogue; what a run nobody
-    watches loses are the catalogue's tools that change at once (git, processes, ports), and their reading
-    counterparts stay. The doc (acts.md) says so; this pins the contract it rests on."""
+    watches loses are the catalogue's tools that change at once (git, ports), and the reading ones stay;
+    commands follow the rule of every run (`lumen_computer_run`). The doc (acts.md) says so; this pins the
+    contract it rests on."""
     import tool_dispatch
 
-    for name in ("lumen_code_git", "lumen_code_process_start", "lumen_code_process_stop", "lumen_code_ports"):
+    for name in ("lumen_code_git", "lumen_code_ports"):
         assert tool_dispatch.TOOLS[name]["effect"] == "changes", name
-    for name in ("lumen_code_process_status", "lumen_code_material_read", "lumen_code_result"):
+    for name in ("lumen_code_material_read", "lumen_code_result"):
         assert tool_dispatch.TOOLS[name].get("writes") is not True, name
+    assert tool_dispatch.TOOLS["lumen_computer_run"]["effect"] == "sets_up"

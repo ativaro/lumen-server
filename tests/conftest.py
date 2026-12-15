@@ -132,9 +132,10 @@ def code_runtime(monkeypatch):
                 self.send_header("content-type", "text/event-stream")
                 self.end_headers()
                 return value(self.wfile)
-            data = b"" if value is None else json.dumps(value).encode()
+            binary = isinstance(value, bytes)
+            data = value if binary else b"" if value is None else json.dumps(value).encode()
             self.send_response(status)
-            self.send_header("content-type", "application/json")
+            self.send_header("content-type", "application/vnd.lumen.code-session" if binary else "application/json")
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -270,23 +271,6 @@ def native_presence_routes(monkeypatch, request):
 
     monkeypatch.setattr(rust_tools, "_run", run)
     monkeypatch.setattr(TestClient, "request", route)
-
-
-@pytest.fixture
-def engine_sdk(monkeypatch, tmp_path):
-    import json
-    import shutil
-
-    sdk = tmp_path / 'engine-sdk'
-    plugin = sdk / 'node_modules/@opencode-ai/plugin'
-    (plugin / 'dist').mkdir(parents=True)
-    (plugin / 'package.json').write_text(json.dumps({'version': '1.18.34'}))
-    (plugin / 'dist/index.js').write_text('export {};\n')
-    packaged = Path('/usr/local/lib/lumen-engine-sdk') if os.getenv('LUMEN_TEST_INSTALLED_PHOTOS') == '1' else Path(__file__).parents[1] / 'deploy/engine-sdk'
-    for name in ('package.json', 'package-lock.json'):
-        shutil.copyfile(packaged / name, sdk / name)
-    monkeypatch.setenv('LUMEN_ENGINE_SDK', str(sdk))
-    return sdk
 
 
 from database import migrate as NATIVE_MIGRATE  # noqa: E402  (isolated_database)

@@ -127,7 +127,7 @@ def running_photo(client, source, kind='photo_process'):
 
 # The files `lumen-photo-ai` reads; the native API checks their presence.
 ANALYSIS_MODELS = ('shape_predictor_5_face_landmarks.dat', 'dlib_face_recognition_resnet_model_v1.dat',
-                   'clip-image.onnx', 'clip.json')
+                   'siglip2-vision.onnx', 'siglip2.json')
 
 
 def installed_photo_tools(monkeypatch, root):

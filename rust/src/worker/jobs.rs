@@ -3,7 +3,7 @@
 use super::{Shared, log};
 use crate::engine_process::ENGINES;
 use crate::queue::{Claim, Error, Outcome, Queue};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use uuid::Uuid;
@@ -42,12 +42,6 @@ pub(crate) fn specs() -> Vec<Spec> {
             tasks: &["lumen.execute"],
             concurrency: 1,
             delete: false,
-        },
-        Spec {
-            queue: "watch-sources",
-            tasks: &["lumen.watch.capture"],
-            concurrency: 2,
-            delete: true,
         },
         Spec {
             queue: "inbox",
@@ -91,8 +85,6 @@ impl Drop for Place {
 enum Result_ {
     Done,
     Failed,
-    /// Retry only bodies that are safe to repeat: they fence on task state or are idempotent.
-    Retry,
 }
 
 fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
@@ -139,23 +131,6 @@ async fn body(shared: &Shared, claim: &Claim, place: impl Send) -> Result_ {
                 Result_::Failed
             }
         },
-        "lumen.watch.capture" => {
-            let args = claim.args();
-            let (Some(id), Some(revision)) =
-                (args["routine_id"].as_str(), args["revision"].as_i64())
-            else {
-                return Result_::Failed;
-            };
-            let mut operation = json!({"operation":"probe","id":id,"revision":revision});
-            if let Some(occurrence) = args["occurrence"].as_str() {
-                operation["occurrence"] = json!(occurrence);
-            }
-            match super::clock::routine_job(operation, 275).await {
-                Ok(_) => Result_::Done,
-                // Every native refusal or transport failure was retryable (`HTTPException`).
-                Err(_) => Result_::Retry,
-            }
-        }
         "lumen.inbox.sync" => match crate::inbox_sync_job::process(&shared.db, None).await {
             Ok(_) => Result_::Done,
             Err(_) => Result_::Failed,
@@ -199,10 +174,7 @@ async fn acknowledge(queue: &Queue, claim: &Claim, result: Result_, delete: bool
     } else {
         match result {
             Result_::Done => checkpoint.finish_with(Outcome::Succeeded, delete).await,
-            Result_::Retry if claim.attempt() < ATTEMPTS => checkpoint.retry_after(2).await,
-            Result_::Retry | Result_::Failed => {
-                checkpoint.finish_with(Outcome::Failed, delete).await
-            }
+            Result_::Failed => checkpoint.finish_with(Outcome::Failed, delete).await,
         }
     };
     if let Err(error) = outcome {

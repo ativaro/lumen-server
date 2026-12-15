@@ -42,7 +42,7 @@ async page => {
   assert(await main.getByRole('link',{name:'Aufgabe öffnen',exact:true}).getAttribute('href')==='/?app=inbox&area=tasks','Result links remain usable');
   assert(await page.evaluate(()=>!window.__noticeInjected),'Result HTML cannot execute');
   await page.goto(origin+'/?app=settings');
-  await main.getByRole('button',{name:/^Benachrichtigungen/}).click();
+  await main.getByRole('button',{name:'Meldungen und Ruhezeit',exact:true}).click();
   await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();
   const choice=main.getByRole('combobox',{name:'Vorschläge',exact:true});
   await choice.waitFor();assert(await choice.inputValue()==='inbox','Push opt-in by default');
@@ -50,7 +50,10 @@ async page => {
   await main.getByRole('button',{name:'Zustellung speichern',exact:true}).click();
   await main.getByText('Zustellung gespeichert.',{exact:true}).waitFor();
   assert(preferences.modes.suggestion==='immediate'&&writes.length===1,'Opt-in saved once');
-  await page.reload();await main.getByRole('button',{name:/^Benachrichtigungen/}).click();
+  await page.reload();
+  await main.getByRole('heading',{name:'Meldungen und Ruhezeit',level:1,exact:true}).waitFor();
+  const params=new URL(page.url()).searchParams;
+  assert(params.get('app')==='settings'&&params.get('section')==='notifications','Reload keeps the notification section');
   await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();
   assert(await choice.inputValue()==='immediate','Preference survives reload');
   await choice.selectOption('inbox');
@@ -58,14 +61,16 @@ async page => {
   await main.getByText('Zustellung gespeichert.',{exact:true}).waitFor();
   assert(preferences.modes.suggestion==='inbox'&&writes.length===2&&errors.length===0,'Opt-out saved, no runtime errors');
   await page.setViewportSize({width:390,height:844});
-  assert(!await page.locator('.settings-sidebar').isVisible(),'Mobile categories initially collapsed');
-  await page.locator('.settings-mobile-navigation').click();
-  await main.getByRole('button',{name:'Allgemein',exact:true}).click();
-  const title=main.getByRole('heading',{name:'Allgemein',exact:true});
+  assert(!await page.locator('.settings-sidebar').isVisible(),'Mobile group picker replaces the sidebar');
+  const groups=main.getByRole('combobox',{name:'Gruppe wählen'});
+  assert(await groups.inputValue()==='me','Notifications belong to Ich');
+  await main.getByRole('button',{name:'Ich',exact:true}).click();
+  await main.getByRole('button',{name:'Lumen QA · Konto und Darstellung',exact:true}).click();
+  const title=main.getByRole('heading',{name:'Konto und Darstellung',exact:true});
   await page.waitForFunction(()=>document.querySelector('.settings-heading h1')===document.activeElement);
   assert(await title.evaluate(e=>e===document.activeElement),'Selecting a setting moves focus to its heading');
-  assert(!await page.locator('.settings-sidebar').isVisible(),'Selecting a setting closes mobile navigation');
-  await page.locator('.settings-mobile-navigation').click();
+  assert(!await page.locator('.settings-sidebar').isVisible(),'Sidebar stays hidden on mobile');
+  await groups.selectOption({label:'Verbindungen und Geräte'});
   await main.getByRole('button',{name:'Geräte',exact:true}).click();
   await main.locator('.device-page h1').waitFor();
   await page.waitForFunction(()=>document.querySelector('.device-page h1')===document.activeElement);
@@ -74,10 +79,20 @@ async page => {
     await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
     await page.waitForTimeout(200);
     const palette=await page.evaluate(()=>{
-      const probe=document.createElement('span');probe.style.backgroundColor='var(--window)';document.body.append(probe);
-      const expected=getComputedStyle(probe).backgroundColor;probe.style.color='var(--muted)';const muted=getComputedStyle(probe).color;probe.remove();
-      const field=document.querySelector('.settings-layout input:not([type=checkbox])');return {expected,muted,page:getComputedStyle(document.querySelector('.settings-active')).backgroundColor,field:getComputedStyle(field).backgroundColor,placeholder:getComputedStyle(field,'::placeholder').color};
+      const settings=document.querySelector('.settings-active');
+      const search=settings.querySelector('.settings-search'),field=search.querySelector('input');
+      // The search wrapper paints the field. Glass uses the approved Settings palette.
+      const probe=document.createElement('span');
+      probe.style.backgroundColor='var(--window)';
+      probe.style.color='var(--muted)';
+      settings.append(probe);
+      const {backgroundColor:expected,color:muted}=getComputedStyle(probe);
+      probe.remove();
+      return {expected,muted,page:getComputedStyle(settings).backgroundColor,
+        field:getComputedStyle(search).backgroundColor,input:getComputedStyle(field).backgroundColor,
+        placeholder:getComputedStyle(field,'::placeholder').color};
     });
+    assert(palette.input==='rgba(0, 0, 0, 0)','Search input must show the field background');
     assert(palette.page===palette.expected&&palette.field===palette.expected&&palette.placeholder===palette.muted,'Settings must use the '+theme+' palette: '+JSON.stringify(palette));
   }
   assert(taskReads===0,'Unrelated pages fetched the full task backlog');

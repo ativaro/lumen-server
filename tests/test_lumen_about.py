@@ -26,8 +26,10 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     assert pages == {app["id"] for app in ABOUT["apps"]}
     settings = (WEB / "settings.tsx").read_text()
     cases = set(re.findall(r'case "([a-z-]+)":', settings))
-    icons = set(re.findall(r'^  "([a-z-]+)": [A-Z]\w+,$', settings[settings.index("const icons"):], re.M))
-    assert cases == icons == {item["id"] for item in ABOUT["settings"]["sections"]}
+    icons = dict(re.findall(r'^  "([a-z-]+)": "([a-z-]+)",$', settings[settings.index("const icons"):], re.M))
+    assert cases == set(icons) == {item["id"] for item in ABOUT["settings"]["sections"]}
+    for name in icons.values():
+        assert (WEB.parent / "public/app-icons/ui" / f"lumen-{name}.svg").is_file()
     # The web reads the same file instead of its own lists.
     for name in ("app-navigation.tsx", "app-routes.ts", "dashboard.tsx", "settings.tsx", "memory-search.tsx", "server-updates.tsx"):
         assert '"../../server/lumen_about.json"' in (WEB / name).read_text(), name
@@ -53,6 +55,26 @@ def test_every_tile_of_all_apps_has_one_short_sentence_in_both_languages():
     for key in ABOUT["catalog"] + ABOUT["catalog_full"]:
         text = next(app for app in ABOUT["apps"] if app["id"] == key)["text"]
         assert len(text) <= 90 and text in english and len(english[text]) <= 90, key
+
+
+def test_invitation_page_is_first_in_administration_and_stays_admin_only():
+    settings = ABOUT["settings"]
+    group = next(group for group in settings["groups"] if group["id"] == "admin")
+    assert group["title"] == "Verwaltung" and group["sections"][0] == "administration"
+    page = next(item for item in settings["sections"] if item["id"] == "administration")
+    assert page["scope"] == "server"
+    assert page["title"] == "Einladungen und System"
+
+
+def test_settings_links_are_not_sections():
+    settings = ABOUT["settings"]
+    assert len(settings["sections"]) == 24
+    assert sum(item["scope"] != "server" for item in settings["sections"]) == 18
+    assert [(link["after"], link["title"], link["href"]) for link in settings["links"]] == [
+        ("permissions", "Mail und Kalender", "/?app=inbox&area=accounts"),
+        ("permissions", "Inbox-Einstellungen", "/?app=inbox&area=preferences"),
+        ("usage", "Gerätesicherungen", "/?app=backups"),
+    ]
 
 
 def section(task, name):
@@ -84,7 +106,7 @@ def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_databa
     assert next(row for row in apps if row["name"] == "Inbox")["url"].endswith("/?app=inbox")
     assert [row["text"] for row in apps] == [app.get("detail", app["text"]) for app in ABOUT["apps"]]  # the whole description
     titles = [row["title"] for row in section(task, "settings")["sections"]]
-    assert "Gedächtnis & Lernen" in titles and "Updates" not in titles  # no administrator
+    assert "Gedächtnis und Lernen" in titles and "Serverupdates" not in titles  # no administrator
     version = section(task, "version")
     assert version["installed"]["stage"] == ABOUT["news"][0]["stage"] and version["news"][0] == ABOUT["news"][0]
     assert version["license"] == "AGPL-3.0"
@@ -92,7 +114,9 @@ def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_databa
 
     state = section(task, "account")
     assert state["model"] == {"configured": True, "provider": "fixture", "model": "fixture/model-a", "name": "Modell A"}
-    assert state["memory"]["enabled"] is True and state["memory"]["setting"] == "Einstellungen → Gedächtnis & Lernen"
+    assert state["memory"]["enabled"] is True and state["memory"]["setting"] == "Einstellungen → Gedächtnis und Lernen"
+    assert state["search"]["setting"] == "Einstellungen → Bedeutungssuche"
+    assert "automatic" not in state["memory"]
     assert state["search"]["mode"] in ABOUT["search_modes"] and state["search"]["text"] == ABOUT["search_modes"][state["search"]["mode"]]
     assert [d["name"] for d in state["devices"]] == ["Mein Desktop"] and mine["id"] not in json.dumps(state)
     assert state["services"] == [{"name": "Mein Wiki", "kind": "Dienstzugang"}]
@@ -137,3 +161,14 @@ def test_own_failure_reason_is_readable_and_a_foreign_one_is_not(isolated_databa
     assert "sk-live-secret" not in json.dumps(personal) and "Fremder Grund" not in json.dumps(personal)
     limit = section(running_task(user), "account")["provider_limit"]
     assert limit["state"] == "refused" and limit["text"] == LIMITED and "sk-live" not in json.dumps(limit)
+
+
+def test_provider_limit_before_the_settings_rename_is_still_found(isolated_database):
+    _, user = account()
+    task = running_task(user)
+    old = LIMITED.replace("KI und Modelle", "KI & Modelle")
+    assert old != LIMITED
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',error=%s,engine_trace='{}' WHERE id=%s", (old, task["id"]))
+    limit = section(running_task(user), "account")["provider_limit"]
+    assert limit["state"] == "refused" and limit["text"] == LIMITED

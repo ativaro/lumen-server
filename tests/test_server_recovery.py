@@ -56,3 +56,23 @@ def test_snapshot_failure_restarts_stopped_services(tmp_path, monkeypatch):
         assert {"api", *shared} <= set(call)
     assert calls[-1] == ("start", "rest", "api", "code-runtime", "worker", "web")
     assert not list((tmp_path / ".runtime").glob("lumen-recovery-*"))
+
+
+@pytest.mark.parametrize("occupied", ["container", "volume"])
+def test_restore_on_an_occupied_host_stops_before_copying(tmp_path, monkeypatch, occupied):
+    client = Mock()
+    monkeypatch.setattr(recovery, "restic", lambda _: client)
+    monkeypatch.setattr(recovery, "run", lambda args: "existing" if args[1] == {"container": "ps", "volume": "volume"}[occupied] else "")
+    destination = tmp_path / "new"
+    with pytest.raises(ValueError, match="fresh Docker host"):
+        recovery.restore(SimpleNamespace(destination=destination, project="new"))
+    assert not destination.exists()
+    client.assert_not_called()
+
+
+def test_second_restore_cannot_claim_the_same_empty_directory(tmp_path):
+    destination = tmp_path / "new"
+    with recovery.empty_destination(destination):
+        with pytest.raises(BlockingIOError), recovery.empty_destination(destination):
+            pytest.fail("second restore obtained the same destination")
+    assert list(destination.iterdir()) == []

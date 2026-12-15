@@ -1,6 +1,6 @@
 //! Infrastructure Soll: what is to hold for the systems of a kind or of a group, point by point.
 //!
-//! In a run of the app Lumen proposes a Soll (`lumen_infrastructure_desired`); only the owner
+//! Lumen proposes a Soll (`lumen_infrastructure_desired`); only the owner
 //! confirms, changes or removes it, in the browser. Every check compares each point of the
 //! confirmed Soll of its system with the Ist it read and records one finding per point that names
 //! the point and the reading (`lumen_infrastructure_record`). The server keeps that reading: when
@@ -70,16 +70,13 @@ fn trimmed(points: &[String]) -> Vec<&str> {
     points.iter().map(|point| point.trim()).collect()
 }
 
-/// `lumen_infrastructure_desired`: in a run of the app Lumen proposes a Soll for a kind of system
+/// `lumen_infrastructure_desired`: Lumen proposes a Soll for a kind of system
 /// or for a group; a proposal for the same kind or group replaces the earlier one. It holds only
 /// once the owner confirms it.
 pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
-    let task = call.task_id().ok_or(crate::infrastructure::OUTSIDE)?;
+    let task = call.task_id().ok_or(crate::access::Error::Scope)?;
     let body: Proposal = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let tx = &mut call.request;
-    if !crate::infrastructure::run(tx, task).await? {
-        return Err(crate::infrastructure::OUTSIDE);
-    }
     if body.kind.is_some() == body.group.is_some()
         || body
             .kind
@@ -117,8 +114,12 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
 
 /// The Soll of the caller, confirmed and proposed, each with the systems it applies to, and the
 /// latest reading of each point at each system from a run that ended.
-pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let desired: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'kind',d.kind,'group',d.group_name,'name',d.name,'points',d.points,'state',d.state,'reason',d.reason,'created',d.created,'confirmed',d.confirmed,'systems',(SELECT coalesce(jsonb_agg(s.id ORDER BY s.created,s.id),'[]'::jsonb) FROM infrastructure_systems s WHERE s.user_id=d.user_id AND (s.kind=d.kind OR EXISTS(SELECT 1 FROM unnest(s.groups) g WHERE lower(g)=lower(d.group_name))))) FROM infrastructure_desired d WHERE d.user_id=lumen_uid() ORDER BY lower(d.name),d.state,d.id LIMIT 200")
+pub(crate) async fn listed(
+    tx: &mut RequestTransaction,
+    limit: Option<i64>,
+) -> Result<Value, ApiError> {
+    let desired: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'kind',d.kind,'group',d.group_name,'name',d.name,'points',d.points,'state',d.state,'reason',d.reason,'created',d.created,'confirmed',d.confirmed,'systems',(SELECT coalesce(jsonb_agg(s.id ORDER BY s.created,s.id),'[]'::jsonb) FROM infrastructure_systems s WHERE s.user_id=d.user_id AND (s.kind=d.kind OR EXISTS(SELECT 1 FROM unnest(s.groups) g WHERE lower(g)=lower(d.group_name))))) FROM infrastructure_desired d WHERE d.user_id=lumen_uid() ORDER BY lower(d.name),d.state,d.id LIMIT $1")
+        .bind(limit)
         .fetch_all(tx.connection())
         .await?;
     let results: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT DISTINCT ON (r.system_id,r.point) jsonb_build_object('system_id',r.system_id,'desired',r.desired,'point',r.point,'holds',r.holds,'reading',r.reading,'before',r.before,'before_at',r.before_at,'changed_by',r.changed_by,'at',r.created,'finding_id',r.finding_id) FROM infrastructure_desired_results r JOIN tasks t ON t.id=r.task_id WHERE r.user_id=lumen_uid() AND t.state='completed' ORDER BY r.system_id,r.point,r.created DESC LIMIT 4000")
@@ -128,15 +129,6 @@ pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Value, ApiErro
         "desired": desired.into_iter().map(|row| row.0).collect::<Vec<_>>(),
         "results": results.into_iter().map(|row| row.0).collect::<Vec<_>>(),
     }))
-}
-
-/// The Soll that applies to a system, for the rules of a run: its name, whether it is confirmed and
-/// its points in order, numbered from one.
-pub(crate) async fn of_systems(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'name',d.name,'state',d.state,'points',d.points) FROM infrastructure_desired d JOIN infrastructure_systems s ON s.user_id=d.user_id AND (s.kind=d.kind OR EXISTS(SELECT 1 FROM unnest(s.groups) g WHERE lower(g)=lower(d.group_name))) WHERE d.user_id=lumen_uid() ORDER BY s.id,d.state,lower(d.name)")
-        .fetch_all(tx.connection())
-        .await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
 /// The point of a finding: which confirmed Soll of the system, which of its points, and the Ist.

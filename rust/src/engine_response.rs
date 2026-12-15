@@ -28,7 +28,6 @@ pub(crate) async fn exchange(
             created = Some(session.clone());
             observer.session(&session).await?;
             observer.phase("session_ready").await?;
-            engine.instruct(&mut payload)?;
             submitted = true;
             observer.phase("model_submitted").await?;
             response(engine, &session, payload, deadline, setup.native, observer).await
@@ -173,8 +172,8 @@ mod tests {
                     .filter(|s| **s == id)
                     .count();
                 if !answered && !(self.deaf && users.len() > 1 && times < 2) {
-                    let text =
-                        format!("Answer to {}", newest["parts"][0]["text"].as_str().unwrap());
+                    let task = newest["parts"].as_array().unwrap().last().unwrap();
+                    let text = format!("Answer to {}", task["text"].as_str().unwrap());
                     let at = rows.len() + 1;
                     let reply = format!("msg_00000000000{at}bbbbbbbbbbbbbb");
                     rows.push(json!({"info":{"id":reply,"sessionID":"turn_1","role":"assistant","parentID":id,
@@ -191,6 +190,20 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(value.to_string()))
             .unwrap()
+    }
+
+    #[test]
+    fn listening_peer_answers_the_task_after_source_context() {
+        let peer = Listens::default();
+        peer.asked(&json!({"parts":[
+            {"type":"text","text":"{\"lumen_context\":\"Source material\"}"},
+            {"type":"text","text":"Sort."}
+        ]}));
+        let rows = peer.polled();
+        assert_eq!(
+            rows.as_array().unwrap().last().unwrap()["parts"][0]["text"],
+            "Answer to Sort."
+        );
     }
 
     async fn handle(
@@ -712,7 +725,8 @@ mod tests {
             })
             .await;
             let mut payload = json!({"agent":"lumen-native","model":{"providerID":"p","modelID":"m"},
-                "parts":[{"type":"text","text":"Sort."}]});
+                "parts":[{"type":"text","text":"{\"lumen_context\":\"Source material\"}"},
+                    {"type":"text","text":"Sort."}]});
             let mut delivery = Delivery::default();
             if let Some(turn) = turn {
                 payload["messageID"] = json!(turn);
@@ -757,14 +771,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_runs_own_engine_reads_the_system_text_from_its_file() {
+    async fn each_exchange_receives_only_its_own_system_instructions() {
         let (engine, state, server) = peer(Peer {
             mcp: json!({"lumen":{"status":"connected"},"m_123456789012":{"status":"failed"}}),
             ..Peer::default()
         })
         .await;
-        let file = tempfile::NamedTempFile::new().unwrap();
-        let engine = engine.instructed(file.reopen().unwrap());
         let unavailable = Setup {
             remote: vec!["m_123456789012".into()],
             ..setup(true)
@@ -781,8 +793,10 @@ mod tests {
             run(&engine, &setup, payload, 25., &Worker::default())
                 .await
                 .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
-            assert!(state.payload.lock().unwrap().get("system").is_none());
-            let written = std::fs::read_to_string(file.path()).unwrap();
+            let written = state.payload.lock().unwrap()["system"]
+                .as_str()
+                .unwrap()
+                .to_owned();
             assert!(written.starts_with(expected), "{written}");
             assert_eq!(
                 written.contains("Unavailable"),
@@ -891,6 +905,7 @@ mod tests {
                 port: address.port(),
                 remote_mcp: serde_json::Map::new(),
                 remote_ports: vec![],
+                relay_package: None,
                 learning: false,
                 task: Some(uuid::Uuid::new_v4()),
             }),

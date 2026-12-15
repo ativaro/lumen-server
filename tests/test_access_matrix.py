@@ -41,7 +41,7 @@ def test_private_resource_matrix_including_unrelated_admin(monkeypatch, tmp_path
             assert response.status_code == 200, (path,response.text)
             assert response.json() == ({"items":[],"next":None} if path == "conversations" else []), path
         found = other.get("/api/search", params={"q": "Private"})
-        assert found.status_code == 200 and [group["hits"] for group in found.json()["groups"]] == [[]] * 4, found.text
+        assert found.status_code == 200 and [group["hits"] for group in found.json()["groups"]] == [[]] * 8, found.text
         device = other.post("/api/devices", json={"name": "Private client"}).json()
         native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
         assert native.get("/bridge/tasks/" + task["id"]).status_code == 404

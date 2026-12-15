@@ -221,7 +221,7 @@ def test_cancelling_the_task_tells_the_computer_which_command_to_end(rust_server
 
 # Without a watcher: her own routines and wakes.
 
-NEEDS_YES = "um ihr Ja"  # the first command of such a run asks her; it is not carried out
+NEEDS_YES = "um ihre Erlaubnis"  # the first command of such a run asks her; it is not carried out
 
 
 def routine_of(client):
@@ -475,10 +475,6 @@ def test_who_never_reaches_the_computer_without_a_watcher(rust_server):
         assert turn["asked"] and not turn["watched"]
         refused(turn, desk["id"], "Programm")
         refused(woken_by(turn), desk["id"], "Programm")
-        # A Code automation.
-        with connection() as db:
-            db.execute("UPDATE routines SET code_plan='{\"steps\":[]}' WHERE id=%s", (routine,))
-        refused(clock_run(user, routine), desk["id"], "Code- und Projekt-Automationen")
         assert host.requests == []
 
 
@@ -795,3 +791,39 @@ def test_an_ended_wake_stays_while_its_run_waits_for_the_yes_or_still_works(rust
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s", (task["id"],))
     assert swept()
+
+
+@pytest.mark.parametrize("banner", ["", "SSH-2.0"])
+def test_wake_in_an_infrastructure_conversation_counts_actual_content(rust_server, monkeypatch, banner):
+    from test_infrastructure import start
+
+    owner, _, desk = person()
+    no_quiet(owner)
+    seen = []
+
+    def respond(task, context, check):
+        if not task["routine_id"]:
+            at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
+            seen.append(tool_dispatch.invoke(task, "lumen_wake",
+                        {"action": "set", "titel": "Nachsehen", "auftrag": "Sieh nach dem Befehl.", "at": at})["id"])
+        else:
+            if not banner:
+                assert run(task, desk["id"])["exit_code"] == 0
+                receipt(task, "lumen_infrastructure_read")
+            refused(task, desk["id"], NEEDS_YES)
+            seen.append("wait")
+        return "Fertig."
+
+    monkeypatch.setattr(native_worker, "run", respond)
+    about = dict(kind="server", user="reader", software=banner)
+    turn = start(owner, "key", about=about).json()["id"]
+    execute(turn)
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (seen[0],))
+    routine_tick(datetime.now(timezone.utc))
+    with connection() as db:
+        woken = db.execute("SELECT * FROM tasks WHERE routine_id=%s AND state='queued'", (seen[0],)).fetchone()
+    assert str(woken["conversation_id"]) == turn and not woken["watched"]
+    with pc(rust_server, desk) as host:
+        execute(woken["id"])
+        assert seen[1:] == ["wait"] and len(host.requests) == (0 if banner else 1)

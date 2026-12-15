@@ -41,9 +41,8 @@ def test_normal_response_preserves_enrichment_and_replay(creation):
     assert response.status_code == 200, response.text
     task = response.json()
     assert task['can_write'] is True and task['can_control'] is True
-    assert {'routine_name', 'routine_enabled', 'current_routine_revision', 'project_item_id',
-            'project_item_title', 'project_kind', 'conversation_title', 'project_context'} <= task.keys()
-    assert not {'data_owner', 'workspace_title', 'session_hash', 'contract_hash'} & task.keys()
+    assert {'routine_name', 'routine_enabled', 'current_routine_revision', 'conversation_title', 'project_context'} <= task.keys()
+    assert not {'data_owner', 'workspace_title', 'session_hash', 'contract_hash', 'project_item_id', 'project_item_title', 'project_kind'} & task.keys()
     after = snapshot()
     assert len(after['tasks']) == len(before['tasks']) + 1
     assert len(after['outbox']) == len(before['outbox']) + 1

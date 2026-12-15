@@ -120,14 +120,6 @@ async page => {
  await dialog.getByRole('status').filter({has:page.locator('ol')}).waitFor();
  check(await dialog.getByRole('textbox',{name:'Zeitzone',exact:true}).inputValue()==='Europe/Zurich','Routine clock keeps the explicit timezone');
  await page.keyboard.press('Escape');
- await page.evaluate(()=>window.catalogFixture.unmount());
- await page.evaluate(()=>window.catalogFixture.mount());
- const legacyFlow=await page.evaluate(()=>window.catalogFixture.legacy());
- entries.push({...entry('legacy','automation',{flow:JSON.stringify(legacyFlow),routine_id:'old-routine'},'routine'),title:'Alte Routine'});
- await page.evaluate(()=>window.catalogFixture.select('legacy'));
- await page.getByRole('button',{name:'Routine bearbeiten',exact:true}).click();
- await page.getByRole('heading',{name:'Routine bearbeiten',exact:true}).waitFor();
- check(await page.getByRole('button',{name:'Zeitplan',exact:true}).count()===1,'Legacy version1 keeps its existing routine editor');
  check(errors.length===0,'No browser errors');
- return {passed:true,syntheticApi:true,normalCreationPaths:4,directCategoryCreation:true,categoryHeaders:true,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,legacyV1:true,writes:writes.length,errors};
+ return {passed:true,syntheticApi:true,normalCreationPaths:4,directCategoryCreation:true,categoryHeaders:true,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,writes:writes.length,errors};
 }

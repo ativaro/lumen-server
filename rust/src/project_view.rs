@@ -10,7 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 async fn sources(tx: &mut RequestTransaction, project: Uuid) -> Result<Value, ApiError> {
@@ -57,32 +57,12 @@ pub(crate) async fn overview(
             "Dieses Projekt überschreitet das Limit von 1000 Einträgen.",
         ));
     }
-    let states: HashMap<Uuid, String> =
-        sqlx::query_as("SELECT item_id,state FROM lumen_project_run_states($1)")
-            .bind(id)
-            .fetch_all(tx.connection())
-            .await?
-            .into_iter()
-            .collect();
-    let automations:HashMap<Uuid,SqlJson<Value>>=sqlx::query_as("SELECT project_item_id,jsonb_build_object('project_item_id',project_item_id,'enabled',enabled,'next_run',next_run,'revision',revision,'user_id',user_id,'project_error',project_error) FROM routines WHERE project_id=$1 AND project_item_id IS NOT NULL").bind(id).fetch_all(tx.connection()).await?.into_iter().collect();
     let mut rows = crate::project_items::public_many(&mut tx, rows).await?;
     for row in &mut rows {
-        let item =
-            Uuid::parse_str(row["id"].as_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-        if matches!(
-            row["kind"].as_str(),
-            Some("automation" | "analysis" | "research")
-        ) {
-            row["automation"] = automations
-                .get(&item)
-                .cloned()
-                .map(crate::drive::public_row)
-                .unwrap_or(Value::Null);
-        }
         row["state"] = json!(if row["done"] == true {
             "completed"
         } else {
-            states.get(&item).map(String::as_str).unwrap_or("open")
+            "open"
         });
     }
     let project=rows.iter().find(|r|r["kind"]=="project").cloned().unwrap_or_else(||json!({"id":id,"project_id":id,"parent_id":null,"kind":"project","title":info["title"],"notes":info["notes"],"goal":"","attachments":[],"depends":[],"done":false,"archived":info["archived"],"revision":0}));

@@ -69,7 +69,7 @@ export function NativeSystem() {
         </p>
         <p>
           {tr(
-            "Der App-Start wird am Desktop bestätigt. Systemabfragen sind standardmäßig aktiv und jederzeit abschaltbar; sie sehen oder steuern deinen Bildschirm nicht.",
+            "Den App-Start erlaubst du am Desktop. Systemabfragen sind standardmäßig aktiv und jederzeit abschaltbar; sie sehen oder steuern deinen Bildschirm nicht.",
           )}
         </p>
         {devices.length ? (
@@ -134,7 +134,7 @@ export function NativeSystem() {
                   await api("/devices/" + device + "/launch", { app: "system" });
                   setMessage(
                     tr(
-                      "Anfrage gesendet. Bestätige den App-Start auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
+                      "Anfrage gesendet. Erlaube den App-Start auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
                     ),
                   );
                 } catch (e: any) {
@@ -212,7 +212,7 @@ export function NativeSystem() {
                       ? "Anfrage abgelehnt."
                       : snapshot.state === "failed"
                         ? "Der Desktop konnte den Status nicht teilen."
-                        : "Bestätige die Statusvorschau auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
+                        : "Erlaube die Statusvorschau auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
                 )}
               </p>
             )}

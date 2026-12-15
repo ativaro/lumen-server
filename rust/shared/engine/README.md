@@ -50,7 +50,11 @@ side.
   must not be reflected); the engine's event stream and the server's MCP relay read them alike.
 - `python`: JSON text as Python's `json.dumps` writes it, for digests and stamps that must stay
   byte-identical with ones Python wrote.
-- `PLUGIN`: the compaction plugin (`src/lumen-continuity.mjs`) both sides load into every engine.
+- `PLUGIN`: the plugin (`src/lumen-continuity.mjs`) both sides load into every engine, with the
+  engine's own hooks and no patch to it: guidance for a compaction; the system text of the session's
+  prompt for the steps the engine takes under its own "Continue" message after compacting; and a
+  context size of 128,000 tokens for a model the engine knows none for, which would otherwise never
+  be compacted by itself (`limit.context` in the engine's configuration states a model's own).
 
 ## Checks
 

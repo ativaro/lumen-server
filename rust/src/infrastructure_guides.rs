@@ -110,7 +110,7 @@ const STALE: ApiError = refused(
     "Leitplanke Infrastruktur: Die Aufgabe mit diesem Befehl wurde nach der Freigabe geändert. Nichts wurde ausgeführt. Der Besitzer muss sie neu freigeben.",
 );
 const CHANGES: ApiError = refused(
-    "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als ändernd. Ändern kann nur der Besitzer mit seinem Ja: Schlage den Befehl mit lumen_infrastructure_propose vor. Nichts wurde ausgeführt.",
+    "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als ändernd. Ändern kann nur der Besitzer mit seiner Erlaubnis: Schlage den Befehl mit lumen_infrastructure_propose vor. Nichts wurde ausgeführt.",
 );
 const READS: ApiError = refused(
     "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als lesend. Führe ihn mit lumen_infrastructure_run aus; vorgeschlagen werden nur ändernde Befehle.",
@@ -122,7 +122,7 @@ const OUTPOST: ApiError = refused(
     "Leitplanke Infrastruktur: Der Außenposten dieses Systems ist widerrufen. Nichts wurde ausgeführt.",
 );
 const OUTPOST_REFUSED: ApiError = refused(
-    "Leitplanke Infrastruktur: Der Außenposten hat die Zeile abgelehnt, weil sie nicht zum Plan mit Ja passt. Nichts wurde ausgeführt.",
+    "Leitplanke Infrastruktur: Der Außenposten hat die Zeile abgelehnt, weil sie nicht zum erlaubten Plan passt. Nichts wurde ausgeführt.",
 );
 const OUTPOST_DENIED: ApiError = ApiError(
     StatusCode::BAD_GATEWAY,
@@ -140,8 +140,6 @@ const NOTES: ApiError = refused(
 const NOTES_READ: ApiError = refused(
     "Leitplanke Infrastruktur: Ein Lauf, den ein Mitglied im geteilten Bestand startet, liest Notizen nur in der Sammlung eines eingetragenen Systems, nichts anderes vom Besitzer.",
 );
-const OUTSIDE: ApiError =
-    refused("Dieses Werkzeug gibt es nur in Aufträgen der Infrastruktur-App.");
 const READER_CHANGES: ApiError = refused(
     "Leitplanke Infrastruktur: Dieses System hat nur einen Lesezugang. Darüber schlägt Lumen nichts vor, das ändert, und führt nichts davon aus.",
 );
@@ -668,12 +666,23 @@ pub(crate) async fn notes(
     tx: &mut RequestTransaction,
     system: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
+    load_notes(tx, system, false).await
+}
+
+/// Carry the note's origin alongside the exact lines that may go into a new prompt.
+/// Keep this internal field out of the page and the reading tool.
+pub(crate) async fn load_notes(
+    tx: &mut RequestTransaction,
+    system: Option<Uuid>,
+    with_origin: bool,
+) -> Result<Vec<Value>, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
     // every note of the collection is read once per system; a table of sections if an owner ever has thousands of pairs.
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'drafted',d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'approved_name',g.approved_name,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('system_id',s.id,'system',s.name,'own',s.note_id=d.id,'foreign',$4::boolean AND lumen_document_foreign(d),'api',s.service_id IS NOT NULL,'guides',s.connection_id IS NULL,'id',d.id,'title',d.title,'body',d.body,'revision',d.revision,'updated',d.updated,'drafted',d.revision=1 AND EXISTS(SELECT 1 FROM note_receipts r JOIN assistant_tool_calls c ON c.id=r.operation_id WHERE r.document_id=d.id),'approval',(SELECT jsonb_build_object('id',g.id,'hash',g.hash,'approved',g.approved,'approved_name',g.approved_name,'commands',g.commands) FROM infrastructure_guides g WHERE g.system_id=s.id AND g.note_id=d.id)) FROM infrastructure_systems s JOIN documents d ON d.kind='note' AND NOT d.deleted AND d.data_owner=$1::text::lumen_data_owner AND d.collection=s.collection WHERE s.user_id=lumen_uid() AND s.collection=$3 AND ($2::uuid IS NULL OR s.id=$2) ORDER BY s.note_id IS DISTINCT FROM d.id,d.title,d.id LIMIT 5000")
         .bind(owner)
         .bind(system)
         .bind(COLLECTION)
+        .bind(with_origin)
         .fetch_all(tx.connection())
         .await?;
     Ok(rows
@@ -699,6 +708,9 @@ pub(crate) async fn notes(
             };
             let current = hash(title, &text);
             let approval = &row["approval"];
+            if with_origin {
+                note["foreign"] = row["foreign"].clone();
+            }
             note["kind"] = json!("guide");
             note["name"] = json!(title);
             note["hash"] = json!(current);
@@ -1717,7 +1729,7 @@ pub(crate) async fn send(
     }
 }
 
-/// `lumen_infrastructure_run`: one reading command or call on one system of a run of the app.
+/// `lumen_infrastructure_run`: one reading command or call on a system.
 /// Over a Lesezugang it is any reading line (`free`), sent through that access. Otherwise it is
 /// sent only if a guide approved for this system, unchanged since, lists it word for word as
 /// reading and the access is not locked. The ledger of tool calls keeps the call either way.
@@ -1726,16 +1738,13 @@ pub(crate) async fn run(
     mut call: ToolCall,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
-    let task = call.task_id().ok_or(OUTSIDE)?;
+    let task = call.task_id().ok_or(crate::access::Error::Scope)?;
     let body: Run = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let checked = async |call: &mut ToolCall| {
         let tx = &mut call.request;
-        if !crate::infrastructure::run(tx, task).await? {
-            return Err(OUTSIDE);
-        }
         let resolved = reading(tx, body.system_id, &body.command, &body.values, Some(task)).await?;
         let reach = reach(tx, &resolved, false).await?;
-        Ok((resolved, reach))
+        Ok::<_, ApiError>((resolved, reach))
     };
     let (mut resolved, mut reach) = checked(&mut call).await?;
     let free = resolved.guide.is_empty();

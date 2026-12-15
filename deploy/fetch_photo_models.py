@@ -9,15 +9,17 @@ import time
 import urllib.request
 
 # dlib's two files are read by lumen-photo-ai, which pins the same checksums (rust/photo-ai/src/main.rs).
-# The CLIP weights are only the input of convert_photo_clip.py and do not ship.
+# SigLIP 2 text weights and tokenizer are only used by the build-time prepare command.
 MODEL_FILES = {
     "shape_predictor_5_face_landmarks.dat": "c4b1e9804792707d3a405c2c16a80a20269e6675021f64a41d30fffafbc41888",
     "dlib_face_recognition_resnet_model_v1.dat": "55533b28a95800a551ba546ba62fe69625c7e95a7061c338adffead08719da30",
-    "open_clip_model.safetensors": "ac4f8c4b88af6d963118cbf40ad93176d092abbedfcb752601ae1866352656e6",
+    "siglip2-vision.onnx": "c0573e3f4140c3a7c4e9cc5912bd6b26a033b46a6a8e8af26cbea262b163bcad",
+    "text_model.onnx": "baf12d941beabafafb14f7b4adb38dc15be18681b964a84410ec53d9d65e6293",
+    "tokenizer.json": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
 }
 
 DLIB = "https://raw.githubusercontent.com/davisking/dlib-models/fd81b6308a6a73d4ce08859eb2f4b628a21e27a2/"
-CLIP = "https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K/resolve/1a25a446712ba5ee05982a381eed697ef9b435cf/"
+SIGLIP = "https://huggingface.co/onnx-community/siglip2-base-patch16-224-ONNX/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/"
 SOURCES = {
     "shape_predictor_5_face_landmarks.dat": (
         DLIB + "shape_predictor_5_face_landmarks.dat.bz2",
@@ -29,7 +31,9 @@ SOURCES = {
         21428389,
         22466066,
     ),
-    "open_clip_model.safetensors": (CLIP + "open_clip_model.safetensors", 605143316, 605143316),
+    "siglip2-vision.onnx": (SIGLIP + "onnx/vision_model.onnx", 371807752, 371807752),
+    "text_model.onnx": (SIGLIP + "onnx/text_model.onnx", 1129469657, 1129469657),
+    "tokenizer.json": (SIGLIP + "tokenizer.json", 34363039, 34363039),
 }
 
 
@@ -62,10 +66,12 @@ def download(url, target, size, attempts=5, pause=time.sleep):
     raise ValueError(message)
 
 
-def fetch(destination):
+def fetch(destination, *, prepare=False):
     root = Path(destination)
     root.mkdir(parents=True, exist_ok=True)
     for name, (url, size, unpacked) in SOURCES.items():
+        if name in ("text_model.onnx", "tokenizer.json") and not prepare:
+            continue
         path = root / name
         if (
             path.exists()
@@ -89,4 +95,10 @@ def fetch(destination):
 
 
 if __name__ == "__main__":
-    fetch(sys.argv[1] if len(sys.argv) > 1 else "/opt/photo-models")
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", nargs="?", default="/opt/photo-models")
+    parser.add_argument("--prepare", action="store_true", help="also fetch the text model and tokenizer to regenerate prompt vectors")
+    args = parser.parse_args()
+    fetch(args.destination, prepare=args.prepare)

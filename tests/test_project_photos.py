@@ -1,7 +1,5 @@
 import hashlib
-from uuid import uuid4
 
-from database import connection
 from test_auth import account
 from test_photos import upload
 from test_projects import collection, create, save
@@ -20,7 +18,6 @@ def test_photo_material_is_scoped_versioned_and_never_model_context(monkeypatch,
     original_hash = hashlib.sha256(original.content).hexdigest()
     hidden=upload(stranger,private_owner(other))
     parent = create(owner, space, space, "Material")
-    item = create(owner, space, parent["id"], "Analysis", "analysis")
     ref = dict(id=photo["id"], kind="photo", revision=photo["version"], mode="reference")
     # Another account's photo is refused like a missing one (the native material lock answers 403).
     assert save(owner, space, parent, attachments=[{**ref, "id": hidden["id"]}]).status_code in (403, 404)
@@ -28,24 +25,11 @@ def test_photo_material_is_scoped_versioned_and_never_model_context(monkeypatch,
     assert save(owner, space, parent, attachments=[{**ref, "mode": "copy"}]).status_code == 422
     parent = save(owner, space, parent, attachments=[ref]).json()
     assert parent["attachments"] == [{**ref, "title": photo["name"], "available": True}]
-    item = save(owner, space, item, goal="Use only the text I provide.").json()
-    endpoint = f"/api/projects/{space}/items/{item['id']}/runs"
-    body = dict(revision=item["revision"], request_id=str(uuid4()))
-    task = owner.post(endpoint, json=body)
-    assert task.status_code == 200, task.text
-    assert task.json()["attachments"] == []
-    assert photo["id"] not in task.text and photo["name"] not in task.text
     unchanged = owner.get("/api/files/" + photo["id"] + "/content")
     assert unchanged.status_code == 200 and hashlib.sha256(unchanged.content).hexdigest() == original_hash
     assert owner.post("/api/context/preview", json=ref).status_code == 422
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task.json()["id"],))
     replacement = upload(owner, storage, photo["name"], replaces=photo["id"])
     assert replacement["version"] == 2
-    # Never silently substitute the new original; check inherited material before queueing.
-    response = owner.post(endpoint, json={**body, "request_id": str(uuid4())})
-    assert response.status_code == 404
-    assert len(owner.get(endpoint).json()) == 1
     # Stale material must remain removable, and must not prevent unrelated note edits.
     assert save(owner, space, parent, notes="Preserved", attachments=parent["attachments"]).status_code == 200
     parent = next(row for row in owner.get(f"/api/projects/{space}").json()["items"] if row["id"] == parent["id"])
@@ -84,9 +68,6 @@ def test_photo_material_preserves_reader_boundary_and_bridge_roundtrip(monkeypat
     assert bridge.post(path, json=update).json()["revision"] == response.json()["revision"]
     photo_bridge, _ = paired(owner, ["projects", "photos"])
     assert photo_bridge.get(f"/bridge/projects/{space}").json()["project"]["attachments"] == root["attachments"]
-    parent = create(owner, space, space, "Plan")
-    item = create(owner, space, parent["id"], "Check", "analysis")
-    item = save(owner, space, item, goal="Only text").json()
     membership = owner.get(members).json()
     edited = owner.put(members, json={"revision": membership["revision"], "email": user["email"], "role": "editor"})
     assert edited.status_code == 200, edited.text
@@ -97,12 +78,4 @@ def test_photo_material_preserves_reader_boundary_and_bridge_roundtrip(monkeypat
     assert reader.get(f"/api/projects/{space}").status_code == 200
     assert owner.delete(members + f"/{user['id']}", params={"revision": edited.json()["revision"]}).status_code == 200
     assert reader.get(f"/api/projects/{space}").status_code == 404
-    assert (
-        reader.post(
-            f"/api/projects/{space}/items/{item['id']}/runs",
-            json={"revision": item["revision"], "request_id": str(uuid4())},
-        ).status_code
-        == 404
-    )
-    assert owner.get(f"/api/projects/{space}/items/{item['id']}/runs").json() == []
     assert reader.get(f"/api/photos/{photo['id']}").status_code == 404

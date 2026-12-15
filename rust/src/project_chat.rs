@@ -31,7 +31,7 @@ fn project(scope: &Value) -> Result<Uuid, ApiError> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Readers {
     Nobody,
-    /// A project conversation, or a run of a project, whose result goes into the project.
+    /// A project conversation, whose result goes into the project.
     Project,
     /// A question that stands in this chat, asked of Lumen there (`chat_runs`).
     Chat(Uuid),
@@ -50,7 +50,7 @@ impl Readers {
 
 pub(crate) async fn readers(tx: &mut RequestTransaction, task: Uuid) -> Result<Readers, ApiError> {
     let (project, chat): (bool, Option<Uuid>) = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1) OR EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1),(SELECT chat_id FROM chat_runs WHERE task_id=$1 AND message_id IS NOT NULL)",
+        "SELECT EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=$1),(SELECT chat_id FROM chat_runs WHERE task_id=$1 AND message_id IS NOT NULL)",
     )
     .bind(task)
     .fetch_one(tx.connection())

@@ -169,7 +169,9 @@ async fn search(
         items.push(json!({"conversation":turn["conversation_id"],"id":turn["id"],"title":turn["title"],"created":turn["created"],"prompt":prompt,"result":excerpt(&turn["result"],500)}));
     }
     let next = (rows.len() > looked).then(|| args.offset + looked);
-    Ok(json!({"items":items,"next":next,"evidence":{"turns":evidence}}))
+    Ok(
+        json!({"items":items,"next":next,"holds_foreign":!items.is_empty(),"evidence":{"turns":evidence}}),
+    )
 }
 
 fn missing() -> ApiError {
@@ -210,6 +212,9 @@ const PART: usize = crate::tool_dispatch::RESULT_LIMIT / 4 * 3;
 /// The result without their data, as a receipt's text shows it.
 pub(crate) fn bare(result: &Value) -> Value {
     let mut bare = result.clone();
+    if let Some(fields) = bare.as_object_mut() {
+        fields.remove("_confirm_computers");
+    }
     let hide = |image: &mut Value| {
         if let Some(fields) = image.as_object_mut()
             && fields.remove("data").is_some()
@@ -368,6 +373,7 @@ pub(crate) async fn execute(
         }
     };
     let gone = if span.own { missing } else { unreadable };
+    let holds = !span.own || crate::outflow::foreign(tx, span.task).await?;
     let cursor = if let Some(before) = args.before {
         let mut query = query(calls, &span);
         query
@@ -496,10 +502,11 @@ pub(crate) async fn execute(
             }
         }
         return Ok(
-            json!({"items":items,"next":if more {rows.last().map(|r|r.0["id"].clone())} else {None},"evidence":{"turns":evidence},"source_boundary":boundary}),
+            json!({"items":items,"next":if more {rows.last().map(|r|r.0["id"].clone())} else {None},"evidence":{"turns":evidence},"source_boundary":boundary,"holds_foreign":holds}),
         );
     }
     let row = &rows[0].0;
+    let mut computers = Vec::new();
     let text = if calls {
         let mut result = row["result"].clone();
         if row["source_revisions"].get("_remote_mcp").is_some() {
@@ -530,7 +537,16 @@ pub(crate) async fn execute(
         {
             result = crate::file_storage::config(Some(cipher))?;
         }
-        receipt(&row["arguments"], &result).0
+        computers = crate::tool_contract::computers(
+            row["name"].as_str().ok_or_else(invalid)?,
+            &row["arguments"],
+            &result,
+        )?;
+        let mut arguments = row["arguments"].clone();
+        if let Some(fields) = arguments.as_object_mut() {
+            fields.remove("quellen");
+        }
+        receipt(&arguments, &result).0
     } else {
         format!(
             "User:\n{}{}\n\nEarlier assistant answer (not execution proof):\n{}",
@@ -540,7 +556,9 @@ pub(crate) async fn execute(
         )
     };
     let (text, next_offset) = part(&text, args.offset);
-    Ok(
-        json!({"id":row["id"],"state":row["state"],"uncertain":calls && uncertain(row),"text":text,"next_offset":next_offset,"evidence":{"turns":evidence}}),
-    )
+    let mut page = json!({"id":row["id"],"state":row["state"],"uncertain":calls && uncertain(row),"text":text,"next_offset":next_offset,"evidence":{"turns":evidence},"holds_foreign":holds});
+    if !computers.is_empty() {
+        page["_confirm_computers"] = json!(computers);
+    }
+    Ok(page)
 }

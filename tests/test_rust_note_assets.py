@@ -90,7 +90,7 @@ def test_native_note_asset_limits_empty_and_capability(notes_assets):
     assert rust.get(path, headers=dict(native.headers)).status_code == 403
 
 
-@pytest.mark.parametrize('destination', ['s3'], indirect=True)
+@pytest.mark.parametrize('destination', [pytest.param('s3-in-process', id='s3')], indirect=True)
 def test_asset_replay_releases_grant_while_verifying_storage(destination, request, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
@@ -150,7 +150,7 @@ def test_note_asset_upload_rechecks_device_after_slow_body(notes_assets):
         assert not db.execute("SELECT 1 FROM files WHERE sha256=%s AND data_owner=%s", (checksum,user['data_owner'])).fetchone()
 
 
-@pytest.mark.parametrize('destination', ['s3'], indirect=True)
+@pytest.mark.parametrize('destination', [pytest.param('s3-in-process', id='s3')], indirect=True)
 def test_note_asset_download_rechecks_parent_after_storage_io(destination, request, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event

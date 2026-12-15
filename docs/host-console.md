@@ -1,6 +1,6 @@
 # Verwaltung am Host
 
-Die Update-Verwaltung liegt jetzt in Lumen unter **Einstellungen → Server → Updates**.
+Die Update-Verwaltung liegt jetzt in Lumen unter **Einstellungen → Verwaltung → Serverupdates**.
 Der getrennte Rust-Dienst bleibt auch bei einem Neustart der Anwendung erreichbar:
 
 ```sh

@@ -358,8 +358,12 @@ async fn submit(
     }
     crate::translate::limits(tx, &owner).await?;
     let id = Uuid::new_v4();
+    let title = crate::english::say(
+        crate::english::chosen(tx).await?,
+        "Termine aus Mail erkennen",
+    );
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'text_transform','server','[]',$6,$7,NULL,$1,'[]','[]','auto','',false,NULL,false,false)")
-        .bind(id).bind(owner.sql()).bind(actor).bind(prompt.chars().take(100).collect::<String>()).bind(prompt).bind(key).bind(&fingerprint)
+        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(prompt).bind(key).bind(&fingerprint)
         .execute(tx.connection()).await?;
     crate::task_create::mark(tx, id, start).await?;
     sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")

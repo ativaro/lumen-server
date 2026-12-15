@@ -36,10 +36,8 @@ const waiting = new Set([
 function origin(task: Task) {
   return task.delegated_by
     ? "Teilauftrag"
-    : task.routine_id || task.project_kind === "automation"
-    ? "Automation"
-    : task.project_item_id
-      ? "Projekt"
+    : task.routine_id
+      ? "Automation"
       : task.kind === "assistant"
         ? "Gespräch"
         : "Einzelauftrag";
@@ -176,11 +174,7 @@ export function TaskCenter({
     if (
       operation === "rerun" &&
       !confirm(
-        tr(
-          selected.project_item_id
-            ? "Neuen Durchlauf mit der aktuellen Projektfassung starten? Bisherige Ergebnisse bleiben erhalten."
-            : "Neuen Durchlauf starten? Bisherige Ergebnisse bleiben erhalten; angehängter Kontext wird erneut verwendet.",
-        ),
+        tr("Neuen Durchlauf starten? Bisherige Ergebnisse bleiben erhalten; angehängter Kontext wird erneut verwendet."),
       )
     )
       return;
@@ -218,7 +212,7 @@ export function TaskCenter({
         (filter === "waiting" && waiting.has(t.state)) ||
         (filter === "done" && t.state === "completed") ||
         (filter === "failed" && ["failed", "interrupted"].includes(t.state))) &&
-      [t.title, t.routine_name, t.project_item_title]
+      [t.title, t.routine_name]
         .join(" ")
         .toLocaleLowerCase()
         .includes(query.toLocaleLowerCase()),
@@ -230,11 +224,9 @@ export function TaskCenter({
     writable &&
     selected.can_control !== false &&
     !selected.lumens_text &&
-    (selected.actor_id === userId || !!selected.project_item_id) &&
+    selected.actor_id === userId &&
     (terminal.has(selected.state) ||
-      (selected.state === "paused" &&
-        !selected.routine_id &&
-        !selected.project_item_id));
+      (selected.state === "paused" && !selected.routine_id));
   return (
     <>
       <PageTitle
@@ -296,7 +288,7 @@ export function TaskCenter({
           onChange={(e) => setSource(e.target.value)}
         >
           <option value="all">{tr("Jede Herkunft")}</option>
-          {["Gespräch", "Automation", "Projekt", "Teilauftrag", "Einzelauftrag"].map((s) => (
+          {["Gespräch", "Automation", "Teilauftrag", "Einzelauftrag"].map((s) => (
             <option key={s} value={s}>
               {tr(s)}
             </option>
@@ -340,7 +332,7 @@ export function TaskCenter({
                     {t.manual_run ? " · " + tr("Einmalig") : ""}
                   </small>
                   <small>
-                    {t.routine_name || t.project_item_title || time(t.created)}
+                    {t.routine_name || time(t.created)}
                   </small>
                 </span>
               </button>
@@ -387,7 +379,7 @@ export function TaskCenter({
             </p>
             <div className="task-primary-actions">
               {selected.kind === "compose_pdf" && <button onClick={() => openSource("translate")}>{tr("Lumen Compose öffnen")}</button>}
-              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && !selected.delegated_by && (
+              {selected.kind === "assistant" && !selected.routine_id && !selected.delegated_by && (
                 <button onClick={() => openConversation(selected)}>{tr("Zum Gespräch")}</button>
               )}
               {!terminal.has(selected.state) && (
@@ -435,10 +427,7 @@ export function TaskCenter({
                 <dt>{tr("Herkunft")}</dt>
                 <dd>
                   {tr(origin(selected))}
-                  {selected.routine_name || selected.project_item_title
-                    ? " · " +
-                      (selected.routine_name || selected.project_item_title)
-                    : ""}
+                  {selected.routine_name ? " · " + selected.routine_name : ""}
                 </dd>
               </div>
               <div>
@@ -478,23 +467,13 @@ export function TaskCenter({
                 <ArrowUpRight size={15} />
               </button>
             )}
-            {(selected.project_item_id || selected.routine_id) && (
+            {selected.routine_id && (
               <div className="task-origin-actions">
-                <button
-                  onClick={() =>
-                    openSource(
-                      selected.project_item_id ? "projects" : "routines",
-                    )
-                  }
-                >
-                  {tr(
-                    selected.project_item_id
-                      ? "Projekt öffnen"
-                      : "Automation öffnen",
-                  )}
+                <button onClick={() => openSource("routines")}>
+                  {tr("Automation öffnen")}
                   <ArrowUpRight size={15} />
                 </button>
-                {selected.routine_id && selected.routine_enabled != null && (
+                {selected.routine_enabled != null && (
                   <span className="muted">
                     {tr(
                       selected.routine_enabled
@@ -516,7 +495,7 @@ export function TaskCenter({
               </div>
             )}
             <ToolActivity key={"tools-"+selected.id} task={selected} openPart={openTask} />
-            <MemorySources key={"sources-"+selected.id} task={selected} />
+            {!selected.delegated_by && <MemorySources key={"sources-"+selected.id} task={selected} />}
             {selected.error && (
               <p role="alert" className="error">
                 {tr(selected.error)}
@@ -570,7 +549,7 @@ export function TaskCenter({
                 {writable && <DesktopSend fileId={selected.artifact_id} />}
               </div>
             )}
-          {selected.state === "waiting_approval" && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable}/>}
+          {selected.state === "waiting_approval" && !waitsForPart(selected) && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

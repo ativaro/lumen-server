@@ -79,6 +79,9 @@ pub(crate) async fn recall(
     if task["kind"] != "assistant" {
         return Err(invalid());
     }
+    if !task["quellen"].is_null() {
+        return Ok(json!([]));
+    }
     let destination = crate::photo_publish::owner(task)?;
     let owners: Vec<String> = sqlx::query_scalar("WITH source AS (SELECT lumen_data_destinations() AS owner) SELECT owner::text FROM source WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) recipient WHERE NOT EXISTS(SELECT 1 FROM lumen_data_members(source.owner) allowed WHERE allowed.user_id=recipient.user_id))")
         .bind(destination.sql()).fetch_all(tx.connection()).await?;
@@ -279,8 +282,8 @@ pub(crate) async fn listing(
     let task_uri: Uri = format!("/api/tasks/{id}").parse().map_err(|_| invalid())?;
     crate::task_access::reader(&db, &mut tx, &task_uri).await?;
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::List).await?;
-    let source: SqlJson<Value> =
-        sqlx::query_scalar("SELECT context_sources FROM tasks WHERE id=$1")
+    let (source, part): (SqlJson<Value>, bool) =
+        sqlx::query_as("SELECT context_sources,lumen_awaited(tasks) FROM tasks WHERE id=$1")
             .bind(id)
             .fetch_one(tx.connection())
             .await?;
@@ -295,7 +298,7 @@ pub(crate) async fn listing(
             .insert(item["revision"].as_i64().ok_or_else(invalid)?);
     }
     let calls: Vec<SqlJson<Value>> =
-        sqlx::query_scalar("SELECT source_revisions FROM assistant_tool_calls WHERE task_id=$1")
+        sqlx::query_scalar("SELECT source_revisions FROM assistant_tool_calls WHERE task_id=$1 AND state='completed' AND result IS NOT NULL AND result->>'uncertain' IS DISTINCT FROM 'true' AND error IS NULL")
             .bind(id)
             .fetch_all(tx.connection())
             .await?;
@@ -342,11 +345,24 @@ pub(crate) async fn listing(
         let current = refs
             .get(&id)
             .is_some_and(|r| r.len() == 1 && r.contains(&revision));
+        if part
+            && (!current
+                || (!matches!(tx.session.device, Device::Browser)
+                    && !tx.session.capabilities.iter().any(|v| {
+                        v == if row["kind"] == "memory" {
+                            "memory_sync"
+                        } else {
+                            "notes"
+                        }
+                    })))
+        {
+            continue;
+        }
         items.push(json!({"id":id,"title":row["title"],"kind":row["kind"],"revision":revision,"state":if current{"current"}else{"changed"}}));
     }
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::List).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"unavailable":refs.len()-items.len(),"items":items}),
+        json!({"unavailable":if part {0} else {refs.len()-items.len()},"items":items}),
     ))
 }

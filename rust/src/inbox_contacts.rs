@@ -242,7 +242,7 @@ async fn write(
     target: Option<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, slot) = crate::notes::input(
+    let (headers, mut value, slot) = crate::notes::input(
         &db,
         request,
         128 * 1024,
@@ -250,11 +250,20 @@ async fn write(
         "inbox",
     )
     .await?;
+    let origin = if target.is_none() {
+        crate::chat_links::take_origin(&mut value)?
+    } else {
+        None
+    };
     let body: Contact = serde_json::from_value(value).map_err(|_| invalid())?;
+    let id = body.id;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         let mut tx = begin(&db, &headers, &method).await?;
         let value = save_in(&mut tx, body, target).await?;
+        if let Some(message) = origin {
+            crate::chat_links::record(&mut tx, message, "contact", id).await?;
+        }
         tx.commit().await?;
         Ok(value)
     })

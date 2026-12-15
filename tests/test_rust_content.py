@@ -36,10 +36,12 @@ def destination(request, monkeypatch, tmp_path, isolated_database):
         (volume/'.lumen-storage').write_text('rust-download-fixture')
         monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps({'test': {'path': str(volume), 'marker': 'rust-download-fixture'}}))
         config = {'root': 'test'}
-    elif kind == 's3':
+    elif kind in ('s3', 's3-in-process'):
         from urllib.parse import urlsplit
         import boto3
-        url = os.getenv('LUMEN_TEST_S3_URL')
+        # Tests that pause or fault a Moto response need the service in their own process.
+        url = os.getenv('LUMEN_TEST_S3_URL') if kind == 's3' else None
+        kind = 's3'
         if not url:
             from moto.server import ThreadedMotoServer
             service = ThreadedMotoServer(ip_address='127.0.0.1', port=0, verbose=False)

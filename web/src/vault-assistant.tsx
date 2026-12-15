@@ -64,7 +64,7 @@ export function VaultRequestPlan({row}:{row:VaultUseRequest}) {
   </>;
   return <>
     <h4>{row.title}</h4><p>{row.reason}</p>
-    {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
+    {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Erlaubnis. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
     <ol className="vault-request-steps">{(row.action.kind==="http"?row.action.requests:[row.action]).map((step,index)=><li key={index}>
       {!!(step as HttpStep).delay_before_ms&&<small>{tr("Vor diesem Schritt warten:")} {((step as HttpStep).delay_before_ms!/1000).toLocaleString(locale())} s</small>}
       <code>{step.method} {row.origin}{step.path}</code>
@@ -90,7 +90,7 @@ export function VaultTargetApproval({row,refresh}:{row:VaultUseRequest;refresh:(
     <p>{tr("Der Server darf dieses Dienstziel noch nicht erreichen. Es wurden keine Zugangsdaten übertragen und keine Schritte ausgeführt.")}</p>
     <code>{row.origin}</code>
     {row.can_approve_target ? <>
-      <p>{tr("Du kannst als Serververwaltung dieses genaue Ziel dauerhaft zulassen. Den oben gezeigten Ablauf bestätigst du danach separat im Tresor.")}</p>
+      <p>{tr("Du kannst als Serververwaltung dieses genaue Ziel dauerhaft zulassen. Den oben gezeigten Ablauf erlaubst du danach separat im Tresor.")}</p>
       {http&&<label className="vault-notice error"><input type="checkbox" checked={plaintext} disabled={busy} onChange={e=>setPlaintext(e.target.checked)}/>
         {tr("Dieses Ziel verwendet unverschlüsseltes HTTP. Zugangsdaten und Sitzung können im Netzwerk mitgelesen werden. Dieses genaue HTTP-Ziel trotzdem zulassen.")}</label>}
       <button type="button" className="primary" disabled={busy||(http&&!plaintext)} onClick={()=>{
@@ -157,7 +157,7 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
     // Only this explicit button handler may ask the crypto worker for credential fields.
     const http=row.action.kind==="http",mcp=row.action.kind==="mcp";
-    if(http&&row.origin.startsWith("http:")&&!plaintext[row.id])throw Error(tr("Bitte das HTTP-Risiko ausdrücklich bestätigen."));
+    if(http&&row.origin.startsWith("http:")&&!plaintext[row.id])throw Error(tr("Bitte den unverschlüsselten Ablauf ausdrücklich erlauben."));
     const credentials=await worker.call<Record<string,string>>(mcp?"mcpCredentials":http?"httpCredentials":"actionCredentials",row.entry_id,row.origin,...(row.action.kind==="mcp"?[row.action.path]:[]));
     try {
       if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
@@ -174,14 +174,14 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
       <p role="status">{catalogue.entries.length} {tr("Einträge für Lumen sichtbar")}{catalogue.stale?" · "+tr("Verzeichnis veraltet. Bitte entsperren und abgleichen."):""}</p>
     </>:<p>{tr("Nach dem Entsperren werden die sichtbaren Einträge automatisch aktualisiert.")}</p>}
     <p>{tr("Einzelne Einträge kannst du unter Bearbeiten mit „Für Lumen nicht freigeben“ vollständig ausblenden.")}</p>
-    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und bestätigst den angefragten Zugriff im Tresor.")}</small></details>}
+    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und erlaubst den angefragten Zugriff im Tresor.")}</small></details>}
     {error&&<p className="vault-notice error" role="alert">{tr(error)}</p>}
     {requests.filter(row=>!requestId||row.id===requestId).map(row=><article key={row.id} className="vault-use-request">
       <VaultRequestPlan row={row}/>
       {row.state==="pending"&&!row.expired?<>
         {row.action.kind!=="mcp"&&<p>{tr("Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.")}</p>}
         <VaultTargetApproval row={row} refresh={refresh}/>
-        {!worker&&!row.target_approval_required&&<p>{tr("Für die Bestätigung den Tresor oben entsperren.")}</p>}
+        {!worker&&!row.target_approval_required&&<p>{tr("Zum Erlauben den Tresor oben entsperren.")}</p>}
         {row.action.kind==="http"&&row.origin.startsWith("http:")&&<label className="vault-notice error">
           <input type="checkbox" checked={!!plaintext[row.id]} disabled={working}
             onChange={e=>setPlaintext({...plaintext,[row.id]:e.target.checked})}/>

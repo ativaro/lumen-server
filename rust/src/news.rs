@@ -314,7 +314,7 @@ async fn tasks(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 
 /// Notes Lumen may read that changed since the moment.
 async fn notes(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'updated',updated) FROM documents WHERE kind='note' AND NOT deleted AND ai_allowed AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'updated',updated,'holds_foreign',lumen_document_foreign(documents)) FROM documents WHERE kind='note' AND NOT deleted AND ai_allowed AND data_owner=ANY(ARRAY(SELECT lumen_data_destinations())) AND updated>$1::text::timestamptz ORDER BY updated DESC,id LIMIT 200")
         .bind(w.since.to_string()).fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }
@@ -429,10 +429,12 @@ fn fit(findings: &[Value], lists: &[(&str, Vec<Value>)]) -> Value {
     }
 }
 
-/// The caller's own runs that failed since the moment, with the reason the app shows.
+/// The caller's own runs that failed since the moment, with the reason the app shows. A title is the name of a routine or
+/// the beginning of an order, and no mark covers the texts of routines yet: a run of a routine is foreign, any other says what
+/// its family read.
 async fn runs(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'state',state,'error',error,'at',updated) FROM tasks WHERE actor_id=lumen_uid() AND state IN ('failed','interrupted') AND NOT dismissed AND updated>$1::text::timestamptz AND id IS DISTINCT FROM $2 ORDER BY updated DESC,id LIMIT 200")
-        .bind(w.since.to_string()).bind(call.task_id()).fetch_all(call.request.connection()).await?);
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('title',title,'state',state,'error',error,'at',updated,'holds_foreign',routine_id IS NOT NULL OR lumen_run_foreign(id,$3,$4,$5)) FROM tasks WHERE actor_id=lumen_uid() AND state IN ('failed','interrupted') AND NOT dismissed AND updated>$1::text::timestamptz AND id IS DISTINCT FROM $2 ORDER BY updated DESC,id LIMIT 200")
+        .bind(w.since.to_string()).bind(call.task_id()).bind(crate::outflow::always()).bind(crate::tool_contract::names()).bind([crate::outflow::HANDED_MAIL, crate::outflow::HANDED_NOTICE].as_slice()).fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }
 
@@ -543,6 +545,7 @@ async fn told(
             ));
         }
         value[name.as_str()] = area(call, w, name, today).await?;
+        value["holds_foreign"] = json!(holds_foreign(name, &value[name.as_str()]));
         return Ok(value);
     }
     // The overview: how many items each readable area has. An area that cannot be read now
@@ -581,7 +584,19 @@ async fn told(
         areas.insert(name.to_owned(), entry);
     }
     value["areas"] = Value::Object(areas);
+    // Counts and dates only: nothing anyone wrote.
+    value["holds_foreign"] = json!(false);
     Ok(value)
+}
+
+/// Whether what one area delivered holds content that is not the person's: for the notes and the runs it says so on
+/// each item it shows (what a note holds, what a run read); every other area shows text of mail, calendar, projects,
+/// the house, systems and what Lumen recorded from them, and stays foreign.
+fn holds_foreign(area: &str, delivered: &Value) -> bool {
+    match area {
+        "notes" | "runs" => crate::outflow::delivered(&delivered["items"]),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

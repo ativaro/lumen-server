@@ -44,7 +44,7 @@ export function MobileVaultRequest({userId,id}:{userId:string;id:string}) {
     return()=>{controller.abort();clearInterval(timer);document.removeEventListener("visibilitychange",load);};
   },[userId,id,reload]);
   return <section className="mobile-vault-request"><h1>{tr("Lumen Zugriff prüfen")}</h1>
-    <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.")}</p>
+    <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben im Tresor, bis du den Zugriff konkret erlaubst.")}</p>
     {error?<p role="alert">{tr(error)}</p>:request?<VaultRequestContent userId={userId} request={request} shared={shared} persistentUnlock={false} refresh={async()=>setReload(v=>v+1)}/>:<p role="status">{tr("Anfrage wird geprüft …")}</p>}
     <div className="mobile-vault-request-actions">{request?.state==="pending"&&request.target_approval_required&&<button type="button" className="secondary" onClick={()=>{
       void api(`/vault/assistant/requests/${request.id}/decline`,{}).then(()=>setReload(v=>v+1)).catch(e=>setError(e.message));

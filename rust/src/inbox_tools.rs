@@ -104,7 +104,7 @@ pub(crate) async fn fetch(
     part: usize,
     output: std::fs::File,
     limit: u64,
-) -> Result<Value, ApiError> {
+) -> Result<(Value, Value), ApiError> {
     let source = crate::inbox_messages::reference(&mut call.request, message, false).await?;
     call.finish().await?;
     let number = |key: &str| {
@@ -137,7 +137,7 @@ pub(crate) async fn fetch(
         ));
     }
     tx.commit().await?;
-    Ok(value)
+    Ok((value, current))
 }
 
 async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
@@ -151,7 +151,7 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
         .map_err(crate::file_write::io_error)?;
     let output = temporary.try_clone().map_err(crate::file_write::io_error)?;
     let limit = crate::file_upload::quota()?.min(512 * 1024 * 1024);
-    let value = fetch(db, call, proof, args.message_id, args.part, output, limit).await?;
+    let (value, _) = fetch(db, call, proof, args.message_id, args.part, output, limit).await?;
     let name = value["name"].as_str().ok_or_else(invalid)?.to_owned();
     let reading = crate::document_source::capability(&json!({"name":name,"mime":value["mime"]}));
     if !reading.supported {

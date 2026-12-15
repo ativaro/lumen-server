@@ -202,40 +202,6 @@ def test_reader_cannot_control_shared_tasks():
     )
 
 
-def test_project_rerun_checks_current_dependencies_and_retains_project_history(monkeypatch):
-    from test_projects import create as item, save, collection
-    from test_project_automation import schedule
-
-    owner, user = account()
-    space = collection(owner)['id']
-    parent = item(owner, space, space, "Plan")
-    dependency = item(owner, space, parent["id"], "Vorbereitung", "manual")
-    work = item(owner, space, parent["id"], "Regelmäßige Analyse", "automation")
-    work = save(owner, space, work, goal="Erstes Ziel").json()
-    schedule(owner, space, work)
-    run = owner.post(
-        f"/api/projects/{space}/items/{work['id']}/runs",
-        json={"revision": work["revision"], "request_id": str(uuid4())},
-    ).json()
-    run = owner.post("/api/tasks/" + run["id"] + "/cancel").json()
-    work = save(owner, space, work, goal="Neues Ziel", depends=[dependency["id"]]).json()
-    assert restart(owner, run).status_code == 409
-    save(owner, space, dependency, done=True).raise_for_status()
-    fresh = restart(owner, run).json()
-    assert fresh["project_item_id"] == work["id"] and "Neues Ziel" in fresh["prompt"]
-    assert fresh["manual_run"] and fresh["routine_id"] and not fresh["routine_enabled"]
-    seen = []
-    monkeypatch.setattr(
-        "native_worker.respond", lambda task, *args: seen.append(task) or "Vollständiger Bericht"
-    )
-    execute(fresh["id"])
-    finished=owner.get("/api/tasks/"+fresh["id"]).json()
-    assert finished["state"]=="completed",finished.get("error")
-    assert seen[0]["project_run"]
-    runs = owner.get(f"/api/projects/{space}/items/{work['id']}/runs").json()
-    assert len(runs) == 2
-
-
 @pytest.mark.parametrize('change', ['edit', 'withdraw'])
 def test_plain_chat_rerun_rechecks_earlier_turn_sources(monkeypatch, change):
     """A plain retry is a conversation turn: the earlier turns' source receipts are checked as for a new turn."""

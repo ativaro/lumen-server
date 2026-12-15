@@ -9,22 +9,23 @@ import { locale, tr } from "./i18n";
 import "./chat-links.css";
 
 export type Kind = "note" | "file" | "folder" | "project" | "project_task" | "inbox_task" | "event"
-  | "mail" | "conversation" | "recording" | "code" | "system" | "incident" | "bookmark" | "household" | "memory";
+  | "vault_entry" | "contact" | "mail_draft" | "mail" | "conversation" | "recording" | "code" | "system" | "incident" | "bookmark" | "household" | "memory";
 /** A thing as the server lets this person see it; of one they may not see there is only `locked`. */
 export type Card = {
   locked?: boolean; kind?: Kind; id?: string; title?: string; size?: number; done?: boolean; due?: string;
   start?: string; calendar?: string; calendar_id?: string; project_id?: string;
-  sender?: string; url?: string; location?: string; type?: string;
+  owner?: string; sender?: string; url?: string; location?: string; type?: string;
   /** Of a conversation: its newest turn, which opens it. */
   task?: string;
 };
 
 const apps = [
+  { name: "Tresor", icon: "vault", kinds: ["vault_entry"] },
   { name: "Drive", icon: "drive", kinds: ["file", "folder"] },
   { name: "Notes", icon: "wissen", kinds: ["note"] },
   { name: "Kalender", icon: "inbox", kinds: ["event"] },
   { name: "Projekte", icon: "workbench", kinds: ["project", "project_task"] },
-  { name: "Inbox", icon: "inbox", kinds: ["inbox_task", "mail"] },
+  { name: "Inbox", icon: "inbox", kinds: ["inbox_task", "mail", "contact", "mail_draft"] },
   { name: "Gespräche", icon: "search", kinds: ["conversation"] },
   { name: "Audio Studio", icon: "meetings", kinds: ["recording"] },
   { name: "Code & Automation", icon: "code", kinds: ["code"] },
@@ -48,12 +49,15 @@ function when(value: string) {
 function about(card: Card) {
   const task = () => [tr("Aufgabe"), tr(card.done ? "erledigt" : "noch offen"), card.due && when(card.due)].filter(Boolean).join(", ");
   switch (card.kind!) {
+    case "vault_entry": return tr("Sichere Notiz");
     case "note": return tr("Notiz");
     case "file": return card.size === undefined ? tr("Datei") : bytes(card.size);
     case "folder": return tr("Ordner");
     case "project": return tr("Projekt");
     case "project_task": case "inbox_task": return task();
     case "event": return [card.start && when(card.start), card.calendar].filter(Boolean).join(", ");
+    case "contact": return tr("Kontakt");
+    case "mail_draft": return tr("Mail-Entwurf");
     case "mail": return [tr("E-Mail"), card.sender].filter(Boolean).join(", ");
     case "conversation": return tr("Gespräch");
     case "recording": return tr("Aufnahme");
@@ -65,10 +69,15 @@ function about(card: Card) {
     case "memory": return tr("Erinnerung");
   }
 }
-// A Störfall's title is the server's own sentence; every other title is the person's.
-const titleSaid = (card: Card) => card.kind === "incident" ? tr(card.title) : card.title ?? "";
+// A Störfall's title is the server's own sentence. A draft can lose its subject when edited in Inbox.
+const titleSaid = (card: Card) => card.kind === "vault_entry" ? tr("Tresor-Eintrag") : card.kind === "incident" ? tr(card.title)
+  : card.kind === "mail_draft" && !card.title ? tr("Ohne Betreff") : card.title ?? "";
 export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : titleSaid(card);
-export const cardLabel = (card: Card) => `${tr(appOf(card.kind!).name)}: ${titleSaid(card)}`;
+export const cardLabel = (card: Card) => {
+  if (card.kind === "vault_entry") return titleSaid(card);
+  const label = card.kind === "contact" || card.kind === "mail_draft" ? about(card) : tr(appOf(card.kind!).name);
+  return `${label}: ${titleSaid(card)}`;
+};
 export const AppSign = ({ kind, size = 26 }: { kind: Kind; size?: number }) => <AppIcon name={appOf(kind).icon} size={size} />;
 
 /** Shows a page of Lumen; the main view owns the navigation and hears this. */
@@ -78,6 +87,7 @@ export function openPage(page: string, jump: { kind: string; id: string; task?: 
 export function openThing(card: Card) {
   const id = card.id!;
   switch (card.kind!) {
+    case "vault_entry": return openPage("vault", { kind: "vault_entry", id });
     case "note": return openPage("note", { kind: "note", id });
     case "file": return openPage("files", { kind: "file", id });
     case "folder": return openPage("files", { kind: "folder", id });
@@ -85,12 +95,14 @@ export function openThing(card: Card) {
     case "project_task": return openPage("projects", { kind: "project", id: card.project_id!, task: id });
     case "inbox_task": return openPage("inbox", { kind: "inbox_task", id });
     case "event": return openPage("inbox", { kind: "calendar_event", id: card.calendar_id!, task: id });
+    case "contact": return openPage("inbox", { kind: "inbox_contact", id });
+    case "mail_draft": return openPage("inbox", { kind: "inbox_draft", id });
     case "mail": return openPage("inbox", { kind: "inbox_message", id });
     case "conversation": return openPage("conversations", { kind: "conversation", id: card.task ?? id });
     case "recording": return openPage("media", { kind: "record", id });
     case "code": return openPage("code", { kind: "code", id });
     case "system": return openPage("infrastructure", { kind: "system", id });
-    case "incident": return openPage("infrastructure", { kind: "incident", id });
+    case "incident": return openPage("infrastructure", { kind: "incident", id, task: card.owner });
     case "bookmark": return openPage("bookmarks", { kind: "bookmark", id });
     case "household": return openPage("household", { kind: "household", id });
     case "memory": return openPage("memory", { kind: "memory", id });

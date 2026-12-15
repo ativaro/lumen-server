@@ -1,0 +1,42 @@
+{
+  "version": "2.4.6",
+  "commit": "9f37636147b5426080bb14cac524cca7ca71f116",
+  "files": {
+    "LICENSE": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b",
+    "bun.lock": "664f0e3ceda6c75d5b237cf8e4f86496fc80fb5efee3205f5c4aa2ce35ee928d",
+    "package.json": "ca52661d31f30db4ca211c1953b914cf4cb60e699af73be76587e1f42e991d2f",
+    "packages/ai/package.json": "44a7345e05c0e04eed3a87c76302b5a90e4c9c1d13827d43d967c0862ac20e55",
+    "packages/app/package.json": "a0604d7b93fa998f22715d43407439c56645d3dd2f52a761a90a3923758261f7",
+    "packages/cli/package.json": "3731e807a73be577e77fb07007333c5fd3cbfadf7546cfc3dc98ca3af91d1ad1",
+    "packages/cli/script/app-assets.ts": "437ab41890e255cf23047b7ac0be4aecff20cc6f9796f56ad1d74cde802d1c20",
+    "packages/cli/script/build.ts": "bd75b8c0372e14cf7f3127ea8e3fd0782356652ef33cda5f8bd70f6611933d50",
+    "packages/cli/script/opencode-pty.ts": "61b69d49349fb1dd77407f28e6fd55669847a25ca08a32f44373cdad43023291",
+    "packages/cli/script/ripgrep.ts": "18316059ce8a767f51d49ce78756f914f4a9399f4fffb75471d6c56bae143fee",
+    "packages/client/package.json": "43ab269cddb4d14082f89622a5f9dd2bd87c4771602cf4c1a0861e433a9218ee",
+    "packages/codemode/package.json": "8fb271a19c1d1833248cd10f546cedea3f14ab7f1848a70a5c80758a7ca71e18",
+    "packages/core/package.json": "aae1ef8cd86631a93b7eb1d4e73e90fb10bae96577a8557082c0ff2eee0acb94",
+    "packages/core/src/ripgrep/release.ts": "45208ff0450bc4e620c4bc003265fe0845c646870f7136acf2f35b2be8aa0cce",
+    "packages/gui-plugins/package.json": "f3978296420e93ebe3079031994e62ec481df4db90e42198ecfdc25bd4897243",
+    "packages/latex/package.json": "6107d2a19455423d2ff1d55e29bc8cb9c92389b08944f92bc2794ab3f0cbcc62",
+    "packages/merman/package.json": "ba4a0a69d4be3b91ebf01796d098bc3e5e1f9200b1f95e646d33907512882c39",
+    "packages/patchmark/package.json": "35a8ef970079f42e31a2e43a8b6ee6e285ed845d557201cc87f4f690d8e6e97b",
+    "packages/plugin-browser/package.json": "3ba7015a6326b89341d0fa5837efe44fdea025f62e7ac60735fdeae02c2f5fec",
+    "packages/plugin/package.json": "304c3a0d049f028b262aa739740795ccaae88143189f6459ea03b4ae05546ff5",
+    "packages/protocol/package.json": "e2066eea283e30129710cf7649017e4f6595d9ae2c8104daaf0975f5a1c494df",
+    "packages/schema/package.json": "d9a3c3256d8b4700f037013721741a1e9eb452aae65530f63f5ec059fecd1891",
+    "packages/server/package.json": "f4bde46e6a6206165231e0c1e0631bca87be51833a9db401c2acfa64af4cfe11",
+    "packages/session-ui/package.json": "a98d3d8ca4655b8446d98a0043087e7195dcfef52b684a7811cb5e196487742f",
+    "packages/simulation/package.json": "bd2f941ea629845d8dab9ebebb08bda8312c3e42af1af33e5a23c155347a659d",
+    "packages/theme/package.json": "4e8797dd435e157298e60fbd3637f165f73293ea04c0f607d8b748966b57476a",
+    "packages/tui/package.json": "c87d0558ff9caddeee17567b65ac9d0f6b699741647a4ff8fd12aa7f474eb648",
+    "packages/ui/package.json": "bf20dacf894539883a3349e72bab989c9dda62627a6666f9dc94c3f2084c44f1",
+    "packages/util/package.json": "3e7bcf2a674e9c67bdcfe68e4557bfdb567a484606db7662c0ec2978c3a3c4d6"
+  },
+  "release": {
+    "archive_bytes": 133727913,
+    "archive_sha256": "fea03236fe825c9fcdebe879dc227d88031580656769fb38742ccdd7cce90fa9",
+    "binary_bytes": 273434800,
+    "binary_sha256": "0ca5e1a52f4854d8c75b60bd10de1bcde087defbde90f1344e6d65dd0c242971",
+    "manifest_sha256": "75359379247bd7ab337d324a8ebb6271bbfdd2d5317adb3f3a5f2e43b551df61"
+  }
+}

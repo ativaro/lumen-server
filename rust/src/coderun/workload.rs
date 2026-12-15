@@ -284,6 +284,17 @@ impl Jobs {
         directory: &Path,
         title: Option<&str>,
     ) -> Outcome<String> {
+        self.start_in(command, directory, title, false)
+    }
+
+    /// `start`, and with `offline` the launcher gives the command no network.
+    pub(crate) fn start_in(
+        &self,
+        command: &str,
+        directory: &Path,
+        title: Option<&str>,
+        offline: bool,
+    ) -> Outcome<String> {
         let root = std::fs::canonicalize(&self.directory)?;
         let cwd = std::fs::canonicalize(directory)?;
         if !cwd.starts_with(&root) {
@@ -297,7 +308,7 @@ impl Jobs {
         let port = state.policy["ports"]["PORT"]
             .as_u64()
             .ok_or_else(|| Failure::value("Project port is missing"))?;
-        let environment = [
+        let mut environment = Vec::from([
             ("PATH", "/usr/local/bin:/usr/bin:/bin".to_owned()),
             ("LANG", "C.UTF-8".to_owned()),
             ("LUMEN_CODE_DIRECTORY", root.display().to_string()),
@@ -312,8 +323,14 @@ impl Jobs {
                 "LUMEN_CODE_RECEIPT",
                 path.with_extension("receipt.json").display().to_string(),
             ),
-        ]
-        .map(|(name, value)| (name.to_owned(), value));
+        ]);
+        if offline {
+            environment.push(("LUMEN_CODE_OFFLINE", "1".to_owned()));
+        }
+        let environment: Vec<_> = environment
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
         if state.room(&self.logs, metadata, None) < metadata {
             return Err(Failure::http(503, OCCUPIED));
         }

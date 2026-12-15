@@ -420,7 +420,7 @@ def test_native_begin_input_boundaries_and_replacement_revision(resume, request)
     assert rust.get(base + other, headers=headers).status_code == 409
 
 
-@pytest.mark.parametrize("destination", ["s3"], indirect=True)
+@pytest.mark.parametrize("destination", [pytest.param("s3-in-process", id="s3")], indirect=True)
 @pytest.mark.parametrize("staged", [False, True])
 def test_project_revocation_is_fenced_until_native_publication(resume, request, monkeypatch, staged):
     import concurrent.futures

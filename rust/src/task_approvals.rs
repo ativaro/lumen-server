@@ -15,7 +15,7 @@ use sqlx::types::Json as SqlJson;
 /// must not confirm a proposal, a draft or a service call for her; her desktop does, with its own key.
 pub(crate) const KEY_NEEDED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "Eine Bestätigung gilt nur mit dem Schlüssel der Person. Bitte die Desktop-Anwendung einmal neu verbinden (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).",
+    "Eine Erlaubnis gilt nur mit dem Schlüssel der Person. Bitte die Desktop-Anwendung einmal neu verbinden (Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte „Verbindung wiederherstellen“).",
 );
 
 /// The same with her key once her confirmation of that desktop is over (`devices.confirmed_until`).
@@ -84,7 +84,7 @@ pub(crate) async fn list(
     }
     let proposals:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind','proposal','id',id,'title',title,'body',body,'before',before) FROM proposals WHERE task_id=$1 AND state='pending' AND expires>clock_timestamp() ORDER BY created,id").bind(id).fetch_all(tx.connection()).await?;
     let calls:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('kind','call','id',c.id,'operation',c.operation,'body',c.body,'title',s.title,'origin',s.origin) FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.user_id=lumen_uid() AND c.state='pending' AND c.expires>clock_timestamp() AND NOT s.revoked ORDER BY c.created,c.id").bind(id).fetch_all(tx.connection()).await?;
-    let tools = crate::tool_approval::pending(&mut tx, id).await?;
+    let tools = crate::tool_approval::pending(&mut tx, id, false).await?;
     let values = proposals
         .into_iter()
         .chain(calls)

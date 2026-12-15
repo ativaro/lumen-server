@@ -1,4 +1,5 @@
 //! One causal chain and rolling budget for all automatic admissions.
+use crate::taskexec_engine::LIMITS;
 use crate::{
     access::RequestTransaction,
     api::{ApiError, invalid},
@@ -89,8 +90,8 @@ pub(crate) async fn burst(
     Ok(true)
 }
 /// What the budget counts, for the root `r` of a task (`lumen_root`): a run Lumen began by itself, a routine, a schedule,
-/// measurement or event of the Infrastructure app, an automation step of the background. A subtask counts as one run of
-/// the root it was handed work by.
+/// measurement or event of the Infrastructure app, an automation step of the background. A subtask counts for the root it
+/// was handed work by.
 macro_rules! automatic {
     () => {
         "(r.routine_id IS NOT NULL AND r.kind='assistant' OR r.idempotency_key LIKE 'infrastructure-schedule:%' OR r.idempotency_key LIKE 'infrastructure-metric:%' OR r.idempotency_key LIKE 'infrastructure-event:%' OR r.idempotency_key LIKE 'block:%' AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.owner_id=r.actor_id AND NOT b.testing AND b.id=CASE WHEN split_part(r.idempotency_key,':',2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(r.idempotency_key,':',2)::uuid END AND b.value->'event'->>'background'='true'))"
@@ -107,52 +108,126 @@ pub(crate) async fn counted(tx: &mut RequestTransaction, task: Uuid) -> Result<b
     .fetch_one(tx.connection())
     .await?)
 }
-/// The account's rolling budget: automatically started model runs in the last 24 hours against the
-/// person's limit, and the subtasks they handed work to (each is a model run of its own). Manual runs, plain reminders
-/// and model-free routine reports take no place.
+/// What an unfinished run holds back of the budget: as much as one run may use (`taskexec_engine::LIMITS`). It is settled to
+/// what the run used when the run ends, so that runs begun at the same moment, before any of them has used anything, cannot
+/// overdraw the budget together.
+const RUN: i64 = LIMITS.tokens as i64;
+/// What a counted run costs at least. A run that reported no counters, or ended at once, is not free: one step with tools
+/// carries 20 000 to 50 000 tokens (`taskexec_engine::LIMITS`), so a loop of runs that fail at once still fills the budget.
+pub(crate) const LEAST: i64 = 20_000;
+/// The budget of a person who has not chosen one, and the most a person may choose: 96 and 512 runs of at most `RUN` each.
+/// That is the ceiling of text the budget had when it counted 96 and 512 started runs, now counted in what is spent.
+const DEFAULT: i64 = 96 * RUN;
+const MAX: i64 = 512 * RUN;
+/// The largest budget the settings table accepts (`automatic_model_preferences.daily_tokens`).
+const LARGEST: i64 = 1_000_000_000_000;
+
+/// The tokens a task used so far, its answer and the learning pass after it, as the engine records them at every step.
+macro_rules! spent {
+    () => {
+        "coalesce((t.engine_trace#>>'{spent,tokens}')::bigint,0)+coalesce((t.engine_trace#>>'{learning,spent,tokens}')::bigint,0)"
+    };
+}
+
+/// One run the budget counts: when it began, what it used (never less than `LEAST`) and what it still holds back (an
+/// unfinished run up to `RUN`, a finished one nothing).
+struct Charge {
+    created: Timestamp,
+    used: i64,
+    held: i64,
+}
+
+/// The counted runs of the person in the last 24 hours, newest first. `only` narrows them by a condition on the root `r`;
+/// it is a text of the program (never of a person), which is why the query may be put together.
+async fn charges(
+    tx: &mut RequestTransaction,
+    user: Uuid,
+    only: &'static str,
+) -> Result<Vec<Charge>, ApiError> {
+    let sql = format!(
+        "SELECT to_jsonb(t.created)#>>'{{}}',greatest(x.s,$2),CASE WHEN t.state=ANY($4) THEN 0 ELSE greatest($3-greatest(x.s,$2),0) END FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) CROSS JOIN LATERAL (SELECT {} AS s) x WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND {} {} ORDER BY t.created DESC",
+        spent!(),
+        automatic!(),
+        only
+    );
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(user)
+        .bind(LEAST)
+        .bind(RUN)
+        .bind(crate::wake::TERMINAL.to_vec())
+        .fetch_all(tx.connection())
+        .await?;
+    rows.into_iter()
+        .map(|(created, used, held)| {
+            Ok(Charge {
+                created: created.parse().map_err(|_| invalid())?,
+                used,
+                held,
+            })
+        })
+        .collect()
+}
+
+/// When the budget has room again: the newest runs, added up, reach the limit at some run; once that one leaves the last
+/// 24 hours, the newer ones alone are under it. `None` while the runs have not reached the limit.
+fn frees(rows: &[Charge], limit: i64) -> Result<Option<Timestamp>, ApiError> {
+    let mut sum = 0i64;
+    for run in rows {
+        sum = sum.saturating_add(run.used.saturating_add(run.held));
+        if sum >= limit {
+            return run
+                .created
+                .checked_add(SignedDuration::from_secs(86400))
+                .map(Some)
+                .map_err(|_| invalid());
+        }
+    }
+    Ok(None)
+}
+
+/// When the runs of the person that match `only` (a condition on the root `r`) have used `limit` tokens of the last 24 hours
+/// and when they have room again; `None` while they have not.
+pub(crate) async fn full_until(
+    tx: &mut RequestTransaction,
+    only: &'static str,
+    limit: i64,
+) -> Result<Option<Timestamp>, ApiError> {
+    let user = tx.session.id;
+    let rows = charges(tx, user, only).await?;
+    frees(&rows, limit)
+}
+
+/// The account's rolling budget: the tokens that the automatically started model runs of the last 24 hours used (and an
+/// unfinished one still may use) against the person's limit. A subtask is a run of its own and counts by its own tokens.
+/// Manual runs, plain reminders and model-free routine reports take nothing. A run starts only while `remaining` is above
+/// zero; every producer of automatic runs asks this one place.
 pub(crate) async fn budget(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_MAX", 512)?;
-    let default = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_BUDGET", 96)?;
-    if !(1..=4096).contains(&max) || !(1..=4096).contains(&default) {
+    let max = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_TOKENS_MAX", MAX)?;
+    let default = crate::photo_submit::limit("LUMEN_AUTOMATIC_MODEL_TOKENS", DEFAULT)?;
+    if !(1..=LARGEST).contains(&max) || !(1..=LARGEST).contains(&default) {
         return Err(ApiError(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             "Das automatische Auftragsbudget ist ungültig konfiguriert.",
         ));
     }
     let user = tx.session.id;
-    let preference: Option<(i32, i32)> = sqlx::query_as(
-        "SELECT daily_limit,revision FROM automatic_model_preferences WHERE user_id=$1",
+    let preference: Option<(Option<i64>, i32)> = sqlx::query_as(
+        "SELECT daily_tokens,revision FROM automatic_model_preferences WHERE user_id=$1",
     )
     .bind(user)
     .fetch_optional(tx.connection())
     .await?;
     let (limit, revision) = preference
-        .map(|(l, r)| (i64::from(l), r))
+        .map(|(tokens, revision)| (tokens.unwrap_or(default), revision))
         .unwrap_or((default, 0));
     let total = limit.min(max);
-    let rows: Vec<String> = sqlx::query_scalar(concat!(
-        "SELECT to_jsonb(t.created)#>>'{}' FROM tasks t JOIN tasks r ON r.id=lumen_root(t.id) WHERE t.actor_id=$1 AND t.created>now()-interval '24 hours' AND NOT r.manual_run AND ",
-        automatic!(),
-        " ORDER BY t.created DESC LIMIT $2"
-    ))
-    .bind(user)
-    .bind(total)
-    .fetch_all(tx.connection())
-    .await?;
-    let resumes = rows
-        .get((total - 1) as usize)
-        .map(|v| {
-            let created = v.parse::<Timestamp>().map_err(|_| invalid())?;
-            Ok::<_, ApiError>(crate::routine_clock::timestamp(
-                created
-                    .checked_add(SignedDuration::from_secs(86400))
-                    .map_err(|_| invalid())?,
-                jiff::tz::TimeZone::UTC,
-            ))
-        })
-        .transpose()?;
+    let rows = charges(tx, user, "").await?;
+    let used: i64 = rows.iter().map(|run| run.used).sum();
+    let held: i64 = rows.iter().map(|run| run.held).sum();
+    let resumes =
+        frees(&rows, total)?.map(|at| crate::routine_clock::timestamp(at, jiff::tz::TimeZone::UTC));
     Ok(
-        json!({"limit":total,"remaining":(total-rows.len() as i64).max(0),"resumes_at":resumes,"daily_limit":total,"max_limit":max,"revision":revision}),
+        json!({"limit":total,"used":used,"remaining":(total-used-held).max(0),"resumes_at":resumes,"max_limit":max,"revision":revision}),
     )
 }
 pub(crate) async fn admitted(tx: &mut RequestTransaction, row: &Value) -> Result<bool, ApiError> {
@@ -189,6 +264,43 @@ pub(crate) async fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(hours: i64, used: i64, held: i64) -> Charge {
+        Charge {
+            created: Timestamp::UNIX_EPOCH + SignedDuration::from_hours(hours),
+            used,
+            held,
+        }
+    }
+
+    /// `frees`, with an `ApiError` (which has no `Debug`) turned into a failure of the test.
+    fn room(rows: &[Charge], limit: i64) -> Option<Timestamp> {
+        frees(rows, limit).unwrap_or_else(|_| panic!("the day of a run is out of range"))
+    }
+
+    #[test]
+    fn the_budget_has_room_again_when_the_run_that_fills_it_has_left_the_day() {
+        // Newest first: 7, 4 and 1 million. The two newest reach 10 million, the oldest never matters: it leaves first.
+        let rows = [
+            run(9, 7_000_000, 0),
+            run(5, 4_000_000, 0),
+            run(1, 1_000_000, 0),
+        ];
+        let at = room(&rows, 10_000_000).unwrap();
+        assert_eq!(at, rows[1].created + SignedDuration::from_secs(86400));
+        // Exactly at the limit counts as full, one token below it does not.
+        assert!(room(&rows[..1], 7_000_000).is_some());
+        assert!(room(&rows[..1], 7_000_001).is_none());
+        assert!(room(&[], 1).is_none());
+        // What an unfinished run holds counts like what it used.
+        assert!(room(&[run(1, 20_000, RUN - 20_000)], RUN).is_some());
+    }
+
+    #[test]
+    fn the_default_and_the_most_are_the_old_count_in_runs_of_the_size_of_one_run() {
+        assert_eq!((RUN, DEFAULT, MAX), (5_000_000, 480_000_000, 2_560_000_000));
+        const { assert!(LEAST < RUN && MAX < LARGEST) };
+    }
     #[test]
     fn a_causal_loop_and_a_long_chain_are_distinct() {
         let actor = Uuid::from_u128(1);

@@ -1,6 +1,6 @@
 async page => {
-  // Forwarding (chat-forward): every message has "Weiterleiten" in its menu; the dialog lists the person's chats, names only the chat and
-  // a key, says what happened, keeps the key when it is tried again, and the new message says whose words they are (the group only
+  // Forwarding (chat-forward): one or several messages, existing chats and new people, direct navigation. The page sends ids
+  // and a stable key, also when an answer is lost and a person becomes a chat. Each copy says whose words they are (the group only
   // where the viewer has it); a forwarded message of one's own cannot be changed; nothing sideways at 390 px; contrast in the four themes.
   // Mocked API, no server.
   const origin=new URL(page.url()).origin;
@@ -8,7 +8,7 @@ async page => {
   await page.unrouteAll({behavior:'wait'});
   const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[];
   const person=(id,name)=>({id:'40000000-0000-4000-8000-00000000000'+id,name,email:name.toLowerCase()+'@test.invalid',csrf:'synthetic-'+id,admin:false});
-  const anna=person(1,'Anna'),ben=person(2,'Ben'),cleo=person(3,'Cleo');
+  const anna=person(1,'Anna'),ben=person(2,'Ben'),cleo=person(3,'Cleo'),dora=person(4,'Dora');
   const names=Object.fromEntries([anna,ben,cleo].map(row=>[row.id,row.name]));
   const member=row=>({id:row.id,since:0,read:0,delivered:0});
   const kitchen='60000000-0000-4000-8000-000000000001',planning='60000000-0000-4000-8000-000000000002',talk='60000000-0000-4000-8000-000000000003',strange='60000000-0000-4000-8000-000000000009';
@@ -33,19 +33,32 @@ async page => {
     [talk]:[say(8,cleo,'Bis später.')],
   };
   page.on('pageerror',e=>errors.push(e.message));
-  let refuse=0;
+  let refuse=0,lose=0;const stored=new Set();
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
     const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
     const send=json=>route.fulfill({json});
+    if(path==='/api/chats/people')return send({people:[ben,cleo,dora].map(({id,name})=>({id,name}))});
     if(path==='/api/status')return send({ready:true});
     if(path==='/api/me')return send({user:anna,can_create:true});
     if(path==='/api/chats'&&method==='GET')return send({chats:Object.values(heads).map(head=>({...head,unread:0,last:messages[head.id].at(-1)})),names});
-    const forward=path.match(/^\/api\/chats\/([^/]+)\/messages\/([^/]+)\/forward$/);
+    const forward=path.match(/^\/api\/chats\/([^/]+)\/forward$/);
     if(forward&&method==='POST'){
-      posts.push({from:forward[1],message:forward[2],body:request.postDataJSON(),csrf:request.headers()['x-lumen-csrf']});
+      posts.push({from:forward[1],body:request.postDataJSON(),csrf:request.headers()['x-lumen-csrf']});
       if(refuse>0){refuse--;return route.fulfill({status:404,json:{detail:'Chat nicht gefunden.'}});}
-      return send({seq:99});
+      const body=request.postDataJSON();
+      let to=body.to;
+      if(body.person){
+        to='60000000-0000-4000-8000-000000000004';
+        heads[to]={id:to,kind:'direct',name:'',icon:'',muted:false,members:[anna,dora].map(member)};
+        names[dora.id]=dora.name;messages[to]??=[];
+      }
+      for(const original of messages[forward[1]].filter(row=>body.messages.includes(row.id)&&!stored.has(to+body.key))){
+        messages[to].push({...original,id:crypto.randomUUID(),seq:99+messages[to].length,sender:anna.id,key:body.key,forwarded:original.forwarded??{sender:original.sender,chat:forward[1]}});
+      }
+      stored.add(to+body.key);
+      if(lose>0){lose--;return route.abort('failed');}
+      return send({to,seqs:[99]});
     }
     const room=Object.keys(heads).find(id=>path==='/api/chats/'+id);
     if(room&&method==='GET')return send({...heads[room],admin:false,messages:messages[room],reactions:[],links:[],names,pins:[],older:false,more:false,runs:[]});
@@ -108,9 +121,10 @@ async page => {
       const dialog=page.locator('dialog.ch-dialog');
       await dialog.waitFor();
       assert(await dialog.getByRole('heading',{name:'Weiterleiten an …'}).count()===1,'Dialog is titled');
+      await dialog.getByRole('button',{name:'Dora',exact:true}).waitFor();
       const targets=await dialog.locator('.ch-people button > span:last-child').allInnerTexts();
-      assert(JSON.stringify(targets.map(t=>t.trim()))===JSON.stringify(['Küche','Planung','Cleo']),'The chats of the person, each once: '+JSON.stringify(targets));
-      assert(await dialog.getByRole('searchbox').count()===0,'No search with few chats');
+      assert(JSON.stringify(targets.map(t=>t.trim()))===JSON.stringify(['Küche','Planung','Cleo','Ben','Dora']),'The chats of the person, each once: '+JSON.stringify(targets));
+      assert(await dialog.getByRole('searchbox',{name:'Chat oder Person suchen'}).count()===1,'Search finds chats and people');
       assert(await dialog.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}),'The dialog is on the screen');
       assert(await dialog.locator('.ch-people button').evaluateAll(list=>list.every(e=>e.getBoundingClientRect().height>=32)),'Targets are big enough to hit');
       if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/${process.env.BILDNAME||'weiterleiten'}-auswahl-${theme}-${label}.png`});
@@ -124,7 +138,8 @@ async page => {
         await dialog.getByRole('button',{name:/Planung/}).click();
         await dialog.waitFor({state:'detached'});
         assert(posts.length===2&&posts[0].body.key===posts[1].body.key&&/^[0-9a-f-]{36}$/.test(posts[0].body.key),'Same key on the second try: '+JSON.stringify(posts));
-        assert(JSON.stringify(Object.keys(posts[1].body).sort())==='["key","to"]'&&posts[1].body.to===planning&&posts[1].from===kitchen&&posts[1].message===messages[kitchen][1].id&&posts[1].csrf==='synthetic-1','Only the chat and a key, from this chat and this message, with the page\'s token: '+JSON.stringify(posts[1]));
+        assert(JSON.stringify(Object.keys(posts[1].body).sort())==='["key","messages","to"]'&&posts[1].body.to===planning&&posts[1].from===kitchen&&posts[1].body.messages[0]===messages[kitchen][1].id&&posts[1].csrf==='synthetic-1','Only the chat and a key, from this chat and this message, with the page\'s token: '+JSON.stringify(posts[1]));
+        assert(await page.locator('.ch-head h2').innerText()==='Planung','The target opens immediately');
         assert((await page.locator('.ch-status').last().innerText())==='Weitergeleitet an „Planung“.','Says where it went: '+await page.locator('.ch-status').last().innerText());
       } else {
         await dialog.getByRole('button',{name:'Abbrechen'}).click();
@@ -140,11 +155,48 @@ async page => {
   const article=await menuOf('Der Plan steht');
   await article.getByRole('button',{name:'Weiterleiten',exact:true}).click();
   const dialog=page.locator('dialog.ch-dialog');await dialog.waitFor();
-  await dialog.getByRole('searchbox',{name:'Chat suchen'}).fill('gruppe 7');
+  await dialog.getByRole('searchbox',{name:'Chat oder Person suchen'}).fill('gruppe 7');
   assert(JSON.stringify((await dialog.locator('.ch-people button > span:last-child').allInnerTexts()).map(t=>t.trim()))==='["Gruppe 7"]','The search narrows the list');
   await dialog.getByRole('button',{name:/Gruppe 7/}).dblclick();
   await dialog.waitFor({state:'detached'});
   assert(posts.length===1,'A double click forwards once: '+posts.length);
+  // Select in reverse click order: both ids are sent together, and the target opens on a phone.
+  await open(/Küche/,{width:390,height:844});
+  let chosen=await menuOf('Der Plan steht');
+  await chosen.getByRole('button',{name:'Nachrichten auswählen',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Nachricht auswählen: Wer bringt das Brot mit?'}).check();
+  assert(await page.locator('.ch-selection').innerText().then(text=>text.includes('2 ausgewählt')),'Selection counts both messages');
+  assert(await page.getByRole('checkbox').count()===6,'Every ordinary message can be selected');
+  if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/weiterleiten-mehrfach-390.png`});
+  await page.locator('.ch-selection').getByRole('button',{name:'Weiterleiten',exact:true}).click();
+  await dialog.getByRole('searchbox').fill('Dora');
+  posts.length=0;lose=1;
+  await dialog.getByRole('button',{name:'Dora',exact:true}).click();
+  await dialog.getByRole('alert').waitFor();
+  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  await dialog.locator('ul').first().getByRole('button',{name:'Dora',exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'Dora',exact:true}).click();
+  await dialog.waitFor({state:'detached'});
+  assert(posts.length===2&&posts[0].body.person===dora.id&&posts[0].body.messages.length===2,'A selection to a new person and its retry');
+  assert(posts[0].body.key===posts[1].body.key&&!!posts[1].body.to,'The retry keeps the key after the new chat appears');
+  assert(messages[posts[1].body.to].length===2,'The lost response retry makes no duplicate');
+  await page.locator('.ch-head h2').filter({hasText:'Dora'}).waitFor();
+  assert(await page.locator('.ch-selection').count()===0,'Selection clears after forwarding');
+  assert((await page.locator('.ch-stream').innerText()).includes('Wer bringt das Brot mit?'),'The destination shows the forwarded message');
+  if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/weiterleiten-ziel-390.png`});
+  // Empty selection cannot send, cancelling the destination keeps it; switching rooms clears it.
+  await open(/Küche/,{width:390,height:844});
+  chosen=await menuOf('Der Plan steht');
+  await chosen.getByRole('button',{name:'Nachrichten auswählen',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Nachricht auswählen: Der Plan steht.'}).uncheck();
+  assert(await page.locator('.ch-selection button').first().isDisabled(),'An empty selection cannot send');
+  await page.getByRole('checkbox',{name:'Nachricht auswählen: Der Plan steht.'}).check();
+  await page.locator('.ch-selection').getByRole('button',{name:'Weiterleiten',exact:true}).click();
+  await dialog.getByRole('button',{name:'Abbrechen'}).click();
+  assert(await page.getByRole('checkbox',{name:'Nachricht auswählen: Der Plan steht.'}).isChecked(),'Cancel preserves the selection');
+  await page.getByRole('button',{name:'Zurück zur Chatliste'}).click();
+  await page.locator('.ch-rows').getByRole('button',{name:/Planung/}).first().click();
+  assert(await page.locator('.ch-selection').count()===0,'Changing chats clears the selection');
   // English.
   await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
   await page.evaluate(()=>localStorage.setItem('lumen-language','en'));
@@ -153,6 +205,18 @@ async page => {
   assert(english[0]==='Forwarded from Cleo in “Planung”'&&english[2]==='Forwarded from Ben','English origin lines: '+JSON.stringify(english));
   const again=await menuOf('Der Plan steht');
   assert(await again.getByRole('button',{name:'Forward',exact:true}).count()===1,'English menu entry');
+  await again.getByRole('button',{name:'Select messages',exact:true}).click();
+  assert((await page.locator('.ch-selection').innerText()).includes('1 selected'),'English selection');
+  await page.locator('.ch-selection').getByRole('button',{name:'Forward',exact:true}).click();
+  assert(await dialog.getByRole('searchbox',{name:'Find a chat or person'}).count()===1,'English target search');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
+  for(const width of [320,768,1024,1440]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No sideways layout at '+width);
+    await page.locator('.ch-selection').getByRole('button',{name:'Forward',exact:true}).click();
+    assert(await dialog.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth}),'Dialog fits at '+width);
+    await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
+  }
   assert(!errors.length,'No page error: '+errors.join('|'));
   results.passed=true;
   return results;

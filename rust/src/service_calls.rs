@@ -69,7 +69,7 @@ impl Caller {
         if operation(&cfg, call)?["method"] != "GET" {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "Schreibaktion benötigt deine Browserbestätigung.",
+                "Eine Schreibaktion erlaubst du im Browser.",
             ));
         }
         crate::task_read::audience(
@@ -220,7 +220,7 @@ pub(crate) async fn execute(
         if read_only && !read {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "Schreibaktion benötigt deine Browserbestätigung.",
+                "Eine Schreibaktion erlaubst du im Browser.",
             ));
         }
         let actor = tx.session.id;
@@ -448,8 +448,16 @@ pub(crate) async fn lapse(db: &Database) -> Result<(usize, usize), ApiError> {
         .fetch_all(&mut *tx).await?;
     let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM service_calls WHERE state='executing' AND started<now()-interval '2 minutes'")
         .fetch_all(&mut *tx).await?;
+    // Apply the existing expiry rules to the plans a task waits for even when nobody opens the app.
+    let plan_owners: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT p.user_id FROM infrastructure_proposals p JOIN tasks t ON t.id=p.task_id JOIN users u ON u.id=p.user_id WHERE u.active AND t.state='waiting_approval' AND p.task_generation=t.generation AND (p.state='pending' AND p.expires<=clock_timestamp() OR p.state='executing')")
+        .fetch_all(&mut *tx).await?;
     tx.commit().await?;
     let mut declined = crate::tool_approval::expire(db).await?;
+    for owner in plan_owners {
+        let mut tx = db.mcp_actor(owner).await?;
+        crate::infrastructure_changes::expire(&mut tx).await?;
+        tx.commit().await?;
+    }
     for (id, user, ended) in due {
         let result = if ended {
             json!({"reason": ENDED})

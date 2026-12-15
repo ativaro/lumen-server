@@ -228,7 +228,7 @@ def test_a_run_that_was_handed_foreign_content_is_guarded_from_its_first_step(is
     # An earlier turn of the conversation was handed them.
     first = running_task(user, attachments=attached)
     assert guarded(running_task(user, conversation_id=first["conversation_id"]))
-    # A run of the Infrastructure app, before it read anything: its first context names what systems delivered.
+    # An old Infrastructure run without origin evidence may already have received the list of systems.
     app = running_task(user)
     with connection() as db:
         db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (app["id"], user["id"]))

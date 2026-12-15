@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Manuell: benutzt die installierte Lumen-Version (Engine); Agenten starten es nicht in Prüfläufen.
+import json
 import os
 from dotenv import dotenv_values
 from pathlib import Path
@@ -18,7 +19,8 @@ os.environ.setdefault(
 )
 os.environ.setdefault("LUMEN_ORIGIN", "http://127.0.0.1:18670")
 os.environ.setdefault("LUMEN_COOKIE_SECURE", "false")
-local_engine = Path.home() / ".local/share/lumen/engine/1.18.34/opencode"
+engine_version = json.loads((ROOT / "deploy/engine/upstream.json").read_text())["version"]
+local_engine = Path.home() / ".local/share/lumen/engine" / engine_version / "opencode"
 if local_engine.exists():
     os.environ.setdefault("LUMEN_OPENCODE_BIN", str(local_engine))
 command = sys.argv[1] if len(sys.argv) > 1 else "serve"

@@ -210,6 +210,32 @@ def test_after_private_and_foreign_content_nobody_watching_calls_no_service(isol
     assert len(peer["metadata_requests"]) == 1
 
 
+def printed(task, arguments):
+    """A completed command of the run, as its receipt keeps it."""
+    with connection() as db:
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished,delivered_foreign)
+            SELECT %s,id,data_owner,actor_id,'lumen_computer_run',%s,%s,'completed',now(),false FROM tasks WHERE id=%s""",
+                   (uuid4(), Jsonb(arguments), Jsonb({"output": "Inhalt"}), task["id"]))
+
+
+@modern
+def test_what_a_command_prints_on_her_own_computer_is_private_for_the_closing_after_foreign_content(isolated_database, service_fixture, peer, rust_server):
+    """The shell of Lumen's own server holds nothing of hers (`reads_private` false); her computer does. Alone it closes nothing."""
+    owner, user, service = service_fixture(always=True)
+    read = dict(service_id=service["id"], operation="status")
+    hers, hers_alone, server, web = (running(task_with(owner, service), watched=False) for _ in range(4))
+    printed(hers, dict(command="cat Notizen.txt", computer=str(uuid4())))
+    printed(hers_alone, dict(command="cat Notizen.txt", computer=str(uuid4())))
+    printed(server, dict(command="ls"))
+    for run in (hers, server, web):
+        read_all(run, ("lumen_web_read",))
+    outcome = refused(hers, "lumen_service_read", read)
+    assert outcome and outcome[0] == 403 and "kein Dienstaufruf" in outcome[1] and not peer.get("metadata_requests")
+    # Her computer alone, Lumen's own computer with a web page and a web page alone close nothing.
+    for run in (hers_alone, server, web):
+        assert tool_dispatch.invoke(run, "lumen_service_read", read)["state"] == "completed"
+
+
 @modern
 @pytest.mark.parametrize("name", ["lumen_service_read", "lumen_service_propose"])
 def test_an_unclear_service_call_is_never_repeated(monkeypatch, isolated_database, service_fixture, peer, rust_server, name):

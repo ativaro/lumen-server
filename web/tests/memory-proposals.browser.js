@@ -75,6 +75,14 @@ async page => {
     await page.getByText('5 Vorschläge warten auf deine Erlaubnis', {exact: true}).waitFor();
     await page.evaluate(() => document.fonts.ready);
     await shot('seite-' + width);
+    const preferences = page.locator('.knowledge-memory-resources').filter({hasText: 'Lernen & Freigaben'});
+    await preferences.getByText('Lernen & Freigaben', {exact: true}).click();
+    await preferences.getByText('Einzelne Freigaben anpassen', {exact: true}).click();
+    await preferences.getByRole('checkbox', {name: 'Aus Gesprächen lernen'}).waitFor();
+    assert(await preferences.getByRole('checkbox').count() === 4, 'Expected master switch and three settings');
+    assert(await narrow(preferences), 'Memory settings overflow at ' + width);
+    await shot('lernen-' + width);
+    await preferences.getByText('Lernen & Freigaben', {exact: true}).click();
     await page.getByRole('button', {name: 'Erinnerungen prüfen', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'Erinnerungen prüfen', exact: true});
     const cards = dialog.locator('.proposals article');

@@ -117,7 +117,8 @@ async (page, screenshot) => {
   await dialog.getByRole("button", {name: "Aktualisierung vorbereiten …"}).click();
   await page.waitForTimeout(300);
   const prepared = calls.find(row => row.path === "/infrastructure/tasks");
-  assert(prepared && prepared.input.kind === "advisory" && prepared.input.advisory === advisory.id && !prepared.input.system_id, "The update is prepared: " + JSON.stringify(prepared));
+  assert(prepared && prepared.input.order === "meldung-aktualisieren" && prepared.input.finding === advisory.id && JSON.stringify(prepared.input.systems) === JSON.stringify([fw.id]) && !prepared.input.kind,
+    "The update is prepared as a button with a text: " + JSON.stringify(prepared));
   await page.locator(".infra-side").getByText("Aktualisierung vorbereiten: " + advisory.title).waitFor();
   // The Lumen column opened with the run; in a narrow window it lies over the page until closed.
   await page.setViewportSize({width: 390, height: 844});

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, CircleAlert, LoaderCircle, Wrench } from "lucide-react";
-import { api, states, Task } from "./api";
+import { api, states, Task, type SourceItem, type TaskSources } from "./api";
 import { locale, tr } from "./i18n";
 import "./tool-activity.css";
 
@@ -36,6 +36,34 @@ export function toolLabel(name: string) {
   const remote = /^m_[a-f0-9]{12}_([A-Za-z0-9_.-]{1,160})$/.exec(name);
   return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
 }
+const sourceKinds: Record<string, string> = {
+  note: "Notiz", memory: "Erinnerung", project: "Projekt", file: "Datei", conversation: "Gespräch",
+  web: "Websuche ausgeführt", system: "System abgefragt", mail: "Mail abgefragt", suche: "Suche ausgeführt",
+};
+function sourceLabel(item: SourceItem) {
+  const parts = [tr(sourceKinds[item.kind] ?? "Quelle")];
+  if (item.title) parts.push(tr("„{0}“").replace("{0}", item.title));
+  if (item.revision != null) parts.push(`· ${tr("Fassung")} ${item.revision}`);
+  if (item.changed) parts.push(`· ${tr("inzwischen geändert")}`);
+  if (item.nachweis === "start") parts.push(tr("im Startkontext"));
+  if (item.nachweis === "auszug") parts.push(tr("als Auszug im Startkontext"));
+  if (item.nachweis === "werkzeug") parts.push(tr("über ein Werkzeug"));
+  if (item.nachweis === "projekt") parts.push(tr("im Projekt abgerufen"));
+  return parts.join(" ");
+}
+
+function Sources({ record }: { record?: TaskSources }) {
+  if (!record) return <small className="part-sources">{tr("Quellenangaben nicht verfügbar")}</small>;
+  const selected = record.auswahl;
+  return <div className="part-sources">
+    <small>{tr("Ausgewählt")} · {selected === "geerbt" ? tr("Wie im Hauptauftrag")
+      : !selected ? tr("Quellenangaben nicht verfügbar")
+      : selected.length ? selected.map(sourceLabel).join(" · ") : tr("Nur Auftragstext")}</small>
+    {!!record.verwendet.length && <small>{tr(record.stand === "offen" ? "Bisher belegt" : "Im Lauf verwendet")} · {record.verwendet.map(sourceLabel).join(" · ")}</small>}
+    {!(record.start ?? record.stand === "belegt") && <small>{tr("Übergabe nicht belegt")}</small>}
+  </div>;
+}
+
 // `tools` is where the steps are read when the task is not the person's own, e.g. a run of a Bestand someone shares.
 // `openPart` opens a subtask of the run where the task can be opened; without it its title and state are shown.
 export function ToolActivity({ task, expanded = false, tools, openPart }: { task: Task; expanded?: boolean; tools?: string; openPart?: (id: string) => void }) {
@@ -56,11 +84,11 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
       finally { fetching = false; }
     };
     void load();
-    const timer = task.state === "running" ? window.setInterval(load, 1500) : undefined;
+    const timer = task.state === "running" || task.waits_for_part ? window.setInterval(load, 1500) : undefined;
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [task.id, task.state, task.generation, tools]);
-  if (error) return <p className="muted" role="status">{tr("Werkzeugverlauf nicht verfügbar")}: {error}</p>;
-  if (!rows.length) return null;
+  }, [task.id, task.state, task.generation, task.waits_for_part, tools]);
+  const unavailable = error && <p className="muted" role="status">{tr("Werkzeugverlauf nicht verfügbar")}: {error}</p>;
+  if (!rows.length && !task.parts?.length && !task.delegated_by) return unavailable || null;
   const active = task.state === "running";
   const groups = new Map<string, Step[]>();
   for (const row of rows) {
@@ -72,11 +100,20 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
   const failed = rows.filter(row => row.state === "failed" && !row.uncertain).length;
   const uncertain = rows.filter(row => row.uncertain).length;
   return <details className="tool-activity" open={expanded || undefined}>
-    <summary><Wrench size={15} aria-hidden="true" />{tr("Belege und Laufzeitmeldungen")} · {rows.length}
+    <summary><Wrench size={15} aria-hidden="true" />{tr("Belege und Laufzeitmeldungen")}{rows.length > 0 && <> · {rows.length}</>}
       <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : toolLabel(current.name) : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
         {failed > 0 && <> · {tr("Fehler prüfen")}: {failed}</>}</span>
       {uncertain > 0 && <span role="status">{tr("Ergebnis unklar")}: {uncertain}</span>}
     </summary>
+    {unavailable}
+    {task.delegated_by && <Sources record={task.quellen} />}
+    {!!task.parts?.length && <ul className="tool-parts" aria-label={tr("Teilaufträge")}>
+      {task.parts.map(part => <li key={part.id}>
+        <strong>{part.title}</strong><small>{tr(states[part.state] ?? part.state)}</small>
+        {openPart && <button className="text-button" onClick={() => openPart(part.id)}>{tr("Teilauftrag öffnen")}</button>}
+        <Sources record={part.quellen} />
+      </li>)}
+    </ul>}
     <ol aria-label={tr("Werkzeugverlauf")}>
       {[...groups].map(([name, steps]) => {
         const completed = steps.filter(row => row.state === "completed" && row.source !== "engine").length;
@@ -98,10 +135,6 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
         const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
         return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
           <div><strong>{toolLabel(name)}</strong><small>{statuses}</small>
-            {name === "lumen_subtask" && !!task.parts?.length && <ul className="tool-parts" aria-label={tr("Teilaufträge")}>
-              {task.parts.map(part => <li key={part.id}><span>{part.title}</span><small>{tr(states[part.state] ?? part.state)}</small>
-                {openPart && <button className="text-button" onClick={() => openPart(part.id)}>{tr("Teilauftrag öffnen")}</button>}</li>)}
-            </ul>}
             <details className="tool-evidence"><summary>{tr("Ausführungsbelege")}</summary><ul>
               {steps.map(step => <li key={step.id}>
                 <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(step.uncertain ? "Ergebnis unklar" : step.state === "completed" ? "Werkzeug abgeschlossen" : step.state === "failed" ? "Fehlgeschlagen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>

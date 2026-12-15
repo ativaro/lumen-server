@@ -17,17 +17,16 @@ TOKEN = "synthetic-runtime-token-" * 2
 
 
 @pytest.fixture
-def runtime(tmp_path, engine_sdk):
+def runtime(tmp_path):
     root = tmp_path / "code-projects"
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    import sys
     from pathlib import Path
     # The engine itself is replaced by a stand-in with the same start arguments; the kernel sandbox of the real
     # launcher has its own tests.
     env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-               LUMEN_CODE_RUNTIME_PORT=str(port), LUMEN_ENGINE_SDK=str(engine_sdk),
+               LUMEN_CODE_RUNTIME_PORT=str(port),
                LUMEN_CODE_ENGINE=str(Path(__file__).with_name("fake_code_engine.py")))
     process = subprocess.Popen([os.environ["LUMEN_RUST_TOOL_BINARY"], "code-runtime"], env=env)
     client = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers={"Authorization": "Bearer " + TOKEN}, timeout=30)
@@ -96,7 +95,7 @@ def test_files_review_and_apply(runtime):
     assert [(row["name"], row["directory"]) for row in tree] == [("src", True), ("run.sh", False)]
     status = runtime.get(base + "/status").json()
     assert status["head"] == head and status["changes"] is True and status["mode"] == "build"
-    assert status["execution"] == {"target": "", "available": False, "mcp": [], "items": []}
+    assert status["execution"] == {"target": "", "available": True, "mcp": [], "items": []}
     assert set(status["ports"]) == {"PORT"} and status["ports"]["PORT"] == status["preview_port"]
     review = runtime.get(base + "/diff").json()
     assert "+print(1)" in review["output"] and review["head"] == head and review["next"] is None
@@ -260,8 +259,6 @@ def test_ports_execution_and_jobs_without_a_build_target(runtime):
     assert runtime.post(base + "/execution", json={"target": "builder"}).status_code == 403
     assert runtime.post(base + "/execution", json={"other": 1}).status_code == 422
     assert runtime.post(base + "/execution", json={"target": ""}).json()["target"] == ""
-    missing = runtime.post(base + "/jobs", json={"command": "true"})
-    assert (missing.status_code, missing.json()["detail"].startswith("Kein Build- und Testziel")) == (409, True)
     assert runtime.post(base + "/launch", json={}).status_code == 409
     assert runtime.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
     assert runtime.get(base + "/stdio").json()["names"] == []
@@ -270,22 +267,22 @@ def test_ports_execution_and_jobs_without_a_build_target(runtime):
     assert runtime.post("/reconcile", json={"stop": [base.split("/")[2:4]]}).json() == {"ready": True}
 
 
-def test_unconfigured_project_is_editable_without_execution(runtime):
+@pytest.mark.parametrize("stored", [None, "", "local"])
+def test_a_project_without_an_ssh_target_runs_its_commands_on_lumens_computer(runtime, stored):
     base, _ = project(runtime)
-    assert runtime.get(base + "/execution").json() == dict(target="", available=False, mcp=[], items=[])
-    assert runtime.put(base + "/file", params={"path": "index.html"}, content=b"<h1>Real app</h1>").status_code == 200
-    assert runtime.get(base + "/file", params={"path": "index.html"}).content == b"<h1>Real app</h1>"
-    refused = runtime.post(base + "/execution", json={"target": "local"})
-    assert refused.status_code == 403, refused.text
-
-
-@pytest.mark.parametrize("target", ["", "local"])
-def test_missing_and_retired_targets_never_execute(runtime, target):
-    base, _ = project(runtime)
-    (folder(runtime, base) / ".execution.json").write_text(json.dumps(dict(target=target)))
-    assert runtime.get(base + "/execution").json()["target"] == ""
-    assert runtime.post(base + "/jobs", json={"command": "touch forbidden"}).status_code == 409
-    assert not (folder(runtime, base) / "working" / "forbidden").exists()
+    root = folder(runtime, base)
+    if stored is not None:
+        (root / ".execution.json").write_text(json.dumps(dict(target=stored)))
+    assert runtime.get(base + "/execution").json() == dict(target="", available=True, mcp=[], items=[])
+    started = runtime.post(base + "/jobs", json={"command": "pwd; echo $HOME; echo made > made.txt"})
+    assert started.status_code == 200, started.text
+    value, output = finished(runtime, base, started.json()["id"])
+    assert (value["exit_code"], output.split()) == (0, [str(root / "working"), str(root / "home")])
+    proof = value["evidence"]
+    assert (proof["state"], proof["target"], proof["exit_code"]) == ("complete", "Lumens Rechner", 0)
+    assert proof["input"] and proof["output"] and proof["input"] != proof["output"]
+    assert runtime.get(base + "/file", params={"path": "made.txt"}).content == b"made\n"
+    assert runtime.post(base + "/execution", json={"target": "local"}).status_code == 403
 
 
 def test_revoked_target_does_not_block_file_access_or_select_a_replacement(runtime):
@@ -297,20 +294,48 @@ def test_revoked_target_does_not_block_file_access_or_select_a_replacement(runti
     assert runtime.get(base + "/file", params={"path": "kept.txt"}).content == b"editable"
 
 
+def turn_config(model="prov/m1", **config):
+    return {"model": model, "enabled_providers": [model.split("/", 1)[0]],
+            "agent": {"lumen-code": {"prompt": "Test instruction"}}, **config}
+
+
+def start_turn(client, base, session, mode="plan", **config):
+    opened = client.post(base + "/open", json={"configuration": turn_config(**config),
+                                               "session_id": session, "mode": mode})
+    assert opened.status_code == 200, opened.text
+
+
+def send_turn(client, base, session, text="Hallo", model="prov/m1"):
+    import struct
+    provider, name = model.split("/", 1)
+    reply = client.post(f"{base}/engine/session/{session}/message", json={
+        "agent": "lumen-code", "messageID": "msg_" + uuid4().hex,
+        "model": {"providerID": provider, "modelID": name}, "parts": [{"type": "text", "text": text}]})
+    assert reply.status_code == 200 and reply.headers["content-type"] == "application/vnd.lumen.code-session", reply.text
+    a, b = struct.unpack(">QQ", reply.content[:16])
+    assert len(reply.content) == 16 + a + b
+    answer_id = json.loads(reply.content[16:16+a])
+    saved = json.loads(reply.content[16+a:])
+    assert saved["info"]["id"] == session
+    answer, = [m for m in saved["messages"] if m["id"] == answer_id and m["type"] == "assistant"]
+    return json.loads(answer["content"][0]["text"])
+
+
 def test_slow_engine_metadata_never_blocks_project_operations(runtime):
     from concurrent.futures import ThreadPoolExecutor
     base, _ = project(runtime)
     assert runtime.post(base + "/open", json={"configuration": {}}).status_code == 200
     slow = runtime.post(base + "/engine/session", json={"title": "slow"}).json()["id"]
     with ThreadPoolExecutor(max_workers=1) as pool:
-        # After a message the runtime reads the conversation's metadata from the engine, which answers late here.
-        waiting = pool.submit(runtime.post, f"{base}/engine/session/{slow}/message", json={"parts": []})
+        # V2 checks the bound session metadata immediately before the prompt.
+        start_turn(runtime, base, slow, mode="build")
+        waiting = pool.submit(send_turn, runtime, base, slow)
         time.sleep(0.5)
         started = time.monotonic()
         assert runtime.get(base + "/status").json()["mode"] == "build"
         assert runtime.put(base + "/file", params={"path": "a.txt"}, content=b"a").status_code == 200
         assert time.monotonic() - started < 1 and not waiting.done()
-        assert waiting.result(timeout=10).status_code == 200
+        assert waiting.result(timeout=10)["echo"]["text"] == "Hallo"
 
 
 def test_managed_targets_over_http(runtime):
@@ -346,12 +371,26 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     assert [row["id"] for row in runtime.get(base + "/engine/session").json()] == [session]
     assert runtime.get(f"{base}/engine/session/{session}").json()["title"] == "Erstes Gespräch"
     assert runtime.get(base + "/engine/session/ses_unknown").status_code == 404
-    answer = runtime.post(f"{base}/engine/session/{session}/message", json={"parts": [{"type": "text", "text": "Hallo"}]}).json()
-    assert answer["echo"]["parts"][0]["text"] == "Hallo" and answer["path"] == f"/session/{session}/message"
+    start_turn(runtime, base, session)
+    with runtime.stream("GET", f"{base}/engine/session/{session}/events", timeout=5) as events:
+        assert events.headers["content-type"] == "text/event-stream"
+        # The V2 stream invalidates the matching view, never forwards provider data.
+        lines = events.iter_lines()
+        first = next(line for line in lines if line.startswith("data: "))
+        assert json.loads(first[6:]) == {"type": "permission.updated", "properties": {"sessionID": session}}
+        assert next(line for line in lines if line.startswith(":")) == ": session"
+    pending = runtime.get(base + "/engine/permission", params={"session": session})
+    assert pending.json() == [{"id": "perm1", "sessionID": session, "permission": "read", "patterns": ["x"], "metadata": {}}]
+    replied = runtime.post(f"{base}/engine/permission/perm1/reply", params={"session": session}, json={"reply": "once"})
+    assert replied.json()["body"] == {"decision": "once"}
+    assert runtime.post(f"{base}/engine/permission/perm9/reply", params={"session": session}, json={"reply":"once"}).status_code == 404
+    answer = send_turn(runtime, base, session)
+    assert answer["echo"]["text"] == "Hallo" and answer["path"] == f"/api/session/{session}/prompt"
+    assert answer["instruction"] == "Test instruction" and answer["env"]["OPENCODE_DB"] == ":memory:"
     config = answer["config"]
     # Lumen owns these settings: no directory outside the project, no shell without a build target.
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
-    assert config["shell"].endswith("lumen-code-shell") and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
+    assert config["shell"].endswith("lumen-code-shell") and config["plugins"][-1].endswith("/plugins/continuity/")
     assert answer["env"]["LUMEN_CODE_MODE"] == "plan" and answer["env"]["LUMEN_CODE_WORKLOAD_URL"] is None
     # The engine never inherits the runtime's own capability.
     assert answer["env"]["LUMEN_CODE_RUNTIME_TOKEN"] is None
@@ -373,20 +412,10 @@ def test_engine_conversations_stay_inside_their_project_and_profile(runtime):
     ):
         assert runtime.request(method, base + path, json=body).status_code == status, path
     assert runtime.get(base + "/engine/session", params={"directory": "/"}).status_code == 422
-    events = runtime.get(f"{base}/engine/session/{session}/events")
-    assert events.headers["content-type"] == "text/event-stream"
-    data = [json.loads(line[6:]) for line in events.text.splitlines() if line.startswith("data: ")]
-    assert [row["type"] for row in data] == ["ready", "message.updated", "session.idle"]
-    assert "foreign" not in events.text and "server.secret" not in events.text and ": heartbeat" in events.text
-    assert "mcp.status.changed" not in events.text and "null" not in events.text
-    pending = runtime.get(base + "/engine/permission", params={"session": session})
-    assert pending.json() == [{"id": "perm1", "sessionID": "ses_fake1"}]
-    replied = runtime.post(f"{base}/engine/permission/perm1/reply", params={"session": session}, json={"response": "once"})
-    assert replied.json()["body"] == {"response": "once"}
-    assert runtime.post(f"{base}/engine/permission/perm9/reply", params={"session": session}, json={}).status_code == 404
     # A second conversation gets its own private profile.
     other = runtime.post(base + "/engine/session", json={}).json()["id"]
-    second = runtime.post(f"{base}/engine/session/{other}/message", json={"parts": []}).json()
+    start_turn(runtime, base, other)
+    second = send_turn(runtime, base, other)
     assert second["env"]["HOME"] != answer["env"]["HOME"]
     assert len(runtime.get(base + "/engine/session", params={"limit": 1}).json()) == 1
 
@@ -406,14 +435,14 @@ def test_reading_a_conversation_never_takes_the_engine_from_a_starting_turn(runt
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         opening = pool.submit(runtime.post, base + "/open", json={
-            "configuration": {"model": "prov/turn", "start_seconds": 1.5}, "session_id": mine})
+            "configuration": turn_config("prov/turn", start_seconds=1.5), "session_id": mine})
         time.sleep(0.5)  # the engine is starting
         assert read(other) == held
         read(mine)  # answered or not yet, but by the same engine
         assert opening.result(timeout=20).status_code == 200
     assert read(other) == held, "and until its prompt arrives"
     read(mine)
-    answer = runtime.post(f"{base}/engine/session/{mine}/message", json={"parts": []}).json()
+    answer = send_turn(runtime, base, mine, model="prov/turn")
     assert answer["config"]["model"] == "prov/turn", "the prompt reaches the engine the turn opened"
     assert read(other) != held, "with the answer the engine is free again"
 
@@ -523,9 +552,10 @@ def test_jobs_run_on_the_selected_target_and_return_verified_results(ssh_runtime
     assert (busy.status_code, busy.json()["detail"]) == (409, "Bitte laufende Projektprozesse zuerst beenden.")
     stopped = client.delete(f"{base}/jobs/{slow}").json()
     assert stopped["exit_code"] is not None
-    assert client.post(base + "/execution", json={"target": ""}).json()["available"] is False
-    refused = client.post(base + "/jobs", json={"command": "true"})
-    assert refused.status_code == 409
+    # Back on Lumen's computer.
+    assert client.post(base + "/execution", json={"target": ""}).json()["target"] == ""
+    value, output = finished(client, base, client.post(base + "/jobs", json={"command": "cat result"}).json()["id"])
+    assert (value["exit_code"], output, value["evidence"]["target"]) == (0, "original", "Lumens Rechner")
 
 
 @pytest.mark.parametrize("configuration", ["{}", '{"builder":{}}'])
@@ -580,7 +610,7 @@ def test_readiness_check_reports_only_the_target_and_refuses_what_is_not_safe(ss
     assert client.post(base + "/execution-check", json={"target": "builder"}).status_code == 500
 
 
-def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, engine_sdk, monkeypatch, tmp_path):
+def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, monkeypatch, tmp_path):
     from code_runtime_native import runtime as native
     monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
     base = f"/projects/{ssh_target.root.parent.name}/{uuid4()}"
@@ -593,13 +623,15 @@ def test_plan_mode_engine_cannot_run_commands_on_the_target(ssh_target, engine_s
         assert client.post(base + "/execution", json={"target": "builder"}).json()["available"] is True
         assert client.post(base + "/open", json={"configuration": {}, "mode": "plan"}).status_code == 200
         session = client.post(base + "/engine/session", json={}).json()["id"]
-        env = client.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()["env"]
+        start_turn(client, base, session, mode="plan")
+        env = send_turn(client, base, session)["env"]
         # A planning engine gets no way to the target at all, even with a target selected.
         assert env["LUMEN_CODE_MODE"] == "plan" and env["LUMEN_CODE_WORKLOAD_URL"] is None
         assert env["LUMEN_CODE_WORKLOAD_TOKEN"] is None
         assert client.post(base + "/open", json={"configuration": {}, "mode": "build"}).status_code == 200
         building = client.post(base + "/engine/session", json={}).json()["id"]
-        env = client.post(f"{base}/engine/session/{building}/message", json={"parts": []}).json()["env"]
+        start_turn(client, base, building, mode="build")
+        env = send_turn(client, base, building)["env"]
         assert env["LUMEN_CODE_MODE"] == "build" and env["LUMEN_CODE_WORKLOAD_URL"].startswith("http://127.0.0.1:")
         # The broker itself checks its token.
         assert httpx.get(env["LUMEN_CODE_WORKLOAD_URL"] + "/jobs").status_code in (401, 403)
@@ -745,7 +777,7 @@ def test_identical_sources_and_dependencies_are_not_transferred_twice(ssh_runtim
     assert third["uploaded_bytes"] < 30000 and third["input"] != second["input"]
 
 
-def test_stdio_programs_are_opt_in_reach_a_real_mcp_server_and_close_when_withdrawn(ssh_target, engine_sdk, monkeypatch, tmp_path):
+def test_stdio_programs_are_opt_in_reach_a_real_mcp_server_and_close_when_withdrawn(ssh_target, monkeypatch, tmp_path):
     """The Rust MCP client over SSH to a real MCP server built with the official SDK."""
     from code_runtime_native import runtime as native
     monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
@@ -807,28 +839,36 @@ def test_the_engine_uses_only_the_bundled_plugin_and_keeps_the_model_choice(runt
     base, _ = project(runtime)
     session = runtime.post(base + "/engine/session", json={}).json()["id"]
     # A turn opens the engine with its own settings for its conversation.
-    configuration = {"model": "selected-provider/selected-model", "plugin": ["hostile-project-plugin"]}
-    opened = runtime.post(base + "/open", json={"configuration": configuration, "mode": "plan", "session_id": session})
-    assert opened.status_code == 200, opened.text
-    config = runtime.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()["config"]
-    assert len(config["plugin"]) == 1 and config["plugin"][0].endswith("/plugins/lumen-continuity.mjs")
+    model = "selected-provider/selected-model"
+    start_turn(runtime, base, session, model=model, plugin=["hostile-project-plugin"], plugins=["other"])
+    config = send_turn(runtime, base, session, model=model)["config"]
+    assert "plugin" not in config and config["plugins"] == [
+        "-opencode.provider.ollama", "-opencode.provider.lmstudio", "-opencode.provider.vllm",
+        "-opencode.tools", "file:///runner/plugins/continuity/"]
     assert config["model"] == "selected-provider/selected-model"
     assert config["permission"]["external_directory"] == "deny" and config["permission"]["bash"] == "deny"
-    assert "COPY rust/shared/engine/src/lumen-continuity.mjs /runner/plugins/lumen-continuity.mjs" in (
+    assert "COPY rust/shared/engine/src/lumen-continuity-v2.mjs /runner/plugins/continuity/index.mjs" in (
         Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
 
 
-def test_the_engine_starts_with_its_packages_in_the_profile_and_follows_no_link(runtime, engine_sdk, tmp_path):
-    """Without the manifests and the link to the packaged tree in its profile the engine installs its plugin SDK from
-    the public registry at start. The profile lasts as long as the conversation and the engine's own sandbox writes
-    into it, so a start never writes through anything the sandbox may have left there."""
+@pytest.mark.parametrize("fault", ["missing", "inactive", "wrong_source"])
+def test_unavailable_or_changed_v2_plugin_never_receives_a_turn(runtime, fault):
+    base, _ = project(runtime)
+    session = runtime.post(base + "/engine/session", json={}).json()["id"]
+    response = runtime.post(base + "/open", json={
+        "configuration": turn_config(plugin_fault=fault), "session_id": session})
+    assert response.status_code == 503, response.text
+    assert "OpenCode" in response.json()["detail"]
+    assert runtime.post(f"{base}/engine/session/{session}/message", json={"agent": "lumen-code"}).status_code == 409
+
+
+def test_the_engine_starts_without_stale_packages_and_follows_no_link(runtime, tmp_path):
+    """The engine may write its synthetic profile, but not persist configuration across starts."""
     import shutil
     from pathlib import Path
     base, _ = project(runtime)
     session = runtime.post(base + "/engine/session", json={}).json()["id"]
-    expected = {"package.json": (engine_sdk / "package.json").read_text(),
-                "package-lock.json": (engine_sdk / "package-lock.json").read_text(),
-                "node_modules": str(engine_sdk / "node_modules")}
+    expected = {"package.json": None, "package-lock.json": None, "node_modules": None}
     outside, elsewhere = tmp_path / "outside", tmp_path / "elsewhere"
     outside.mkdir()
     for name in ("package.json", "package-lock.json"):
@@ -836,16 +876,14 @@ def test_the_engine_starts_with_its_packages_in_the_profile_and_follows_no_link(
 
     def start(number):
         """The next start of the conversation's engine, as the recorded profile of the new process shows it."""
-        opened = runtime.post(base + "/open", json={"configuration": {"model": f"prov/m{number}"}, "mode": "plan", "session_id": session})
-        assert opened.status_code == 200, opened.text
-        return runtime.post(f"{base}/engine/session/{session}/message", json={"parts": []}).json()
+        model = f"prov/m{number}"
+        start_turn(runtime, base, session, model=model)
+        return send_turn(runtime, base, session, model=model)
 
     def linked_files(profile):
         for name in ("package.json", "package-lock.json"):
-            (profile / "config/opencode" / name).unlink()
             (profile / "config/opencode" / name).symlink_to(outside / name)
         # What an engine that found no packages installed itself.
-        (profile / "config/opencode/node_modules").unlink()
         (profile / "config/opencode/node_modules").mkdir()
         (profile / "config/opencode/node_modules/old").write_text("installed")
 
@@ -859,20 +897,35 @@ def test_the_engine_starts_with_its_packages_in_the_profile_and_follows_no_link(
     first = start(1)
     assert first["profile"] == expected
     profile = Path(first["env"]["HOME"])
+    persistent = profile / "data" / "history-marker"
+    persistent.parent.mkdir(exist_ok=True)
+    persistent.write_text("kept")
     assert start(2)["profile"] == expected  # a restart finds everything in place
     for number, plant in enumerate((linked_files, linked_folder("config/opencode"), linked_folder("config")), 3):
+        (profile / "config/opencode").mkdir(parents=True, exist_ok=True)
         plant(profile)
         assert start(number)["profile"] == expected
         assert [path.read_text() for path in sorted(outside.iterdir())] == ["kept", "kept"]
         assert not elsewhere.exists() or not list(elsewhere.iterdir())
         assert not (profile / "config").is_symlink() and not (profile / "config/opencode").is_symlink()
-        assert (profile / "config/opencode/node_modules").is_symlink()
+        assert not (profile / "config/opencode/node_modules").exists()
+        assert persistent.read_text() == "kept"
 
 
-def test_the_runtime_image_carries_the_packages_the_engine_would_otherwise_download():
+def test_the_images_package_the_same_verified_engine_without_an_sdk_install():
     from pathlib import Path
-    assert "COPY --from=node /sdk /usr/local/lib/lumen-engine-sdk\n" in (
-        Path(__file__).parents[1] / "deploy/Dockerfile.code-runtime").read_text()
+    deploy = Path(__file__).parents[1] / "deploy"
+    assert not (deploy / "engine-sdk" / "package.json").exists()
+    assert not (deploy / "engine-sdk" / "package-lock.json").exists()
+    recipes = []
+    for name in ("Dockerfile", "Dockerfile.code-runtime"):
+        text = (deploy / name).read_text()
+        assert "lumen-engine-sdk" not in text and "deploy/engine-sdk" not in text
+        assert "COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode" in text
+        recipe = text.split(" AS engine-build\n")[1].split("\nFROM ")[0]
+        assert "COPY licenses/opencode/" in recipe and "--notices /engine-notices" in recipe
+        recipes.append(recipe)
+    assert recipes[0] == recipes[1]
 
 
 def test_a_whole_folder_with_its_own_git_folder_imports_and_exports(runtime):

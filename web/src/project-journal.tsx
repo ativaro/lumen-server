@@ -97,7 +97,7 @@ export function ProjectJournal(p:Props){
   ...(selection===null&&excluded.length?{excluded:excluded.map(k=>({kind:k.slice(0,k.indexOf(':')),id:k.slice(k.indexOf(':')+1)}))}:{})};
  const more=next!==null?'+':'',reading=tr('Lumen liest {x} von {y} Quellen').replace('{x}',count+more).replace('{y}',sources.length+links.filter(r=>r.kind==='folder'||r.kind==='url').length+more);
  const conversations=convs.filter(r=>r.available);
- const results=[...convs,...links.filter(r=>r.kind!=='conversation')].map(r=>r.resource?.output?{...r,resource:{...r.resource,...r.resource.output}}:r).filter(r=>r.available&&['conversation','task','project_task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
+ const results=[...convs,...links.filter(r=>r.kind!=='conversation')].map(r=>r.resource?.output?{...r,resource:{...r.resource,...r.resource.output}}:r).filter(r=>r.available&&['conversation','task'].includes(r.kind)&&resultKinds.includes(r.resource?.kind||''));
  const selectedFormat=formats.find(f=>f[0]===format)!;
  const showingOutput=view==='journal'&&!!chat?.project_context?.format;
  const ready=!busy&&!loading&&!invalidSelection;

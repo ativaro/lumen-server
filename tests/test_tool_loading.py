@@ -61,6 +61,30 @@ def test_each_tool_a_run_may_use_is_listed_once_or_named_in_the_list_of_lumen_to
     assert {"lumen_notes_create", "lumen_inbox_draft", "lumen_vault_request", "lumen_drive_pdf_export"} <= set(named)
 
 
+def test_first_listing_does_not_read_the_account_or_reload_the_task_for_each_tool(isolated_database):
+    _, user = account()
+    chat = native_worker.running_task(user)
+    with connection() as db:
+        db.execute("""
+            INSERT INTO tasks(id,actor_id,data_owner,title,prompt,idempotency_key,request_hash,conversation_id,state)
+            SELECT id,%s,%s,'Synthetic','Synthetic',id::text,'synthetic',id,'completed'
+            FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,512)) AS history
+        """, (user["id"], user["data_owner"]))
+        db.execute("ANALYZE tasks")
+
+    def task_reads():
+        # The dispatcher runs in its own process. Its connections flush their counters on exit.
+        with connection() as db:
+            return db.execute("SELECT seq_tup_read + idx_tup_fetch AS n FROM pg_stat_user_tables "
+                              "WHERE relname='tasks'").fetchone()["n"]
+
+    before = task_reads()
+    assert tool_dispatch.listed(chat)
+    # Includes validation on both sides of the listing (35 reads in total).
+    # One scan or even a single task fetch per tool would exceed this budget.
+    assert 0 < task_reads() - before < 128
+
+
 def test_the_first_listing_of_a_run_is_much_smaller_and_says_so_in_bytes(isolated_database, rust_server):
     client, user = account()
     chat = native_worker.running_task(user)
@@ -76,11 +100,11 @@ def test_lumen_tool_describe_answers_the_definition_a_direct_list_would_show(iso
     client, user = account()
     chat = native_worker.running_task(user)
     everything = {row["name"]: row for row in tool_dispatch.catalogue(chat)}
-    asked = ["lumen_notes_create", "lumen_inbox_draft", "lumen_infrastructure_run", "lumen_nothing", "lumen_notes_create"]
+    asked = ["lumen_notes_create", "lumen_inbox_draft", "lumen_infrastructure_run", "lumen_code_git", "lumen_nothing", "lumen_notes_create"]
     answer = text(tool_dispatch.call(chat, "lumen_tool_describe", {"names": asked}, 1))
     # The same definitions, in the order asked, each once; what the run may not use, or what is none, is named.
-    assert answer["tools"] == [everything["lumen_notes_create"], everything["lumen_inbox_draft"]]
-    assert answer["unavailable"] == ["lumen_infrastructure_run", "lumen_nothing"] and "more" not in answer
+    assert answer["tools"] == [everything[name] for name in asked[:3]]
+    assert answer["unavailable"] == ["lumen_code_git", "lumen_nothing"] and "more" not in answer
     # Many large definitions do not fit one answer: what fits comes, the rest is named to be asked again.
     large = sorted((name for name in everything if not tool_dispatch.TOOLS[name]["direct"]), key=lambda name: -size(everything[name]))[:8]
     answer = text(tool_dispatch.call(chat, "lumen_tool_describe", {"names": large}, 2))
@@ -123,7 +147,8 @@ def test_a_tool_the_run_may_not_use_or_that_does_not_exist_is_told_to_the_model_
     chat = native_worker.running_task(user)
     reachable = {row["name"] for row in tool_dispatch.catalogue(chat)}
     barred = sorted(set(tool_dispatch.TOOLS) - reachable)
-    assert {"lumen_infrastructure_run", "lumen_output_submit", "lumen_code_git"} <= set(barred)
+    assert "lumen_infrastructure_run" in reachable
+    assert {"lumen_output_submit", "lumen_code_git"} <= set(barred)
     for number, name in enumerate(barred + ["lumen_nothing", "lumen_tool_call"]):
         answer = tool_dispatch.call(chat, "lumen_tool_call", {"name": name, "arguments": {}}, number)
         assert answer["isError"] and text(answer)["error"] and text(answer)["error_code"] in {"not_available", "unknown_tool"}, name
@@ -134,7 +159,7 @@ def test_a_tool_the_run_may_not_use_or_that_does_not_exist_is_told_to_the_model_
     # The connection of the run stays open after all of that: a tool it may use is called.
     assert not tool_dispatch.call(chat, "lumen_tool_call", {"name": "lumen_notes_search", "arguments": {"query": "x"}}, 100)["isError"]
     # A call of a tool the run was never offered, made directly, still ends the connection as it always did.
-    stopped = tool_dispatch.call(chat, "lumen_infrastructure_run", {}, 101)
+    stopped = tool_dispatch.call(chat, "lumen_code_git", {}, 101)
     assert stopped == {"content": [{"type": "text", "text": STOPPED}], "isError": True}
 
 
@@ -192,12 +217,14 @@ def test_an_open_step_of_a_loaded_tool_is_closed_with_what_the_receipt_of_the_to
     task = native_worker.running_task(user, generation=2)
 
     def receipt(name, state, arguments, result=None):
+        written_id = uuid4()
         with connection(user["id"]) as db:
             db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished) "
                        "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,now())",
-                       (uuid4(), task["id"], task["data_owner"], user["id"], name, Jsonb(arguments), Jsonb(result), state))
+                       (written_id, task["id"], task["data_owner"], user["id"], name, Jsonb(arguments), Jsonb(result), state))
+        return written_id
 
-    receipt("lumen_notes_create", "completed", {"title": "A"}, {"id": "note-1"})
+    written = receipt("lumen_notes_create", "completed", {"title": "A"}, {"id": "note-1"})
     receipt("lumen_notes_search", "started", {"query": "b"})
     wrapped = lambda name, state, arguments: step("lumen_lumen_tool_call", state, name=name, arguments=arguments)  # noqa: E731
     parts = [
@@ -211,7 +238,8 @@ def test_an_open_step_of_a_loaded_tool_is_closed_with_what_the_receipt_of_the_to
     by = {part["id"]: part["state"] for part in closed}
     # The write that went out is told as carried out, with its recorded result, though the engine only saw the wrapper.
     done = by[parts[0]["id"]]
-    assert done["status"] == "completed" and "WAS carried out" in done["output"] and "note-1" in done["output"]
+    assert done["status"] == "completed" and "WAS carried out" in done["output"] and str(written) in done["output"]
+    assert "note-1" not in done["output"]
     # A reading call under way may be made again; one that never began is told so; looking up a definition began nothing.
     assert "Interrupted" in by[parts[1]["id"]]["error"] and "before this call began" in by[parts[2]["id"]]["error"]
     assert "before this call began" in by[parts[3]["id"]]["error"]

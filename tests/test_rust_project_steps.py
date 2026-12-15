@@ -13,7 +13,7 @@ from test_auth import account
 from test_projects import collection
 from test_rust_mail_change import act, levels, project_revision, silent
 from test_rust_mail_folders import imap_server as imap_server  # noqa: F401  (fixture used by the clock tests)
-from test_rust_routine_scheduler import clock as clock, probe as probe  # noqa: F401  (fixtures)
+from test_rust_routine_scheduler import clock as clock  # noqa: F401  (fixture)
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 
 
@@ -39,7 +39,7 @@ def test_a_checkbox_in_a_project_is_a_step_with_a_way_back(clock):
     with pytest.raises(HTTPException) as refused:
         invoke(run, "lumen_project_task_create", dict(project_id=project, title="Dach prüfen"))
     assert refused.value.status_code == 403
-    # „mit Ja ändern“ (the start): the exact step waits, nothing is added.
+    # „mit Erlaubnis ändern“ (the start): the exact step waits, nothing is added.
     proposed = make(run, "project_task", project_id=project, title="Dach prüfen")
     assert proposed["state"] == "proposed" and items(project) == []
     done = owner.post("/api/acts/" + proposed["act"] + "/decision", json=dict(allow=True))

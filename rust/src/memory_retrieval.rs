@@ -211,11 +211,12 @@ async fn selected(
         .copied()
         .collect();
     let fields = match selection.shape {
+        // What a tool answers says whether the row holds content that is not the person's (`holds_foreign`).
         Shape::Metadata => {
-            "jsonb_build_object('id',id,'title',title,'revision',revision,'collection',collection,'updated',updated)"
+            "jsonb_build_object('id',id,'title',title,'revision',revision,'collection',collection,'updated',updated,'holds_foreign',lumen_document_foreign(documents))"
         }
         Shape::Context => {
-            "jsonb_build_object('id',id,'title',title,'body',body,'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
+            "jsonb_build_object('id',id,'title',title,'body',body,'kind',kind,'revision',revision,'collection',collection,'updated',updated,'holds_foreign',lumen_document_foreign(documents))"
         }
         Shape::Prompt => {
             "jsonb_build_object('id',id,'title',title,'body',left(body,1900),'kind',kind,'revision',revision,'collection',collection,'updated',updated)"
@@ -288,29 +289,42 @@ pub(crate) async fn query(
     selected(tx, kind, owners, selection, candidates, scores).await
 }
 
-/// Projects and project tasks as the notes search ranks them, the newest 5000. The row rules decide which
-/// projects the person sees, as for the project tools; a task in the trash is left out.
-const PROJECTS: &str = "SELECT r.id,r.title,r.text,extract(epoch from r.updated)::double precision,r.hit FROM (SELECT p.id,p.title,left(p.notes,20000) AS text,p.updated,jsonb_build_object('kind','project','id',p.id,'title',p.title,'notes',left(p.notes,200)) AS hit FROM project_collections p UNION ALL SELECT i.id,i.title,p.title||' '||left(i.notes,20000),i.updated,jsonb_build_object('kind','project_task','id',i.id,'project_id',p.id,'project',p.title,'title',i.title,'done',i.done,'due',i.due,'notes',left(i.notes,200)) FROM project_items i JOIN project_collections p ON p.id=i.project_id WHERE i.kind='manual' AND NOT i.archived) r ORDER BY r.updated DESC,r.id LIMIT 5000";
-
-/// The at most ten projects and project tasks that match the words of `query`, best first.
-// words only and read in one piece; a meaning search needs an index of its own.
-async fn projects(tx: &mut RequestTransaction, query: &str) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, String, f64, SqlJson<Value>)> =
-        sqlx::query_as(PROJECTS).fetch_all(tx.connection()).await?;
-    let mut ranking = Ranking::new(query);
-    tokio::task::spawn_blocking(move || {
-        let mut hits = Vec::new();
-        for (index, (id, title, text, updated, SqlJson(hit))) in rows.into_iter().enumerate() {
-            // The ranking leaves out rows of equal text: the ID keeps two equal tasks apart.
-            let text = format!("{text}\n{}", id.simple());
-            ranking.push(index, &title, &text, updated, false);
-            hits.push(hit);
+/// The shared resource search, with the existing word ranking and each area's tool rights.
+async fn resources(call: &mut ToolCall, query: &str, origin: &str) -> Result<Vec<Value>, ApiError> {
+    let mut rows = Vec::new();
+    let areas: &[(&[&str], &str)] = &[
+        (&["project", "project_task"], "lumen_project_tasks"),
+        (&["mail", "event", "inbox_task"], "lumen_inbox_read"),
+        (&["task"], "lumen_tasks_list"),
+    ];
+    for (kinds, tool) in areas {
+        if !call.allows(tool) {
+            continue;
         }
-        let best = ranking.ordered(None, &[], false).into_iter().take(10);
-        best.map(|index| hits[index].take()).collect()
-    })
-    .await
-    .map_err(|_| failure())
+        let mut found = crate::project_sources::matching(
+            &mut call.request,
+            kinds,
+            crate::project_sources::MatchPage {
+                query,
+                offset: 0,
+                most: 10,
+                category: "all",
+                text: crate::project_sources::MatchText::Ranked,
+                from: None,
+                to: None,
+                task_origin: Some(origin),
+            },
+        )
+        .await?;
+        for row in &mut found {
+            let project = matches!(row["kind"].as_str(), Some("project" | "project_task"));
+            row.as_object_mut().unwrap().retain(|key, _| {
+                !matches!(key.as_str(), "updated" | "task_kind") && (!project || key != "text")
+            });
+        }
+        rows.extend(found);
+    }
+    Ok(rows)
 }
 
 #[derive(Deserialize)]
@@ -374,9 +388,8 @@ pub(crate) async fn tool(
         ));
     }
     let mut rows = result.rows;
-    // The first page of a search with words shows matching projects and project tasks in front of the notes:
-    // to a caller who may read them with the project tools, and only for a destination of the person's own,
-    // as those tools are private.
+    // Only the person's private destination may receive these app hits. Shared/project conversations retain
+    // their existing note audience; each resource area also keeps its own tool/device right.
     if kind == Kind::Note
         && args.offset == 0
         && owners.is_none()
@@ -384,9 +397,8 @@ pub(crate) async fn tool(
             .query
             .trim_matches(lumen_memory::unicode::whitespace)
             .is_empty()
-        && call.allows("lumen_project_tasks")
     {
-        rows.splice(0..0, projects(&mut call.request, &args.query).await?);
+        rows.splice(0..0, resources(&mut call, &args.query, db.origin()).await?);
     }
     call.finish().await?;
     Ok(json!(rows))
@@ -404,7 +416,7 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
     row.as_object_mut().ok_or_else(invalid)?.retain(|key, _| {
         matches!(
             key.as_str(),
-            "id" | "title" | "body" | "revision" | "memory_meta"
+            "id" | "title" | "body" | "revision" | "memory_meta" | "holds_foreign"
         )
     });
     Ok(row)
@@ -413,7 +425,7 @@ pub(crate) async fn read(call: &mut ToolCall) -> Result<Value, ApiError> {
 pub(crate) async fn read_current(call: &mut ToolCall, id: Uuid) -> Result<Value, ApiError> {
     lock_preferences(&mut call.request).await?;
     let settings = crate::memory_preferences::load(&mut call.request).await?;
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'body',body,'revision',revision,'memory_meta',memory_meta,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed) FROM documents WHERE id=$1 AND kind='memory' AND confirmed AND NOT deleted FOR SHARE")
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'data_owner',to_jsonb(data_owner),'title',title,'body',body,'revision',revision,'memory_meta',memory_meta,'kind',kind,'source_task',source_task,'ai_allowed',ai_allowed,'confirmed',confirmed,'holds_foreign',lumen_document_foreign(documents)) FROM documents WHERE id=$1 AND kind='memory' AND confirmed AND NOT deleted FOR SHARE")
         .bind(id).fetch_optional(call.request.connection()).await?;
     let row = row
         .map(|r| r.0)

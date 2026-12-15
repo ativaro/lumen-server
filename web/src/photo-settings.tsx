@@ -46,11 +46,11 @@ export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: 
   if (!data) return <p role="status">{tr("Wird geladen …")}</p>;
   const targets = [...data.libraries];
   if (data.can_create) targets.push({id:null,enabled:false,auto_analysis:true,folder_id:null,revision:0,available:false,can_manage:true});
-  return <>{targets.map(row => <PhotoSettings key={row.id ?? "new"} library={row} onLibraryDirty={dirty} changed={changed}/>)}
+  return <>{targets.map(row => <PhotoSettings key={row.id ?? "new"} admin={profile?.user.admin} library={row} onLibraryDirty={dirty} changed={changed}/>)}
     {!targets.length && <p>{tr("Keine Fotobibliothek verfügbar.")}</p>}</>;
 }
 
-export default function PhotoSettings({ library, changed, onDirty, onLibraryDirty }: { library: PhotoLibrary; changed?: () => void; onDirty?: (dirty: boolean) => void; onLibraryDirty?: (id: string, dirty: boolean) => void }) {
+export default function PhotoSettings({ library, changed, onDirty, onLibraryDirty, admin }: { admin?: boolean; library: PhotoLibrary; changed?: () => void; onDirty?: (dirty: boolean) => void; onLibraryDirty?: (id: string, dirty: boolean) => void }) {
   const [saved, setSaved] = useState<PhotoLibrary | null>(null), [folders, setFolders] = useState<PhotoFolder[]>([]);
   const [enabled, setEnabled] = useState(false), [folder, setFolder] = useState("");
   const [autoAnalysis, setAutoAnalysis] = useState(true);
@@ -73,7 +73,7 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
   return <section className="panel form-panel photo-settings">
     <h2>{tr("Photos-Verzeichnis")}{saved?.folder_id && folders.find(row => row.id === saved.folder_id) ? " · " + photoFolderPath(folders.find(row => row.id === saved.folder_id)!, folders) : ""}</h2>
     <p>{tr("Dieser Drive-Ordner und seine Unterordner bilden deine Fotobibliothek. Neue Fotos werden hier gespeichert. Bilder außerhalb öffnest du mit Lumen Reader.")}</p>
-    <p className="muted">{tr("Der Photos-Speicher für Originale und Vorschauen wird unter Einstellungen → Speicher separat zugeordnet. Die Ordner bleiben in Drive sichtbar.")}</p>
+    {admin && <p className="muted">{tr("Der Photos-Speicher für Originale und Vorschauen wird unter Einstellungen → Verwaltung → Speicherziele separat zugeordnet. Die Ordner bleiben in Drive sichtbar.")}</p>}
     {!saved && !error && <p role="status">{tr("Wird geladen …")}</p>}
     {saved && <form onSubmit={async e => {
       e.preventDefault(); if (busy || !writable) return; setBusy(true); setError(""); setNotice("");

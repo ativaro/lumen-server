@@ -47,8 +47,8 @@ def test_one_word_finds_the_direct_chat_the_group_the_note_the_memory_and_the_fi
     drive(cleo, "Preis fremd.txt", b"y")
 
     found = search(anna, q="preis")
-    assert [g["app"] for g in found["groups"]] == ["chat", "note", "memory", "file"]
-    chat, notes, memories, files = (g["hits"] for g in found["groups"])
+    assert [g["app"] for g in found["groups"]] == ["chat", "note", "memory", "file", "mail", "event", "project", "task"]
+    chat, notes, memories, files = (g["hits"] for g in found["groups"][:4])
     assert [(row["chat"], row["group"], row["text"]) for row in chat] == [
         (garden, True, "Die Zaunpreise sind da"), (direct, False, "Der Preis gilt bis Freitag")], "the newest first"
     assert chat[0]["name"] == "Garten" and chat[1]["peer"] == ben.id and found["names"][ben.id] == "Ben"
@@ -65,7 +65,7 @@ def test_one_word_finds_the_direct_chat_the_group_the_note_the_memory_and_the_fi
         times = db.execute("SELECT now()-interval '1 day' AS gone, now()+interval '1 day' AS ahead").fetchone()
     for asked, count in (({"to": times["gone"].isoformat()}, [0, 0, 0, 0]), ({"to": times["ahead"].isoformat()}, [2, 1, 1, 1]),
                          ({"from": times["ahead"].isoformat()}, [0, 0, 0, 0]), ({"from": times["gone"].isoformat()}, [2, 1, 1, 1])):
-        assert [len(g["hits"]) for g in search(anna, q="preis", **asked)["groups"]] == count, asked
+        assert [len(g["hits"]) for g in search(anna, q="preis", **asked)["groups"]] == count + [0, 0, 0, 0], asked
 
 
 def test_person_time_and_attachment_find_without_a_word_and_a_file_name_counts(people):
@@ -162,7 +162,7 @@ def test_a_group_shows_a_few_hits_and_then_pages_of_one_app(people):
             seen += [row[key] for row in shown["hits"]]
         assert seen == [f"Zahl {number:02}" for number in reversed(range(23))], app
 
-    for refused in (dict(), dict(q="x"), dict(q="a" * 201), dict(q="zahl", app="mail"), dict(q="zahl", before=3),
+    for refused in (dict(), dict(q="x"), dict(q="a" * 201), dict(q="zahl", app="unknown"), dict(q="zahl", before=3),
                     dict(q="zahl", app="chat", before=-1), dict(q="zahl", person="Ben"), dict(q="zahl", **{"from": "gestern"}),
                     dict(q="zahl", limit=500)):
         response = anna.client.get("/api/search", params=refused)

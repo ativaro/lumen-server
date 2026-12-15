@@ -1,4 +1,6 @@
 //! Revision-bound explicit context; copies retain evidence, references defer content reading.
+pub(crate) mod report;
+pub(crate) mod selection;
 use crate::{
     access::{Database, Device, RequestTransaction},
     api::{ApiError, invalid},
@@ -191,7 +193,7 @@ async fn bounded(
     Ok(json!(result))
 }
 
-async fn file_row(
+pub(crate) async fn file_row(
     tx: &mut RequestTransaction,
     source: &Source,
     destination: &Owner,

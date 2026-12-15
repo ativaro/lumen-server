@@ -91,7 +91,7 @@ export function NoteDiscuss({doc, dirty, readOnly, canCreate, saving, save, allo
     <p className="note-discuss-note">{tr("Notiz")}: {doc.title}</p>
     {body}
     {canAsk && <form onSubmit={e => { e.preventDefault(); if (prompt.trim()) void ask(prompt); }}>
-      {!task && <p className="muted">{tr("Lumen ändert nichts ohne dein Ja. Du siehst zuerst einen Vorschlag.")}</p>}
+      {!task && <p className="muted">{tr("Lumen ändert nichts ohne deine Erlaubnis. Du siehst zuerst einen Vorschlag.")}</p>}
       {!task && requests.map(([label, text]) => <button type="button" key={label} className="secondary" disabled={busy || !canCreate}
         onClick={() => void ask(tr(text))}>{tr(label)}</button>)}
       <textarea aria-label={tr("Frage an Lumen")} maxLength={6000} rows={3} value={prompt} disabled={busy || !canCreate}

@@ -948,7 +948,7 @@ pub(crate) async fn approve(
         if confirmed != Some(json!(delays)) {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Bitte Lumen neu laden und die Wartezeiten in der aktuellen Vorschau bestätigen.",
+                "Bitte Lumen neu laden und den Ablauf mit seinen Wartezeiten in der aktuellen Vorschau erneut erlauben.",
             ));
         }
     }

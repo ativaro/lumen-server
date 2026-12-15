@@ -45,6 +45,8 @@ def test_native_handoff_keeps_source_models_and_one_receipt(imap_server,request,
             row=db.execute('SELECT * FROM documents WHERE id=%s',(value['id'],)).fetchone()
             assert source['body'] in row['body'] and source['reference_id'] in row['body']
             assert row['ai_override'] is False
+            # The note is the mail, copied by her press of a button: its words are not hers.
+            assert row['holds_foreign'] is True
         elif target=='project':
             row=db.execute("SELECT w.* FROM project_web_links w JOIN project_collection_links l ON l.resource_id=w.id WHERE l.project_id=%s AND l.kind='url'",(project['id'],)).fetchone()
             assert source['reference_id'] in row['url']

@@ -6,7 +6,12 @@ from psycopg.types.json import Jsonb
 from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
-from rust_tool_fixture import drive_tools as drive_tools, invoke, running
+from rust_tool_fixture import drive_tools as drive_tools, receipt, running
+from native_tool import execute
+
+
+def invoke(task, name, arguments):
+    return execute(task, name, arguments, receipt(task, name, arguments))
 
 
 @pytest.fixture(autouse=True)

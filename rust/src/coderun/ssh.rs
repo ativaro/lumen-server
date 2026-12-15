@@ -51,7 +51,7 @@ fn value(detail: &str) -> Failure {
     Failure::value(detail)
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0.0, |time| time.as_secs_f64())
@@ -62,7 +62,7 @@ fn hex(digest: impl AsRef<[u8]>) -> String {
 }
 
 /// The static agent for one architecture; `LUMEN_CODE_AGENT_DIR` holds one folder per architecture.
-fn agent(architecture: &str) -> PathBuf {
+pub(crate) fn agent(architecture: &str) -> PathBuf {
     PathBuf::from(
         std::env::var_os("LUMEN_CODE_AGENT_DIR")
             .unwrap_or_else(|| "/usr/local/lib/lumen/code-agent".into()),

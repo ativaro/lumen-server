@@ -165,8 +165,8 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   }
   function openReference(ref: ProjectReference,output=false) {
     if((tasksDirty||chatDirty)&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
-    if(ref.kind==="project_task"&&ref.resource?.kind==="manual"){setTaskFocus(ref.resource_id);setView("tasks");return;}
-    if (!ref.available || !ref.resource || embedded&&!["project_task","conversation","folder"].includes(ref.kind)) return;
+    if(ref.kind==="project_task"){if(ref.resource){setTaskFocus(ref.resource_id);setView("tasks");}return;}
+    if (!ref.available || !ref.resource || embedded&&!["conversation","folder"].includes(ref.kind)) return;
     if(ref.kind==="conversation") { void action(async()=>{setChat(await api<Task>(output&&ref.resource?.output?"/tasks/"+ref.resource.output.id:"/conversations/"+ref.resource_id));setView("journal");}); }
     else if (ref.kind === "folder") setFolder(ref.resource);
     else if(ref.kind === "url" && /^https?:\/\//.test(ref.resource.url||""))window.open(ref.resource.url,"_blank","noopener,noreferrer");

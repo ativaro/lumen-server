@@ -127,4 +127,5 @@ replace it with another credential or retry an uncertain remote write.
 
 In Code build mode, explicitly selected SSH MCP programs appear as ordinary MCP
 connections. Discover their actual tools. Planning mode does not start them.
-An unavailable SSH target is not permission to execute on the API or worker host.
+Without an SSH target there are none: commands then run on Lumen's computer
+(`lumen_computer_run`), which holds no credentials of any service.

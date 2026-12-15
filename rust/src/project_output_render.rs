@@ -77,7 +77,8 @@ fn cite(c: &Citation) -> String {
         r["revision"]
     )
 }
-pub(crate) fn markdown(out: &Output) -> String {
+pub(crate) fn markdown(out: &Output, english: bool) -> String {
+    let label = |text| crate::english::say(english, text);
     let (title, summary, citations) = out.header();
     let mut text = format!("# {title}\n\n{summary}\n");
     let mut section = |s: &Section| {
@@ -144,13 +145,14 @@ pub(crate) fn markdown(out: &Output) -> String {
         Output::Comparison(v) | Output::Table(v) => {
             let cell = |s: &str| s.replace('|', "\\|").replace('\n', " ");
             text.push_str(&format!(
-                "\n| {} | Quellen |\n| {} | --- |\n",
+                "\n| {} | {} |\n| {} | --- |\n",
                 v.content
                     .columns
                     .iter()
                     .map(|s| cell(s))
                     .collect::<Vec<_>>()
                     .join(" | "),
+                label("Quellen"),
                 vec!["---"; v.content.columns.len()].join(" | ")
             ));
             for r in &v.content.rows {
@@ -183,7 +185,8 @@ pub(crate) fn markdown(out: &Output) -> String {
                     text.push_str(&format!("{}. {o}\n", n + 1));
                 }
                 text.push_str(&format!(
-                    "\nAntwort: {}. {}\n\n{} {}\n",
+                    "\n{}: {}. {}\n\n{} {}\n",
+                    label("Antwort"),
                     q.correct + 1,
                     q.options[q.correct],
                     q.explanation,
@@ -223,7 +226,7 @@ pub(crate) fn markdown(out: &Output) -> String {
                         "\n- {} ({}): {} · {}\n",
                         c.title,
                         c.weight,
-                        score.map_or_else(|| "offen".into(), |s| s.to_string()),
+                        score.map_or_else(|| label("offen"), |s| s.to_string()),
                         reason
                     ));
                 }
@@ -271,8 +274,10 @@ pub(crate) fn markdown(out: &Output) -> String {
                     .join(" + ");
                 text.push_str(&format!("\n{}\n", formula));
                 text.push_str(&format!(
-                    "\nErgebnis: {} {}\n",
-                    result["value"], v.content.unit
+                    "\n{}: {} {}\n",
+                    label("Ergebnis"),
+                    result["value"],
+                    v.content.unit
                 ));
             }
         }
@@ -282,7 +287,7 @@ pub(crate) fn markdown(out: &Output) -> String {
             }
         }
     }
-    text.push_str("\n## Quellen\n");
+    text.push_str(&format!("\n## {}\n", label("Quellen")));
     for (i, c) in citations.iter().enumerate() {
         text.push_str(&format!("\n{}. {}\n", i + 1, cite(c)));
     }
@@ -757,7 +762,7 @@ pub(crate) fn presentation(
         .map_err(|_| "Präsentationsdatei konnte nicht abgeschlossen werden.")
 }
 
-pub(crate) fn artifact(out: &Output) -> Result<Artifact, &'static str> {
+pub(crate) fn artifact(out: &Output, english: bool) -> Result<Artifact, &'static str> {
     let (bytes, kind) = match out {
         Output::Mindmap(_) => (mindmap_svg(out)?, FileKind::Svg),
         Output::Infographic(_) => (infographic_svg(out)?, FileKind::Svg),
@@ -773,7 +778,7 @@ pub(crate) fn artifact(out: &Output) -> Result<Artifact, &'static str> {
         Output::Audio(_) | Output::Podcast(_) | Output::DebateAudio(_) | Output::Video(_) => {
             return Err("Dieses Ergebnis muss vor dem Speichern vertont werden.");
         }
-        _ => (markdown(out).into_bytes(), FileKind::Markdown),
+        _ => (markdown(out, english).into_bytes(), FileKind::Markdown),
     };
     Ok(Artifact { bytes, kind })
 }

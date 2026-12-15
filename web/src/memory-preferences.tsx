@@ -6,7 +6,6 @@ type Settings = {
   enabled: boolean;
   learn: boolean;
   solutions: boolean;
-  automatic: boolean;
   revision: number;
 };
 type Learning = { state: string; saved?: number; pending?: number; task_id?: string };
@@ -14,7 +13,6 @@ const fields = [
   ["enabled", "Gedächtnis verwenden"],
   ["learn", "Aus Gesprächen lernen"],
   ["solutions", "Anleitungen vorschlagen und wiederverwenden"],
-  ["automatic", "Gelernte Erinnerungen automatisch übernehmen"],
 ] as const;
 
 export function MemoryPreferences({
@@ -76,10 +74,12 @@ export function MemoryPreferences({
     };
   }, [dirty, busy, onDirty]);
   async function save() {
+    if (!value) return;
     setBusy(true);
     setError("");
     try {
-      const next = await api<Settings>("/memory/preferences", value, "PUT");
+      const { enabled, learn, solutions, revision } = value;
+      const next = await api<Settings>("/memory/preferences", { enabled, learn, solutions, revision }, "PUT");
       setValue(next);
       setSaved(next);
       setNotice(tr("Gespeichert."));
@@ -95,13 +95,7 @@ export function MemoryPreferences({
       open={expanded || undefined}
     >
       <summary>{tr("Lernen & Freigaben")}</summary>
-      <p>
-        {tr(
-          expanded
-            ? "Hilfreiche Informationen aus deinen Gesprächen für spätere Antworten behalten."
-            : "Lernen gilt für deine persönlichen Gespräche. Das Modell prüft deine Nachricht und die vorherige Antwort auf dauerhafte Aussagen. Synchronisieren ändert diese Freigaben nicht.",
-        )}
-      </p>
+      <p>{tr("Lumen speichert neue Erinnerungen, Korrekturen und Anleitungen erst, wenn du den jeweiligen Vorschlag erlaubst.")}</p>
       <p role="status">
         {tr(
           (
@@ -147,27 +141,15 @@ export function MemoryPreferences({
             </label>
           ))}
           </details>
-          {expanded ? (
-            <details className="memory-explanation">
-              <summary>{tr("Details zu Lernen und Freigaben")}</summary>
-              <p>
-                {tr(
-                  "Lernen gilt für deine persönlichen Gespräche. Das Modell prüft deine Nachricht und die vorherige Antwort auf dauerhafte Aussagen. Synchronisieren ändert diese Freigaben nicht.",
-                )}
-              </p>
-              <p>
-                {tr(
-                  "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Anleitungen gelten erst, wenn du sie erlaubst, und erlauben keine automatische Ausführung.",
-                )}
-              </p>
-            </details>
-          ) : (
+          <details className="memory-explanation" open={!expanded || undefined}>
+            <summary>{tr("Details zu Lernen und Freigaben")}</summary>
             <p>
               {tr(
-                "Ohne automatische Übernahme erscheinen Lernvorschläge beim jeweiligen Auftrag. Manuelle Einträge werden nicht automatisch überschrieben. Anleitungen gelten erst, wenn du sie erlaubst, und erlauben keine automatische Ausführung.",
+                "Lernen gilt für deine persönlichen Gespräche. Das Modell prüft deine Nachricht und die vorherige Antwort auf dauerhafte Aussagen. Synchronisieren ändert diese Freigaben nicht.",
               )}
             </p>
-          )}
+            <p>{tr("Unter „Erinnerungen prüfen“ kannst du jeden Vorschlag erlauben oder ablehnen. Eine Anleitung erlaubt Lumen nicht, die Schritte automatisch auszuführen.")}</p>
+          </details>
           <div className="memory-save-actions">
             {notice && <span role="status">{notice}</span>}
             {expanded && (

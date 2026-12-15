@@ -8,6 +8,29 @@ use serde_json::Value;
 use sqlx::{Row, types::Json};
 use uuid::Uuid;
 
+pub(crate) fn part(row: &Value) -> bool {
+    !row["delegated_by"].is_null()
+}
+
+/// Only the detail reader may replace these private fields with a current, filtered record.
+pub(crate) fn hide_sources(row: &mut Value) {
+    let personal = part(row);
+    if let Some(fields) = row.as_object_mut() {
+        fields.remove("quellen");
+        if let Some(trace) = fields
+            .get_mut("engine_trace")
+            .and_then(Value::as_object_mut)
+        {
+            trace.remove("source_start");
+        }
+        if personal {
+            for key in ["attachments", "context_ids", "context_sources"] {
+                fields.remove(key);
+            }
+        }
+    }
+}
+
 /// The text of a task that Lumen wrote is no word of the person: a woken turn and a subtask (`lumen_wrote_text`, the one
 /// definition, which the SQL of the outflow guard asks as well). Such a task is not repeated and, as a subtask, not
 /// continued as a conversation: its text would stand as the person's, outside the family that read what it rests on.
@@ -159,6 +182,7 @@ pub(crate) async fn public_row(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Columns {
+    Id,
     Full,
     List,
     Conversation,
@@ -185,9 +209,22 @@ pub(crate) async fn selected_rows(
     columns: Columns,
 ) -> Result<Vec<(Uuid, Value)>, ApiError> {
     let fields = match columns {
+        // Search consumes only the reader's decision for each ID.
+        Columns::Id => {
+            let found: Vec<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM tasks WHERE id=ANY($1) AND NOT conversation_deleted",
+            )
+            .bind(ids)
+            .fetch_all(tx.connection())
+            .await?;
+            return Ok(found
+                .into_iter()
+                .map(|id| (id, serde_json::json!({"id":id})))
+                .collect());
+        }
         // The provider's own words on a refused run are for the run's owner only.
         Columns::Full => {
-            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t) ELSE to_jsonb(t)#-'{engine_trace,provider}' END"
+            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t)-'quellen' ELSE (to_jsonb(t)-'quellen')#-'{engine_trace,provider}' END"
         }
         Columns::List => {
             "jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'kind',t.kind,'revision',t.revision,'conversation_id',t.conversation_id,'created',t.created)"
@@ -204,7 +241,7 @@ pub(crate) async fn selected_rows(
     };
     let waits = waits_for_part!("t");
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc WHERE sc.task_id=t.id AND sc.state='pending' AND sc.user_id=lumen_uid()),'project_item_id',p.item_id,'project_item_title',i.title,'project_kind',i.kind,'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_runs p ON p.task_id=t.id LEFT JOIN project_items i ON i.id=p.item_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc WHERE sc.task_id=t.id AND sc.state='pending' AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
     );
     let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)
@@ -224,25 +261,38 @@ pub(crate) async fn selected_rows(
 }
 
 /// The generic result fences of several tasks in one statement, each row in the order of `result_area`:
-/// Code turn, Audio task, PDF task, then the plain reader. `bound` is absent for an app-bound task,
-/// which `result_area` has to read on its own.
+/// Code turn, Audio task, PDF task, then the plain reader. An absent result goes to the row reader.
 pub(crate) async fn plain_fences(
     request: &mut RequestTransaction,
     ids: &[Uuid],
     origin: &str,
     area: &str,
+    simple_apps: bool,
 ) -> Result<Vec<(Uuid, Option<bool>)>, ApiError> {
     let (kind, device, csrf) = reader(request)?;
-    sqlx::query_as("SELECT c.id,g.bound FROM unnest($1::uuid[]) AS c(id) CROSS JOIN LATERAL (SELECT lumen_lock_code_native_turn(c.id,false) AS code OFFSET 0) k CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code THEN lumen_audio_task(c.id,false) END AS audio OFFSET 0) a CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL THEN lumen_read_compose_pdf_task(c.id,$2,$3,$4,$5,$6) END AS pdf OFFSET 0) p CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL AND p.pdf IS NULL THEN lumen_lock_desktop_task_result(c.id,$2,$3,$4,$5,$6) END AS bound OFFSET 0) g")
-        .bind(ids)
-        .bind(origin)
-        .bind(kind)
-        .bind(device)
-        .bind(csrf)
-        .bind(area)
-        .fetch_all(request.connection())
-        .await
-        .map_err(|e| policy(e, DENIED))
+    // A private Code entry without a project has no project grant to check, and an
+    // Audio task with no context or attachments has no additional source rows to lock.
+    // Their normal contract functions still lock and validate the original task and app.
+    let rows = sqlx::query_as(
+        "SELECT c.id, CASE
+           WHEN k.code AND $7 AND EXISTS (SELECT 1 FROM code_native_turns n JOIN code_library e ON e.id=n.entry_id
+               WHERE n.task_id=c.id AND e.kind='code' AND NOT e.archived AND e.project_id IS NULL FOR SHARE OF e) THEN true
+           WHEN a.audio IS NOT NULL AND $7 THEN (SELECT job.kind<>'speech' FROM tasks job
+               WHERE job.id=c.id AND NOT job.conversation_deleted AND job.context_ids='[]'::jsonb
+                 AND job.attachments='[]'::jsonb FOR SHARE)
+           ELSE g.bound END
+         FROM unnest($1::uuid[]) AS c(id) JOIN tasks t ON t.id=c.id AND NOT t.conversation_deleted
+         CROSS JOIN LATERAL (SELECT lumen_lock_code_native_turn(c.id,false) AS code OFFSET 0) k
+         CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code THEN lumen_audio_task(c.id,false) END AS audio OFFSET 0) a
+         CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL THEN lumen_read_compose_pdf_task(c.id,$2,$3,$4,$5,$6) END AS pdf OFFSET 0) p
+         CROSS JOIN LATERAL (SELECT CASE WHEN NOT k.code AND a.audio IS NULL AND p.pdf IS NULL THEN lumen_lock_desktop_task_result(c.id,$2,$3,$4,$5,$6) END AS bound OFFSET 0) g"
+    )
+        .bind(ids).bind(origin).bind(kind).bind(device).bind(csrf).bind(area).bind(simple_apps)
+        .fetch_all(request.connection()).await.map_err(|e| policy(e, DENIED))?;
+    if simple_apps && !ids.is_empty() {
+        check_reader_area(request, origin, area).await?;
+    }
+    Ok(rows)
 }
 
 pub(crate) async fn text(
@@ -383,10 +433,15 @@ pub(crate) async fn result_area(
     // A member of a shared Bestand continues a question of her own: the request works as the owner
     // (`infrastructure_shares::act_as`), whose reader her session is not. Her session was proven and is held since
     // the request began; any other task of the owner takes the ordinary check below.
-    let hers: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND initiator_id::text=current_setting('lumen.infrastructure_member',true))")
+    let (hers, deleted): (bool, bool) = sqlx::query_as("SELECT coalesce(initiator_id::text=current_setting('lumen.infrastructure_member',true),false),conversation_deleted FROM tasks WHERE id=$1")
         .bind(id)
-        .fetch_one(request.connection())
-        .await?;
+        .fetch_optional(request.connection())
+        .await?
+        .unwrap_or((false, false));
+    // Saved result files keep their artifact reader. Only the conversation itself is gone.
+    if area == "tasks" && deleted {
+        return Err(ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefunden."));
+    }
     if hers {
         return Ok(false);
     }

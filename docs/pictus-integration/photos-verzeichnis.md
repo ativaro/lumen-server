@@ -3,7 +3,7 @@
 Unter den Photos-Einstellungen wählst du einen vorhandenen, beschreibbaren
 Drive-Ordner und aktivierst die Bibliothek. Dieser Ordner und seine Unterordner
 bestimmen den Inhalt; der physische Speicher für Originale und Vorschauen wird
-unabhängig davon unter **Einstellungen → Speicher** zugeordnet.
+unabhängig davon unter **Einstellungen → Verwaltung → Speicherziele** zugeordnet.
 
 Bibliotheken sind eigene Ressourcen mit `library_id`, aktuellem Verwaltungsrecht
 und Revision. Es gibt keine globale Arbeitsraum- oder Projektauswahl. Eine

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": {
+    "repository": "lumen-desktop",
+    "path": "native/computer-files",
+    "revision": "c2f4c1847f4b57c2d3097c1e6b15c8c31068d14a"
+  },
+  "files": {
+    "Cargo.toml": "d6c3565f422ebf89dba2e8e51c69dafaf3125e4759d4146f04b2572796a66d84",
+    "README.md": "c3320ed56326f919f8fc1af05ef595ea52a17b8cc8ccf3bfa4813f2f917484ed",
+    "src/lib.rs": "da2f69cae8fc42818effa50a9f8f2f26d0f19d06c4b708e347f73dfd231abbfa"
+  }
+}

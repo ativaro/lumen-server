@@ -136,7 +136,7 @@ impl Database {
     }
 
     /// Committed GC marker before any object I/O; a failed publication is collected later.
-    pub(crate) async fn register_vault_publication(
+    pub(crate) async fn register_object_publication(
         &self,
         target: &str,
         key: &str,

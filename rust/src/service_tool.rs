@@ -22,7 +22,7 @@ const NOT_A_READ: &str = "Diese Operation ändert etwas und wird hier nicht ausg
 const NOT_A_CHANGE: &str = "Diese Operation liest nur. Lies sie mit lumen_service_read; vorgeschlagen wird nur eine Änderung.";
 const UNWATCHED: &str = "In einem Lauf, dem niemand zuschaut, ändert Lumen nichts an einem Dienst und sendet nichts. Schlage die Änderung der Person in deiner Meldung vor.";
 /// What the model reads after a request was stored: the run waits and goes on after the answer.
-const WAITS: &str = "Stored exactly as written; nothing was sent. The person sees it and answers yes or no, and only a yes sends it, once. This run waits for her answer and goes on in this conversation afterwards, told what she decided and what the service answered. Do not propose it again and call no other tool meanwhile.";
+const WAITS: &str = "Stored exactly as written; nothing was sent. The person sees it and allows or declines it, and only an allowed change is sent, once. This run waits for her answer and goes on in this conversation afterwards, told what she decided and what the service answered. Do not propose it again and call no other tool meanwhile.";
 
 fn forbidden(text: &'static str) -> ApiError {
     ApiError(StatusCode::FORBIDDEN, text)

@@ -67,7 +67,7 @@ ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.
 
 ## Lumen System
 
-App-Katalog → Gerät auswählen → Startanfrage → lokale Bestätigung. Als App kann
+App-Katalog → Gerät auswählen → Startanfrage → lokal erlauben. Als App kann
 nur `system` gestartet werden; keine Dateipfade, Argumente oder Shellbefehle im
 Protokoll. Kein Screenshot wird dadurch an den Server gesendet.
 Lumen Companion bleibt eine Desktop-App und wird auf dem Server nicht angeboten.
@@ -79,11 +79,11 @@ lokale Systemfreigabe zuvor erteilt, misst und übermittelt der Connector diese
 Werte im Hintergrund ohne zusätzlichen Dialog. Die Freigabe lässt sich lokal
 und am Server widerrufen; sie erlaubt weder Prozess-/Dateiinhalte noch Fensterbilder.
 Eine ausdrücklich manuell geöffnete Statusvorschau besitzt den getrennten
-„Status teilen“-Weg. Ein Appstart bleibt eine eigene bestätigte Anfrage.
+„Status teilen“-Weg. Einen Appstart erlaubst du weiter jedes Mal einzeln.
 Die Webansicht zeigt den Messzeitpunkt. Details: [Gerätediagnose](device-diagnostics.md).
 Gerätebindung, fünf Minuten Ablaufzeit, Ablehnen, atomare Übernahme und Widerruf
 verwenden denselben Vertrag. Ergebnisse bleiben auf das anfragende Gerät
-begrenzt. Statusabfrage und bestätigter Appstart sind getrennte Operationen.
+begrenzt. Statusabfrage und erlaubter Appstart sind getrennte Operationen.
 Weitere Diagnose- und
 Verwaltungsfunktionen mit eigenen Rechten stehen in
 [Gerätediagnose](device-diagnostics.md) und [Geräteverwaltung](device-management.md).
@@ -116,7 +116,7 @@ Ergebnisdateien, Quoten und die Zugriffsrechte der verwendeten Quellen.
 MCP benötigt die passenden Aufgaben- und Artefaktrechte.
 
 Echte Erkennung und tatsächliche Modellantworten für Zusammenfassung/Hörskript
-wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich bestätigtem Upload
+wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich erlaubtem Upload
 ist vorhanden. Optionale lokale WAV-Vertonung und der Sprachdialog im gemeinsamen Suchfeld sind vorhanden; dafür müssen Erkennungs- und Stimmenmodelle eingerichtet sein.
 Siehe [Medienvertrag](media-contract.md).
 
@@ -174,18 +174,37 @@ danach geschriebenen zurück, bis sie erneut gesendet oder verworfen ist; jede w
 Konto im selben Tab sieht davon nichts und wartet nicht darauf. Neues zeigt die Seite, sobald der Ereignisstrom es
 meldet (Migration 287). Tempo messen, nur mit Prüfkonten: `scripts/check_chat_speed.cjs`.
 
+Eine Datei, die noch in Drive hochgeladen wird, zeigt in ihrer Blase Balken und Prozent und darunter „Abbrechen“. Das
+nimmt die Nachricht weg, lässt Drive den schon angekommenen Teil verwerfen (`DELETE /api/drive/uploads/{id}`, der
+gemerkte Schlüssel zum Fortsetzen fällt mit), sendet nichts und lässt, was danach geschrieben wurde, sofort raus. Ist die
+Datei ganz da, gibt es nur noch „Zurücknehmen“ an der gesendeten Nachricht. Schreibt Drive den angehaltenen Teil gerade
+noch (Antwort 409), fragt Lumen bis zu sechsmal im Abstand von 0,3 s nach; ohne Antwort des Servers bleibt der Teil
+liegen und dieselbe Datei macht dort weiter. Wird „Abbrechen“ in dem Augenblick gedrückt, in dem Drive die Datei schon
+abschließt, bleibt sie in Drive liegen und nichts wird gesendet (`web/src/drive-upload.ts`, Probe
+`web/tests/chat-upload.browser.js`).
+
 Ohne Verbindung wird nichts abgelehnt: Die Nachricht wartet mit Uhr („Wartet auf die Verbindung und geht dann von selbst
 raus.“), lässt sich so lange ändern und verwerfen und geht von selbst raus, mit demselben `client_key` also höchstens
 einmal. Was noch nicht beim Server ist, bewahrt der Browser auf diesem Gerät auf, auch Datei und Sprachnachricht
 (IndexedDB): Nach Neuladen oder geschlossenem Tab geht es raus, sobald Lumen im Browser wieder offen ist, gleich in
 welcher App. Ein zweiter Tab nimmt einem offenen nichts weg; was ein geschlossener Tab zurückließ, übernimmt ein noch
 offener erst beim nächsten Öffnen eines Chats. Von selbst geht nur raus, was unter derselben Anmeldung geschrieben wurde:
-Nach neuem Anmelden steht es mit „Nicht gesendet.“ und „Erneut senden“ da. Der Text im Eingabefeld bleibt je Chat
-ebenfalls auf dem Gerät. „Abmelden“ löscht beides nicht (`web/src/chat-outbox.ts`, Proben `web/tests/chat-outbox.test.ts`
-und `web/tests/chat-account.browser.js`). Chatliste und in diesem Tab schon geöffnete Chats stehen ohne Verbindung da.
-Ohne Verbindung geht nicht: Lumen selbst öffnen oder neu laden, einen im Tab noch nicht geöffneten Chat lesen, noch
-nicht geladene Bilder und Dateien, und alles an schon Gesendetem (ändern, zurücknehmen, reagieren, anheften). Gewählt,
-aber noch nicht gesendet (Datei, Aufnahme, Verweise, Antwort-Bezug) geht beim Neuladen verloren.
+Läuft die Anmeldung ab, steht es nach erneutem Anmelden mit „Nicht gesendet.“ und „Erneut senden“ da.
+„Abmelden“ löscht den Ausgang und die Entwürfe dieses Kontos auf dem Gerät (`web/src/chat-outbox.ts`, Proben
+`web/tests/chat-outbox.test.ts` und `web/tests/chat-account.browser.js`). Ohne Verbindung kann der Browser die gespeicherte Chatliste und die
+lokalen Kopien der Nachrichten zeigen. Für fehlende Bilder, Dateien und weitere Nachrichten braucht er die Verbindung.
+
+Vor dem Senden bleiben Text, Verweise und Antwortbezug je Konto und Chat auf dem Gerät. Gewählte Dateien,
+auch Videos, und Sprachnachrichten stehen nach Chatwechsel oder Neuladen wieder unter dem Eingabefeld.
+„Entfernen“ nimmt den jeweiligen Anhang weg. Erst „Senden“ übergibt ihn an den Ausgang. Bei laufender
+Sprachaufnahme stellt der Browser nach dem Neuladen die bereits gespeicherten Tonblöcke wieder her.
+Das Mikrofon bleibt aus. Der letzte, noch nicht gespeicherte Teil kann fehlen.
+
+Der Browser legt die Dateien in IndexedDB ab. Nach sieben Tagen räumt er sie beim nächsten Öffnen von Lumen auf.
+Die Frist überbrückt auch ein langes Wochenende. Bis zu 64 MiB je Auswahl halten Platz für mehrere Minuten Ton
+oder ein kurzes Video bereit und begrenzen den Speicherbedarf großer Anhänge. Bei größeren Auswahlen oder wenn
+IndexedDB fehlt oder voll ist, bleibt das Senden aus der offenen Ansicht möglich. Die Wiederherstellung nach
+Neuladen ist dann nicht gesichert (`web/tests/chat-upload.browser.js`).
 
 „Aus Lumen“ hängt Verweise an eine Nachricht (höchstens zehn, auch ohne Text; Migration 284, `chat_links.rs`):
 Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern.
@@ -218,7 +237,7 @@ bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachri
 Nachricht merkt sich, was daraus entstanden ist: Notiz und Projektaufgabe im selben Schritt wie das Anlegen
 (`from_message`), sonst danach mit `POST /api/chats/{chat}/messages/{id}/made`; wer die Sache nicht sehen darf, liest
 nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angelegt ist, gilt am eigenen Rechner nicht als
-eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Ja nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
+eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Erlaubnis nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
 Termin bekommt noch keinen Besprechungslink.
 
 „Weiterleiten“ im Menü einer Nachricht legt sie als neue Nachricht der weiterleitenden Person in einen anderen ihrer Chats
@@ -271,7 +290,7 @@ zehn Sekunden, ob seine Person noch im Chat ist, und endet mit `revoked`. Es gib
 
 Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
 vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum
-Senden wartet das Gewählte in seinem Chat, solange Chat & Meet offen ist. Wer die
+Senden wartet das Gewählte lokal im Entwurf des jeweiligen Chats. Wer die
 Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im
 Papierkorb liegt; im Drive der anderen erscheint sie nicht, und eine entfernte Person verliert den Zugriff.
 

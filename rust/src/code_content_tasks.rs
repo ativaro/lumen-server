@@ -31,7 +31,7 @@ async fn belongs(
         ));
     }
     crate::task_api::result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
-    let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_runs WHERE project_id=$1 AND task_id=$2 UNION ALL SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='task' AND resource_id=$2)")
+    let linked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='task' AND resource_id=$2)")
         .bind(project).bind(id).fetch_one(tx.connection()).await?;
     if !linked {
         return Err(ApiError(

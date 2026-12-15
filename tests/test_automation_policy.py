@@ -35,26 +35,25 @@ def test_shared_model_budget_counts_automatic_runs():
     client,user=account()
     other,_=account()
     no_quiet(client)
-    settings=client.put('/api/automation-budget',json={'daily_limit':8,'revision':0})
+    # Eight runs of the size one run may use at most.
+    settings=client.put('/api/automation-budget',json={'limit':8*oracle.RUN,'revision':0})
     assert settings.status_code==200
-    assert settings.json()['limit']==8 and settings.json()['daily_limit']==8
-    assert not {'reserve','priority_remaining','priority_resumes_at'}&set(settings.json())
+    assert settings.json()['limit']==8*oracle.RUN
+    assert not {'reserve','priority_remaining','priority_resumes_at','daily_limit'}&set(settings.json())
     assert other.get('/api/automation-budget').json()['revision']==0
-    assert client.put('/api/automation-budget',json={'daily_limit':20,'revision':0}).status_code==409
+    assert client.put('/api/automation-budget',json={'limit':20*oracle.RUN,'revision':0}).status_code==409
     first=first_run(client)
     with connection() as db:
+        oracle.spend(db,first,oracle.RUN)
         for manual in [False]*7+[True]*3:
-            db.execute("""INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,
-                kind,prompt,title,state,routine_id,created,manual_run)
-                SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,
-                kind,prompt,title,'completed',routine_id,now()-interval '1 hour',%s FROM tasks WHERE id=%s""",(manual,first))
+            oracle.seed_run(db,first,oracle.RUN,manual=manual)
     assert client.get('/api/automation-budget').json()['remaining']==0
     regular=ready(client,'Regular')
     tick()
     with connection() as db:
         assert not db.execute('SELECT id FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()
-    raised=client.put('/api/automation-budget',json=dict(revision=1,daily_limit=16))
-    assert raised.json()['remaining']==8
+    raised=client.put('/api/automation-budget',json=dict(revision=1,limit=16*oracle.RUN))
+    assert raised.json()['remaining']==8*oracle.RUN
     tick()
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()['n']==1
@@ -108,24 +107,28 @@ def test_code_waits_at_model_step_then_continues_once(monkeypatch):
         step=trial['value']['steps'][trial['cursor']]
         if step.get('task_id'):execute(step['task_id'])
     assert trial['state']=='completed'
-    client.put('/api/automation-budget',json=dict(revision=0,daily_limit=1)).raise_for_status()
+    client.put('/api/automation-budget',json=dict(revision=0,limit=oracle.RUN)).raise_for_status()
     enable(client,item).raise_for_status()
     now=datetime.now(timezone.utc);trigger_due(item,now)
+    def used_up(step):
+        # The scripted model reports no counters: each model step used as much as one run may.
+        execute(step['task_id'])
+        with connection() as db:oracle.spend(db,step['task_id'],oracle.RUN)
     for i in range(8):
         tick(now+timedelta(seconds=i))
         runs=client.get(url).json()
         live=next(r for r in runs if not r['testing'])
         for step in live['value']['steps']:
-            if step.get('task_id'):execute(step['task_id'])
+            if step.get('task_id'):used_up(step)
     assert live['value']['model_wait_until'] and live['state']=='running' and live['cursor']==3
     assert live['value']['executions']==3
     assert client.get('/api/automation-budget').json()['remaining']==0
-    client.put('/api/automation-budget',json=dict(revision=1,daily_limit=2)).raise_for_status()
+    client.put('/api/automation-budget',json=dict(revision=1,limit=2*oracle.RUN)).raise_for_status()
     for i in range(8,15):
         tick(now+timedelta(seconds=i))
         live=next(r for r in client.get(url).json() if not r['testing'])
         for step in live['value']['steps']:
-            if step.get('task_id'):execute(step['task_id'])
+            if step.get('task_id'):used_up(step)
     assert live['state']=='completed' and live['value']['executions']==5
     assert client.get('/api/automation-budget').json()['remaining']==0
     with connection(user['id']) as db:
@@ -139,17 +142,16 @@ def test_final_regular_slot_serializes_competing_starts():
     from threading import Barrier
     client,user=account()
     no_quiet(client)
-    client.put('/api/automation-budget',json={'revision':0,'daily_limit':2}).raise_for_status()
+    client.put('/api/automation-budget',json={'revision':0,'limit':2*oracle.RUN}).raise_for_status()
     template=first_run(client)
+    with connection() as db:oracle.spend(db,template,oracle.RUN)
     barrier=Barrier(2)
     def admit():
         with connection(user['id']) as db:
             barrier.wait(timeout=5)
             if not oracle.budget_status(db,user['id'],lock=True)['remaining']:
                 return False
-            db.execute("""INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,
-                kind,prompt,title,state,routine_id) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,
-                conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id FROM tasks WHERE id=%s""",(template,))
+            oracle.seed_run(db,template,oracle.RUN)
             return True
     with ThreadPoolExecutor(2) as pool:
         attempts=[pool.submit(admit) for _ in range(2)]

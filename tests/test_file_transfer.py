@@ -1,7 +1,7 @@
 """`lumen_files_transfer` (`rust/src/file_transfer.rs`): a file from one of the person's places to another, byte for
 byte, by the rights of each place. Lumen's computer is the real `lumen-backend code-runtime`; the paired desktop is
-a stand-in that answers `take` and `put` through that same runtime, so both speak `rust/src/computer_files.rs`.
-Lumen Desktop itself does not know the two operations yet; its side is not covered here."""
+a stand-in that answers `take` and `put` through that same runtime, using `lumen-computer-files`.
+The Desktop path resolution and switch are covered in its native service tests."""
 import base64
 import hashlib
 import os
@@ -236,15 +236,12 @@ def test_nobody_but_her_own_routines_and_wakes_adds_to_drive_and_only_to_hers(co
     folder = owner.post("/api/file-folders", json={"name": "Steuer"}).json()["id"]
     own = upload(owner, "liste.txt", b"meine Liste\n", "text/plain")
     assert move(clock_run(user, routine), mail, into_drive())["sha256"] == digest(invoice)  # hers may
-    # A subtask, a member's question, a turn a program began in her name, a Code automation.
+    # A subtask, a member's question, a turn a program began in her name (a step of a Code automation is one).
     _, other = account()
-    code = routine_of(owner)
-    with connection() as db:
-        db.execute("UPDATE routines SET code_plan='{\"steps\":[]}' WHERE id=%s", (code,))
     parent = clock_run(user, routine)
     before = stored(owner)
     for task in (running_task(user, watched=False, asked=False, delegated_by=parent["id"], delegated_generation=1),
-                 running_task(user, initiator_id=other["id"]), running_task(user, watched=False), clock_run(user, code)):
+                 running_task(user, initiator_id=other["id"]), running_task(user, watched=False)):
         turned_away(task, TOOL, {"from": mail, "to": into_drive(name="neu.pdf")})
         turned_away(task, "lumen_drive_create_folder", {"name": "neu"})
         turned_away(task, "lumen_drive_copy", {"id": own, "revision": 1, "name": "neu.txt"})

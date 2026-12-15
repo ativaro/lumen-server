@@ -52,6 +52,34 @@ start commands without network. A command runs until it ends, the person cancels
 again. The folder is on the same disk as the Lumen data and remains after a
 conversation is deleted. The memory limit of the service is 2 GB in the Compose files.
 
+### Browser
+
+The computer's image carries Debian's `chromium-headless-shell` (no window). `chromium` there is
+`lumen-backend` under another name (`own_computer::browser`) and starts it with `--no-sandbox
+--no-zygote --in-process-gpu --disable-dev-shm-usage`: an ordinary program in Lumen's computer, not a
+tool and not a kind of run, with the same folder and network limits as every command. Only this
+computer may additionally use connected SEQPACKET socket pairs for it (`packet_pairs` in `isolate`);
+the Code engine and the other helpers may not, and the browser does not start there.
+
+`--dump-dom`, `--screenshot` and `--print-to-pdf` handle a page in one command. For clicking and typing
+it runs in the background with `--remote-debugging-port=$PORT` and is driven over DevTools (Node has
+`WebSocket` built in); whoever wants Playwright installs `playwright-core` into the folder and names
+`/usr/local/bin/chromium` as `executablePath`. It is not shipped.
+
+The end of a task leaves background programs running. That is why every browser started this way ends
+by itself after one hour (`LUMEN_BROWSER_SECONDS` in the command sets another time);
+`lumen_computer_stop`, a cancel by the person and a restart end it earlier.
+
+Limits:
+
+- The browser's own sandbox is off: a flaw in it would give a foreign page the rights of this computer
+  (the conversation's folder including cookies in it, HTTPS and DNS to anywhere).
+- Like `curl`, it also reaches web interfaces in the home network or cluster on port 443, there with
+  clicking, typing and page JavaScript.
+- On kernels below Landlock ABI 10, UDP is not restricted; pages could use WebRTC or QUIC there.
+- All conversations share the service's memory; a browser with one page needs about 180 MB, with a heavy
+  page over 600 MB.
+
 ### Moving files
 
 `lumen_files_transfer` (`rust/src/file_transfer.rs`) takes a byte-for-byte copy of a file from
@@ -89,7 +117,7 @@ longer than the run, a wake-up waits for it (`lumen_wake` with `computer.back` o
 
 **Who:** the person's own conversation that they are watching (from another device with the “Control devices”
 permission), and their own routines and wake-ups. Not: subtasks, shared conversations, members,
-Code and project automations, and no run without a viewer in a conversation in which a program
+Code automations, and no run without a viewer in a conversation in which a program
 has started a turn in their name (it can make Lumen set a wake-up there). Anything that was asked on the desktop
 while its confirmation had expired blocks this too, but only until the person confirms the
 device again ([Confirmation](../docs/acts.md)).
@@ -172,7 +200,7 @@ JSON file. Mount keys and SSH configuration read-only outside of
 a matching `runAsUser`/`fsGroup`. Never copy them into a project, image or
 repository. No password for the SSH connection is stored in the model or the
 browser. Existing operator configurations remain readable. New targets can also be set up
-under Settings → Server → Build machine (see below).
+under Settings → Administration → Build computers (see below).
 
 Example **without real credentials**:
 
@@ -303,7 +331,7 @@ Each user/project/target combination gets its own marked private `lumen-project-
 
 ## Protected first-time registration in the interface
 
-Under **Settings → Server → Build machine**, a full
+Under **Settings → Administration → Build computers**, a full
 server administration session can prepare a new machine, check it, approve it for exactly one
 active Lumen account and revoke it. Device/app sessions and normal
 accounts do not get these permissions. No data migration is required.

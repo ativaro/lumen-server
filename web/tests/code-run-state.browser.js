@@ -21,7 +21,7 @@ async page => {
    return route.fulfill({json:run});
   }
   if(path.endsWith('/block-runs'))return route.fulfill({json:[run]});
-  if(path.endsWith('/block-trigger'))return route.fulfill({json:{entry_id:id,entry_revision:entry.revision,revision:1,enabled:false,test_run_id:null,next_run:null,error:'',daily_budget:24,max_parallel:1}});
+  if(path.endsWith('/block-trigger'))return route.fulfill({json:{entry_id:id,entry_revision:entry.revision,revision:1,enabled:false,test_run_id:null,next_run:null,error:'',daily_budget:480000000,max_parallel:1}});
   return route.fulfill({json:entry});
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));

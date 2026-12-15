@@ -24,6 +24,7 @@ const labels: Record<string, string> = {
 type Reveal = { timer?: ReturnType<typeof setTimeout> };
 export function VaultEntry({
   id,
+  chatText,
   worker,
   writable,
   busy,
@@ -32,6 +33,7 @@ export function VaultEntry({
   flag,
 }: {
   id: string;
+  chatText?: string;
   worker: VaultWorker;
   writable: boolean;
   busy: boolean;
@@ -40,13 +42,14 @@ export function VaultEntry({
   flag: (id: string, key: string, value: boolean) => Promise<void>;
 }) {
   const [fields, setFields] = useState<Record<string, string>>({
-      Title: "",
+      Title: chatText === undefined ? "" : tr("Aus dem Chat"),
       UserName: "",
       Password: "",
       URL: "",
-      Notes: "",
+      Notes: chatText ?? "",
+      ...(chatText === undefined ? {} : { LumenHidden: "1" }),
       LumenCollection: "",
-      LumenType: "login",
+      LumenType: chatText === undefined ? "login" : "note",
     }),
     [loaded, setLoaded] = useState(id === "new"),
     [editing, setEditing] = useState(id === "new"),
@@ -239,7 +242,7 @@ export function VaultEntry({
           />
           {tr("Für Lumen nicht freigeben")}
         </label>
-        <small>{tr("Ausgeblendet: Lumen sieht weder diesen Eintrag noch seinen Namen. Sonst bleibt jede Verwendung einzeln zu bestätigen.")}</small>
+        <small>{tr("Ausgeblendet: Lumen sieht weder diesen Eintrag noch seinen Namen. Sonst erlaubst du jede Verwendung einzeln.")}</small>
         {keys
           .filter((key) => editing || fields[key])
           .map((key) => {

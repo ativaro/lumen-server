@@ -55,6 +55,7 @@ impl Database {
                 },
                 transaction: tx,
                 automation_origin: vec![],
+                tool_scope: None,
             },
             row.0,
         )))

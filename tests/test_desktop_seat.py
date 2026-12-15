@@ -338,7 +338,7 @@ def test_a_secret_no_device_has_gets_the_same_refusal_as_any_other_on_every_rout
         assert bearer(secret).post(ISSUE, json=ticket).status_code == 401
 
 
-DECISION = "Eine Bestätigung gilt nur mit dem Schlüssel der Person."
+DECISION = "Eine Erlaubnis gilt nur mit dem Schlüssel der Person."
 
 
 def test_a_decision_over_a_device_session_needs_the_persons_key(isolated_database, rust_server):

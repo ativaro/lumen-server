@@ -30,7 +30,6 @@ async (page, {evidence} = {}) => {
     if (path === '/api/project-collections') return send({items:[], next_offset:null});
     if (['/api/routines', '/api/services', '/api/devices'].includes(path)) return send([]);
     if (path === '/api/code-library') return send({items:[...entries.values()], next:null});
-    if (path.endsWith('/tool-usages')) return send([]);
     const id = path.slice('/api/code-library/'.length), current = entries.get(id);
     if (current && method === 'GET') return send(current);
     if (current && method === 'PUT') {
@@ -40,7 +39,7 @@ async (page, {evidence} = {}) => {
         return send({detail:'Eintrag inzwischen geändert. Bitte neu laden.'}, 409);
       }
       writes.push(structuredClone(body));
-      const {adopt, ...fields} = body;
+      const fields = body;
       const definition = {...body.definition};
       // Match the existing server contract: structured rules own the canonical prompt.
       if (definition.tool_spec) definition.prompt = instructions(JSON.parse(definition.tool_spec));

@@ -58,6 +58,9 @@ pub struct Scope {
     tool_port: Option<u16>,
     #[serde(default)]
     remote_ports: Vec<u16>,
+    /// Further TCP ports the helper may listen on and connect to: the other ports of its project.
+    #[serde(default)]
+    own_ports: Vec<u16>,
     #[serde(default)]
     project_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -67,6 +70,10 @@ pub struct Scope {
     /// so the path alone decides which file they reach.
     #[serde(default)]
     metadata: bool,
+    /// Also allow connected SEQPACKET pairs (a browser's own processes need them): like stream pairs
+    /// they cannot be pointed at another endpoint.
+    #[serde(default)]
+    packet_pairs: bool,
 }
 
 fn failed(text: &'static str) -> Error {
@@ -257,6 +264,9 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
             ports.push((CONNECT_TCP, tool));
             ports.extend(remote.iter().map(|port| (CONNECT_TCP, *port)));
         }
+        for port in &scope.own_ports {
+            ports.extend([(BIND_TCP, *port), (CONNECT_TCP, *port)]);
+        }
     }
     for (access, port) in ports {
         add_rule(
@@ -268,7 +278,15 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
             },
         )?;
     }
-    enforce(&rules, &filter(scope.network, native_ipc, scope.metadata))?;
+    enforce(
+        &rules,
+        &filter(
+            scope.network,
+            native_ipc,
+            scope.metadata,
+            scope.packet_pairs,
+        ),
+    )?;
     limit(Resource::Core, 0, false)?;
     limit(Resource::Nofile, 1024, false)
 }
@@ -304,7 +322,12 @@ const METADATA: &[libc::c_long] = &[
 /// Landlock does not mediate file metadata mutations. They are denied here for every path unless the
 /// scope allows them; the cross-process and SysV IPC calls no helper needs are denied always.
 /// Everything else stays allowed.
-fn filter(network: bool, native_ipc: bool, metadata: bool) -> Vec<libc::sock_filter> {
+fn filter(
+    network: bool,
+    native_ipc: bool,
+    metadata: bool,
+    packet_pairs: bool,
+) -> Vec<libc::sock_filter> {
     const DENY: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
@@ -380,11 +403,17 @@ fn filter(network: bool, native_ipc: bool, metadata: bool) -> Vec<libc::sock_fil
         ]);
     }
     if native_ipc {
-        // Only connected stream pairs may act as the engine's pipes: unlike datagrams they cannot
-        // disconnect and reconnect to another UNIX endpoint.
+        // Only connected stream pairs may act as the engine's pipes (a scope with `packet_pairs` also
+        // gets SEQPACKET pairs): unlike datagrams they cannot disconnect and reconnect to another UNIX
+        // endpoint.
         let flags = (libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK) as u32;
+        let second = if packet_pairs {
+            libc::SOCK_SEQPACKET
+        } else {
+            libc::SOCK_STREAM
+        } as u32;
         program.extend([
-            jump(EQUAL, libc::SYS_socketpair as u32, 0, 11),
+            jump(EQUAL, libc::SYS_socketpair as u32, 0, 12),
             stmt(LOAD, ARGUMENT),
             jump(EQUAL, libc::AF_UNIX as u32, 1, 0),
             stmt(RETURN, DENY),
@@ -393,7 +422,8 @@ fn filter(network: bool, native_ipc: bool, metadata: bool) -> Vec<libc::sock_fil
             stmt(RETURN, DENY),
             stmt(LOAD, ARGUMENT + 8),
             stmt((libc::BPF_ALU | libc::BPF_AND | libc::BPF_K) as u16, !flags),
-            jump(EQUAL, libc::SOCK_STREAM as u32, 1, 0),
+            jump(EQUAL, libc::SOCK_STREAM as u32, 2, 0),
+            jump(EQUAL, second, 1, 0),
             stmt(RETURN, DENY),
             stmt(LOAD, NUMBER),
         ]);
@@ -477,7 +507,7 @@ mod tests {
             (true, true, false),
             (true, true, true),
         ] {
-            let program = filter(network, native, metadata);
+            let program = filter(network, native, metadata, network);
             assert!(program.len() < 255);
             let last = program.last().unwrap();
             assert_eq!(last.k, libc::SECCOMP_RET_ALLOW);
@@ -508,8 +538,8 @@ mod tests {
             "every earlier request keeps the full filter"
         );
         for (network, native) in [(false, false), (true, true)] {
-            let usual = denied(filter(network, native, false));
-            let computer = denied(filter(network, native, true));
+            let usual = denied(filter(network, native, false, false));
+            let computer = denied(filter(network, native, true, false));
             assert!(METADATA.iter().all(|call| usual.contains(call)));
             let freed = usual
                 .difference(&computer)

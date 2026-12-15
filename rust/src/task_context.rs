@@ -41,6 +41,14 @@ async fn current(
     } else {
         "SELECT to_jsonb(t)||jsonb_build_object('lease_valid',lease_until>clock_timestamp()) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND tool_device_id IS NOT DISTINCT FROM $3 AND NOT dismissed FOR SHARE"
     }).bind(input.task).bind(input.generation).bind(input.device).fetch_optional(tx.connection()).await?.ok_or_else(ended)?;
+    if !task.0["quellen"].is_null()
+        && !matches!(
+            input.name.as_str(),
+            "memory_recall" | "memory_sources_check"
+        )
+    {
+        return Err(ended());
+    }
     if running && (task.0["state"] != "running" || task.0["lease_valid"] != true) {
         return Err(ended());
     }

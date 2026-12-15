@@ -1,6 +1,8 @@
 """Lumen's own computer (`rust/src/own_computer.rs`): a shell with one folder per conversation, behind the real
 kernel boundary of `isolate`, served by the real `lumen-backend code-runtime` and used by the tools of a run."""
+from base64 import b64decode
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import signal
@@ -18,8 +20,10 @@ import native_worker
 import tool_dispatch
 from accounts import no_quiet
 from database import connection
+from code_fixtures import fake_runtime as fake_runtime
 from rust_tool_fixture import drive_tools as drive_tools
 from test_auth import account
+from test_code_external_execution import AGENT, AGENTS
 from test_paired_computer import done, looked
 from test_rust_api import rust_server as rust_server
 from test_taskexec_routine import due
@@ -43,7 +47,8 @@ class Computer:
 
     def start(self):
         env = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(self.root), LUMEN_CODE_RUNTIME_TOKEN=TOKEN,
-                   LUMEN_CODE_RUNTIME_PORT=str(self.runtime_port), LUMEN_COMPUTER_PORT=str(self.port))
+                   LUMEN_CODE_RUNTIME_PORT=str(self.runtime_port), LUMEN_COMPUTER_PORT=str(self.port),
+                   LUMEN_CODE_AGENT_DIR=str(AGENTS), LUMEN_CODE_SSH_TARGETS=str(self.root.parent / "targets.json"))
         self.process = subprocess.Popen([self.binary, "code-runtime"], env=env)
         self.client = httpx.Client(base_url=f"http://127.0.0.1:{self.port}", timeout=60,
                                    headers={"Authorization": "Bearer " + TOKEN})
@@ -149,6 +154,15 @@ def test_without_network_a_command_has_no_socket_at_all(computer):
     assert computer.run(mine, ONLINE)["output"] == "network\n"
     offline = computer.run(mine, ONLINE, network=False)
     assert offline["exit_code"] == 1 and "PermissionError" in offline["output"]
+
+
+def test_a_command_gets_the_packet_pairs_a_browser_needs_and_no_other_way_out(computer):
+    probe = ("python3 -c 'import socket\n"
+             "a, b = socket.socketpair(type=socket.SOCK_SEQPACKET); a.send(b\"ok\"); print(b.recv(2).decode())\n"
+             "for open_one in (lambda: socket.socketpair(type=socket.SOCK_DGRAM), lambda: socket.socket(socket.AF_UNIX)):\n"
+             "    try: open_one(); print(\"open\")\n"
+             "    except PermissionError: print(\"closed\")'")
+    assert computer.run(desk(), probe)["output"] == "ok\nclosed\nclosed\n"
 
 
 def test_a_server_is_reached_by_a_second_command_and_stopped_with_its_children(computer):
@@ -362,3 +376,168 @@ def test_a_wake_for_a_command_here_starts_once_when_it_ended_also_a_failed_one(c
     [woken] = looked(wake)
     assert long["id"] in woken["prompt"] and "lumen_computer_status" in woken["prompt"]
     assert len(looked(wake)) == 1
+
+
+# ---- In a Code conversation the computer is the project folder ----
+
+
+class CodeProject:
+    """A Code project of the runtime that serves this computer, as the computer's tools and as its own pages see it."""
+
+    def __init__(self, computer, owner=None, entry=None):
+        self.computer, self.owner, self.entry = computer, owner or str(uuid4()), entry or str(uuid4())
+        self.runtime = httpx.Client(base_url=f"http://127.0.0.1:{computer.runtime_port}", timeout=60,
+                                    headers={"Authorization": "Bearer " + TOKEN})
+        self.base = f"/projects/{self.owner}/{self.entry}"
+        self.root = computer.root / self.owner / self.entry
+        # One SSH machine of this person, so that a project can select it; nothing here connects to it.
+        (computer.root.parent / "targets.json").write_text(json.dumps({"builder": dict(
+            title="Builder", owners=[self.owner], host="builder", config=str(computer.root.parent / "ssh.conf"),
+            root=str(computer.root.parent / "remote"))}))
+        (computer.root.parent / "ssh.conf").write_text("Host builder\n HostName 127.0.0.1\n Port 1\n")
+        created = self.runtime.post(self.base + "/create")
+        assert created.status_code == 200, created.text
+        self.head = created.json()["head"]
+        self.desk = (self.owner, str(uuid4()))
+
+    def ask(self, operation, status=200, **body):
+        return self.computer.ask(operation, self.desk, status, project=dict(entry=self.entry, head=self.head), **body)
+
+    def run(self, command, wait=30, task=None, network=True, status=200):
+        return self.ask("run", status, command=command, wait=wait, task=task or str(uuid4()), network=network)
+
+
+def test_in_a_code_conversation_the_computer_is_the_project_folder(computer):
+    project = CodeProject(computer)
+    base, root, runtime = project.base, project.root, project.runtime
+    first = project.run("pwd; echo $HOME; echo hello > hello.txt")
+    assert (first["exit_code"], first["running"]) == (0, False), first
+    assert first["output"].split() == [str(root / "working"), str(root / "home")]
+    assert runtime.get(base + "/file", params={"path": "hello.txt"}).content == b"hello\n"
+    assert not computer.folder(project.desk).exists(), "no second folder for this conversation"
+    # It is one of the project's processes: the project's terminal shows it with its receipt.
+    shown = runtime.get(base + "/jobs").json()["items"]
+    assert [row["id"] for row in shown] == [first["id"]] and shown[0]["evidence"]["state"] == "complete"
+    assert [row["id"] for row in project.ask("status")["processes"]] == [first["id"]]
+    taken = project.ask("take", job=uuid4().hex, path="hello.txt", offset=0)
+    assert b64decode(taken["data"]) == b"hello\n"
+    # What a build needs: git, a Python environment, a compiler. HOME and caches stay out of the files.
+    # (Without pip: its start reads /etc/os-release, which only Debian, as in the image, links into /usr.)
+    built = project.run("git init -q && git add hello.txt && git commit -qm one && git log --format=%an && "
+                        "python3 -m venv --without-pip $TMPDIR/venv && $TMPDIR/venv/bin/python -c 'print(\"venv\")' && "
+                        "printf 'int main(){return 0;}' > $TMPDIR/a.c && gcc $TMPDIR/a.c -o $TMPDIR/a && $TMPDIR/a && echo compiled",
+                        wait=90)
+    assert built["output"].split() == ["Lumen", "venv", "compiled"], built
+    assert sorted(path.name for path in (root / "working").iterdir()) == [".git", "hello.txt"]
+    # Only the project folder and its HOME can be written; the rest of the project's data is closed.
+    closed = project.run(f"echo x > {root}/.execution.json; echo x > ../outside")
+    assert closed["exit_code"] != 0 and not (root / "outside").exists() and not (root / ".execution.json").exists()
+    # Without network no socket at all.
+    assert project.run(ONLINE)["output"] == "network\n"
+    offline = project.run(ONLINE, network=False)
+    assert offline["exit_code"] == 1 and "PermissionError" in offline["output"], offline
+
+
+def test_a_server_in_the_project_has_its_preview_and_ends_with_its_stop_or_the_cancel(computer):
+    project = CodeProject(computer)
+    base, runtime = project.base, project.runtime
+    runtime.put(base + "/file", params={"path": "index.html"}, content=b"<h1>served</h1>")
+    named = runtime.post(base + "/ports", json={"names": ["API_PORT"]})
+    assert named.status_code == 200, named.text
+    server = project.run("python3 -m http.server $PORT --bind 127.0.0.1", wait=1)
+    assert server["running"] is True and server["exit_code"] is None
+    assert server["port"] == runtime.get(base + "/status").json()["preview_port"]
+    deadline = time.monotonic() + 15
+    while (page := runtime.get(base + "/preview-live/index.html")).status_code != 200:
+        assert time.monotonic() < deadline, page.text
+        time.sleep(0.1)
+    assert page.content == b"<h1>served</h1>"
+    # A second service of the project listens on its own port, and the project's commands reach both.
+    both = project.run("python3 -c 'import os,socket; s=socket.socket(); s.bind((\"127.0.0.1\",int(os.environ[\"API_PORT\"]))); "
+                       "s.listen(); socket.create_connection((\"127.0.0.1\",int(os.environ[\"API_PORT\"]))); "
+                       "socket.create_connection((\"127.0.0.1\",int(os.environ[\"PORT\"]))); print(\"both\")'")
+    assert both["output"] == "both\n", both
+    assert project.ask("stop", id=server["id"])["stopped"] is True
+    assert project.ask("status", id=server["id"])["running"] is False
+    gone("http.server " + str(server["port"]))
+    # What left the shell and its process group belongs to the command until it ends.
+    task = str(uuid4())
+    left = project.run("setsid sleep 3157 & echo started", wait=1, task=task)
+    kept = project.run("sleep 3158", wait=0)
+    assert left["running"] is True and processes("sleep 3157")
+    assert computer.client.post("/cancel", json={"task": task}).json() == {"commands": 1}
+    gone("sleep 3157")
+    assert processes("sleep 3158"), "another task's command goes on"
+    assert project.ask("stop", id=kept["id"])["stopped"] is True
+    gone("sleep 3158")
+
+
+def test_without_network_nothing_starts_on_the_projects_ssh_machine(computer):
+    project = CodeProject(computer)
+    selected = project.runtime.post(project.base + "/execution", json={"target": "builder"})
+    assert selected.status_code == 200, selected.text
+    refused = project.run("true", network=False, status=409)
+    assert "kein Netz" in refused["detail"]
+    assert project.runtime.get(project.base + "/jobs").json()["items"] == []
+
+
+@pytest.mark.skipif(not AGENT.is_file(), reason="needs the code agent (LUMEN_CODE_AGENT_DIR)")
+def test_git_of_a_project_runs_on_lumens_computer(computer):
+    project = CodeProject(computer)
+    project.run("git init -q -b main && echo one > a && git add a && git commit -qm one")
+    started = project.runtime.post(project.base + "/git", json={"operation": "inspect"})
+    assert started.status_code == 200, started.text
+    value = project.ask("status", id=started.json()["id"], wait=30)
+    assert value["exit_code"] == 0, value
+    state = json.loads(project.ask("status", id=started.json()["id"], offset=0)["output"])
+    assert state["available"] is True and state["branch"] == "main", state
+
+
+def test_the_computer_tools_of_a_code_turn_work_in_its_project_folder(computer, isolated_database, fake_runtime, monkeypatch):
+    from test_code_followups import prepared
+    from test_rust_code_tools import turn
+
+    answer = fake_runtime.answer
+    fake_runtime.answer = lambda method, path, body: (200, {"head": "a" * 40}) if path.endswith("/create") else answer(method, path, body)
+    client, user, entry, base = prepared(monkeypatch)
+    task = turn(client, base, "build")
+    # The API of this test speaks to a synthetic runtime; the project's files are with the one that serves the computer.
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    project = CodeProject(computer, str(user["id"]), entry["id"])
+    ran = tool_dispatch.invoke(task, "lumen_computer_run", {"command": "echo from the run > made.txt; pwd", "wait": 10})
+    assert ran["exit_code"] == 0 and ran["output"].strip() == str(project.root / "working"), ran
+    assert (project.root / "working" / "made.txt").read_text() == "from the run\n"
+    assert tool_dispatch.invoke(task, "lumen_computer_status", {"id": ran["id"], "offset": 0})["output"] == ran["output"]
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_unattended_project_command_uses_the_origin_of_the_note_it_read(computer, isolated_database, fake_runtime, monkeypatch, foreign):
+    from test_code_followups import prepared
+    from test_rust_code_tools import turn
+
+    answer = fake_runtime.answer
+    fake_runtime.answer = lambda method, path, body: (200, {"head": "a" * 40}) if path.endswith("/create") else answer(method, path, body)
+    client, user, entry, base = prepared(monkeypatch)
+    note = client.post("/api/documents", json=dict(kind="note", title="Project source", body="From the person", ai_allowed=True))
+    note.raise_for_status()
+    identity = note.json()["id"]
+    task = turn(client, base, "build")
+    with connection() as db:
+        if foreign:
+            # An import without a declared author. The database trigger marks the changed text.
+            db.execute("UPDATE documents SET body='Imported text',revision=revision+1 WHERE id=%s", (identity,))
+        db.execute("UPDATE tasks SET watched=false WHERE id=%s", (task["id"],))
+    task["watched"] = False
+    monkeypatch.setenv("LUMEN_CODE_RUNTIME_TOKEN", TOKEN)
+    project = CodeProject(computer, str(user["id"]), entry["id"])
+    shown = tool_dispatch.invoke(task, "lumen_notes_read", {"id": identity})
+    assert shown["holds_foreign"] is foreign
+    with connection() as db:
+        assert db.execute("SELECT delivered_foreign FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_notes_read' AND state='completed'",
+                          (task["id"],)).fetchone()["delivered_foreign"] is foreign
+    ran = tool_dispatch.invoke(task, "lumen_computer_run", {"command": "pwd; " + ONLINE, "wait": 10})
+    assert str(project.root / "working") in ran["output"]
+    if foreign:
+        assert ran["exit_code"] != 0 and "PermissionError" in ran["output"] and "ohne Netz" in ran["network"]
+    else:
+        assert ran["exit_code"] == 0 and ran["output"].endswith("network\n")

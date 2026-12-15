@@ -454,9 +454,10 @@ async fn publish(
         proof.entry,
         Uuid::new_v5(&id, body.request_id.to_string().as_bytes())
     );
-    let task = crate::project_runs::queue(
+    let task = crate::task_create::queue(
         tx,
         &prompt,
+        todo["title"].as_str(),
         &[],
         &json!([]),
         &key,

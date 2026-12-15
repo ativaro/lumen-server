@@ -126,7 +126,49 @@ pub(crate) async fn revision(
         return Err(changed());
     }
     let accepted:bool=sqlx::query_scalar("WITH RECURSIVE accepted(revision,title,body) AS (SELECT $1::int,NULL::text,NULL::text UNION SELECT p.document_revision+CASE WHEN p.state='undone' THEN 2 ELSE 1 END,CASE WHEN p.state='undone' THEN p.before->>'title' ELSE p.title END,CASE WHEN p.state='undone' THEN p.before->>'body' ELSE p.body END FROM proposals p JOIN accepted a ON p.document_revision=a.revision WHERE p.task_id=$2 AND p.document_id=$3 AND p.author_id=lumen_uid() AND p.applied_by=lumen_uid() AND p.operation='remember' AND (p.state='applied' OR p.state='undone' AND p.before->>'kind'='note')) SELECT EXISTS(SELECT 1 FROM documents d JOIN accepted a ON a.revision=d.revision AND a.title=d.title AND a.body=d.body WHERE d.id=$3 AND NOT d.deleted)").bind(expected as i32).bind(task).bind(id(&row["id"])?).fetch_one(tx.connection()).await?;
-    if accepted { Ok(()) } else { Err(changed()) }
+    if accepted || written_since(tx, task, id(&row["id"])?, expected).await? {
+        Ok(())
+    } else {
+        Err(changed())
+    }
+}
+
+/// A server write into a note on behalf of a task's own approved action: the owner's yes for its plan has the server
+/// write the change log into the note of the system. What the conversation read of the note before stays good through
+/// it (`revision`, also the read of an earlier turn): it is kept with the task that proposed the plan, one hop from
+/// revision to revision. Any other change of the note ends it.
+pub(crate) async fn written(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    document: Uuid,
+    from: i64,
+    to: i64,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{written}',coalesce(engine_trace->'written','{}'::jsonb)||jsonb_build_object($2::text,coalesce(engine_trace->'written'->$2,'[]'::jsonb)||jsonb_build_array(jsonb_build_array($3::int,$4::int)))) WHERE id=$1 AND actor_id=lumen_uid()")
+        .bind(task)
+        .bind(document.to_string())
+        .bind(from as i32)
+        .bind(to as i32)
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// Whether the note stands at a revision that only the conversation's own approved plans (`written`) led to from the
+/// revision that was read.
+async fn written_since(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    document: Uuid,
+    expected: i64,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("WITH RECURSIVE hop(f,t) AS (SELECT (e->>0)::int,(e->>1)::int FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(coalesce(t.engine_trace->'written'->$3,'[]'::jsonb)) e WHERE t.conversation_id=(SELECT conversation_id FROM tasks WHERE id=$2)), reach(revision) AS (SELECT $1::int UNION SELECT h.t FROM hop h JOIN reach r ON h.f=r.revision) SELECT EXISTS(SELECT 1 FROM documents d JOIN reach r ON r.revision=d.revision WHERE d.id=$4 AND NOT d.deleted)")
+        .bind(expected as i32)
+        .bind(task)
+        .bind(document.to_string())
+        .bind(document)
+        .fetch_one(tx.connection())
+        .await?)
 }
 
 /// A source a run was given along (`tasks.context_sources`) or read with a tool (its receipt), once `documents` has

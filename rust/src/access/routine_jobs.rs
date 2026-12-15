@@ -1,28 +1,10 @@
 //! Global scheduler coordination exposes no arbitrary cross-account query path.
 use super::{Database, Device, Error, Postgres, RequestTransaction, Transaction};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::types::Json;
 use uuid::Uuid;
 
 impl Database {
-    pub(crate) async fn routine_seed(
-        &self,
-        id: Uuid,
-        revision: i32,
-    ) -> Result<Option<Value>, Error> {
-        let row: Option<Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(r) FROM routines r JOIN users u ON u.id=r.user_id WHERE r.id=$1 AND r.revision=$2 AND r.enabled AND r.project_item_id IS NOT NULL AND u.active AND lumen_data_actor_role(r.data_owner,u.id) IN ('manager','editor')")
-            .bind(id).bind(revision).fetch_optional(&self.pool).await?;
-        Ok(row.map(|v| v.0))
-    }
-
-    pub(crate) async fn routine_gate(&self) -> Result<Transaction<'static, Postgres>, Error> {
-        let mut tx = self.transaction().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(86249003)")
-            .execute(&mut *tx)
-            .await?;
-        Ok(tx)
-    }
-
     /// The schedules of the Infrastructure app whose time has come, with their owners.
     pub(crate) async fn infrastructure_due(&self, now: &str) -> Result<Vec<(Uuid, Uuid)>, Error> {
         Ok(sqlx::query_as("SELECT s.id,s.user_id FROM infrastructure_schedules s JOIN users u ON u.id=s.user_id WHERE u.active AND s.next_run<=$1::text::timestamptz ORDER BY s.next_run,s.id LIMIT 20")
@@ -104,54 +86,6 @@ impl Database {
 pub(crate) struct RoutineSchedule {
     _guard: Transaction<'static, Postgres>,
     pub(crate) rows: Vec<Value>,
-}
-
-impl RequestTransaction {
-    pub(crate) async fn pause_revoked_project_routine(
-        &mut self,
-        id: Uuid,
-        revision: i32,
-    ) -> Result<bool, Error> {
-        if self.session.device != Device::Worker {
-            return Err(Error::Scope);
-        }
-        let actor = self.session.id;
-        // Revocation hides the routine from RLS; the worker may only disable its own exact revision.
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let result = sqlx::query("UPDATE routines r SET enabled=false,revision=revision+1,project_error='Thema oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.' WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_id IS NOT NULL AND r.project_item_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM project_collections p LEFT JOIN project_collection_members m ON m.project_id=p.id AND m.user_id=$3 WHERE p.id=r.project_id AND (p.owner_id=$3 OR m.role IN ('manager','editor')))")
-            .bind(id).bind(revision).bind(actor).execute(self.connection()).await;
-        let restored = sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(self.connection())
-            .await;
-        let result = result?;
-        restored?;
-        Ok(result.rows_affected() > 0)
-    }
-
-    pub(crate) async fn enqueue_routine_capture(
-        &mut self,
-        id: Uuid,
-        revision: i32,
-        occurrence: Option<String>,
-    ) -> Result<bool, Error> {
-        if self.session.device != Device::Worker {
-            return Err(Error::Scope);
-        }
-        let actor = self.session.id;
-        let mut arguments = json!({"routine_id":id,"revision":revision});
-        if let Some(occurrence) = occurrence {
-            arguments["occurrence"] = json!(occurrence);
-        }
-        sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let result=sqlx::query("INSERT INTO procrastinate_jobs(queue_name,task_name,priority,lock,queueing_lock,args) SELECT 'watch-sources','lumen.watch.capture',0,'watch:'||r.id::text,'watch:'||r.id::text||':'||r.revision::text,$4 FROM routines r WHERE r.id=$1 AND r.revision=$2 AND r.user_id=$3 AND r.enabled AND r.project_item_id IS NOT NULL AND lumen_data_actor_role(r.data_owner,$3) IN ('manager','editor') ON CONFLICT DO NOTHING")
-            .bind(id).bind(revision).bind(actor).bind(Json(arguments)).execute(self.connection()).await;
-        let restored = sqlx::query("SET LOCAL ROLE lumen_app")
-            .execute(self.connection())
-            .await;
-        let result = result?;
-        restored?;
-        Ok(result.rows_affected() > 0)
-    }
 }
 
 impl Database {
@@ -238,10 +172,5 @@ impl RequestTransaction {
         }
         self.automation_origin = origin;
         Ok(())
-    }
-
-    /// taskexec: what follows in this transaction is no longer caused by an automation.
-    pub(crate) fn unoriginated(&mut self) {
-        self.automation_origin.clear();
     }
 }

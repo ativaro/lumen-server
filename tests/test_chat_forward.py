@@ -237,3 +237,128 @@ def test_lumen_reads_whose_words_a_forwarded_message_holds(people):
     heard = tool_dispatch.invoke(running_task(cleo.account, tools_enabled=True), "lumen_chat_read", dict(chat=kitchen))["messages"]
     forwarded = [row for row in heard if row.get("text") == "Der Termin steht"]
     assert [(row["from"], row["forwarded_from"]) for row in forwarded] == [("Ben", "Anna")]
+
+
+def selection(who, chat, messages, *, to=None, person=None, key=None):
+    body = dict(messages=messages, key=key or str(uuid.uuid4()))
+    if to is not None:
+        body['to'] = to
+    if person is not None:
+        body['person'] = person
+    return who.client.post(f"{CHATS}/{chat}/forward", json=body)
+
+
+def test_selection_keeps_source_order_origins_and_retries_without_duplicates(people):
+    anna, ben, cleo = people
+    source, target = group(anna, ben), group(ben, cleo)
+    originals = []
+    for who, text in ((anna, 'Erstens'), (ben, 'Zweitens'), (anna, 'Drittens')):
+        ok(send(who, source, text))
+        originals.append(last(ben, source)['id'])
+    key = str(uuid.uuid4())
+    result = ok(selection(ben, source, originals[::-1], to=target, key=key))
+    assert result['to'] == target
+    rows = [row for row in show(cleo, target)['messages'] if not row['note']]
+    assert [row['text'] for row in rows] == ['Erstens', 'Zweitens', 'Drittens']
+    assert [row['seq'] for row in rows] == result['seqs']
+    assert [row['forwarded']['sender'] for row in rows] == [anna.id, ben.id, anna.id]
+    assert all(row['sender'] == ben.id and row['mentions'] == [] for row in rows)
+    assert ok(selection(ben, source, originals, to=target, key=key)) == result
+    assert len(texts(cleo, target)) == 3
+    assert anna.client.get(f'{CHATS}/{target}').status_code == 404
+    assert cleo.client.get(f'{CHATS}/{source}').status_code == 404
+
+
+def test_selection_opens_one_direct_chat_and_returns_it_for_navigation(people):
+    anna, ben, cleo = people
+    source = group(anna, ben)
+    ok(send(anna, source, 'Hallo Cleo'))
+    original = last(ben, source)['id']
+    before = set(listed(ben))
+    key = str(uuid.uuid4())
+    result = ok(selection(ben, source, [original], person=cleo.id, key=key))
+    target = result['to']
+    assert set(listed(ben)) - before == {target}
+    assert listed(ben)[target]['kind'] == 'direct'
+    assert texts(cleo, target) == ['Hallo Cleo']
+    assert ok(selection(ben, source, [original], person=cleo.id, key=key)) == result
+    # The existing conversation creation returns this very same chat, from either side.
+    assert ok(cleo.client.post(CHATS, json=dict(person=ben.id)))['id'] == target
+    assert ok(ben.client.post(CHATS, json=dict(person=cleo.id)))['id'] == target
+    assert len(texts(cleo, target)) == 1
+    assert anna.client.get(f'{CHATS}/{target}').status_code == 404
+
+
+def test_denied_selection_never_publishes_a_partial_result_or_an_empty_direct_chat(people):
+    anna, ben, cleo = people
+    source, target = group(anna, ben), group(ben, cleo)
+    ok(send(anna, source, 'Vor dem Beitritt'))
+    old = last(ben, source)['id']
+    ok(anna.client.post(f'{CHATS}/{source}/members', json=dict(people=[cleo.id])))
+    ok(send(ben, source, 'Sichtbar'))
+    visible = last(cleo, source)['id']
+    ok(send(ben, source, 'Zurückgenommen'))
+    withdrawn = last(cleo, source)['id']
+    ok(withdraw(ben, source, withdrawn))
+    created = show(anna, source)['messages'][0]['id']
+    before = texts(ben, target)
+    for hidden in (old, withdrawn, created, str(uuid.uuid4())):
+        assert selection(cleo, source, [visible, hidden], to=target).status_code == 404
+        assert texts(ben, target) == before
+        chats_before = set(listed(cleo))
+        assert selection(cleo, source, [visible, hidden], person=anna.id).status_code == 404
+        assert set(listed(cleo)) == chats_before
+    assert selection(anna, source, [visible], to=target).status_code == 404
+    token = ben.client.headers.pop('X-Lumen-CSRF')
+    assert selection(ben, source, [visible], to=target).status_code == 403
+    ben.client.headers['X-Lumen-CSRF'] = token
+    ok(anna.client.delete(f'{CHATS}/{source}/members/{ben.id}'))
+    assert selection(ben, source, [visible], to=target).status_code == 404
+    assert texts(cleo, target) == before
+
+
+def test_selection_rejects_invalid_targets_and_never_trusts_supplied_words(people):
+    anna, ben, cleo = people
+    source = group(anna, ben)
+    ok(send(anna, source, 'Original'))
+    message = last(ben, source)['id']
+    before = set(listed(ben))
+    for ids, target in (([], dict(to=source)), ([message, message], dict(to=source)),
+                        ([message], {}), ([message], dict(to=source, person=cleo.id)),
+                        ([message], dict(person=ben.id)), ([message], dict(person=str(uuid.uuid4())))):
+        assert selection(ben, source, ids, **target).status_code in (400, 422)
+    forged = dict(messages=[message], to=source, key=str(uuid.uuid4()), text='Forged')
+    assert ben.client.post(f'{CHATS}/{source}/forward', json=forged).status_code == 422
+    with connection() as db:
+        db.execute('UPDATE users SET active=false WHERE id=%s', (cleo.id,))
+    assert selection(ben, source, [message], person=cleo.id).status_code == 400
+    assert set(listed(ben)) == before and texts(anna, source) == ['Original']
+
+
+def test_selection_copies_files_and_keeps_reference_rights_and_rolls_back_on_failure(people):
+    anna, ben, cleo = people
+    source, target = group(anna, ben), group(ben, cleo)
+    file = drive(anna, 'selection.txt', b'Synthetic selection')
+    ok(attach(anna, source, file['id'], text='Datei'))
+    attachment = last(ben, source)['id']
+    private = note(anna, 'Geheime Notiz')
+    ok(post(anna, source, ref('note', private)))
+    hidden = last(ben, source)['id']
+    # A later failure rolls back the earlier Drive row and the newly created conversation too.
+    before = set(listed(ben))
+    assert selection(ben, source, [attachment, hidden], person=cleo.id).status_code == 409
+    assert set(listed(ben)) == before and drive_names(ben) == []
+    shared = drive(anna, 'reference.txt', b'Private reference')
+    share(anna, shared, ben)
+    ok(post(anna, source, ref('file', shared), text='Verweis'))
+    reference = last(ben, source)['id']
+    names_before = drive_names(ben)
+    key = str(uuid.uuid4())
+    result = ok(selection(ben, source, [reference, attachment], to=target, key=key))
+    rows = [row for row in show(cleo, target)['messages'] if not row['note']]
+    assert [row['text'] for row in rows] == ['Datei', 'Verweis']
+    assert cleo.client.get(f"{CHATS}/{target}/messages/{rows[0]['id']}/file").content == b'Synthetic selection'
+    assert links(cleo, target) == [dict(locked=True, message=rows[1]['id'], how='shared')]
+    assert cleo.client.get(f"/api/files/{shared['id']}/content").status_code in (403, 404)
+    assert ok(selection(ben, source, [attachment, reference], to=target, key=key)) == result
+    assert drive_names(ben) == sorted([*names_before, 'selection.txt']) and len(texts(cleo, target)) == 2

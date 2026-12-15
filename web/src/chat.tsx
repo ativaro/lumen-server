@@ -10,7 +10,7 @@ import { WaitingFiles } from "./chat-files-view";
 import { ForwardDialog } from "./chat-forward";
 import { MakeDialog, Modal } from "./chat-make";
 import { useMeetings } from "./chat-meetings";
-import { back, chatStore, createOutbox, deviceStore, leave, read, write as keepOn, type Outgoing } from "./chat-outbox";
+import { attachmentStore, back, chatStore, createOutbox, deviceStore, leave, read, write as keepOn, type Outgoing } from "./chat-outbox";
 import { AppSign, bytes, cardLabel, cardTitle, FromLumen, LinkCard, MadeChip, offered, Unseen, UnseenList, type Card } from "./chat-links";
 import { active, asksLumen, LumenRun, lumenPrompt, settled, type Run } from "./chat-lumen";
 import { plain } from "./chat-words";
@@ -90,9 +90,9 @@ function merged(old: Room, next: Room): Room {
 const literal = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Puts a file into the sender's own Drive and answers its id. */
-async function upload(file: File, owner: string, step: (progress: string) => void) {
+async function upload(file: File, owner: string, step: (progress: string) => void, signal: AbortSignal) {
   const run = (value: File) => uploadDrive<{ id: string }>(value, owner, null, undefined,
-    (done, total) => step(`${total ? Math.round(done / total * 100) : 100} %`));
+    (done, total) => step(`${total ? Math.round(done / total * 100) : 100} %`), signal);
   try { return (await run(file)).id; }
   catch (e) {
     if ((e as { status?: number }).status !== 409) throw e;
@@ -119,17 +119,33 @@ type Sending = Outgoing & {
 type Editing = { text: string; bare: boolean; message?: Message; entry?: Sending };
 /** A change of a sent message that is on its way (`said` empty) or did not save. */
 type Unsaved = { key: string; chat: string; attempt: Editing; said: string };
-const device = deviceStore<Sending>(), pickedFiles = chatStore<Waiting>();
+const device = deviceStore<Sending>(), pickedFiles = attachmentStore();
 // The device's copy, so that Chat also opens without a connection: the list (under "") and each chat's latest messages.
-const copies = chatStore<List | Room>("lumen-chat-copy");
+const copies = chatStore<List | Room>();
 // The changes this page has on their way; one on the device that is not among them was cut off by a reload.
 const flying = new Set<string>();
+// The uploads of this page that can still be called off, by the key of their message.
+const uploading = new Map<string, AbortController>();
+/** Whether the file of this entry is going into the Drive and not yet there: only then it can be called off. */
+const calling = (entry: Sending) => !!entry.progress && entry.progress !== "100 %" && !entry.error && !entry.held;
+/** Calls off the upload of a message: it goes (so does what it carried), and what was written after it is sent. */
+function callOff(key: string) {
+  const stop = uploading.get(key);
+  if (!stop) return;
+  sending.drop(row => row.key === key);
+  stop.abort();
+}
 const sending = createOutbox<Sending>(
   async entry => {
     // Only under the sign-in it was written in: after a change nothing goes out by itself.
     if (entry.session !== csrf) throw new Error("");
     if (entry.attached) {
-      entry.attached.upload ??= await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }));
+      const stop = new AbortController();
+      if (!entry.attached.upload) uploading.set(entry.key, stop);
+      try { entry.attached.upload ??= await upload(entry.attached.file, entry.owner, progress => sending.patch(entry.key, { progress }), stop.signal); }
+      finally { uploading.delete(entry.key); }
+      // Called off just as the file arrived: the message is not sent.
+      stop.signal.throwIfAborted();
       // With its place in the Drive: after a reload the file is not put there a second time.
       sending.patch(entry.key, { progress: undefined, attached: entry.attached });
     }
@@ -158,7 +174,7 @@ const sending = createOutbox<Sending>(
   device,
 );
 /** Sends what this person wrote in a page that is gone and that did not leave it, and takes up the device's copy. */
-export const resume = (owner: string) => { back(owner); void fromDevice(owner); return sending.restore(owner); };
+export const resume = (owner: string) => { back(owner); pickedFiles.clean(); void fromDevice(owner); return sending.restore(owner); };
 // "Abmelden": nothing of the account stays on this device, in this page and in every other one that is open.
 const stops = new Set<(owner: string) => void>();
 function discard(owner: string) {
@@ -303,7 +319,8 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
   const [reply, setReply] = useState<Message | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [withdrawing, setWithdrawing] = useState<Message | null>(null);
-  const [forwarding, setForwarding] = useState<Message | null>(null);
+  const [forwarding, setForwarding] = useState<Message[] | null>(null);
+  const [selected, setSelected] = useState<Set<string> | null>(null);
   // Changes that did not save, until the input of their chat is free to take them back; on the device too.
   const lost = () => (read<Unsaved[]>("unsaved", me) ?? []).map(row => row.said || flying.has(row.key) ? row : { ...row, said: tr("Nicht gespeichert.") });
   const [unsaved, setUnsaved] = useState<Unsaved[]>(lost);
@@ -333,6 +350,7 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
   // The file or recording picked for a chat waits there like its words, also over a reload (`pick`). `looked` is the
   // chat whose file has been read back from the device; `restored` that what had not left has been.
   const files = useRef(new Map<string, Waiting | null>());
+  const additions = useRef(new Map<string, File[]>());
   const [looked, setLooked] = useState(""), [restored, setRestored] = useState(false);
   // "In Chat teilen" without a chat: this thing goes into the one begun next.
   const first = useRef<Card>(undefined);
@@ -434,17 +452,20 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
 
   /** Ends the running recording: send it, keep it in its chat, or drop it. */
   const stopRecording = useCallback((then: "send" | "keep" | "drop") => {
-    if (!take.current) return;
+    if (!take.current || take.current.then && then !== "drop") return;
     take.current.then = then;
     take.current.stop.abort();
   }, []);
   useEffect(() => {
-    const signedOff = (owner: string) => { if (owner === me) stopRecording("drop"); };
+    const signedOff = (owner: string) => {
+      if (owner !== me) return;
+      stopRecording("drop"); files.current.clear(); additions.current.clear(); setWaiting(null);
+    };
     stops.add(signedOff);
     // Leaving the page keeps what was recorded so far.
     return () => { stops.delete(signedOff); stopRecording("keep"); };
   }, [stopRecording]);
-  // A reload cannot keep a recording that is still running: the browser asks first.
+  // The last block may still be in the microphone, or the browser may have no room.
   const records = recording !== null;
   useEffect(() => {
     if (!records) return;
@@ -470,8 +491,9 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
   useEffect(() => { keepOn("alone", me, "", alone); }, [alone]);
   /** The file or recording that waits in a chat: shown there, and on the device until it is sent or removed. */
   function pick(chat: string, value: Waiting | null) {
+    additions.current.delete(chat);
     files.current.set(chat, value);
-    void pickedFiles.put(me, chat, value);
+    pickedFiles.put(me, chat, value);
     if (current.current === chat) setWaiting(value);
   }
   function forget(id: string) {
@@ -487,12 +509,15 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
     const known = at ? null : kept.rooms.get(id) ?? null;
     current.current = id; shown.current = known; place.current = "end";
     turn.current++; seeking.current = false;
+    setForwarding(null); setSelected(null);
     setOpen(id); setRoom(known); setReply(more?.reply ?? null); setMenu(""); setSide(""); setDialog(""); setError(""); setStatus(""); setMaking(null); setMadeSaid("");
     const cached = files.current.get(id);
     setWaiting(cached ?? null); setLooked(cached === undefined ? "" : id);
     if (cached === undefined) void pickedFiles.get(me, id).then(found => {
-      // Picked meanwhile: that one counts.
-      if (!files.current.has(id)) files.current.set(id, found ?? null);
+      // A drop, paste or pick while reading follows what was already there.
+      const extra = additions.current.get(id);
+      if (extra) pick(id, added(found, extra));
+      else if (!files.current.has(id)) files.current.set(id, found ?? null);
       if (current.current === id) { setWaiting(files.current.get(id) ?? null); setLooked(id); }
     });
     if (at) void seek(id, at); else void loadRoom();
@@ -597,7 +622,7 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
   function send(event?: FormEvent) {
     event?.preventDefault();
     if (editing) return save();
-    if (!open || busy || !text.trim() && !waiting && !pending.length) return;
+    if (!open || busy || looked !== open || !text.trim() && !waiting && !pending.length) return;
     // A voice message that waits goes alone: its words and references stay where they are.
     if (waiting?.voice) return post(open, "", waiting);
     if (asksLumen(text) && alone[open]) return void askAlone(open, text);
@@ -679,23 +704,29 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
     setPending(old => old.some(row => row.kind === card.kind && row.id === card.id) || old.length >= 10 ? old : [...old, card]);
     aside();
   }
-  /** Files from the device: they wait above the input, after what waits there already. */
+  /** Files from the device: they wait below the input, after what waits there already. */
   function attach(found: File[]) {
     if (!found.length) return;
     if (editing) return setError(tr("Beim Ändern einer Nachricht lässt sich nichts anhängen."));
     if (!view || recording !== null) return;
     setError("");
-    pick(open, added(files.current.get(open), found));
+    if (files.current.has(open)) pick(open, added(files.current.get(open), found));
+    else additions.current.set(open, [...additions.current.get(open) ?? [], ...found]);
     aside();
   }
   async function record() {
     const chat = open, mine = { chat, stop: new AbortController(), then: "" as "" | "send" | "keep" | "drop" };
     take.current = mine; setRecording(0); setError("");
-    let seconds = 0;
+    const name = `${tr("Sprachnachricht")} ${moment()}.wav`;
+    let seconds = 0, block = 0;
     try {
-      const { blob } = await recordAudio(mine.stop.signal, (_, at) => { seconds = at; setRecording(Math.floor(at)); }, false, 0, longest);
-      if (mine.then === "drop" || seconds < 0.5) return;
-      const taken = { file: new File([blob], `${tr("Sprachnachricht")} ${moment()}.wav`, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
+      const { blob } = await recordAudio(mine.stop.signal, (_, at, pcm) => {
+        seconds = at;
+        if (!mine.then && pcm.length) pickedFiles.part(me, chat, name, block++, pcm);
+        setRecording(Math.floor(at));
+      }, false, 0, longest);
+      if (mine.then === "drop" || seconds < 0.5) { pickedFiles.put(me, chat, null); return; }
+      const taken = { file: new File([blob], name, { type: "audio/wav" }), voice: Math.max(1, Math.round(seconds)) };
       if (mine.then === "send" && current.current === chat) post(chat, "", taken);
       // Ended by the limit, the browser or a change of chat: it waits there for them to send it.
       else pick(chat, taken);
@@ -766,6 +797,7 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
   const meet = useMeetings(open, head ? titleOf(head) : "", me, nameOf, () => setSide(""));
   const members = view?.members ?? [];
   const messages = view?.messages ?? [];
+  const selection = messages.filter(message => message.id && selected?.has(message.id) && !message.note && !message.withdrawn);
   // Who writes here now: in the header, where a chat names its members; the others hear that one writes while one does.
   const writing = useWriting(open, messages.at(-1));
   const writers = writing.who.filter(id => id !== me && members.some(member => member.id === id)).map(nameOf);
@@ -967,6 +999,11 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
             onClick={() => openSearch({ chat: { id: open, name: titleOf(head) } })}><AppIcon name="search" size={20} /></button>
           <button className="secondary ch-panel" aria-expanded={!!side} aria-controls="ch-side" aria-label={side ? tr("Nebenansicht zu") : tr("Aus Lumen")} onClick={() => setSide(side ? "" : "add")}><PanelRight size={18} aria-hidden="true" /><span>{side ? tr("Nebenansicht zu") : tr("Aus Lumen")}</span></button>
         </header>
+        {selected && <div className="ch-selection" role="group" aria-label={tr("Nachrichten auswählen")}>
+          <span role="status">{say("{0} ausgewählt", String(selection.length))}</span>
+          <button disabled={!selection.length} onClick={() => { setForwarding(selection); setMadeSaid(""); }}><Forward size={16} aria-hidden="true" />{tr("Weiterleiten")}</button>
+          <button className="secondary" onClick={() => setSelected(null)}>{tr("Abbrechen")}</button>
+        </div>}
         {meet.bars}
         {pins.length > 0 && <details className="ch-pins" key={open}>
           <summary>
@@ -1004,8 +1041,12 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
             return <Fragment key={message.seq}>
               {first && <p className="ch-day">{day(message.created)}</p>}
               {message.note ? <p className="ch-note">{sentence(message, head.name)}</p> :
-                <article className={"ch-message" + (own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "")} data-message={key} tabIndex={-1} aria-label={`${message.lumen ? "Lumen " + behalf : own ? tr("Du") : nameOf(message.sender)}, ${clock(message.created)}`}>
+                <article className={"ch-message" + (own ? " own" : "") + (same ? " same" : "") + (message.lumen ? " lumen" : "") + (selected?.has(key) && !message.withdrawn ? " selected" : "")} data-message={key} tabIndex={-1} aria-label={`${message.lumen ? "Lumen " + behalf : own ? tr("Du") : nameOf(message.sender)}, ${clock(message.created)}`}>
                   <div className="ch-line">
+                    {selected && !message.withdrawn && <label className="ch-select">
+                      <input type="checkbox" checked={selected.has(key)} aria-label={say("Nachricht auswählen: {0}", snippet(message, linked(message.id)[0]).slice(0, 60))}
+                        onChange={event => setSelected(old => { const next = new Set(old); if (event.target.checked) next.add(key); else next.delete(key); return next; })} />
+                    </label>}
                     <div className="ch-bubble">
                       {message.lumen ? <span className="ch-sender ch-by"><LumenHalo size={14} />Lumen<small>{behalf}</small></span>
                         : !own && group && !same && <span className={"ch-sender p" + tint(message.sender)}>{nameOf(message.sender)}</span>}
@@ -1036,7 +1077,8 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
                   {menu === key && !message.withdrawn && <div className="ch-menu" role="group" aria-label={tr("Aktionen zur Nachricht")}>
                     {signs.map(sign => <button key={sign} className="ch-sign" aria-pressed={mine(sign)} aria-label={say("Mit {0} reagieren", sign)} onClick={() => react(sign)}>{sign}</button>)}
                     <button className="ch-quiet" onClick={() => { setReply(message); setMenu(""); field.current?.focus(); }}>{tr("Antworten")}</button>
-                    <button className="ch-quiet" onClick={() => { setForwarding(message); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
+                    <button className="ch-quiet" onClick={() => { setForwarding([message]); setMenu(""); setMadeSaid(""); }}>{tr("Weiterleiten")}</button>
+                    <button className="ch-quiet" onClick={() => { setSelected(new Set([key])); setMenu(""); }}>{tr("Nachrichten auswählen")}</button>
                     <button className="ch-quiet" onClick={() => { setMaking(message); setMenu(""); setMadeSaid(""); }}>{tr("Daraus anlegen")}</button>
                     <button className="ch-quiet" disabled={busy} onClick={() => { setMenu(""); pin(message.id!, !pinned); }}>{pinned ? tr("Lösen") : tr("Anheften")}</button>
                     {changeable(message) && recording === null && <button className="ch-quiet" onClick={() => editSent(message)}>{tr("Ändern")}</button>}
@@ -1060,22 +1102,25 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
                     {entry.attached && <span className="ch-file"><FileText size={22} aria-hidden="true" /><span>
                       <b>{entry.attached.voice ? say("Sprachnachricht {0}", mmss(entry.attached.voice)) : entry.attached.file.name}</b><small>{bytes(entry.attached.file.size)}</small>
                     </span></span>}
+                    {entry.progress && !entry.error && <progress className="ch-progress" max={100} value={parseInt(entry.progress)} aria-label={tr("Hochladen")} />}
                     {entry.links.map(card => <LinkCard key={card.kind! + card.id} card={card} />)}
                     <span className="ch-meta"><time dateTime={entry.created}>{clock(entry.created)}</time>
                       {!entry.error && (entry.seq ? <Ticks state="sent" /> : <>{entry.progress}<span className="ch-ticks pending" role="img" aria-label={tr("unterwegs")} title={tr("unterwegs")}><Clock size={13} aria-hidden="true" /></span></>)}
                     </span>
                   </div>
                 </div>
-                {/* What waits (for a connection or behind another) can be changed or taken out; what is really on its way cannot. */}
-                {(entry.error || entry.held || waits(index)) && <div className="ch-refused">
+                {/* What waits (for a connection or behind another) can be changed or taken out; what is really on its way cannot,
+                    but a file that is still going into the Drive can be called off. */}
+                {(entry.error || entry.held || waits(index) || calling(entry)) && <div className="ch-refused">
+                  {calling(entry) && <button type="button" className="secondary" onClick={() => callOff(entry.key)}>{tr("Abbrechen")}</button>}
                   {entry.held && !waits(index) && <span className="ch-held" role="status">{tr("Wartet auf die Verbindung und geht dann von selbst raus.")}</span>}
                   {entry.error && <>
                     <span role="alert">{entry.error}</span>
                     <button className="secondary" onClick={() => sending.again(entry.key, { session: csrf, gone: false })}>{tr("Erneut senden")}</button>
                   </>}
                   {/* A reference that is gone cannot be taken out here: such a one comes back into the empty input. */}
-                  {!entry.gone && !entry.attached?.voice && recording === null && <button className="ch-quiet" onClick={() => editUnsent(entry)}>{tr("Ändern")}</button>}
-                  <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>
+                  {!calling(entry) && !entry.gone && !entry.attached?.voice && recording === null && <button className="ch-quiet" onClick={() => editUnsent(entry)}>{tr("Ändern")}</button>}
+                  {!calling(entry) && <button className="ch-quiet" onClick={() => sending.drop(row => row.key === entry.key)}>{tr("Verwerfen")}</button>}
                 </div>}
               </article>
               {entry.ask && !entry.error && !entry.held && !waits(index) && <LumenRun run={{ task: "", key: entry.key, message: entry.key, created: entry.created, state: "queued" }} newest />}
@@ -1096,7 +1141,6 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
             <span className="ch-quote"><b>{tr("Nachricht ändern")}</b><span>{editing.message ? snippet(latest(editing.message), linked(editing.message.id)[0]) : editing.entry!.text || editing.entry!.attached?.file.name}</span></span>
             <button type="button" aria-label={tr("Ändern abbrechen")} onClick={() => { setEditing(null); field.current?.focus(); }}><X size={18} aria-hidden="true" /></button>
           </div>}
-          {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
           {!editing && pending.length > 0 && <div className="ch-pending" role="group" aria-label={tr("Wird mitgeschickt")}>
             {pending.map(card => <button type="button" key={card.kind! + card.id} disabled={busy} aria-label={say("{0} entfernen", cardTitle(card))}
               onClick={() => setPending(old => old.filter(row => row !== card))}>
@@ -1110,7 +1154,7 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
           </div>}
           {calls && <div className="ch-asking">
             <LumenHalo size={18} />
-            <span role="status">{tr(alone[open] ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst nach deinem Ja.")}</span>
+            <span role="status">{tr(alone[open] ? "Nur du siehst die Frage und die Antwort." : "Alle im Chat sehen deine Frage. Lumen sendet erst mit deiner Erlaubnis.")}</span>
             <button type="button" aria-pressed={!!alone[open]} onClick={() => { setAlone(old => ({ ...old, [open]: !old[open] })); field.current?.focus(); }}>{tr("Nur ich")}</button>
           </div>}
           {recording !== null ? <div className="ch-input">
@@ -1153,9 +1197,11 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
                 {editing.entry?.error ? <SendHorizontal size={20} aria-hidden="true" /> : <Check size={20} aria-hidden="true" />}
               </button>
               : !text.trim() && !waiting && !pending.length
-              ? <button type="button" className="ch-round" disabled={!view || busy} aria-label={tr("Sprachnachricht aufnehmen")} title={tr("Sprachnachricht aufnehmen")} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button>
-              : <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!view || busy}><SendHorizontal size={20} aria-hidden="true" /></button>}
+              ? <button type="button" className="ch-round" disabled={!view || busy || looked !== open} aria-label={tr("Sprachnachricht aufnehmen")} title={tr("Sprachnachricht aufnehmen")} onClick={() => void record()}><Mic size={20} aria-hidden="true" /></button>
+              : <button className="primary ch-send" aria-label={tr("Senden")} title={tr("Senden")} disabled={!view || busy || looked !== open}><SendHorizontal size={20} aria-hidden="true" /></button>}
           </div>}
+          {!editing && looked !== open && <div className="ch-loading" role="status" aria-busy="true">{tr("Wird geladen …")}</div>}
+          {!editing && waiting && <WaitingFiles waiting={waiting} busy={busy} change={next => pick(open, next)} />}
         </form>
       </>}
     </section>
@@ -1221,13 +1267,13 @@ export function Chat({ me, jump, watch }: { me: string; jump?: { id: string; tas
       </div>}
     </aside>}
 
-    {making && view && <MakeDialog path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={making.text} links={linked(making.id)}
+    {making && view && <MakeDialog chat={view.id} path={`/chats/${view.id}/messages/${making.id}/made`} message={making.id!} text={making.text} links={linked(making.id)}
       project={view.project} close={() => setMaking(null)}
       done={said => { setMaking(null); setMadeSaid(said); queue.current?.request(); }} />}
-    {forwarding && view && <ForwardDialog from={view.id} message={forwarding.id!} what={snippet(latest(forwarding), linked(forwarding.id)[0])}
+    {forwarding && view && <ForwardDialog from={view.id} messages={forwarding.map(message => message.id!)} what={forwarding.length === 1 ? snippet(latest(forwarding[0]), linked(forwarding[0].id)[0]) : say("{0} Nachrichten", String(forwarding.length))}
       chats={(chats ?? []).map(chat => ({ id: chat.id, title: titleOf(chat), group: chat.kind === "group", icon: chat.icon, person: partner(chat.members) }))}
       close={() => setForwarding(null)}
-      done={target => { setForwarding(null); setMadeSaid(say("Weitergeleitet an „{0}“.", target.title)); queue.current?.request(); }} />}
+      done={target => { choose(target.id); setMadeSaid(say("Weitergeleitet an „{0}“.", target.title)); queue.current?.request(); }} />}
     {dialog === "chat" && <Modal title={tr("Neuer Chat")} close={() => { first.current = undefined; setDialog(""); }}>
       <p className="muted">{tr("Mit einer Person auf diesem Server.")}</p>
       {!people.length && <p className="muted">{tr("Auf diesem Server gibt es noch kein weiteres Konto.")}</p>}

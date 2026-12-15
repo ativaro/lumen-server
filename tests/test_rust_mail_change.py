@@ -15,7 +15,7 @@ from rust_tool_fixture import drive_tools as drive_tools, invoke, receipt, runni
 from test_projects import collection
 from test_rust_mail_folders import imap_server as imap_server
 from test_rust_routine_news import every_hour, filled, reference, tick
-from test_rust_routine_scheduler import clock as clock, probe as probe, ready
+from test_rust_routine_scheduler import clock as clock, ready
 from test_tool_rights import receipt as read_receipt
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 
@@ -127,7 +127,7 @@ def test_a_run_nobody_watches_changes_the_mail_as_a_step_with_a_way_back(imap_se
     with pytest.raises(HTTPException) as refused:
         invoke(run, "lumen_inbox_change", dict(message_id=mail, revision=rev, action="read"))
     assert refused.value.status_code == 403 and "lumen_act" in str(refused.value.detail)
-    # „mit Ja ändern“ (the start): the exact step waits for the person, the mailbox is untouched.
+    # „mit Erlaubnis ändern“ (the start): the exact step waits for the person, the mailbox is untouched.
     proposed = step(run, "read", mail, rev)
     assert proposed["state"] == "proposed" and proposed["asked"] is True and imap_server.get("changes", 0) == 0
     yes = owner.post("/api/acts/" + proposed["act"] + "/decision", json=dict(allow=True))

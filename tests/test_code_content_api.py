@@ -143,24 +143,13 @@ def test_file_selection_follows_its_family_and_fences_a_later_replacement():
     with connection(user['id']) as db:assert not db.execute("SELECT 1 FROM notifications WHERE title='Projektüberblick'").fetchone()
 
 
-def test_completed_conversation_and_task_run_are_new_even_if_created_before_baseline():
-    from test_projects import collection,create,save
-    client,user=account();project=collection(client)
-    parent=create(client,project['id'],project['id'],'Plan')
-    task=create(client,project['id'],parent['id'],'Analyze','analysis')
-    task=save(client,project['id'],task,goal='Check synthetic project basis').json()
-    response=client.post('/api/projects/'+project['id']+'/items/'+task['id']+'/runs',json=dict(revision=task['revision'],request_id=str(uuid4())))
+def test_completed_conversation_is_new_even_if_created_before_baseline():
+    client,user=account()
+    response=client.post('/api/tasks',json=dict(prompt='Check synthetic project basis',idempotency_key=str(uuid4())))
     assert response.status_code==200,response.text
     work=response.json()
-    blocks=[dict(kind='changes',project_id=project['id'],scope='new')]
-    item=entry(client,blocks);run=advance(client,item,start(client,item,False));assert advance(client,item,run)['state']=='completed'
-    # No project item edit or project.changed event is involved in completion.
-    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Synthetic completion',updated=clock_timestamp() WHERE id=%s",(work['id'],))
-    response=client.post('/api/code-library/content/preview',json=dict(blocks=blocks,entry_id=item['id'],revision=item['revision']))
-    assert response.status_code==200,response.text
-    assert any(x['id']==task['id'] and x['state']=='completed' for x in response.json()['groups'][0]['items'])
     conversation=work['id']
-    with connection(user['id']) as db:db.execute("UPDATE tasks SET conversation_id=%s WHERE id=%s",(conversation,work['id']))
+    with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Synthetic completion',conversation_id=%s,updated=clock_timestamp() WHERE id=%s",(conversation,work['id']))
     blocks=[dict(kind='conversations',scope='new',ids=[conversation])]
     item=entry(client,blocks);run=advance(client,item,start(client,item,False));assert advance(client,item,run)['state']=='completed'
     with connection(user['id']) as db:db.execute("UPDATE tasks SET result='New completed contribution',updated=clock_timestamp(),context_revision=context_revision+1 WHERE id=%s",(work['id'],))

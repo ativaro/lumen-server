@@ -92,8 +92,8 @@ text() { # key [value ...]
   en.maintenance) fmt='An update or a restore is open. %s updates status shows where it is. If it stays that way, run the install command again.';;
   de.folder_not_empty) fmt='Der Datenordner %s ist nicht leer. Einen leeren oder neuen Ordner wählen: --directory PFAD.';;
   en.folder_not_empty) fmt='The data folder %s is not empty. Choose an empty or new folder: --directory PATH.';;
-  de.update_keeps_version) fmt='Lumen ist schon installiert, und der Update-Dienst verwaltet die Version. Die Version dieses Pakets wird nicht eingespielt, die laufende bleibt unverändert. Neue Versionen installierst du unter Einstellungen → Server → Updates.';;
-  en.update_keeps_version) fmt='Lumen is already installed, and the update service manages its version. The version in this package is not installed; the running version stays as it is. Install newer versions under Settings → Server → Updates.';;
+  de.update_keeps_version) fmt='Lumen ist schon installiert, und der Update-Dienst verwaltet die Version. Die Version dieses Pakets wird nicht eingespielt, die laufende bleibt unverändert. Neue Versionen installierst du unter Einstellungen → Verwaltung → Serverupdates.';;
+  en.update_keeps_version) fmt='Lumen is already installed, and the update service manages its version. The version in this package is not installed; the running version stays as it is. Install newer versions under Settings → Administration → Server updates.';;
   de.step_prepare) fmt='%s/%s · Installation vorbereiten …';;
   en.step_prepare) fmt='%s/%s · Prepare the installation …';;
   de.origin_differs) fmt='Diese Installation hat schon eine andere Webadresse, und die lässt sich noch nicht ändern. Den Befehl ohne --origin ausführen.';;

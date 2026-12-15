@@ -82,7 +82,7 @@ pub async fn run(args: &[String]) -> i32 {
         .filter(|url| !url.is_empty())
     else {
         eprintln!(
-            "Kein Build- und Testziel eingerichtet. Projektdateien können weiter bearbeitet werden."
+            "Diese Shell gibt es nur beim Bauen auf einem SSH-Ziel. Sonst startet lumen_computer_run die Befehle."
         );
         return 126;
     };

@@ -254,6 +254,7 @@ pub(crate) async fn source(
                         "body",
                         "recipients",
                         "cc",
+                        "attachments",
                         "source_id",
                     ],
                 );
@@ -674,6 +675,8 @@ pub(crate) async fn save(
     let operation = Uuid::new_v5(&identity, body.operation_id.to_string().as_bytes());
     let result = if body.target == "note" {
         grant(&mut tx, "notes").await?;
+        // The answer of the conversation about a mail: the note holds what that conversation had read.
+        crate::outflow::stamp(tx.connection(), identity).await?;
         let write = crate::document_write::Write::parse(
             json!({"operation_id":operation,"kind":"note","title":body.title,"body":format!("{}\n\nQuelle: [Lumen Inbox]({url})",body.body),"ai_allowed":false}),
             true,

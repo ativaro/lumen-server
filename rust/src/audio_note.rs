@@ -185,6 +185,9 @@ pub(crate) async fn note(
         crate::english::say(english, &name),
         crate::english::say(english, &text),
     );
+    // The note is a copy the server makes of a transcript or of a summary of it: the request names the recording, not
+    // the words, so they do not pass her eyes (what stands in a recording is not hers).
+    crate::outflow::stamp_foreign(tx.connection()).await?;
     let write = Write::parse(
         json!({"operation_id":Uuid::new_v5(&id, body.request_id.as_bytes()),"kind":"note","title":name,"body":text,"collection":body.collection}),
         true,

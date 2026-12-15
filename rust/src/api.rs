@@ -135,6 +135,14 @@ pub fn router(database: Database) -> Router {
             get(crate::access::auth_sessions::people).head(not_allowed),
         )
         .route(
+            "/api/people/history",
+            get(crate::access::auth_sessions::history).head(not_allowed),
+        )
+        .route(
+            "/api/people/{person}/role",
+            axum::routing::post(crate::access::auth_sessions::change_role),
+        )
+        .route(
             "/api/people/invitations",
             axum::routing::post(crate::access::auth_sessions::invite),
         )
@@ -332,10 +340,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/code-library/{id}/tool-test",
             axum::routing::post(crate::code_authoring::tool_test),
-        )
-        .route(
-            "/api/code-library/{id}/tool-usages",
-            get(crate::code_authoring::tool_usages).head(not_allowed),
         )
         .route(
             "/api/code-library/{id}/runs",
@@ -668,6 +672,14 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure_incidents::close),
         )
         .route(
+            "/api/infrastructure/report-systems",
+            axum::routing::get(crate::infrastructure_incidents::report_systems),
+        )
+        .route(
+            "/api/infrastructure/systems/{id}/report",
+            axum::routing::post(crate::infrastructure_incidents::report),
+        )
+        .route(
             "/api/infrastructure/systems/{id}/event-key",
             axum::routing::post(crate::infrastructure_incidents::renew)
                 .delete(crate::infrastructure_incidents::revoke),
@@ -961,6 +973,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/chats/{chat}/messages/{message}/forward",
             axum::routing::post(crate::chat_forward::forward),
+        )
+        .route(
+            "/api/chats/{chat}/forward",
+            axum::routing::post(crate::chat_forward::selection),
         )
         .route(
             "/api/chats/{chat}/messages/{message}/file",
@@ -1319,7 +1335,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/conversations/{id}",
-            get(crate::task_api::latest).head(not_allowed),
+            get(crate::task_api::latest)
+                .delete(crate::conversation_delete::delete)
+                .head(not_allowed),
         )
         .route(
             "/api/mobile/events/stream",
@@ -2088,18 +2106,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::put(crate::project_reminders::set),
         )
         .route(
-            "/api/projects/{project}/items/{item}/runs",
-            get(crate::project_runs::history)
-                .post(crate::project_runs::start)
-                .head(not_allowed),
-        )
-        .route(
-            "/bridge/projects/{project}/items/{item}/runs",
-            get(crate::project_runs::history)
-                .post(crate::project_runs::start)
-                .head(not_allowed),
-        )
-        .route(
             "/bridge/projects/{project}/items",
             axum::routing::post(crate::project_items::create),
         )
@@ -2112,20 +2118,12 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::project_items::archive),
         )
         .route(
-            "/bridge/projects/{project}/items/{item}/automation",
-            axum::routing::post(crate::project_schedule::configure),
-        )
-        .route(
             "/bridge/projects/{project}/activity",
             get(crate::project_view::overview).head(not_allowed),
         )
         .route(
             "/bridge/project-collections/{project}/question-sources",
             get(crate::project_questions::sources).head(not_allowed),
-        )
-        .route(
-            "/api/projects/{project}/items/{item}/automation",
-            axum::routing::put(crate::project_schedule::configure),
         )
         .route(
             "/api/source-options",
@@ -2204,10 +2202,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/project-collections/{identity}/question-sources",
             get(crate::project_questions::sources).head(not_allowed),
-        )
-        .route(
-            "/api/project-collections/resources/project-task/{identity}",
-            get(crate::project_items::planned).head(not_allowed),
         )
         .route(
             "/api/project-collections/{identity}",
@@ -2822,6 +2816,12 @@ pub fn router(database: Database) -> Router {
             get(crate::backups_admin::system).head(not_allowed),
         )
         .route(
+            "/api/server-backup",
+            get(crate::server_backup::endpoint)
+                .post(crate::server_backup::endpoint)
+                .head(not_allowed),
+        )
+        .route(
             "/api/server-updates",
             get(crate::server_updates::status)
                 .post(crate::server_updates::action)
@@ -3260,10 +3260,24 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
         .await?;
     let id = request.session.id;
     let admin = request.session.admin;
-    let row = sqlx::query("SELECT lumen_data_role(ROW($1,NULL)::lumen_data_owner) IN ('manager','editor') AS can_create, $2 AND EXISTS(SELECT 1 FROM installation_setup WHERE user_id=$1 AND NOT completed) AS pending")
-        .bind(id).bind(admin).fetch_one(request.connection()).await?;
+    // The account role is display-only. A desktop app can also be opened with just a device token.
+    let personal =
+        !matches!(request.session.device, Device::Desktop { .. }) || request.person_key().await?;
+    let row = sqlx::query(
+        "SELECT lumen_data_role(ROW($1,NULL)::lumen_data_owner) IN ('manager','editor') AS can_create,
+                $2 AND EXISTS(SELECT 1 FROM installation_setup WHERE user_id=$1 AND NOT completed) AS pending,
+                CASE WHEN $3 AND lumen_uid()=$1 THEN lumen_admin() END AS account_admin",
+    )
+    .bind(id)
+    .bind(admin)
+    .bind(personal)
+    .fetch_one(request.connection())
+    .await?;
     let session = &request.session;
     let mut user = json!({"id":session.id.to_string(), "name":session.name, "email":session.email, "admin":session.admin, "csrf":session.csrf});
+    if let Some(account_admin) = row.try_get::<Option<bool>, _>("account_admin")? {
+        user["account_role"] = json!(if account_admin { "admin" } else { "member" });
+    }
     match &session.device {
         Device::Paired(_) | Device::Worker => return Err(Error::Scope),
         Device::Browser => {}

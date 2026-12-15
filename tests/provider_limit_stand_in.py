@@ -6,7 +6,8 @@ port 443, so it runs in its own container with that port published on loopback:
         python:3.14-slim-bookworm python /t/provider_limit_stand_in.py
 
 /kurz   the first request is refused with Retry-After 3, every later one answers
-/dauer  always refused without Retry-After (the engine backs off by itself)
+/dauer  always rate limited without Retry-After (the engine backs off by itself)
+/konto  an exhausted monthly quota is not a temporary rate limit
 /lang   always refused with Retry-After 7200
 GET /_seen lists the requests so far: [mode, status, path].
 """
@@ -16,7 +17,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORDS = {"kurz": "Rate limit reached for requests. Please try again in 3s.",
-         "dauer": "You have reached your monthly usage limit.\nKey sk-test-0123456789abcdefABCDEF was used.",
+         "dauer": "Rate limit reached.\nKey sk-test-0123456789abcdefABCDEF was used.",
+         "konto": "You have reached your monthly usage limit.\nKey sk-test-0123456789abcdefABCDEF was used.",
          "lang": "Too many requests: the quota resets in 2 hours."}
 TEXT = "Der Anbieter antwortet wieder."
 seen = []

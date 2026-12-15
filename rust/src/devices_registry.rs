@@ -162,10 +162,11 @@ pub(crate) async fn devices_of(
 ) -> Result<Vec<Value>, ApiError> {
     let user = tx.session.id;
     let db = tx.registry().await?;
-    sqlx::query("UPDATE devices d SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=$1 AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())")
-        .bind(user).execute(&mut *db).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
-        "SELECT to_jsonb(q) FROM (SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
+        "SELECT to_jsonb(q) || CASE WHEN q.kind='mobile' THEN jsonb_build_object('session_active',
+            EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=q.id AND s.user_id=$1 AND s.expires>now()))
+            ELSE '{}'::jsonb END
+         FROM (SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
             (d.seat_hash IS NOT NULL) AS conversation_key,
             CASE WHEN d.seat_hash IS NOT NULL THEN d.confirmed_until END AS confirmed_until,
             (d.seat_hash IS NOT NULL AND d.confirmed_until<=clock_timestamp()) AS confirmation_expired,

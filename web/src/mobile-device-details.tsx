@@ -3,8 +3,12 @@ import { Smartphone, LogOut } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 
+export function mobileSessionStatus(active?: boolean) {
+  return active === false ? "Sitzung abgelaufen" : "Verbunden";
+}
+
 export function MobileDeviceDetails({ device, onChanged }: {
-  device: { id: string; created: string; expires?: string; revoked: boolean };
+  device: { id: string; created: string; expires?: string; session_active?: boolean; revoked: boolean };
   onChanged: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -21,7 +25,7 @@ export function MobileDeviceDetails({ device, onChanged }: {
   }
   return <>
     <div className="dw-device-hero"><div className="dw-device-icon"><Smartphone size={46} strokeWidth={1.3}/></div><div>
-      <h2>Lumen Mobile</h2><span className="dw-status">{tr(device.revoked ? "Getrennt · verwaist" : "Verbunden")}</span>
+      <h2>Lumen Mobile</h2><span className="dw-status">{tr(device.revoked ? "Getrennt · verwaist" : mobileSessionStatus(device.session_active))}</span>
       <p>{tr("Mobiler Zugang zu deinem Lumen-Konto")}</p>
     </div></div>
     <div className="dw-connection">

@@ -8,6 +8,12 @@ const id = first.put(null, {
   Password: "synthetic-secret",
   LumenType: "login",
 });
+const link = crypto.randomUUID();
+first.put(id, { Title: "Private <test>", LumenChatLink: "private imported field" });
+assert.equal(first.list()[0].chatLink, undefined);
+first.put(id, { Title: "Private <test>", LumenChatLink: link });
+assert.equal(first.list()[0].chatLink, link);
+assert(!JSON.stringify(first.catalogue()).includes(link));
 const encrypted = await first.save();
 assert(!Buffer.from(encrypted).includes(Buffer.from("synthetic-secret")));
 const left = new VaultSession(),

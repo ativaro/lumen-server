@@ -632,7 +632,7 @@ pub(crate) async fn accept(
     let turn = crate::passwords::turn().await?;
     let mut tx = db.transaction().await?;
     let invitation = digest(&body.token);
-    if sqlx::query("SELECT i.token_hash FROM invitations i JOIN users u ON u.id=i.created_by WHERE i.token_hash=$1 AND NOT i.used AND i.expires>now() AND u.active AND u.admin FOR UPDATE OF i")
+    if sqlx::query("SELECT i.token_hash FROM invitations i JOIN users u ON u.id=i.created_by WHERE i.token_hash=$1 AND NOT i.used AND i.expires>now() AND u.active AND u.admin FOR UPDATE OF i FOR SHARE OF u")
         .bind(&invitation).fetch_optional(&mut *tx).await?.is_none()
     {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Einladung ungültig oder abgelaufen."));
@@ -689,27 +689,96 @@ pub(crate) async fn logout(
     ))
 }
 
+// Take the setup/administration lock BEFORE session_transaction locks the actor.
+// Otherwise two administrators could each hold the other's target FOR SHARE.
 async fn admin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
-    let tx = user(db, headers, method, Mobile::Deny, false).await?;
-    if !tx.session.admin {
+    let tx = if method == Method::POST {
+        if single_header(headers, "origin") != Some(db.origin.as_str()) {
+            return Err(Error::Origin.into());
+        }
+        let hash = session_hash(headers)?;
+        let mut tx = db.transaction().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
+            .execute(&mut *tx)
+            .await?;
+        let mut request = db
+            .session_transaction(
+                tx,
+                &hash,
+                Some(single_header(headers, "x-lumen-csrf").unwrap_or("")),
+                Scope::Profile,
+                true,
+            )
+            .await?;
+        sqlx::query("RESET ROLE")
+            .execute(request.connection())
+            .await?;
+        request
+    } else {
+        user(db, headers, method, Mobile::Deny, false).await?
+    };
+    if !tx.session.admin || !matches!(tx.session.device, Device::Browser) {
         return Err(ADMIN);
     }
     Ok(tx)
 }
 
+#[derive(serde::Deserialize)]
+struct Page {
+    after: Option<Uuid>,
+    before: Option<i64>,
+}
+
 pub(crate) async fn people(
     State(db): State<Database>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Result<Response, ApiError> {
     let mut tx = admin(&db, &headers, &Method::GET).await?;
-    let rows: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'email',email,'admin',admin,'active',active,'created',created) ORDER BY created),'[]') FROM (SELECT * FROM users ORDER BY created LIMIT 200) u")
-        .fetch_one(tx.connection()).await?;
+    let after = Query::<Page>::try_from_uri(&uri)
+        .map_err(|_| invalid())?
+        .after;
+    let rows: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name,id),'[]') FROM (
+            SELECT id,name,email,admin,active,created,
+              coalesce((SELECT max(h.id) FROM people_history h WHERE h.target_id=u.id),0) AS version,
+              CASE WHEN active AND id<>$1 THEN ARRAY['role','disable'] ELSE ARRAY[]::text[] END AS actions
+            FROM users u WHERE $2::uuid IS NULL OR (name,id) > (SELECT name,id FROM users WHERE id=$2)
+            ORDER BY name,id LIMIT 200
+        ) p")
+        .bind(tx.session.id).bind(after).fetch_one(tx.connection()).await?;
     tx.commit().await?;
     Ok(reply(StatusCode::OK, rows, None))
+}
+
+pub(crate) async fn history(
+    State(db): State<Database>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    let mut tx = admin(&db, &headers, &Method::GET).await?;
+    let before = Query::<Page>::try_from_uri(&uri)
+        .map_err(|_| invalid())?
+        .before;
+    let mut items: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(h) FROM people_history h WHERE $1::bigint IS NULL OR id<$1 ORDER BY id DESC LIMIT 9")
+        .bind(before).fetch_all(tx.connection()).await?;
+    tx.commit().await?;
+    let next = if items.len() > 8 {
+        items.pop();
+        items.last().and_then(|row| row["id"].as_i64())
+    } else {
+        None
+    };
+    Ok(reply(
+        StatusCode::OK,
+        json!({"items":items,"next":next}),
+        None,
+    ))
 }
 
 pub(crate) async fn invite(
@@ -724,6 +793,10 @@ pub(crate) async fn invite(
         .bind(owner)
         .execute(tx.connection())
         .await?;
+    sqlx::query("INSERT INTO people_history(actor_id,kind) VALUES ($1,'invite')")
+        .bind(owner)
+        .execute(tx.connection())
+        .await?;
     tx.commit().await?;
     Ok(reply(
         StatusCode::OK,
@@ -732,53 +805,120 @@ pub(crate) async fn invite(
     ))
 }
 
+fn require_active_admin(count: i64) -> Result<(), ApiError> {
+    if count < 1 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Mindestens ein Verwalter muss aktiv bleiben.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn change_role(
+    State(db): State<Database>,
+    Path(person): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    change(db, person, request, false).await
+}
+
 pub(crate) async fn disable(
     State(db): State<Database>,
     Path(person): Path<String>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<Response, ApiError> {
+    change(db, person, request, true).await
+}
+
+async fn change(
+    db: Database,
+    person: String,
+    request: Request,
+    disable: bool,
+) -> Result<Response, ApiError> {
+    let headers = request.headers().clone();
+    // Read the bounded body before holding any locks. Existing disable clients send no version.
+    let body = object(request, disable).await?;
     let mut tx = admin(&db, &headers, &Method::POST).await?;
     let person = path_id(&person)?;
     let owner = tx.session.id;
     if person == owner {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Das eigene Verwaltungskonto kann hier nicht gesperrt werden.",
+            "Du kannst dein eigenes Konto hier weder ändern noch sperren.",
         ));
     }
-    sqlx::query("SELECT pg_advisory_xact_lock(86249002)")
-        .execute(tx.connection())
-        .await?;
-    if sqlx::query("SELECT 1 FROM users WHERE id=$1 AND admin AND active")
-        .bind(owner)
-        .fetch_optional(tx.connection())
-        .await?
-        .is_none()
-    {
+    let (active, was_admin, version): (bool, bool, i64) = sqlx::query_as(
+        "SELECT active,admin,coalesce((SELECT max(id) FROM people_history WHERE target_id=$1),0)
+         FROM users WHERE id=$1 FOR UPDATE",
+    )
+    .bind(person)
+    .fetch_optional(tx.connection())
+    .await?
+    .ok_or(ApiError(StatusCode::NOT_FOUND, "Konto nicht gefunden."))?;
+    let expected = match body.get("version") {
+        None if disable => version,
+        Some(value) => value.as_i64().filter(|v| *v >= 0).ok_or_else(invalid)?,
+        None => return Err(invalid()),
+    };
+    if !active || version != expected {
         return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Verwaltungszugriff inzwischen entzogen.",
+            StatusCode::CONFLICT,
+            "Das Konto hat sich geändert. Bitte lade die Liste neu.",
         ));
     }
-    sqlx::query("UPDATE users SET active=false WHERE id=$1")
-        .bind(person)
-        .execute(tx.connection())
-        .await?;
-    sqlx::query("DELETE FROM sessions WHERE user_id=$1")
-        .bind(person)
-        .execute(tx.connection())
-        .await?;
+    if disable {
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("INSERT INTO people_history(actor_id,target_id,kind) VALUES ($1,$2,'disable')")
+            .bind(owner)
+            .bind(person)
+            .execute(tx.connection())
+            .await?;
+    } else {
+        let promote = match body.get("role").and_then(Value::as_str) {
+            Some("admin") => true,
+            Some("member") => false,
+            _ => return Err(invalid()),
+        };
+        if promote == was_admin {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "Dieses Konto hat die gewählte Rolle bereits.",
+            ));
+        }
+        sqlx::query("UPDATE users SET admin=$2 WHERE id=$1")
+            .bind(person)
+            .bind(promote)
+            .execute(tx.connection())
+            .await?;
+        sqlx::query("INSERT INTO people_history(actor_id,target_id,kind,old_admin,new_admin) VALUES ($1,$2,'role',$3,$4)")
+            .bind(owner).bind(person).bind(was_admin).bind(promote).execute(tx.connection()).await?;
+    }
+    require_active_admin(
+        sqlx::query_scalar("SELECT count(*) FROM users WHERE active AND admin")
+            .fetch_one(tx.connection())
+            .await?,
+    )?;
     tx.commit().await?;
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
 pub(crate) async fn status(State(db): State<Database>) -> Result<Response, ApiError> {
-    let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM users WHERE admin)")
-        .fetch_one(&db.pool)
-        .await?;
+    // A locked administrator cannot administer, but must never reopen first setup.
+    let (ready,configured): (bool,bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT FROM users WHERE admin AND active), EXISTS(SELECT FROM users WHERE admin)")
+        .fetch_one(&db.pool).await?;
     Ok(reply(
         StatusCode::OK,
-        json!({"ready":ready,"version":"0.1.0","service":"Lumen Server"}),
+        json!({"ready":ready,"configured":configured,"version":"0.1.0","service":"Lumen Server"}),
         None,
     ))
 }
@@ -858,6 +998,15 @@ pub(crate) async fn catalog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_the_last_active_administrator_must_roll_back() {
+        assert!(matches!(
+            require_active_admin(0),
+            Err(ApiError(StatusCode::CONFLICT, _))
+        ));
+        assert!(require_active_admin(1).is_ok());
+    }
 
     #[test]
     fn totp_matches_rfc_6238_sha1_vectors() {

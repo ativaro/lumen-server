@@ -3,7 +3,7 @@ async (page) => {
   const assert=(value,message)=>{if(!value)throw Error(message)};
   const sender=page.getByTestId('sender');
   async function fresh(){await page.goto('http://127.0.0.1:18683/tests/vault-remote.html');await page.getByRole('button',{name:'Mit Lumen Mobile entsperren',exact:true}).waitFor();}
-  async function request(){await page.getByRole('button',{name:'Mit Lumen Mobile entsperren',exact:true}).click();await page.getByRole('button',{name:'Mit Face ID freigeben',exact:true}).waitFor();}
+  async function request(){await page.getByRole('button',{name:'Mit Lumen Mobile entsperren',exact:true}).click();await page.getByRole('button',{name:'Mit Face ID erlauben',exact:true}).waitFor();}
   for(const theme of ['glass','graphite','atelier','midnight']){
     await fresh();await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);await request();
     const codes=await page.locator('.vault-verification').allTextContents();assert(codes.length===2&&codes[0]===codes[1],'verification mismatch');
@@ -12,7 +12,7 @@ async (page) => {
     assert(await page.getByRole('button',{name:'Mit Lumen Mobile entsperren',exact:true}).isEnabled(),'cancel not retryable');
     checks.push(theme+':matching numbers and cancel');
   }
-  await fresh();await request();await page.getByRole('button',{name:'Mit Face ID freigeben',exact:true}).click();
+  await fresh();await request();await page.getByRole('button',{name:'Mit Face ID erlauben',exact:true}).click();
   await sender.getByRole('button',{name:'Synthetic entry Anmeldung',exact:true}).click();
   await sender.getByRole('heading',{name:'Synthetic entry',exact:true}).waitFor();
   const result=await page.evaluate(()=>window.remoteTest());assert(result.loads===1&&result.consumes===1&&result.state==='consumed','single authorization/consume failed');
@@ -22,7 +22,7 @@ async (page) => {
   assert((await page.evaluate(()=>window.remoteTest())).loads===0,'master depends on phone');checks.push('master unlock independent of phone');
   for(const hidden of [false,true]){
     await fresh();await page.evaluate(()=>window.holdRemoteContent=true);await request();
-    await page.getByRole('button',{name:'Mit Face ID freigeben',exact:true}).click();
+    await page.getByRole('button',{name:'Mit Face ID erlauben',exact:true}).click();
     await page.waitForFunction(()=>window.remoteContentWaiting===true);
     if(hidden)await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));});
     else await page.getByRole('button',{name:'Anfrage abbrechen',exact:true}).click();

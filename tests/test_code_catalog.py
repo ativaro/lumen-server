@@ -73,14 +73,11 @@ def test_editor_filter_is_applied_before_server_pagination():
     client, user = account()
     linear = routine()['definition']
     automated = {'flow': json.dumps(plan({'kind': 'text', 'text': 'Automation'}, node('notify')))}
-    old = {'flow': json.dumps({'version': 1, 'steps': []})}
     with connection(user['id']) as db:
         for title, count, value, kind in [('Routine', 108, linear, 'automation'), ('Automation', 109, automated, 'automation'),
                                           ('Saved app', 3, {'runtime':'native','code_entry':str(uuid4()),'code_revision':'1','code_sha256':'a'*64}, 'app')]:
             db.execute("INSERT INTO code_library(owner_id,kind,title,definition,favorite) SELECT %s,%s,%s||n,%s,n%%2=0 FROM generate_series(1,%s) n",
                        (user['id'], kind, title, Jsonb(value), count))
-        db.execute("INSERT INTO code_library(owner_id,kind,title,definition) VALUES(%s,'automation','Old routine',%s)",
-                   (user['id'], Jsonb(old)))
 
     def pages(query):
         rows = []
@@ -94,10 +91,10 @@ def test_editor_filter_is_applied_before_server_pagination():
         return rows
 
     rows = pages('kind=automation&editor=routine')
-    assert len(rows) == 109 and all(row['editor'] == 'routine' and not row['definition'] for row in rows)
-    assert len({row['id'] for row in rows}) == 109
+    assert len(rows) == 108 and all(row['editor'] == 'routine' and not row['definition'] for row in rows)
+    assert len({row['id'] for row in rows}) == 108
     assert len(pages('kind=automation&editor=automation')) == 109
-    assert len(pages('')) == 221
+    assert len(pages('')) == 220
     assert len(pages('kind=app')) == 3
     assert len(pages('kind=automation&editor=routine&favorite=true')) == 54
     assert client.get('/api/code-library?editor=unknown').status_code == 422

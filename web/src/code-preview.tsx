@@ -8,7 +8,7 @@ export function CodePreview({base,enabled,external,onError,startServer}:{base:st
   return <details className="cs-preview"><summary><Monitor size={15}/>{tr('Vorschau')}</summary>
     <div className="cs-preview-panel"><label>{tr('Anwendung')}<select value={server?'server':'static'} onChange={event=>setServer(event.target.value==='server')}>
       <option value="static">{tr('Statische Dateien (index.html)')}</option>
-      <option value="server" disabled={!external}>{tr('Laufender App-Server auf dem SSH-Ziel')}</option>
+      <option value="server" disabled={!external}>{tr('Laufender App-Server')}</option>
     </select></label>
     <p className="cs-note">{tr('Die Vorschau öffnet separat. Ihre Freigabe endet nach 15 Minuten oder mit deiner Lumen-Sitzung.')}</p>
     <button disabled={!enabled||busy} onClick={async()=>{

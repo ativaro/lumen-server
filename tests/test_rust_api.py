@@ -364,3 +364,25 @@ def test_mobile_list_photo_visibility(rust_server):
             assert actual.status_code==expected.status_code,(route,params,actual.text,expected.text)
             if 'drive' in areas:
                 assert actual.json()==expected.json(),(route,params,actual.text,expected.text)
+
+
+def test_profile_role_absent_for_refused_sessions_and_login(isolated_database, rust_server):
+    from test_desktop_seat import app_session, bearer, keyed_device
+
+    owner, user = account()
+    desktop = keyed_device(owner, capabilities=["notes"])
+    window, _ = app_session(bearer(desktop["seat_token"]), user, desktop, "notes")
+    assert window.get("/api/me").json()["user"]["account_role"] == "member"
+    with connection() as db:
+        db.execute("UPDATE desktop_app_logins SET origin='https://other.invalid' WHERE device_id=%s", (desktop["id"],))
+    refused = window.get("/api/me")
+    assert refused.status_code == 403 and "account_role" not in refused.text
+    anonymous = rust_server.get("/api/me")
+    assert anonymous.status_code == 401 and "account_role" not in anonymous.text
+    previous = auth(owner)
+    assert owner.post("/api/auth/logout").status_code == 200
+    revoked = rust_server.get("/api/me", headers=previous)
+    assert revoked.status_code == 401 and "account_role" not in revoked.text
+    login = rust_server.post("/api/auth/login", headers={"Origin": "http://testserver"},
+                             json={"email": user["email"], "password": "a sufficiently long test phrase"})
+    assert login.status_code == 200 and "account_role" not in login.text

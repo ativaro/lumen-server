@@ -334,7 +334,7 @@ async (page, screenshot) => {
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
   const waits = await view.innerText();
-  assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Dein Ja") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
+  assert((await view.innerText()).includes("Braucht dich") && (await view.innerText()).includes("Deine Erlaubnis") && (await view.innerText()).includes("virt-hauptsitz: Dienste neu starten")
     && (await view.innerText()).includes("systemctl restart nginx") && ["Firmware aktualisieren", "Unklar", "Update einspielen", "Zustand prüfen"].every(name => waits.includes(`Aufgabe „${name}“ wartet auf deine Freigabe.`)), "Today says what waits for the owner, each task by its name");
   await shot("ueberblick");
   for (const name of [...names.slice(1), "Heute"]) {
@@ -374,15 +374,15 @@ async (page, screenshot) => {
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
     && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Aufgaben")
     && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Aufgaben"), "The rules name what is fixed and count each system's tools and approved commands and calls");
-  assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Ja"))
-    && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Ja")), "The rules say which system may be changed with a yes, and the state of the emergency stop");
+  assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Erlaubnis"))
+    && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Erlaubnis")), "The rules say which system may be changed with permission, and the state of the emergency stop");
   await tab("Verlauf").click();
   assert((await view.innerText()).includes("schnell-01: delete_snapshot") && (await view.innerText()).includes("abgelehnt, nichts gesendet"), "The log shows a refused call");
   assert((await view.innerText()).includes("virt-hauptsitz: pveversion --verbose") && (await view.innerText()).includes("virt-hauptsitz: reboot")
     && (await view.innerText()).includes("kennzeichnet diesen Befehl als ändernd"), "The log shows each command that ran and each that was refused, with the reason");
   const record = await view.locator("section").first().innerText();
   assert(record.includes("Vorschläge und Änderungen") && record.includes("virt-hauptsitz: systemctl restart druck-01") && record.includes("ausgeführt · Infra QA")
-    && record.includes("virt-hauptsitz: systemctl restart kamera-01") && record.includes("abgelehnt") && record.includes("wartet auf dein Ja"), "Proposals and what became of them are in the app's record: " + record.slice(0, 600));
+    && record.includes("virt-hauptsitz: systemctl restart kamera-01") && record.includes("abgelehnt") && record.includes("wartet auf deine Erlaubnis"), "Proposals and what became of them are in the app's record: " + record.slice(0, 600));
 
   // Part 4: a plan is shown, with what each step would do.
   await tab("Heute").click();
@@ -405,7 +405,7 @@ async (page, screenshot) => {
   await enter("virt-hauptsitz");
   await still(frame, "A system's view keeps every frame");
   const shown = await view.innerText();
-  for (const part of ["Wartet auf dein Ja", "systemctl restart nginx", "Kennenlernen", "freigegeben", "Entwurf", "geändert, neu freigeben", "Der Aufgabe fehlt die Zeile"])
+  for (const part of ["Wartet auf deine Erlaubnis", "systemctl restart nginx", "Kennenlernen", "freigegeben", "Entwurf", "geändert, neu freigeben", "Der Aufgabe fehlt die Zeile"])
     assert(shown.includes(part), "The system's page shows: " + part);
   for (const absent of ["Abhängigkeiten", "Vertrauen", "Probelauf", "Wartungsfenster", "Gegenprüfung", "Allein im", "Zurück zum Bestand", "Doku in Notes", "Auf nur lesen stellen"])
     assert(!shown.includes(absent), "The system's page must not offer " + absent);
@@ -433,7 +433,7 @@ async (page, screenshot) => {
   const box = () => page.evaluate(() => JSON.stringify([".infra-dialog", ".infra-dialog footer"].map(selector => { const b = document.querySelector(selector).getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; })));
   await guideRow("Update einspielen").click();
   const guideBox = await box(), guideText = await sheet.innerText();
-  assert(await sheet.locator(".infra-steps li").count() === 4 && await sheet.locator(".infra-kind.changes").count() === 2 && guideText.includes("ändert · braucht dein Ja")
+  assert(await sheet.locator(".infra-steps li").count() === 4 && await sheet.locator(".infra-kind.changes").count() === 2 && guideText.includes("ändert · braucht deine Erlaubnis")
     && guideText.includes("liest nur") && guideText.includes("Entwurf, noch nicht freigegeben") && guideText.includes("gelesen 2026-11-22"), "Each command says whether it reads or changes: " + guideText);
   assert(guideText.includes("<img src=x onerror=") && guideText.includes("<b>fett</b>") && await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "A guide's text is shown literally");
   assert(await sheet.getByRole("link", {name: "In Notes öffnen"}).getAttribute("href") === "/?app=note&note=" + id("8", 13), "The guide opens as the note it is");
@@ -462,7 +462,7 @@ async (page, screenshot) => {
   const change = await sheet.innerText();
   assert(await box() === guideBox, "The preview has the size of the other dialogs");
   for (const part of ["Ausführen?", "virt-hauptsitz · aus der freigegebenen Aufgabe „Dienste neu starten“", "Befehl über SSH", "systemctl restart nginx", "ändert",
-    "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Dein Ja gibt diese eine Zeile frei: Lumen führt genau sie aus."])
+    "Begründung von Lumen", "<img src=x onerror=", "Das ist Lumens Angabe, keine geprüfte Tatsache", "Du erlaubst diese eine Zeile: Lumen führt genau sie aus."])
     assert(change.includes(part), "The preview shows: " + part);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra-dialog img, .infra-dialog b")), "The reason is shown literally");
   assert(await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ausführen"), "The owner decides: yes or no");
@@ -483,7 +483,7 @@ async (page, screenshot) => {
   assert(calls.at(-1).path === "/infrastructure/proposals/" + id("a", 2) + "/decline" && (await sheet.innerText()).includes("abgelehnt"), "A no is recorded and runs nothing");
   await sheet.getByRole("button", {name: "Schließen"}).click();
   await sheet.waitFor({state: "detached"});
-  assert(!(await view.innerText()).includes("Wartet auf dein Ja"), "Nothing waits any more");
+  assert(!(await view.innerText()).includes("Wartet auf deine Erlaubnis"), "Nothing waits any more");
   await still(frame, "Deciding keeps every frame");
 
   // The emergency stop keeps its place; while it is on nothing waits and nothing can be executed.
@@ -491,7 +491,7 @@ async (page, screenshot) => {
   await page.locator(".infra-stop").click();
   await page.locator(".infra-stop.on").waitFor();
   assert(JSON.stringify(calls.at(-1)) === JSON.stringify({method: "POST", path: "/infrastructure/stop", input: {stopped: true}}) && (await page.locator(".infra-checked").innerText()).startsWith("Not-Aus ist an")
-    && await page.locator(".infra-stop").innerText() === "Not-Aus aufheben" && !(await view.innerText()).includes("Wartet auf dein Ja"), "The stop says so and closes what waited");
+    && await page.locator(".infra-stop").innerText() === "Not-Aus aufheben" && !(await view.innerText()).includes("Wartet auf deine Erlaubnis"), "The stop says so and closes what waited");
   await still(frame, "The emergency stop keeps every frame");
   await shot("not-aus");
   await page.evaluate(() => { window.confirm = () => true; });
@@ -565,9 +565,9 @@ async (page, screenshot) => {
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   // A ready-made task: chosen instead of described. It names what it is for and whether it changes anything; the lines are Lumen's to find.
   await view.getByRole("button", {name: "Neue Aufgabe"}).click();
-  assert(await sheet.locator("optgroup").evaluateAll(nodes => nodes.map(node => node.label).join("|")) === "Täglich|Wöchentlich|Ändert, nur mit deinem Ja|Selten", "The ready-made tasks stand by their usual rhythm");
+  assert(await sheet.locator("optgroup").evaluateAll(nodes => nodes.map(node => node.label).join("|")) === "Täglich|Wöchentlich|Ändert, nur mit deiner Erlaubnis|Selten", "The ready-made tasks stand by their usual rhythm");
   await sheet.getByLabel("Vorlage").selectOption("patch");
-  assert((await sheet.innerText()).includes("Ändert etwas: Lumen schlägt vor, ausgeführt wird erst nach deinem Ja."), "A changing template says so");
+  assert((await sheet.innerText()).includes("Ändert etwas: Lumen schlägt vor, ausgeführt wird erst mit deiner Erlaubnis."), "A changing template says so");
   await sheet.getByLabel("Vorlage").selectOption("morning");
   assert((await sheet.innerText()).includes("Zeigt Platte, Speicher, Last") && (await sheet.innerText()).includes("Liest nur. Üblich: täglich.")
     && await sheet.getByLabel("Wofür soll die Aufgabe sein?").count() === 0, "A template says what it is for and how often it usually runs");
@@ -589,9 +589,9 @@ async (page, screenshot) => {
   for (const part of ["Plan ausführen?", "Zeilen in dieser Reihenfolge", "aus der freigegebenen Aufgabe „Update einspielen“", "apt list --upgradable", "apt-get -y dist-upgrade", "systemctl --failed", "liest nur", "Lumen führt genau diese 3 Zeilen aus", "hält der Server an"])
     assert(planned.includes(part), "The preview of a plan shows: " + part);
   assert(await sheet.locator(".infra-steps li").count() === 3 && await box() === guideBox
-    && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan ausführen"), "Every step is shown before the one yes, in the frame of the other dialogs");
+    && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Plan erlauben"), "Every step is shown before the one permission, in the frame of the other dialogs");
   await shot("plan-vorschau");
-  await sheet.getByRole("button", {name: "Ja – Plan ausführen"}).click();
+  await sheet.getByRole("button", {name: "Plan erlauben"}).click();
   await sheet.locator(".infra-status.ok").waitFor();
   assert((await sheet.locator(".infra-steps li").allInnerTexts()).every(text => text.startsWith("✓")) && (await sheet.innerText()).includes("<i>0</i> Einheiten fehlgeschlagen")
     && await page.evaluate(() => !document.querySelector(".infra-dialog i")) && await box() === guideBox, "After the yes every step shows its outcome, output as plain text");
@@ -606,9 +606,9 @@ async (page, screenshot) => {
   const series = await sheet.innerText();
   for (const part of ["Ein Plan für 2 Systeme, eines nach dem anderen", "virt-hauptsitz", "virt-aussen", "genau diese 2 Zeilen an jedem der 2 Systeme", "Die Systeme danach werden nicht angefasst"])
     assert(series.includes(part), "The preview of a run shows: " + part);
-  assert(await box() === guideBox && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Ja – Plan an 2 Systemen ausführen"), "One yes for the plan at both systems");
+  assert(await box() === guideBox && await sheet.getByRole("button").allInnerTexts().then(texts => texts.join() === "Schließen,Ablehnen,Plan an 2 Systemen erlauben"), "One permission for the plan at both systems");
   await shot("lauf-vorschau");
-  await sheet.getByRole("button", {name: "Ja – Plan an 2 Systemen ausführen"}).click();
+  await sheet.getByRole("button", {name: "Plan an 2 Systemen erlauben"}).click();
   await until(() => calls.at(-1).path === "/infrastructure/proposals/" + id("a", 61) + "/approve-series" || calls.at(-1).path === "/infrastructure/proposals/" + id("a", 60) + "/approve-series", "The yes names the run by one of its plans");
   await sheet.locator(".infra-status.ok").waitFor();
   await until(() => proposals.filter(row => row.series === "t:lauf").every(row => row.state === "completed"), "Both plans of the run end");
@@ -1177,7 +1177,7 @@ async (page, screenshot) => {
   await actDialog.getByText(/vmctl rollback vm-001 punkt-neu/).waitFor();
   const shownBack = await actDialog.innerText();
   assert(shownBack.includes("Sicherungspunkt vorher") && /vmctl snap vm-001 vor-zuruecksetzen-\d{8}-\d{4}/.test(shownBack) && shownBack.includes("Rückweg auf den Sicherungspunkt vorher, nur wenn die Nachprüfung fehlschlägt")
-    && shownBack.includes("erwartet: vorhanden") && shownBack.includes("Alles, was seit dem Sicherungspunkt geändert wurde, geht verloren.") && shownBack.includes("ist das Ja für genau diese Zeilen."), "Reverting shows every line: " + shownBack);
+    && shownBack.includes("erwartet: vorhanden") && shownBack.includes("Alles, was seit dem Sicherungspunkt geändert wurde, geht verloren.") && shownBack.includes("erlaubst du genau diese Zeilen."), "Reverting shows every line: " + shownBack);
   assert(await actDialog.locator("datalist option").count() === 2, "The restore points Lumen made are offered");
   await shot("zuruecksetzen");
   await actDialog.getByLabel(/Vorher einen Sicherungspunkt anlegen/).uncheck();
@@ -1215,7 +1215,7 @@ async (page, screenshot) => {
   await actDialog.getByLabel("Groesse").fill("klein");
   await actDialog.getByText("vmctl create vm-neu klein").waitFor();
   const shownDeploy = await actDialog.innerText();
-  assert(shownDeploy.includes("Das legt Lumen an") && shownDeploy.includes("vmctl state vm-neu") && shownDeploy.includes("Dein Klick auf „Anlegen“ ist das Ja für genau diese Zeilen."), "Deploying shows every line: " + shownDeploy);
+  assert(shownDeploy.includes("Das legt Lumen an") && shownDeploy.includes("vmctl state vm-neu") && shownDeploy.includes("Mit deinem Klick auf „Anlegen“ erlaubst du genau diese Zeilen."), "Deploying shows every line: " + shownDeploy);
   await shot("bereitstellen");
   await actDialog.getByRole("button", {name: "Anlegen"}).click();
   await until(() => calls.at(-1).input?.line === "vmctl create vm-neu klein", "The click on „Anlegen“ is the yes");
@@ -1246,7 +1246,7 @@ async (page, screenshot) => {
   assert(await columns() === placed, "Without any action the columns of the list stand where they stood: " + await columns() + " / " + placed);
   await enter("vm-001");
   assert(await view.locator(".infra-acts button.secondary").count() === 0 && await view.locator(".infra-headline .infra-tools").count() === 0
-    && (await view.locator(".infra-acts").innerText()).includes("Keine Aktionen: virt-hauptsitz steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Ja ändern“."), "Read only: no action, and the reason: " + await view.innerText());
+    && (await view.locator(".infra-acts").innerText()).includes("Keine Aktionen: virt-hauptsitz steht auf „nur lesen“. Aktionen gibt es erst auf der Stufe „mit Erlaubnis ändern“."), "Read only: no action, and the reason: " + await view.innerText());
   await shot("aktion-nur-lesen");
   await view.locator(".infra-acts").getByRole("button", {name: "In den Einstellungen ändern"}).click();
   await view.getByRole("heading", {name: "Was Lumen darf"}).waitFor();

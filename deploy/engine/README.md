@@ -1,67 +1,34 @@
-# Pinned OpenCode engine build
+# OpenCode in the Linux x64 images
 
-This is a developer build recipe, not the server installation entry point.
-For a server installation run `./lumen install --build` from the repository root.
+The API and Code builds use the same upstream Linux x64 baseline binary. The
+[pin](upstream.json) names the upstream commit, source metadata hashes, archive
+size and digest, executable size and digest, and notice inventory digest.
+Both Dockerfiles run the same [verification step](build-engine.py). The build
+fetches the pinned public release. No downloads are needed at engine start.
 
-Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff`, `opencode-permission-metadata.diff` and
-`models.dev-api.json.gz` together into the builder. Python3.12+, git and a
-Linux-x64 build host are required. No personal environment is inherited.
+Run the step from the repository root using an existing archive and new paths
+for the work and output directories. Use Python 3.12 or newer on Linux x64.
 
 ```sh
-python build-engine.py --work /build/engine-work --output /build/engine-output
+python3 deploy/engine/build-engine.py \
+  --work "$BUILD/work" --output "$BUILD/engine-output" \
+  --notices licenses/opencode --archive "$ARCHIVE"
 ```
 
-Both paths must be new directories; their parents must exist. Put the build on
-a volume with at least4GiB free. The recipe fetches verified public source/Bun
-archives, installs only the selected workspace with a frozen lock and disabled
-scripts, and invokes the unchanged upstream build script for Linux x64 only.
-The CLI/server binary omits the embedded standalone OpenCode Web UI.
+With `--archive` the tool never falls back to a download. It accepts one regular
+file named `opencode`, checks its bytes before execution and verifies the exact
+version string. The result contains the binary, notices for OpenCode and the MCP
+SDK listed by the lock, and a receipt. The complete dependency notices are
+packaged under `/app/licenses/opencode/`. The model metadata used for Lumen's
+address lookup is a separate build input. It is not the engine's embedded catalog.
 
-Output contains `opencode`, the patches, MIT licenses and `receipt.json` with
-measured binary/source/security hashes. The upstream source archive stays in the
-work folder: the receipt names its address and checksum. The pinned public models.dev snapshot
-is bundled as a618KB input to keep build metadata stable. No provider
-configuration, model invocation, service call, installation or deployment occurs.
+For a version change, review the new upstream assets and license sources, refresh
+the metadata and inventory, and update the shared client's version through its
+source repository. Rebuild the [source inventory](../../docs/dependencies.md),
+then compare the executable and receipt inside both built images. Check the
+active local plugin, provider choice, tools, recovery and rollback before use.
+Verify the receipt, executable, notices and source inventory for this release.
+Only the full rebuild of both images drops the legacy SDK from the shipped files.
 
-`lumen-backend` compiles the same snapshot in. The engine of a run reads only its
-provider's entry from it (`OPENCODE_MODELS_PATH`, `engine_process::models`), which
-saves it building every provider before the first answer; it does not refresh the
-list then, so prices and limits are those of the snapshot. A model or a provider the
-snapshot does not know, and every engine of the settings views, keep the engine's own
-list and its refresh. Renewing the snapshot renews both.
-
-The SDK patch changes the SDK pin and corresponding lock/patch registration. All
-stock OpenCode SDK patch additions/removals are retained; only their surrounding
-SDK1.32 context changes. SDK1.32's cross-origin redirect and issuer-binding
-security changes remain. The original unused SDK1.29 patch file remains in the
-upstream source; the registered patch targets1.32.
-
-The separate permission patch drops only undefined top-level metadata values
-before publishing pending requests, in both the v1 and v2 permission services.
-Defined values, allow/ask/deny decisions and approval lifetimes are unchanged.
-The recipe runs both permission test files before building; their hashes and
-the patch hash are recorded with the output. This prevents omitted optional
-grep/glob arguments from breaking permission-list responses.
-
-The API image also builds `../engine-sdk/package-lock.json` with the pinned Node
-image and `npm ci --ignore-scripts`. The OpenCode plugin SDK1.18.34 tree is read-only
-under `/usr/local/lib/lumen-engine-sdk`. Each private engine profile receives the
-two package manifests and a link to that tree. The unmodified continuity plugin
-therefore loads without an npm installation during task startup. Missing or
-invalid packaged dependencies reject startup. Existing generated dependency
-caches are replaced; other profile configuration and authentication remain.
-The project runtime's conversation profiles receive the same files from the same
-function (`engine_process::sdk`) before every engine start; the profile outlives
-its engines, so a link found in it is replaced, never followed.
-
-Historical qualification included native redirect rejection, paginated discovery
-after session404 recovery, and offline pagination-cache/scope checks. The
-per-run evidence belongs to the qualified release; there is no
-`qualified-engine.json` included in this directory. A new recipe run records
-source/security hashes and does not by itself repeat those behavioral probes
-or the entire upstream suite.
-
-Identical verified inputs in two different absolute build directories produced
-different binary bytes. The recipe records each measured output hash and does
-not claim bit-for-bit reproducibility across builder directories. Only Linux x64
-has been built and qualified; no other architecture is covered.
+The [source offer](../../licenses/SOURCE-OFFER.txt) lists the runtime sources.
+Verify availability and relinking for the exact release before distribution.

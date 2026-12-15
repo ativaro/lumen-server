@@ -22,7 +22,7 @@ use sqlx::types::Json as SqlJson;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// What a chat can link to (the column of migration 305 holds the same).
+/// What can be attached to a message. Private contacts and drafts only have a way back.
 const KINDS: [&str; 16] = [
     "note",
     "file",
@@ -82,6 +82,7 @@ async fn cards(tx: &mut RequestTransaction, keys: &[Key]) -> Result<HashMap<Key,
                 "url",
                 "location",
                 "type",
+                "owner",
             ] {
                 if let Some(found) = value.get(field).filter(|found| !found.is_null()) {
                     card.insert(field.to_owned(), found.clone());
@@ -203,7 +204,7 @@ pub(crate) async fn shown(
     (from, upto): (i64, i64),
     known: &HashMap<Uuid, String>,
 ) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<(Uuid, String, String, Uuid, i64, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")
+    let rows: Vec<(Uuid, String, String, Uuid, i64, bool, bool)> = sqlx::query_as("SELECT l.message_id,l.how,l.kind,l.resource_id,m.seq,m.sender_id=lumen_uid(),l.added_by=lumen_uid() FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq>=$2 AND m.seq<=$3 AND (l.how<>'shared' OR m.withdrawn IS NULL) ORDER BY m.seq,l.created,l.position")
         .bind(chat)
         .bind(from)
         .bind(upto)
@@ -222,8 +223,12 @@ pub(crate) async fn shown(
     let mut links: Vec<Value> = rows
         .iter()
         .zip(&keys)
-        .map(|((message, how, ..), key)| {
-            let mut link = or_locked(&seen, key);
+        .map(|((message, how, _, _, _, _, mine), key)| {
+            let mut link = if key.0 == "vault_entry" && *mine {
+                json!({"kind":key.0,"id":key.1})
+            } else {
+                or_locked(&seen, key)
+            };
             link["message"] = json!(message);
             link["how"] = json!(how);
             link
@@ -317,14 +322,33 @@ pub(crate) async fn linked(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, Method::GET).await?;
-    let key = chosen(&mut tx, vec![thing]).await?.remove(0);
+    if !KINDS.contains(&thing.kind.as_str())
+        && !matches!(
+            thing.kind.as_str(),
+            "contact" | "mail_draft" | "vault_entry"
+        )
+    {
+        return Err(invalid());
+    }
+    let key = (thing.kind, thing.id);
+    let visible = if key.0 == "vault_entry" {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_links WHERE kind='vault_entry' AND resource_id=$1 AND added_by=lumen_uid())")
+            .bind(key.1).fetch_one(tx.connection()).await?
+    } else {
+        cards(&mut tx, std::slice::from_ref(&key))
+            .await?
+            .contains_key(&key)
+    };
+    if !visible {
+        return Err(NOT_VISIBLE);
+    }
     // A file keeps its places when it gets a new version.
     let ids = versions(&mut tx, &key.0, key.1).await?;
     // The second part are files a message carries from the sender's device, the third the chats the caller asked
     // @Lumen from in this conversation. Row security keeps the first two to the caller's chats and to what was
     // written since they joined; her runs stay hers after she left a chat, so the third asks whether she is in it.
     // the second part reads every message the caller may see; keep a column to index once chats grow large.
-    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
+    let places: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('chat',p.chat_id,'how',p.how,'message',p.message_id,'sender',m.sender_id,'text',left(m.body,80),'created',coalesce(m.created,p.created)) FROM (SELECT chat_id,message_id,how,created FROM chat_links WHERE kind=$1 AND resource_id=ANY($2) AND ($1<>'vault_entry' OR added_by=lumen_uid()) UNION ALL SELECT chat_id,id,'shared',created FROM chat_messages WHERE $1='file' AND file->>'id'=ANY($3) UNION ALL SELECT r.chat_id,r.message_id,'asked',r.created FROM chat_runs r JOIN tasks t ON t.id=r.task_id WHERE $1='conversation' AND t.conversation_id=ANY($2) AND lumen_chat_since(r.chat_id) IS NOT NULL) p LEFT JOIN chat_messages m ON m.id=p.message_id WHERE p.how<>'shared' OR m.withdrawn IS NULL ORDER BY coalesce(m.created,p.created) DESC LIMIT 50")
         .bind(&key.0)
         .bind(&ids)
         .bind(ids.iter().map(Uuid::to_string).collect::<Vec<_>>())
@@ -435,6 +459,14 @@ pub(crate) async fn bind(
     tx.chat_announce(chat, None).await?;
     tx.commit().await?;
     Ok(Json(json!({"ok": true})))
+}
+
+/// Remove the optional chat origin from a create request before the app validates its own fields.
+pub(crate) fn take_origin(value: &mut Value) -> Result<Option<Uuid>, ApiError> {
+    let source = value
+        .as_object_mut()
+        .and_then(|fields| fields.remove("from_message"));
+    serde_json::from_value(source.unwrap_or_default()).map_err(|_| invalid())
 }
 
 /// "Daraus anlegen" for what takes the words of the message with it (a note, a project task): the app's own create

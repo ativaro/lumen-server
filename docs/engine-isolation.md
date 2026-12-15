@@ -1,6 +1,6 @@
 # Engine-Kontexte
 
-Quellvertrag vom 13.10.2026; keine Aussage über den Stand einer laufenden Installation.
+Quellstand für OpenCode 2.4.6. Die installierte Version ist getrennt zu prüfen.
 
 Seit 04.11.2026 sind anonyme OpenCode-Inferenzen und deren automatische Modellwahl
 deaktiviert. Eingerichtete Zugänge, OpenCode mit eigenem Schlüssel und explizite
@@ -10,34 +10,26 @@ Die Rust-Tests in `rust/src/engine_process.rs` prüfen den Engine-Start mit eine
 synthetischen Starter und sind kein Inferenznachweis. Echte Modellläufe prüft die Release-Abnahme auf
 Staging mit dem synthetischen Simulator-Konto.
 
-`rust/src/engine_process.rs` startet OpenCode 1.18.34 kontogebunden unter
-`engines/<user>/account`, mit eigenem HOME, Konfiguration, Cache, temporären Dateien
-und Basic-Auth-Schlüssel. Die Prozesskennung enthält Konto und Konfigurationshash;
-Einrichtungsproben und native Läufe sind getrennt. Jeder `respond`-Aufruf erzeugt
-eine neue Engine-Sitzung, außer beim Fortsetzen (siehe unten). Es gibt keine globale
-Arbeitsbereichsauswahl. Alte Profilverzeichnisse bleiben bei der Umstellung erhalten.
+Für einen Werkzeugauftrag legt `rust/src/engine_process.rs` das Profil
+`LUMEN_DATA/engines/<konto>/account/runtime/run-<auftrag>` mit Modus 0700 an.
+Es ist die einzige Schreibwurzel der Engine. Beim Start werden `config/`,
+`engine-plugins/` und `tmp/` neu angelegt. Einrichtungsproben und der separate
+Lernlauf erhalten eigene temporäre Profile. Die Konfiguration lässt nur die
+gewählte Anbindung zu. Lumen liefert den Einstieg für LumenContinuity im
+Profil mit. Der Start benötigt weder eine SDK-Installation noch einen Paketabruf.
 
-Ein Lauf mit Werkzeugen (nativer Lauf) arbeitet in einem festen Profilordner
-`LUMEN_DATA/engines/<konto>/account/runtime/run-<auftrag>` statt in einem
-Wegwerfprofil `probe-*`. Der Ordner liegt auf demselben dauerhaften Volume wie die
-übrigen Profile (Rechte `0700`, die Sandbox bekommt weiter genau diesen Ordner als
-einzige Schreibwurzel) und hält die Sitzungen der Engine. Er überlebt die Engine eines
-Austauschs und den Neustart des Workers: Ein Lauf, dessen Worker starb, wird in seiner
-Sitzung fortgesetzt (höchstens dreimal hintereinander, `docs/agent-continuity.md`). Er geht, wenn der Lauf zu Ende ist
-(fertig, fehlgeschlagen, abgebrochen), nicht solange er auf ein Ja wartet. Was ein
-abgestürzter Worker oder ein beendeter wartender Auftrag zurücklässt, räumt die Uhr
-des Workers jede Minute weg: `run-*`-Ordner von Aufträgen, die weder `queued`, `running`,
-`waiting_approval` noch `pause_requested` sind oder nicht mehr existieren (Schritt
-`worker --once engines`). Was der Worker in den Ordner schreibt (`config/`, `engine-plugins/`, `tmp/`), beginnt bei jedem Start der Engine von vorn: Der Ordner steht zwischen zwei Generationen der Sandbox offen, und ein von ihr gelegter Link hätte den nächsten Schreibvorgang des Workers an eine beliebige Stelle geführt (die Einträge werden selbst entfernt, ein Link als Link). Die Engine-Pakete legt danach `sdk()` in `config/opencode` ab, dieselbe Funktion, die auch das Profil des Code-Zugs vorbereitet: wiederholbar und ohne einer Verknüpfung zu folgen. Ein `flock` auf dem Ordner erlaubt eine Engine zugleich (eine eben beendete, noch nicht eingesammelte Engine hält ihn bis zu zehn Sekunden, so lange wartet der Start): Ein
-hängender Worker, der seine Engine noch hält, sperrt den Ordner, und der Lauf wird
-nicht daneben fortgesetzt. Einrichtungsproben, der Lernlauf und die Bildauswertung behalten ihr Wegwerfprofil.
+Die Engine arbeitet mit `OPENCODE_DB=:memory:`. Für das Fortsetzen sichert
+der Server die Sitzung verschlüsselt in `sealed-<auftrag>` neben dem Profil,
+außerhalb der Schreibwurzel der Engine. Maßgeblich ist die beim Auftrag
+bestätigte Sicherung (`rust/src/taskexec_engine/checkpoint.rs`). Fehlt sie
+beim Fortsetzen oder lässt sie sich nicht verifizieren, endet der Versuch.
+Ein Neustart mit leerer Historie könnte eine Änderung wiederholen.
 
-Die benötigten Plugin-SDK-Abhängigkeiten werden beim Image-Build mit
-`deploy/engine-sdk/package-lock.json` und `npm ci --ignore-scripts` installiert.
-Das unveränderliche SDK unter `/usr/local/lib/lumen-engine-sdk` wird aus jedem
-privaten Profil nur lesend verknüpft; Authentifizierung und Sitzungen bleiben im
-jeweiligen Profil. Fehlende oder unpassende SDK-Dateien verhindern den Start.
-Eine Laufzeitinstallation aus der Paket-Registry findet damit nicht statt.
+Der Worker erhält wartende Profile und Sicherungen. `worker --once engines`
+räumt Reste beendeter oder entfernter Aufträge auf. Ausgenommen bleiben
+`queued`, `running`, `waiting_approval` und `pause_requested`.
+Die Behandlung unterbrochener Werkzeuge steht in
+[Gesprächsverlauf und Ausführungsbelege](agent-continuity.md).
 
 Ein frischer, einthreadiger
 Launcher aktiviert vor `exec` Landlock und libseccomp. Keine Fallback-Ausführung
@@ -97,7 +89,7 @@ Historischer VM-Nachweis: Eine frische Ubuntu-26.04-VM (Kernel 7.0.0-34) meldete
 
 ## Fähigkeiten anzeigen
 
-Unter Einstellungen → Fähigkeiten & Erweiterungen steht eine nur lesende Übersicht
+Unter Einstellungen → Fähigkeiten und Erweiterungen steht eine nur lesende Übersicht
 von MCP-Verbindungen, zusätzlichen Plugins und Skills. `GET /api/engine/extensions`
 verwendet die vorhandene Kontenidentität; private Dienstzugänge behalten ihre
 Geräteprüfung. Endpunkte, Authentifizierungsheader, Plugin-Optionen und vollständige

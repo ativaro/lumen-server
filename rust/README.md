@@ -413,7 +413,7 @@ own `Cargo.lock`): `lumen-photo-ai analysis DIR MODELS` reads the raster
 `analysis-source.png`, scales it as Pillow's `thumbnail((1600, 1600))` did, finds
 faces with dlib 20.0.1 (frontal detector on the picture enlarged once, 5-point
 landmarks, the 128 numbers of the face ResNet; the same numbers as dlib's Python
-binding gave) and scores the picture's CLIP ViT-B/32 image features against the
+binding gave) and scores the picture's SigLIP 2 B/16-224 image features against the
 text features of the ten fixed prompts (`src/categories.json`). The image encoder
 runs on ONNX Runtime, whose library `LUMEN_ONNX_RUNTIME` names
 (`/opt/onnxruntime/libonnxruntime.so.1.30.0` in the image), with two threads; the
@@ -421,12 +421,19 @@ program insists on `ORT_DISABLE_TELEMETRY=1`, without which that library writes 
 device identifier and an upload queue below `HOME`.
 `photo_codec.rs` starts it behind `isolate`: offline, job folder writable, models
 and library read-only, 6 GiB address space, 150 processor seconds. dlib's two
-model files are pinned by checksum in the program. `clip-image.onnx` and
-`clip.json` (prompts, their text features, the export's checksum and reference
-features) are made at image build time by `deploy/convert_photo_clip.py` from the
-pinned LAION weights; the program verifies the export against `clip.json`, and
-`lumen-photo-ai check MODELS` compares it numerically with the features PyTorch
-gave at build time. dlib is C++: the crate's only unsafe code is the one call
+model files are pinned by checksum in the program. `siglip2-vision.onnx` is the pinned upstream image encoder.
+The fixed prompt vectors are in `deploy/photo-models/siglip2.json`.
+To regenerate them when updating the model, run
+`python deploy/fetch_photo_models.py --prepare MODELS`, then
+`lumen-photo-ai prepare MODELS > MODELS/siglip2.json` with the pinned ONNX Runtime
+and telemetry setting above. Compare the references with `lumen-photo-ai check`
+and update the fixed file and checksum pins together. Only the image encoder and the ten text
+vectors are needed at runtime. Bilinear resize to 224 by 224 and normalization to
+[-1, 1] follow the model's processor. The top category needs a cosine score of at
+least 0.058. The second and third each need at least 0.08.
+`lumen-photo-ai check MODELS` checks ten reference scores from an
+independent inference run. Existing categories and user corrections keep their
+keys and remain searchable without reanalysis. dlib is C++: the crate's only unsafe code is the one call
 into the shim `src/dlib.cpp`. Building the crate needs a C++ compiler and
 `LUMEN_DLIB_SOURCE`, the folder of the unpacked `dlib-20.0.1.tar.gz`
 (`licenses/photos/dlib-provenance.json`); nothing is downloaded during the build.

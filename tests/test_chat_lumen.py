@@ -226,7 +226,7 @@ def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tm
     assert (run["state"], run["sent"], run["waits_for_part"]) == ("waiting_approval", False, False)
     with connection() as db:
         notice = db.execute("SELECT title,body FROM notifications WHERE task_id=%s", (identity,)).fetchone()
-    assert notice["title"] == "Eine Nachricht wartet auf dein Ja"
+    assert notice["title"] == "Eine Nachricht wartet auf deine Erlaubnis"
     assert "in „Gartenhaus“" in notice["body"] and "Um acht" not in notice["body"]  # where, not what
     task = turns(anna)[-1]
     ok(decide(anna, task, waiting(anna, task)[0]["id"], True))

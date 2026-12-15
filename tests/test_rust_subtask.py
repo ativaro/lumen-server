@@ -16,9 +16,12 @@ from psycopg.types.json import Jsonb
 import native_worker
 import service_keys
 import tool_dispatch
+from automation_policy_oracle import RUN
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
 from test_auth import account
+from rust_tool_fixture import document_barrier as document_barrier
+from test_lumen_acts import connected_house, house as house
 from test_rust_api import auth, rust_server as rust_server
 from test_rust_mcp_watch import configured, peer as peer
 
@@ -134,7 +137,12 @@ def test_the_five_places_of_the_guard_ask_the_family_and_no_conversation_of_thei
     for name in ("outflow.rs", "acts.rs", "infrastructure_changes.rs"):
         text = (root / name).read_text().split("#[cfg(test)]\nmod tests")[0]
         assert "me.conversation_id" not in text, name
-    assert (root / "outflow.rs").read_text().count("lumen_family($1)") >= 4
+    # What a run read is asked of one SQL function, which asks the family twice (the Infrastructure app, the tasks); the guard asks it
+    # for the requests and for the calls, and `outflow::foreign` and `stamp` call the function.
+    outflow = (root / "outflow.rs").read_text()
+    assert outflow.count("lumen_family($1)") == 4 and outflow.count("lumen_run_foreign($1,$2,$3,$4)") == 2
+    function = (root.parent.parent / "server/migrations/324_infrastructure_origin.sql").read_text().split("CREATE OR REPLACE FUNCTION lumen_run_foreign")[1].split("$$;")[0]
+    assert function.count("lumen_family(run_task)") == 2 and "conversation_id" not in function
     assert (root / "acts.rs").read_text().count("lumen_family($1)") == 1
     assert (root / "infrastructure_changes.rs").read_text().count("lumen_family($1)") == 1
 
@@ -838,6 +846,83 @@ def relay(rust_server, service, task):
     return rust_server.head("/api/internal/remote-mcp/" + service["id"], headers=ticket(task, service)).status_code
 
 
+def test_a_subtask_reads_the_chosen_house_when_its_watched_run_can_reach_it(house, rust_server):
+    owner, user, home = connected_house(house)
+    main = running(owner, user)
+    assert relay(rust_server, home, main) == 204
+    part = part_of(user, main)
+    assert "lumen_house_read" in names(part)
+    result = invoke(part, "lumen_house_read", dict(tool="GetLiveContext"))
+    assert json.loads(result["text"]) == dict(bad=21, licht="off")
+    assert house["calls"] == [("GetLiveContext", {})]
+
+
+def test_house_respects_the_same_routine_consent_as_the_relay(house, rust_server):
+    owner, user, home = connected_house(house)
+    main, routine = routine_run(owner, user)
+    part = part_of(user, main)
+    assert relay(rust_server, home, main) in (403, 409)
+    assert "lumen_house_read" not in names(part)
+    assert refused(part, "lumen_house_read", dict(tool="GetLiveContext"))
+    assert not house["calls"]
+    granted = owner.put(f"/api/services/mcp/{home['id']}/routines", json=dict(
+        revision=home["revision"], ids=[routine["id"]], allow_tools=True))
+    granted.raise_for_status()
+    assert relay(rust_server, granted.json(), main) == 204
+    assert "lumen_house_read" in names(part)
+
+
+def test_a_subtask_cannot_read_the_house_when_its_watched_run_has_only_a_different_service(
+        monkeypatch, tmp_path, house, rust_server):
+    """Compare actual access: a watched run can normally reach the house through remote MCP.
+    Handing it a specific service closes that route. Delegating must not reopen the house."""
+    from test_native_tools import offered
+    from test_run_continuity import folder, keep
+    from test_taskexec import submit
+    from test_taskexec_tools import call, receipts, value
+
+    owner, user, home = connected_house(house)
+    assert relay(rust_server, home, running(owner, user)) == 204
+    with connection() as db:
+        db.execute("INSERT INTO service_origins(origin,approved_by) VALUES(%s,%s)", ("https://service.test", user["id"]))
+    service = owner.post("/api/services", json=dict(
+        id=str(uuid4()), title="Status", origin="https://service.test", always_on=True,
+        token_secret="synthetic-service-secret", operations=[dict(id="status", title="Status", path="/status")]))
+    service.raise_for_status()
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    main = submit(owner, tools=True, service_ids=[service.json()["id"]])
+    keep(folder(tmp_path, user, main))
+    seen = {}
+
+    def script(task, context, check, progress):
+        native = task["_native"]
+        assert not native["remote_mcp"]
+        assert relay(rust_server, home, task) in (403, 409)
+        tools = offered(native)
+        args = dict(name="lumen_house_read", arguments=dict(tool="GetLiveContext"))
+        result = call(native, "lumen_tool_call", args, 2)
+        if not task["delegated_by"]:
+            assert task["watched"] and "lumen_service_read" in tools
+            assert "lumen_house_read" not in tools and result["isError"]
+            assert not house["calls"]
+            seen["id"] = value(call(native, "lumen_subtask", ORDER, 3))["id"]
+        else:
+            assert not task["watched"] and str(task["id"]) == seen["id"]
+            seen["offered"] = "lumen_house_read" in tools
+            seen["answer"] = result
+        return ANSWER
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(main)
+    assert settle(main)["state"] == "waiting_approval"
+    part = only_part(main)
+    native_worker.execute(part)
+    assert settle(part)["state"] == "completed", settle(part)["error"]
+    completed = [r["name"] for r in receipts(part) if r["state"] == "completed"]
+    assert not house["calls"], (house["calls"], seen["answer"], completed)
+    assert seen["answer"]["isError"] and not seen["offered"] and "lumen_house_read" not in completed
+
+
 def routine_run(owner, user, manual=True):
     """A run of a routine, and the routine: started by hand (it need not be on, and the budget leaves it out) or by itself."""
     from test_native_tools import running as native_running
@@ -893,7 +978,11 @@ def test_the_subtask_of_a_run_of_the_infrastructure_app_is_bound_to_its_systems(
     assert relay(rust_server, service, app) == 403 and relay(rust_server, service, part) == 403
     # It reads where its run reads, with nothing that writes: not a note of the app, no plan, no record.
     offered = names(part)
-    assert "lumen_infrastructure_run" in offered and "lumen_infrastructure_run" not in names(native_running(owner, user))
+    ordinary = native_running(owner, user)
+    assert "lumen_infrastructure_run" in offered & names(ordinary)
+    outside = names(part_of(user, ordinary))
+    assert "lumen_infrastructure_run" in outside
+    assert not {name for name in outside if CONTRACT[name]["writes"]}
     assert not {name for name in offered if CONTRACT[name]["writes"]}
 
 
@@ -914,21 +1003,27 @@ def budget(rust_server, client):
     return rust_server.get("/api/automation-budget", headers=auth(client)).json()["remaining"]
 
 
+def complete_parts(main):
+    """The subtasks of this run have ended; the scripted model reports no counters, so each used as much as one run may."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Fertig',engine_trace=coalesce(engine_trace,'{}'::jsonb)||%s WHERE delegated_by=%s",
+                   (Jsonb({"spent": {"steps": 1, "tokens": RUN}}), main["id"]))
+
+
 def test_the_daily_budget_of_automatic_runs_counts_the_subtasks_of_such_a_run(rust_server):
     client, user = account()
-    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, daily_limit=3)).raise_for_status()
+    # Three runs of the size one run may use at most; each model run of the family holds or used that much.
+    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, limit=3 * RUN)).raise_for_status()
     main, _ = routine_run(client, user, manual=False)
-    assert budget(rust_server, client) == 2
+    assert budget(rust_server, client) == 2 * RUN
     call = uuid4()
     first = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
     # The subtask takes a place of its own: it is a model run Lumen began by itself.
-    assert budget(rust_server, client) == 1
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
+    assert budget(rust_server, client) == RUN
+    complete_parts(main)
     last = tool_dispatch.invoke(main, "lumen_subtask", dict(ORDER, auftrag="Noch ein Teil."), uuid4())
     assert budget(rust_server, client) == 0 and last["id"] != first["id"]
-    with connection() as db:
-        db.execute("UPDATE tasks SET state='completed',result='Fertig' WHERE delegated_by=%s", (main["id"],))
+    complete_parts(main)
     with pytest.raises(HTTPException) as used_up:
         invoke(main, "lumen_subtask", dict(ORDER, auftrag="Und noch einer."))
     assert used_up.value.status_code == 409 and "Budget" in used_up.value.detail and len(parts(main)) == 2
@@ -939,7 +1034,7 @@ def test_the_daily_budget_of_automatic_runs_counts_the_subtasks_of_such_a_run(ru
 
 def test_a_repeated_call_is_not_refused_when_the_budget_ran_out_meanwhile(rust_server):
     client, user = account()
-    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, daily_limit=2)).raise_for_status()
+    rust_server.put("/api/automation-budget", headers=auth(client), json=dict(revision=0, limit=2 * RUN)).raise_for_status()
     main, _ = routine_run(client, user, manual=False)
     call = uuid4()
     first = tool_dispatch.invoke(main, "lumen_subtask", ORDER, call)
@@ -1044,6 +1139,16 @@ def waits_for(user, state):
     return main, row(part["id"])
 
 
+def test_waiting_run_without_subtasks_or_plans_stays_in_its_generation():
+    _, user = account()
+    main = native_worker.running_task(user)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (main["id"],))
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    saved = row(main["id"])
+    assert (saved["state"], saved["generation"]) == ("waiting_approval", main["generation"])
+
+
 @pytest.mark.parametrize("state", ["completed", "failed", "cancelled", "interrupted"])
 def test_whatever_a_subtask_ends_with_its_run_is_queued_again(state):
     client, user = account()
@@ -1112,3 +1217,280 @@ def test_the_helper_functions_belong_to_the_app_role_and_show_nothing_of_another
     with connection(user["id"]) as db:
         assert {row["lumen_family"] for row in db.execute("SELECT lumen_family(%s)", (part["id"],)).fetchall()} == family(main)
         assert db.execute("SELECT lumen_root(%s) AS root", (part["id"],)).fetchone()["root"] == main["id"]
+
+def source_run():
+    from test_taskexec import note, submit
+    client, user = account()
+    a, b = [note(client, "Angebot", text, ai_allowed=True) for text in ("ALPHA-282", "BETA-145")]
+    keys = [dict(kind="note", id=n["id"], revision=n["revision"]) for n in (a, b)]
+    main = submit(client, tools=True, attachments=[dict(keys[0], mode="copy"), dict(keys[1], mode="reference")])
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *", (main,)).fetchone()
+    return client, user, task, keys
+
+
+def test_source_selection_is_exact_and_replayed_by_receipt():
+    client, user, main, (a, b) = source_run()
+    for bad in [None, {}, ["all"], [dict(a, mode="reference")], [dict(a, revision=True)],
+                [dict(a, kind="web")], [a, a], [a, dict(a, revision=9)],
+                [dict(a, id=str(uuid4()))], [dict(a, revision=19)], [dict(a, kind="context")]]:
+        assert refused(main, "lumen_subtask", dict(ORDER, quellen=bad))[0] in {400, 403, 409, 422}
+        assert not parts(main)
+    args = dict(ORDER, quellen=[a])
+    # A receipt id belongs to one listener, even when two listeners see the same request number.
+    request = (21, "lumen_subtask", args)
+    result, replay, changed = tool_dispatch.calls(main, [
+        request, request, (21, "lumen_subtask", dict(ORDER, quellen=[b]))])
+    assert not result["isError"] and replay == result
+    assert changed["isError"]
+    (part,) = parts(main)
+    assert part["quellen"] == [dict(a, mode="copy")]
+    assert part["attachments"] == main["attachments"][:1]
+    assert settle(main["id"])["attachments"] == main["attachments"]
+
+
+def test_source_selection_four_siblings(monkeypatch, tmp_path, rust_server):
+    from test_native_tools import offered
+    from test_taskexec_tools import call, value
+    from test_run_continuity import folder, keep
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, main, (a, b) = source_run()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',lease_until=NULL WHERE id=%s", (main["id"],))
+    keep(folder(tmp_path, user, main["id"]))
+    ids, seen = [], {}
+
+    def script(task, context, check, progress):
+        native = task["_native"]
+        if not task["delegated_by"]:
+            assert a["id"] in context and b["id"] in context
+            for n, kw in enumerate((dict(quellen=[a]), dict(quellen=[b]), dict(quellen=[]), {})):
+                ids.append(value(call(native, "lumen_subtask", dict(ORDER, **kw), 10+n))["id"])
+        else:
+            seen[str(task["id"])] = context, offered(native)
+        return ANSWER
+
+    monkeypatch.setattr(native_worker, "run", script)
+    native_worker.execute(main["id"])
+    assert len(set(ids)) == 4 and settle(main["id"])["state"] == "waiting_approval"
+    for index, identity in enumerate(reversed(ids)):
+        if index == 2:
+            from test_run_continuity import started
+            started(main["id"])
+            native_worker.recover_expired()
+            native_worker.execute(main["id"],generation=2)
+            assert settle(main["id"])["state"] == "waiting_approval"
+            assert [settle(i)["delegated_generation"] for i in ids] == [2]*4
+        native_worker.execute(identity)
+        assert settle(identity)["state"] == "completed"
+    assert [settle(i)["quellen"] for i in ids] == [[dict(a, mode="copy")], [dict(b, mode="reference")], [], None]
+    for i, identity in enumerate(ids[:3]):
+        context, tools = seen[identity]
+        assert not tools
+        for j, (key, text) in enumerate(zip([a, b], ["ALPHA-282", "BETA-145"])):
+            assert (text in context) == (i == j)
+            assert (key["id"] in context) == (i == j)
+    assert "lumen_notes_search" in seen[ids[3]][1]
+    assert len(parts(main)) == 4
+    assert native_worker.step("subtasks") == {"stopped":0,"continued":1}
+    for i, identity in enumerate(ids):
+        start = settle(identity)["engine_trace"]["source_start"]
+        assert start["task"] == identity and start["generation"] == 1
+        assert start["confirmed"] is False and start["selection"] == settle(identity)["quellen"]
+        assert [item["delivery"] for item in start["items"]] == [["text"],["text"],[],["text","reference"]][i]
+        assert "ALPHA-282" not in json.dumps(start) and "BETA-145" not in json.dumps(start)
+
+
+def test_open_subtask_keeps_its_read_tools_after_its_run_finishes():
+    from test_rust_wake import finish
+
+    owner, user = account()
+    main = running(owner, user)
+    part = part_of(user, main)
+    assert main["quellen"] is None and part["quellen"] is None
+    offered = names(part)
+    assert "lumen_wait" in offered and not PARENT_ONLY & offered
+    finish(main["id"])
+    assert names(part) == offered
+
+
+def test_a_selection_on_the_root_alone_stops_an_open_subtask():
+    owner, user = account()
+    main = running(owner, user)
+    part = part_of(user, main)
+    assert "lumen_wait" in names(part)
+    with connection() as db:
+        db.execute("UPDATE tasks SET quellen='[]' WHERE id=%s", (main["id"],))
+    with pytest.raises(HTTPException) as stopped:
+        names(part)
+    assert stopped.value.status_code == 503
+
+
+@pytest.mark.parametrize("child", [False, True])
+def test_closed_selection_shuts_catalogue_receipts_and_remote(child, house, rust_server):
+    owner, user, home = connected_house(house)
+    root = running(owner, user)
+    task = part_of(user, root) if child else root
+    assert relay(rust_server, home, task) == 204
+    assert "lumen_notes_search" in names(task)
+    with connection() as db:
+        db.execute("UPDATE tasks SET quellen='[]' WHERE id=%s", (task["id"],))
+    assert names(task) == set() and not tool_dispatch.listed(task)
+    assert relay(rust_server, home, task) in (403, 409)
+    for name, args in [("lumen_notes_search", {"query":"A"}), ("lumen_conversation_read", {}),
+                       ("lumen_house_read", {"tool":"GetLiveContext"})]:
+        assert refused(task, name, args)
+        assert tool_dispatch.call(task, "lumen_tool_call", dict(name=name, arguments=args), 32)["isError"]
+    assert not house["calls"]
+    from test_taskexec_tools import value
+    assert not value(tool_dispatch.call(task, "lumen_tool_describe", {"names":["lumen_house_read"]}, 90))["tools"]
+
+
+def test_source_selection_reference_revocation_and_confirmed_copy(monkeypatch):
+    client, user, main, (a, b) = source_run()
+    ids = [invoke(main, "lumen_subtask", dict(ORDER, quellen=[key]))["id"] for key in (a,b)]
+    for key in (a,b):
+        client.patch("/api/documents/"+key["id"], json=dict(revision=key["revision"], title="Neu", body="NEVER-311", ai_allowed=False)).raise_for_status()
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    for identity in ids:
+        native_worker.execute(identity)
+    assert len(seen) == 1 and "ALPHA-282" in seen[0] and "NEVER-311" not in seen[0]
+    assert settle(ids[1])["state"] == "failed"
+
+
+def test_source_selection_only_proven_context_and_matching_revision(monkeypatch):
+    from test_taskexec import submit, note
+    client, user = account()
+    a, b = [note(client, "Notiz", text, ai_allowed=True) for text in ("EINS-75", "ZWEI-63")]
+    key = dict(kind="context", id=a["id"], revision=1)
+    root = submit(client, tools=True, context_ids=[a["id"]])
+    with connection() as db:
+        main = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *", (root,)).fetchone()
+    assert refused(main, "lumen_subtask", dict(ORDER, quellen=[key]))
+    with connection() as db:
+        db.execute("UPDATE tasks SET context_sources=%s WHERE id=%s", (Jsonb([dict(id=n["id"],revision=1) for n in (a,b)]),root))
+    assert refused(main, "lumen_subtask", dict(ORDER, quellen=[dict(key,id=b["id"])]))
+    part = invoke(main, "lumen_subtask", dict(ORDER, quellen=[key]))["id"]
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    native_worker.execute(part)
+    assert len(seen) == 1 and "EINS-75" in seen[0] and "ZWEI-63" not in seen[0]
+    assert json.loads(seen[0].split("Source key ")[1].splitlines()[0]) == key
+
+
+@pytest.mark.parametrize("change", ["invalid", "routine", "session", "revision"])
+def test_source_selection_stops_before_resending(monkeypatch, tmp_path, change):
+    from test_run_continuity import folder, keep
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, main, (a,b) = source_run()
+    part = invoke(main, "lumen_subtask", dict(ORDER, quellen=[b]))["id"]
+    keep(folder(tmp_path, user, part))
+    with connection() as db:
+        if change == "invalid":
+            db.execute("""UPDATE tasks SET quellen='[{"mode":"copy"}]' WHERE id=%s""", (part,))
+        if change == "routine":
+            _, routine = routine_run(client, user)
+            db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s WHERE id=%s",
+                       (routine["id"], routine["revision"],main["id"]))
+            db.execute("UPDATE routines SET revision=revision+1 WHERE id=%s",(routine["id"],))
+        if change in ("session","revision"):
+            db.execute("UPDATE tasks SET engine_session='ses_elsewhere' WHERE id=%s", (part,))
+        if change == "revision":
+            db.execute("UPDATE documents SET revision=revision+1 WHERE id=%s",(b["id"],))
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    native_worker.execute(part)
+    assert not seen and settle(part)["state"] == "failed"
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_source_selection_file_rechecked_after_extraction(document_barrier, monkeypatch, withdraw):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+    from test_drive_content_tools import stored
+    from test_taskexec import submit
+    client, user = account()
+    file = stored(user)
+    key = dict(kind="file", id=str(file["id"]), revision=file["version"])
+    root = submit(client, tools=True, attachments=[dict(key,mode="reference")])
+    with connection() as db:
+        main = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *", (root,)).fetchone()
+    part = invoke(main,"lumen_subtask",dict(ORDER,quellen=[key]))["id"]
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    started,release = document_barrier
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(native_worker.execute, part)
+        try:
+            deadline = monotonic()+10
+            while not started.exists():
+                assert monotonic() < deadline and not future.done(), (settle(part)["error"],seen)
+                sleep(.01)
+            if withdraw:
+                with connection() as db:
+                    db.execute("UPDATE files SET purpose='context' WHERE id=%s",(file["id"],))
+        finally:
+            release.write_text("release")
+        future.result(timeout=12)
+    if withdraw:
+        assert not seen and settle(part)["state"] == "failed"
+    else:
+        assert len(seen) == 1 and "Synthetic Drive evidence 37" in seen[0] and key["id"] in seen[0]
+
+
+def test_source_selection_conversation_is_read_as_the_selected_turn(monkeypatch):
+    from test_taskexec import submit
+    from test_task_lists import stored
+    client, user = account()
+    previous = stored(user, "ZITAT-812", "1 day")
+    key = dict(kind="conversation",id=previous,revision=settle(previous)["context_revision"])
+    root = submit(client, tools=True, attachments=[dict(key,mode="reference")])
+    with connection() as db:
+        main = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *", (root,)).fetchone()
+    part = invoke(main,"lumen_subtask",dict(ORDER,quellen=[key]))["id"]
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    native_worker.execute(part)
+    assert len(seen) == 1 and "ZITAT-812" in seen[0] and "Earlier AI analysis" in seen[0]
+
+
+@pytest.mark.parametrize("change", ["same", "changed", "revoked", "session_lost"])
+def test_source_selection_can_only_resume_in_its_own_session(monkeypatch, tmp_path, change):
+    from test_run_continuity import started, folder, keep
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, main, (a,b) = source_run()
+    part = invoke(main, "lumen_subtask", dict(ORDER, quellen=[b]))["id"]
+    keep(folder(tmp_path, user, part))
+    proof = dict(task=part, generation=1, session="ses_synthetic", confirmed=True,
+                 selection=[dict(b,mode="reference")], items=[dict(b,delivery="text")])
+    if change=="changed":
+        proof["selection"] = None
+    started(part,engine_trace=Jsonb(dict(resume=dict(count=0),source_start=proof)))
+    native_worker.recover_expired()
+    if change=="revoked":
+        client.patch("/api/documents/"+b["id"],json=dict(revision=1,body="Anders",title="Neu",ai_allowed=False)).raise_for_status()
+    if change=="session_lost":
+        with connection() as db:
+            db.execute("UPDATE tasks SET engine_session=NULL WHERE id=%s",(part,))
+    seen = []
+    monkeypatch.setattr(native_worker, "run", lambda task, context, *_: seen.append(context) or ANSWER)
+    native_worker.execute(part,generation=2)
+    current = settle(part)
+    assert seen == ([""] if change=="same" else [])
+    assert current["state"] == ("completed" if change=="same" else "failed")
+    assert current["engine_trace"]["source_start"] == proof
+
+
+def test_source_selection_never_becomes_a_public_task_parameter():
+    client, user = account()
+    response = client.post("/api/tasks",json=dict(prompt="Eingabe",idempotency_key=str(uuid4()),quellen=[]))
+    assert response.status_code in (400,422)
+
+
+def test_source_selection_keeps_the_legacy_order_for_existing_receipts():
+    _, _, main, _ = source_run()
+    inherited = invoke(main, "lumen_subtask", ORDER)["id"]
+    closed = invoke(main, "lumen_subtask", dict(ORDER, quellen=[]))["id"]
+    assert "die Quellen, die die Person ihm mitgegeben hat" in settle(inherited)["prompt"]
+    assert "die für diesen Auftrag mitgegebenen Quellen" in settle(closed)["prompt"]

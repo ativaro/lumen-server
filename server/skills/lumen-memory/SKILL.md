@@ -23,22 +23,27 @@ Shared manual memory operations do not establish that automatic learning or
 retrieval has already synchronized across clients.
 Paired Desktop conversation recall reads the live account store and revalidates
 its revision before submission. Do not correct an account memory by creating a
-local Desktop copy. After the user approves a server proposal, use its current
+local Desktop copy. After the user allows a server proposal, use its current
 server ID and revision; pending proposals are not active memories.
 
 1. Search confirmed memories using `lumen_memory_list`. Use a concise query in the user’s language;
    browse or paginate if the search is empty. Do not ask for an ID you can discover.
 2. Read selected memories with `lumen_memory_read`. Answer from current returned
    memories and cite the title.
-3. To remember a fact, preference or decision the user explicitly asked for, propose
-   it with `lumen_memory_propose`. Never infer a durable preference from an isolated
-   action. Guides are different, see below.
+3. Use `lumen_memory_propose` when the person asks to remember a fact, preference or
+   decision. Also propose lasting statements without being asked before your final
+   answer when your instructions say the person allows learning. Choose only what
+   the person stated and will find useful later. Use their language and, for a new
+   memory, their own words. Skip one-off requests, isolated actions, unclear
+   statements, quotes, external sources and previous assistant answers. Never learn
+   secrets, credentials or inferred sensitive traits. For corrections follow step 4.
+   For guides see below.
 4. To correct an existing memory, pass its exact `id` and `revision` to
    `lumen_memory_propose` with the replacement title and complete body. Preserve
    unrelated facts. Do not create a duplicate with the old and new values.
 5. To forget, use `lumen_memory_forget` with the current ID and revision. This
-   prepares a review; it does not erase the memory until the user approves.
-6. A proposal is pending until the user approves the exact preview. Say that it
+   prepares a review; it does not erase the memory until the user allows it.
+6. A proposal is pending until the user allows the exact preview. Say that it
    is ready for review; never claim that it has already been saved.
 
 ## Guides (kind `solution`, „Anleitung“)

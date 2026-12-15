@@ -12,6 +12,7 @@ pub(crate) async fn render(
     task: &Value,
     document: &Output,
     guard: &impl Guard,
+    english: bool,
 ) -> Result<Artifact, Failure> {
     match document {
         Output::DebateAudio(audio) | Output::Podcast(audio) | Output::Audio(audio) => {
@@ -38,7 +39,8 @@ pub(crate) async fn render(
             })
         }
         Output::Video(video) => video_export(db, task, video, guard).await,
-        _ => crate::project_output_render::artifact(document).map_err(|s| Failure::Shown(s.into())),
+        _ => crate::project_output_render::artifact(document, english)
+            .map_err(|s| Failure::Shown(s.into())),
     }
 }
 

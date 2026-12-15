@@ -181,16 +181,11 @@ pub(crate) fn timestamp(time: Timestamp, zone: jiff::tz::TimeZone) -> String {
 
 /// A stored routine whose own schedule `next` reads but cannot parse (a pattern saved under older rules).
 pub(crate) fn schedule_unreadable(row: &Value) -> bool {
-    row.get("code_plan").and_then(|v| v.get("clock")).is_none()
-        && row["trigger"] == "schedule"
-        && row["cron"].as_str().is_none_or(|v| cron(v).is_err())
+    row["trigger"] == "schedule" && row["cron"].as_str().is_none_or(|v| cron(v).is_err())
 }
 
 pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, ApiError> {
     let timezone = zone(row)?;
-    if let Some(clock) = row.get("code_plan").and_then(|v| v.get("clock")) {
-        return Ok(code_starts(clock, now, &timezone, 1)?.into_iter().next());
-    }
     // A wake that waits for a computer or a command has no time of its own: the clock keeps looking.
     if matches!(
         row["trigger"].as_str(),
@@ -275,19 +270,29 @@ mod tests {
     }
     #[test]
     fn code_clock_skips_missing_dates_and_does_not_repeat_fold() {
-        let mut row = json!({"timezone":"Europe/Zurich","code_plan":{"clock":{"kind":"daily","time":"02:30"}}});
-        assert_eq!(
-            next(&row, point("2026-03-28T12:00:00Z")).ok().flatten(),
-            Some(point("2026-03-30T00:30:00Z"))
-        );
-        assert_eq!(
-            next(&row, point("2026-10-25T00:30:00Z")).ok().flatten(),
-            Some(point("2026-10-26T01:30:00Z"))
-        );
-        row["code_plan"]["clock"] = json!({"kind":"monthly","time":"09:00","month_day":31});
-        assert_eq!(
-            next(&row, point("2026-04-01T00:00:00Z")).ok().flatten(),
-            Some(point("2026-05-31T07:00:00Z"))
-        );
+        let zone = TimeZone::get("Europe/Zurich").unwrap();
+        for (clock, start, expected) in [
+            (
+                json!({"kind":"daily","time":"02:30"}),
+                "2026-03-28T12:00:00Z",
+                "2026-03-30T00:30:00Z",
+            ),
+            (
+                json!({"kind":"daily","time":"02:30"}),
+                "2026-10-25T00:30:00Z",
+                "2026-10-26T01:30:00Z",
+            ),
+            (
+                json!({"kind":"monthly","time":"09:00","month_day":31}),
+                "2026-04-01T00:00:00Z",
+                "2026-05-31T07:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                code_starts(&clock, point(start), &zone, 1).ok(),
+                Some(vec![point(expected)]),
+                "{clock}"
+            );
+        }
     }
 }

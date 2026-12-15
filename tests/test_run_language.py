@@ -1,5 +1,5 @@
-"""The person's own words decide the language of an answer: in a conversation, the text of their routine, title and goal
-of a task of their project. Their setting only where no words of theirs stand behind a run (a button, a handed notice).
+"""The person's own words decide the language of an answer: in a conversation, the text of their routine. Their
+setting only where no words of theirs stand behind a run (a button, a handed notice).
 What the server newly writes for an English person is English (`rust/src/english.rs`). The model is the test model; its
 instruction is what the server really sends. The woken turn is in `test_rust_wake.py`."""
 from uuid import uuid4
@@ -8,7 +8,6 @@ import native_worker
 from database import connection
 from native_worker import routine_tick as tick
 from test_auth import account
-from test_projects import collection, create, save
 from test_taskexec_routine import due, run
 
 TOLD = "Language: this person uses Lumen in English"
@@ -82,16 +81,6 @@ def test_own_words_decide_the_language_and_the_setting_only_where_there_are_none
     assert native_worker.step(f"execute:{task['id']}:{task['generation']}") == {"ran": "native"}
     assert 'Their own words are: "Fasse die neue Nachricht zusammen."' in seen[-1]
 
-    # A task of her project: title and goal are hers, the frame around them is Lumen's German.
-    project = collection(client, "Garden")["id"]
-    parent = create(client, project, project, "Spring")
-    entry = save(client, project, create(client, project, parent["id"], "Compare the seeds", "analysis"),
-                 goal="Which ones grow in shade?").json()
-    queued = client.post(f"/api/projects/{project}/items/{entry['id']}/runs",
-                         json=dict(revision=entry["revision"], request_id=str(uuid4())))
-    assert queued.status_code == 200, queued.text
-    assert native_worker.step(f"execute:{queued.json()['id']}:1") == {"ran": "native"}
-    assert OWN in seen[-1] and 'Their own words are: "Compare the seeds\\nWhich ones grow in shade?"' in seen[-1]
     meeting, daily = new_notes()
     assert "## Results" in meeting and "Date: 2026-12-10" in meeting and "## Important today" in daily
 

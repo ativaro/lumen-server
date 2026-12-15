@@ -509,26 +509,15 @@ pub(crate) async fn cancel(
         .bind(owner)
         .execute(tx.connection())
         .await?;
-    let removed = sqlx::query(
-        "DELETE FROM mobile_logins WHERE id=$1 AND user_id=$2 AND parent_hash=$3 RETURNING id",
+    // Once exchanged, the phone owns the session even if the browser missed the reply.
+    sqlx::query(
+        "DELETE FROM mobile_logins WHERE id=$1 AND user_id=$2 AND parent_hash=$3 AND NOT consumed",
     )
     .bind(identity)
     .bind(owner)
     .bind(session_hash(&headers)?)
-    .fetch_optional(tx.connection())
+    .execute(tx.connection())
     .await?;
-    if removed.is_some() {
-        let devices: Vec<Option<Uuid>> = sqlx::query_scalar(
-            "DELETE FROM sessions WHERE mobile_id=$1 AND user_id=$2 RETURNING device_id",
-        )
-        .bind(identity)
-        .bind(owner)
-        .fetch_all(tx.connection())
-        .await?;
-        for device in devices.into_iter().flatten() {
-            revoke_device(tx.connection(), device, Some(owner)).await?;
-        }
-    }
     tx.commit().await?;
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }

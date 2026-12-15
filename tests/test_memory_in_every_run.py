@@ -1,6 +1,7 @@
 """Zielbild, Punkt 7: Jeder Lauf bekommt beim Start die Erinnerungen, die zu seinem Auftrag passen, nach den Rechten der
-Person (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Mitgegebenes zählt für die Leitplanke Abfluss als
-Privates. Eine nur geänderte Erinnerung beendet den Lauf nicht; eine gelöschte oder entzogene wird nicht weiter
+Person (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Mitgegebene Erinnerungen zählen nicht als gelesenes
+Privates (Entscheidung der Person vom 12.12.2026; `acts::read_private`): Ein Lauf ohne Zuschauer, der nur sie und
+Fremdes las, behält Dienste und Netz. Eine nur geänderte Erinnerung beendet den Lauf nicht; eine gelöschte oder entzogene wird nicht weiter
 mitgegeben, auch nicht über eine Engine-Sitzung, in der ein Lauf fortsetzt.
 
 Das Modell ist über die Debug-Naht der Engine geskriptet; Suche, Rechte und Belege sind die echten."""
@@ -211,8 +212,23 @@ def foreign(identity):
                    (uuid4(), identity))
 
 
+def private(identity, name="lumen_memory_list"):
+    """A completed call of a tool that shows the person's own things (`reads_private`), as its receipt keeps it."""
+    with connection() as db:
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished)
+            SELECT %s,id,data_owner,actor_id,%s,'{}','{"text":"Eigenes"}','completed',now() FROM tasks WHERE id=%s""",
+                   (uuid4(), name, identity))
+
+
+def nobody_watches(identity):
+    with connection() as db:
+        db.execute("UPDATE tasks SET watched=false WHERE id=%s", (identity,))
+
+
 @pytest.mark.parametrize("where", ["in this run", "in an earlier turn"])
-def test_given_memory_counts_as_private_for_the_outflow_guard(model, where):
+def test_given_memory_is_no_private_content_for_a_run_nobody_watches(model, where):
+    """The person's decision of 12.12.2026: the memory every run is given at its start does not close the ways out
+    of a run that nobody watches and that read foreign content (`acts::read_private`)."""
     client, _ = account()
     memory(client)
     listed = []
@@ -227,17 +243,66 @@ def test_given_memory_counts_as_private_for_the_outflow_guard(model, where):
     model.during = read
     identity = submit(client, QUESTION, tools=where == "in this run")
     if where == "in an earlier turn":
-        assert executed(identity)["state"] == "completed"
+        first = executed(identity)
+        assert first["state"] == "completed" and first["context_sources"], first["error"]
         identity = submit(client, "Und jetzt?", tools=True, parent_id=identity)
-    with connection() as db:
-        db.execute("UPDATE tasks SET watched=false WHERE id=%s", (identity,))
+    nobody_watches(identity)
     task = executed(identity)
     assert task["state"] == "completed", task["error"]
     if where == "in an earlier turn":
         assert task["context_sources"] == []
-    # Private and foreign: nobody watches, so the run asks nobody for access any more.
+    else:
+        assert task["context_sources"], "the run was given the memory"
+    # Foreign but nothing private read: the run may still ask for access.
+    before, after = listed
+    assert "lumen_vault_request" in before and "lumen_vault_request" in after
+
+
+@pytest.mark.parametrize("reads", ["a tool of its own", "a note given along"])
+def test_other_private_content_still_closes_a_run_that_was_given_memory(model, reads):
+    """The counter-test: what the run reads itself, and the notes handed to it, stay private content."""
+    client, _ = account()
+    memory(client)
+    noted = note(client, "Zahnarzt Termine", "Zahnarzt NOTIZTEXT", ai_allowed=True)
+    listed = []
+
+    def read(task, context, check):
+        if task["prompt"] != "Und jetzt?" and reads == "a note given along":
+            return
+        listed.append(offered(task))
+        foreign(task["id"])
+        if reads == "a tool of its own":
+            private(task["id"])
+        listed.append(offered(task))
+
+    model.during = read
+    identity = submit(client, QUESTION, tools=reads == "a tool of its own")
+    if reads == "a note given along":
+        # Without tools the run is given the notes too, and the next turn is in the same conversation.
+        first = executed(identity)
+        assert {item["id"] for item in first["context_sources"]} >= {noted["id"]}, first["error"]
+        identity = submit(client, "Und jetzt?", tools=True, parent_id=identity)
+    nobody_watches(identity)
+    task = executed(identity)
+    assert task["state"] == "completed", task["error"]
     before, after = listed
     assert "lumen_vault_request" in before and "lumen_vault_request" not in after
+
+
+def test_a_given_memory_that_holds_foreign_content_still_closes_a_run_nobody_watches(model):
+    """A memory written after a run read foreign content carries that mark (`documents.holds_foreign`): given to a run, it
+    is foreign and stays private, as before the decision of 12.12.2026."""
+    client, _ = account()
+    held = memory(client)
+    with connection() as db:
+        db.execute("UPDATE documents SET holds_foreign=true WHERE id=%s", (held["id"],))
+    listed = []
+    model.during = lambda task, context, check: listed.append(offered(task))
+    identity = submit(client, QUESTION, tools=True)
+    nobody_watches(identity)
+    task = executed(identity)
+    assert task["state"] == "completed" and task["context_sources"], task["error"]
+    assert "lumen_vault_request" not in listed[0]
 
 
 def change(client, held, **fields):

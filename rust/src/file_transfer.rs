@@ -120,6 +120,8 @@ enum Computer {
     Server {
         owner: Uuid,
         conversation: Uuid,
+        /// The project folder, in a Code conversation (`code_tools::folder`).
+        project: Option<Value>,
     },
     Hers {
         user: Uuid,
@@ -132,17 +134,19 @@ impl Computer {
     /// One `take` or `put`. `job` names the transfer there: the receipt of the call.
     async fn ask(&self, job: Uuid, mut request: Value) -> Result<Value, ApiError> {
         request["job"] = json!(job.simple().to_string());
-        match *self {
+        match self {
             Self::Server {
                 owner,
                 conversation,
+                project,
             } => {
                 request["owner"] = json!(owner);
                 request["conversation"] = json!(conversation);
+                request["project"] = json!(project);
                 let operation = request["op"].as_str().unwrap_or_default().to_owned();
                 crate::own_computer::ask(&operation, &request, 60).await
             }
-            Self::Hers {
+            &Self::Hers {
                 user,
                 device,
                 conversation,
@@ -208,8 +212,8 @@ async fn folder_ready(call: &mut ToolCall, folder: Option<Uuid>) -> Result<(), A
     crate::drive_edit::mobile(&mut call.request, &owner, folder).await
 }
 
-/// The computer an end names: without a name Lumen's own, with the folder of this conversation. The inner
-/// error is her missing yes (`own_computer::admit`).
+/// The computer an end names: without a name Lumen's own, with the folder of this conversation (in a Code
+/// conversation the project folder). The inner error is her missing yes (`own_computer::admit`).
 async fn computer(
     call: &mut ToolCall,
     receipt: Uuid,
@@ -226,6 +230,7 @@ async fn computer(
         return Ok(Ok(Computer::Server {
             owner: user,
             conversation,
+            project: crate::code_tools::folder(call, task).await?,
         }));
     }
     let device = Uuid::parse_str(named).map_err(|_| crate::own_computer::UNKNOWN_COMPUTER)?;
@@ -305,7 +310,7 @@ async fn from_mail(
 ) -> Result<Held, ApiError> {
     let copy = output.try_clone().map_err(|_| STORAGE)?;
     let limit = LIMIT.min(file_upload::quota()?);
-    let value =
+    let (value, _) =
         crate::inbox_tools::fetch(database, call, proof, message, part, copy, limit).await?;
     let text = |key: &str| value[key].as_str().map(str::to_owned).ok_or_else(invalid);
     Ok(Held {

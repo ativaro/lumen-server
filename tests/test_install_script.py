@@ -819,7 +819,7 @@ class LanguageTests(unittest.TestCase):
     def test_the_words_of_the_interface_are_used(self):
         # One thing, one word: the English texts say what the web interface says (web/src/en.json).
         english = " ".join(merged("lumen")["en"].values()) + " ".join(merged("updates")["en"].values())
-        for word in ("update service", "Settings → Server → Updates", "setup link", "certificate", "data folder", "device"):
+        for word in ("update service", "Settings → Administration → Server updates", "setup link", "certificate", "data folder", "device"):
             self.assertIn(word, english)
         for gone in ("Updater", "updater service", "set-up link", "installation link", "Private installation"):
             self.assertNotIn(gone, english.replace("Updater-", ""))
@@ -832,8 +832,8 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(merged("lumen")["en"]["step_prepare"], "%s/%s · Prepare the installation …")
         self.assertEqual(merged("lumen")["de"]["step_prepare"], "%s/%s · Installation vorbereiten …")
         # What happens, and what to do: the running version stays, newer ones come from the update service.
-        self.assertIn("Neue Versionen installierst du unter Einstellungen → Server → Updates", merged("lumen")["de"]["update_keeps_version"])
-        self.assertIn("Install newer versions under Settings → Server → Updates", merged("lumen")["en"]["update_keeps_version"])
+        self.assertIn("Neue Versionen installierst du unter Einstellungen → Verwaltung → Serverupdates", merged("lumen")["de"]["update_keeps_version"])
+        self.assertIn("Install newer versions under Settings → Administration → Server updates", merged("lumen")["en"]["update_keeps_version"])
 
 
 if __name__ == "__main__":

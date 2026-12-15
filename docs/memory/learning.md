@@ -1,5 +1,35 @@
 # Lernen und Freigaben
 
+## Vorschläge im normalen Lauf
+
+Wenn du Gedächtnis und Lernen einschaltest, kann Lumen vor der Antwort von sich aus
+einen Fakt, eine Vorliebe oder eine Entscheidung vorschlagen. Die Aussage muss von
+dir stammen und dir auf Dauer nützen. „Ich möchte Antworten grundsätzlich in
+Stichpunkten“ passt. „Bitte heute nur drei Stichpunkte“ gilt nur für diese Antwort.
+Du siehst den Vorschlag unter „Erinnerungen prüfen“. Erst „Einmal erlauben“ macht
+ihn zur Erinnerung. Bei einer Korrektur bleibt bis dahin die bisherige Fassung gültig.
+
+**English.** With memory and learning on, Lumen can suggest a lasting fact,
+preference or decision you shared if it will help you later. “I always use metric
+units” is a preference. “Use metres for this example” is a one-off request.
+You can review or decline each proposal. Only “Allow once” saves the change.
+
+Die Anweisung gilt überall, wo der Lauf `lumen_memory_propose` verwenden darf,
+auch in Routinen. „Anleitungen“ ist dafür nicht nötig. Ohne Lernen kannst du
+Lumen bei eingeschaltetem Gedächtnis weiterhin ausdrücklich um einen Vorschlag
+bitten. Zitate, fremde Quellen und Antworten des Assistenten sind keine Aussagen
+der Person. Hat der Lauf oder sein Gespräch bereits Fremdes gelesen, kann das
+Werkzeug daraus keine persönlichen Fakten, Vorlieben oder Entscheidungen
+vorschlagen. Die Herkunft wird beim Werkzeugaufruf für das ganze Gespräch geprüft.
+
+Nach persönlichen Antworten läuft vorerst zusätzlich die Lernprüfung. Sie prüft
+ihre Funde gegen offene Vorschläge desselben Auftrags. Gleicher Titel, gleicher
+Text, der wörtliche Beleg als Text oder dieselbe zu korrigierende Erinnerung
+genügen für den Abgleich. Die erste Vorschau bleibt unverändert. Andere Funde
+können hinzukommen. Bei vollständig anderer Formulierung können zwei Vorschläge
+dieselbe Bedeutung haben. Der Lernstatus zählt nur die nachgelagerte Prüfung,
+„Erinnerungen prüfen“ zeigt die Vorschläge beider Wege.
+
 ## Eigene Anleitungen
 
 Eine Anleitung ist eine Erinnerung der Art `solution`: Titel der Aufgabe, erste Zeile
@@ -26,10 +56,18 @@ wie beim gekoppelten Desktop: Die Läufe einer Person folgen nacheinander in der
 der die Antworten fertig wurden, und ein wartender belegt nichts. Seine fünf Minuten zählen ab
 seinem Beginn.
 
-Vier getrennte Einstellungen: verwenden, lernen, Anleitungen wiederverwenden,
-automatisch übernehmen. Alte Desktop-Einstellungen behalten ihr Verhalten; neue
-Server-Lernfunktionen beginnen ausgeschaltet und mit Vorschau statt Autoübernahme.
-Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrechte.
+Im Web bestimmst du, ob Lumen das Gedächtnis verwendet, aus Gesprächen lernt und
+Anleitungen vorschlägt und wiederverwendet. Unter „Erinnerungen prüfen“ kannst du
+jeden Vorschlag einzeln erlauben oder ablehnen. Erst mit „Einmal erlauben“ speichert
+der Server eine neue Erinnerung oder eine Korrektur. Bis dahin bleibt die bisherige
+Fassung gültig. Offene Vorschläge verfallen nach sieben Tagen.
+
+Die Einstellungen gelten pro Konto, sind revisionsgebunden und ändern keine Syncrechte.
+Für ältere Apps liefern `/api/memory/preferences` und `/bridge/memories/context`
+weiterhin `automatic: false`. Beim Speichern ist das boolesche Feld optional und
+wirkungslos. Ein früherer Wert in `memory_preferences.automatic` bleibt erhalten.
+Das Merkmal `memory_meta.automatic` kennzeichnet die Herkunft aus der Lernprüfung.
+Es bleibt auch nach dem Erlauben erhalten.
 
 ## Gekoppelter Desktop · 27.10.2026
 
@@ -63,7 +101,8 @@ Auftrags-, Konto- und Gerätevertrags; die Gerätequelle allein gewährt keine R
 Modell bleibt die Unterhaltung gültig, der Lernstatus zeigt einen Fehlschlag; keine
 automatische Wiederholung und kein nachträglicher Chat-Vollimport.
 
-Manuelle Bearbeitung schützt vor automatischer Korrektur. Vergessen entfernt die
+Der nachgelagerte Lerner schlägt für manuell bearbeitete Einträge keine Korrektur vor.
+Vergessen entfernt die
 aktive Erinnerung, lokale Warteschlangenkopien und verknüpfte Server-Vorschlagskopien.
 Minimale Löschmarker und Hashes verhindern bekannte Wiederaufnahmen. Ein völlig neu
 formuliertes sinngleiches Faktum ist damit nicht absolut erkennbar. Frühere Unterhaltungen

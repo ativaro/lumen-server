@@ -30,6 +30,10 @@ A notification of new events also names the accounts they can concern
 (migration 306), where nobody else may read them: personal events other than
 files and folders. Only those accounts' streams read at once; the others take
 them in at their next look. Project and Drive events name nobody and wake all.
+When a stream reads, a restrictive row policy (migration 323) skips other
+accounts' private events before the role lookups. Both project destinations
+and all file and folder events still reach the existing access checks.
+Any new way of sharing an event must also be covered by this filter.
 The notification is not sent by the writer's own commit: a commit that notifies holds
 PostgreSQL's one notification lock until its log flush is done, and with seventy people
 the commits with events waited for each other. The triggers leave their hint in an

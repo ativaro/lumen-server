@@ -1,5 +1,6 @@
 import json
 from uuid import uuid4
+import pytest
 from test_auth import account
 from database import connection
 import native_worker
@@ -36,7 +37,37 @@ def completed(client, user, prompt):
         ).fetchone()
 
 
-def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
+@pytest.mark.parametrize("stored", [False, True])
+def test_legacy_learning_switch_is_always_off_and_never_overwrites_the_stored_value(stored):
+    client, user = account()
+    url = "/api/memory/preferences"
+    with connection() as db:
+        db.execute("INSERT INTO memory_preferences(user_id,automatic) VALUES(%s,%s)", (user["id"], stored))
+    current = client.get(url).json()
+    assert current["automatic"] is False
+    for legacy in ({"automatic": not stored}, {}, {"automatic": stored}):
+        request = dict(enabled=True, learn=True, solutions=False, revision=current["revision"], **legacy)
+        response = client.put(url, json=request)
+        response.raise_for_status()
+        current = response.json()
+        assert current == dict(request, automatic=False, revision=request["revision"] + 1)
+        assert client.get(url).json() == current
+        assert client.put(url, json=request).status_code == 409
+        with connection() as db:
+            assert db.execute("SELECT automatic FROM memory_preferences WHERE user_id=%s",
+                              (user["id"],)).fetchone()["automatic"] is stored
+    for invalid in ({"automatic": None}, {"automatic": "false"}, {"unknown": True}):
+        assert client.put(url, json=dict(current, **invalid)).status_code == 422
+
+
+def test_new_client_can_enable_learning_without_legacy_switch():
+    client, _ = account()
+    response = client.put("/api/memory/preferences", json=dict(enabled=True, learn=True, solutions=True, revision=0))
+    response.raise_for_status()
+    assert response.json() == dict(enabled=True, learn=True, solutions=True, automatic=False, revision=1)
+
+
+def test_personal_learning_review_correction_and_consent(monkeypatch):
     client, user = account()
     item = dict(title="回答", text="短く答える。", evidence="短く", kind="preference", scope="global")
     calls = []
@@ -64,11 +95,26 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
         client.get("/api/documents", params=dict(kind="memory")).json()
         == []
     )
+    settings = client.put("/api/memory/preferences", json=dict(settings, automatic=True)).json()
+    assert client.get("/api/memory/review").json()["proposals"][0]["id"] == proposals[0]["id"]
     saved = client.post("/api/proposals/" + proposals[0]["id"] + "/approve", json={}).json()
     assert saved["memory_meta"]["automatic"] and saved["memory_meta"]["evidence"] == "短く"
-    settings = client.put("/api/memory/preferences", json=dict(settings, automatic=True)).json()
     item.update(path=saved["id"], text="少し詳しく答える。", evidence="詳しく", correction=True)
-    learn(completed(client, user, "詳しく"))
+    with connection() as db:
+        db.execute("UPDATE memory_preferences SET automatic=true WHERE user_id=%s", (user["id"],))
+    for allow in (False, True):
+        learn(completed(client, user, "詳しく"))
+        status = client.get("/api/memory/learning-status").json()
+        assert status["saved"] == 0 and status["pending"] == 1
+        assert client.get("/api/documents/" + saved["id"]).json()["body"] == saved["body"]
+        proposal, = client.get("/api/memory/review").json()["proposals"]
+        assert proposal["document_id"] == saved["id"] and proposal["body"] == item["text"]
+        path = "/api/proposals/" + proposal["id"]
+        if allow:
+            client.post(path + "/approve", json={}).raise_for_status()
+        else:
+            client.delete(path).raise_for_status()
+            assert client.get("/api/documents/" + saved["id"]).json()["revision"] == 1
     updated = client.get("/api/documents/" + saved["id"]).json()
     assert updated["revision"] == 2 and updated["body"] == item["text"]
     assert updated["memory_meta"]["correction"]
@@ -110,6 +156,8 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     monkeypatch.setattr(native_worker, "respond", lambda task,*args: submit(task,[item]))
     first = completed(client, user, "记住")
     learn(first)
+    proposal, = client.get("/api/memory/review").json()["proposals"]
+    client.post("/api/proposals/" + proposal["id"] + "/approve", json={}).raise_for_status()
     rows = client.get(
         "/api/documents", params=dict(kind="memory")
     ).json()
@@ -126,6 +174,7 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     )
     assert client.get("/api/memory/learning-status").json()["state"] == "completed"
     assert client.get("/api/memory/learning-status").json()["saved"] == 0
+    assert client.get("/api/memory/review").json()["waiting"] == 0
 
 
 def test_empty_learning_is_distinct_from_malformed_model_output(monkeypatch):

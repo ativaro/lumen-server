@@ -184,6 +184,20 @@ async fn postgres_contract() {
         "A returned connection retained an unacknowledged BEGIN"
     );
     drop(recovered);
+    // A storage write must keep the browser's authorization until it commits.
+    let proof = db.begin(&a, &Method::POST, Scope::Profile).await.unwrap();
+    let actor = proof.session.id;
+    let storage = db.storage_admin(proof).await.ok().unwrap();
+    let blocked = sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT")
+        .bind(actor)
+        .execute(&observer)
+        .await
+        .expect_err("storage dropped its administrator lock");
+    assert_eq!(
+        blocked.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    storage.rollback().await.unwrap();
     observer.close().await;
     let mut expected_a = vec![ids[0], ids[2]];
     expected_a.sort();
@@ -351,6 +365,36 @@ async fn postgres_contract() {
         headers(&f["seat"]["seated_app"]),
         headers(&f["seat"]["plain_app"]),
     );
+    // Exercise the actual profile route on the same socket, alternating accounts and desktop keys.
+    let mut router = crate::api::router(db.clone());
+    for (session, role, admin) in [
+        (&a, Some("admin"), true),
+        (&b, Some("member"), false),
+        (&seated_app, Some("member"), false),
+        (&plain_app, None, false),
+        (&mobile, Some("admin"), false),
+        (&desktop, None, false),
+        (&a, Some("admin"), true),
+    ] {
+        let mut request = axum::http::Request::get("/api/me")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        *request.headers_mut() = session.clone();
+        let response = tower_service::Service::call(&mut router, request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let profile: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            profile["user"].get("account_role"),
+            role.map(Value::from).as_ref()
+        );
+        assert_eq!(profile["user"]["admin"], admin);
+        clean_pool(&db, pid).await;
+    }
     for (expected, which) in [
         (true, "key"),
         (false, "token"),

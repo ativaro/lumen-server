@@ -1,3 +1,6 @@
+import { pcmWav } from "./audio.ts";
+import type { Waiting } from "./chat";
+
 // What this page is sending. An entry shows at once and keeps its key, so that sending it again stores nothing twice;
 // one person's entries of one chat leave one after the other, in the order they were written: one that did not go holds
 // back what was written after it, until it is sent again or discarded. Without a connection nothing is refused: the
@@ -113,34 +116,95 @@ export function leave(owner: string) {
   }
 }
 
-/** One store of one database of this device; one operation after the other, so that a later state is never
- *  overtaken by an earlier one. */
+/** Reuse the connection so a picker change starts its transaction before the page can leave.
+ *  IndexedDB orders conflicting transactions on the same store in creation order. */
 function database(name: string, kept: string, options?: IDBObjectStoreParameters) {
-  let before: Promise<unknown> = Promise.resolve();
-  return function run<R = unknown>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<R> {
-    const done = before.then(() => new Promise<R>((ok, fail) => {
+  let connection: Promise<IDBDatabase> | undefined;
+  function open() {
+    return new Promise<IDBDatabase>((ok, fail) => {
       const opening = indexedDB.open(name, 1);
       opening.onupgradeneeded = () => opening.result.createObjectStore(kept, options);
       opening.onerror = () => fail(opening.error);
       opening.onsuccess = () => {
         const db = opening.result;
-        try {
-          const transaction = db.transaction(kept, mode), request = work(transaction.objectStore(kept));
-          transaction.oncomplete = () => { db.close(); ok(request.result); };
-          transaction.onabort = () => { db.close(); fail(transaction.error); };
-        } catch (error) { db.close(); fail(error); }
+        db.onversionchange = db.onclose = () => { db.close(); connection = undefined; };
+        ok(db);
       };
-    }));
-    before = done.catch(() => undefined);
-    return done;
+    });
+  }
+  return async function run<R = unknown>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest): Promise<R> {
+    const db = await (connection ??= open().catch(error => { connection = undefined; throw error; }));
+    return new Promise<R>((ok, fail) => {
+      const transaction = db.transaction(kept, mode), request = work(transaction.objectStore(kept));
+      transaction.oncomplete = () => ok(request.result);
+      transaction.onabort = () => fail(transaction.error);
+    });
   };
 }
 
-/** One value per account and chat, in a database of its own: the file or recording picked and not sent yet (the
- *  browser's storage cannot hold one), and the copy of a chat for reading without a connection. */
-export function chatStore<T>(name = "lumen-chat-picked") {
+const of = (owner: string) => IDBKeyRange.bound(owner + "/", owner + "/\uffff");
+
+// A week covers a weekend. Limit the local copy of a selection, never what can be sent.
+const week = 7 * 86400000;
+const tooLarge = (value: Waiting) => (value.more ?? []).reduce((size, file) => size + file.size, value.file.size) > 64 * 1024 ** 2;
+type Draft = { savedAt: number } & (Waiting | { pcm: Int16Array; name: string });
+const expired = (row: Draft) => row.savedAt <= Date.now() - week || ("file" in row && tooLarge(row));
+
+/** Files live at owner/chat. Until the recorder stops, keep just the new PCM blocks underneath
+ *  that same key, in order. Rewriting a growing WAV four times a second would copy gigabytes. */
+export function attachmentStore() {
+  const run = database("lumen-chat-picked", "picked");
+  // A page can leave immediately after a click. Commit while it is still here, without
+  // waiting for a success event that the browser can discard on reload.
+  const save = (change: (store: IDBObjectStore) => IDBRequest) => run("readwrite", store => {
+    const request = change(store);
+    store.transaction.commit?.();
+    return request;
+  }).catch(() => undefined);
+  const range = (key: string) => IDBKeyRange.bound(key, key + "/\uffff");
+  return {
+    async get(owner: string, chat: string): Promise<Waiting | undefined> {
+      const rows = await run<Draft[]>("readonly", store => store.getAll(range(owner + "/" + chat))).catch(() => []);
+      const first = rows[0];
+      if (!first || away.has(owner) || expired(first)) return;
+      if ("file" in first) return first;
+      const chunks = rows.flatMap(row => "pcm" in row ? [row.pcm] : []);
+      const blob = pcmWav(chunks);
+      return { file: new File([blob], first.name, { type: blob.type }), voice: Math.max(1, Math.round((blob.size - 44) / 32000)) };
+    },
+    put(owner: string, chat: string, value: Waiting | null) {
+      if (away.has(owner)) return;
+      const key = owner + "/" + chat;
+      // A failed replacement (quota) must not resurrect an earlier selection. Commit the removal separately.
+      void save(store => store.delete(range(key)));
+      if (value && !tooLarge(value)) {
+        void save(store => store.put({ ...value, savedAt: Date.now() }, key));
+      }
+    },
+    part(owner: string, chat: string, name: string, index: number, pcm: Int16Array) {
+      if (away.has(owner)) return;
+      const key = owner + "/" + chat + "/" + String(index).padStart(6, "0");
+      void save(store => store.put({ name, pcm, savedAt: Date.now() }, key));
+    },
+    clean() {
+      void run("readwrite", store => {
+        const scan = store.openCursor();
+        scan.onsuccess = () => {
+          const row = scan.result;
+          if (!row) return;
+          if (expired(row.value)) row.delete();
+          row.continue();
+        };
+        return scan;
+      }).catch(() => undefined);
+    },
+    forget: (owner: string) => run("readwrite", store => store.delete(of(owner))).catch(() => undefined),
+  };
+}
+
+/** The copy of chats for reading without a connection. */
+export function chatStore<T>(name = "lumen-chat-copy") {
   const run = database(name, "picked");
-  const of = (owner: string) => IDBKeyRange.bound(owner + "/", owner + "/\uffff");
   return {
     get: (owner: string, chat: string) => run<T | undefined>("readonly", store => store.get(owner + "/" + chat)).catch(() => undefined),
     put(owner: string, chat: string, value: T | null) {

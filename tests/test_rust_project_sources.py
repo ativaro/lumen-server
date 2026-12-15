@@ -158,7 +158,7 @@ def test_native_item_file_copy_preserves_evidence_and_failed_root_edit_is_atomic
     owner,user=context['owner'],context['user']
     project=collection(owner)['id']
     section=planned(owner,project,project,'Files')
-    item=planned(owner,project,section['id'],'Analysis','analysis')
+    item=planned(owner,project,section['id'],'Step','manual')
     source=immutable_file(uuid4(),user['data_owner'],user,'Material.txt',b'Explicit file contents','text/plain')
     ref={'kind':'file','id':str(source['id']),'revision':source['version'],'mode':'copy'}
     path='/api/projects/'+project+'/items/'+item['id']

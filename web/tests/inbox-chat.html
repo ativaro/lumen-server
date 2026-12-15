@@ -64,6 +64,10 @@ const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',o
 const nativeFetch=window.fetch.bind(window),automations=new Map();
 const todos=params.has('task-automation')?[{id:'b8dd0c5c-407b-4d7a-af38-43cf3169d127',operation_id:'b8dd0c5c-407b-4d7a-af38-43cf3169d128',title:'Unterlagen für Freitag vorbereiten',due:'2026-11-06',body:params.has('long-task')?'Lang 📝\n\n'.repeat(1200):'Prüfe die offenen Punkte.\n\nStelle die nächsten Schritte zusammen.',done:false,trashed:false,state:'ready',revision:1,source_id:null}]:[];
 const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false;
+if(params.get('scenario')==='draft-attachments'){
+ const file=driveFiles[0];
+ drafts.set(id,{id,account_id:account,recipients:['lea@example.test'],cc:[],bcc:[],subject:'Vertrag für Lea',body:'Anbei der Vertrag.',revision:1,state:'pending',expires:'2099-01-01T00:00:00Z',attachments:[{id:file.id,name:'Vertrag.pdf',size:24000}]});
+}
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 let contactSource={connected:params.has('contacts-connected'),revision:1,pending:false,scanned:0,synced:null,error:''};
@@ -168,7 +172,7 @@ window.fetch=async(url,options={})=>{
  if(path==='/api/code-library/capabilities')return nativeFetch('/tests/task-automation-catalog.json');
  if(path==='/api/code-library')return response({items:[...automations.values()],next:null});
  if(path.match(/^\/api\/code-library\/[^/]+\/block-runs$/))return response([]);
- if(path.match(/^\/api\/code-library\/[^/]+\/block-trigger$/))return response({entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,daily_budget:24,max_parallel:1});
+ if(path.match(/^\/api\/code-library\/[^/]+\/block-trigger$/))return response({entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,daily_budget:480000000,max_parallel:1});
  if(path.match(/^\/api\/code-library\/[^/]+$/))return response(automations.get(path.split('/').at(-1)));
 
  if(path==='/api/calendar/local'||path==='/api/calendar/proposals'||path==='/api/calendar/accounts'||path==='/api/inbox/targets')return response([]);

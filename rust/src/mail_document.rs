@@ -24,6 +24,7 @@ pub(crate) struct Document {
     stack: Vec<String>,
     nodes: usize,
     invalid: bool,
+    english: bool,
 }
 struct Sink(RefCell<Document>);
 
@@ -131,13 +132,15 @@ impl TokenSink for Sink {
                         return TokenSinkResult::Continue;
                     };
                     let alt = attr("alt")
-                        .unwrap_or("Bild")
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| crate::english::say(doc.english, "Bild"))
                         .chars()
                         .take(300)
                         .collect::<String>();
                     doc.images.insert(id);
                     attributes = format!(" src=\"{}\" alt=\"{}\"", escape(src), escape(&alt));
-                    doc.text.push_str(&format!("[Bild: {alt}]"));
+                    let label = crate::english::say(doc.english, "Bild");
+                    doc.text.push_str(&format!("[{label}: {alt}]"));
                 }
                 doc.html.push_str(&format!("<{name}{attributes}>"));
                 if void(name) {
@@ -160,13 +163,19 @@ impl TokenSink for Sink {
     }
 }
 
-pub(crate) fn document(raw: &str) -> Result<Document, ApiError> {
+pub(crate) fn document(raw: &str, english: bool) -> Result<Document, ApiError> {
     if raw.contains('\0') || raw.chars().count() > 180000 {
         return Err(invalid());
     }
     let input = BufferQueue::default();
     input.push_back(StrTendril::from_slice(raw));
-    let tokenizer = Tokenizer::new(Sink(RefCell::new(Document::default())), Default::default());
+    let tokenizer = Tokenizer::new(
+        Sink(RefCell::new(Document {
+            english,
+            ..Default::default()
+        })),
+        Default::default(),
+    );
     let _ = tokenizer.feed(&input);
     tokenizer.end();
     let mut doc = tokenizer.sink.0.into_inner();
@@ -186,12 +195,32 @@ pub(crate) fn document(raw: &str) -> Result<Document, ApiError> {
 mod tests {
     use super::*;
     #[test]
+    fn image_labels_follow_the_language_but_alt_text_stays_verbatim() {
+        let id = Uuid::nil();
+        let html = format!(
+            "<p>[Bild: eigener Text]</p><img src='cid:{id}@lumen.invalid' alt='Quellen &amp; Bild'>"
+        );
+        for (english, label) in [(true, "Image"), (false, "Bild")] {
+            let doc = document(&html, english).unwrap_or_else(|_| panic!("valid image"));
+            assert_eq!(
+                doc.text,
+                format!("[Bild: eigener Text]\n\n[{label}: Quellen & Bild]")
+            );
+            assert!(doc.html.contains("alt=\"Quellen &amp; Bild\""));
+            assert_eq!(doc.images, BTreeSet::from([id]));
+            let unnamed = document(&format!("<img src='cid:{id}@lumen.invalid'>"), english)
+                .unwrap_or_else(|_| panic!("valid image"));
+            assert_eq!(unnamed.text, format!("[{label}: {label}]"));
+        }
+    }
+
+    #[test]
     fn html_and_text_share_paragraphs_lists_and_links() {
         let html = "<p>Hallo <strong>Lea</strong></p><p></p><p>Bis <em>morgen</em>.</p>";
-        let doc = document(html).unwrap_or_else(|_| panic!("valid document"));
+        let doc = document(html, false).unwrap_or_else(|_| panic!("valid document"));
         assert_eq!(doc.html, html);
         assert_eq!(doc.text, "Hallo Lea\n\n\n\nBis morgen.");
-        let doc=document("<ul><li><p>Punkt A</p></li><li><p>Punkt B</p></li></ul><p><a href='https://example.test/?a=1&amp;b=2'>Quelle</a></p>").unwrap_or_else(|_|panic!("valid list"));
+        let doc=document("<ul><li><p>Punkt A</p></li><li><p>Punkt B</p></li></ul><p><a href='https://example.test/?a=1&amp;b=2'>Quelle</a></p>", false).unwrap_or_else(|_|panic!("valid list"));
         assert_eq!(doc.text, "Punkt A\nPunkt B\nQuelle");
         assert!(
             doc.html
@@ -209,16 +238,17 @@ mod tests {
             "<a href='mailto:a@test' href='https://b.test'>x</a>",
             "<p>\0</p>",
         ] {
-            assert!(document(html).is_err(), "{html}");
+            assert!(document(html, false).is_err(), "{html}");
         }
         let id = Uuid::nil();
-        let doc = document(&format!(
-            "<img src='cid:{id}@lumen.invalid' alt='A &amp; B'>"
-        ))
+        let doc = document(
+            &format!("<img src='cid:{id}@lumen.invalid' alt='A &amp; B'>"),
+            false,
+        )
         .unwrap_or_else(|_| panic!("inline image"));
         assert_eq!(doc.images, BTreeSet::from([id]));
         assert_eq!(doc.text, "[Bild: A & B]");
-        assert!(document(&"x".repeat(60001)).is_err());
-        assert!(document(&"<br>".repeat(10001)).is_err());
+        assert!(document(&"x".repeat(60001), false).is_err());
+        assert!(document(&"<br>".repeat(10001), false).is_err());
     }
 }

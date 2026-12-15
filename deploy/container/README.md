@@ -10,7 +10,7 @@ Die Hinweise nennen den Befehl so, dass er dort geht, wo er erscheint: im Quellb
 
 ## Updates über Lumen
 
-Unter **Einstellungen → Server → Updates** prüfen, herunterladen und mit Sicherung
+Unter **Einstellungen → Verwaltung → Serverupdates** prüfen, herunterladen und mit Sicherung
 installieren. Ein Klick bringt alles, was die neue Version ändert, auch den
 Update-Dienst selbst und die Programme `lumen` und `updates` am Server. Der
 Installationsbefehl aus dem README schaltet den Update-Dienst ein; wer das Paket selbst

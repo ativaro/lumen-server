@@ -31,14 +31,12 @@ def submit_test(code,item,key=None):
         'spec':SPEC,'input':'Lumen Testeingabe','idempotency_key':key or str(uuid4())})
 
 
-def test_existing_tool_editor_can_read_usages_and_save_current_rules():
+def test_existing_tool_editor_can_save_current_rules():
     owner,user,device,native,code,actor=environment()
     item=tool(code)
-    usages=code.get('/api/code-library/'+item['id']+'/tool-usages')
-    assert usages.status_code==200 and usages.json()==[],usages.text
     body={k:item[k] for k in ('kind','title','description','definition','project_id','favorite','archived','revision')}
     body['title']='Lumen geprüfte Regeln'
-    saved=code.put('/api/code-library/'+item['id'],json={**body,'adopt':[]})
+    saved=code.put('/api/code-library/'+item['id'],json=body)
     assert saved.status_code==200 and saved.json()['title']==body['title'],saved.text
 
 
@@ -117,7 +115,7 @@ def test_general_tool_descriptions_and_twelve_rules_roundtrip_without_rewriting_
     item=response.json()
     body={k:item[k] for k in ('kind','title','description','definition','project_id','favorite','archived','revision')}
     body['title']='Projekt planen – umbenannt'
-    saved=code.put('/api/code-library/'+item['id'],json={**body,'adopt':[]})
+    saved=code.put('/api/code-library/'+item['id'],json=body)
     assert saved.status_code==200,saved.text
     assert saved.json()['definition']==item['definition']
     trial=code.post('/api/code-library/'+item['id']+'/tool-test',json={'spec':raw,'input':'Projektstart am Montag','idempotency_key':str(uuid4())})

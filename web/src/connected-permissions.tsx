@@ -8,10 +8,10 @@ export function ConnectedPermissions({ navigate }: { navigate: (page: string) =>
     <p>{tr("Öffne die jeweilige Notiz in Lumen Notes, um ihre Freigabe und die Freigabe ihrer Sammlung zu verwalten.")}</p>
     <div className="inline-actions">
       <button onClick={() => navigate("note")}>{tr("Freigaben in Notes verwalten")} <ArrowRight size={16}/></button>
-      <button onClick={() => navigate("devices")}>{tr("Geräte und Abgleich")} <ArrowRight size={16}/></button>
-      <button onClick={() => navigate("routines")}>{tr("Automationen verwalten")} <ArrowRight size={16}/></button>
+      <button onClick={() => navigate("devices")}>{tr("Geräte")} <ArrowRight size={16}/></button>
+      <button onClick={() => navigate("routines")}>{tr("Routinen verwalten")} <ArrowRight size={16}/></button>
       <button onClick={() => navigate("tasks")}>{tr("Aufträge und Änderungen")} <ArrowRight size={16}/></button>
     </div>
-    <small>{tr("Dienstzugänge findest du unter Persönlich → Dienstzugänge. Tokens bleiben im geschützten Dienstzugriff und werden nicht an das Modell übergeben.")}</small>
+    <small>{tr("Dienstzugänge findest du unter Verbindungen und Geräte → Dienstzugänge. Tokens bleiben im geschützten Dienstzugriff und werden nicht an das Modell übergeben.")}</small>
   </section>;
 }

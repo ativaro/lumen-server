@@ -953,9 +953,10 @@ def test_native_foreground_analysis_shares_receipts_and_publishes(monkeypatch, t
 
 def test_native_analysis_rechecks_shared_rights_and_missing_models(monkeypatch, tmp_path, request):
     from photo_fixtures import set_role
+    # Creating the shared library already starts the API process.
+    monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(tmp_path/'unconfigured'))
     owner,user=account();guest,other=account();project=shared_library(owner,other)
     photo=upload(owner,project);path='/api/photos/discover/analyze/'+photo['id'];body={'request_id':str(uuid4())}
-    monkeypatch.setenv('LUMEN_PHOTO_MODELS',str(tmp_path/'unconfigured'))
     rust=request.getfixturevalue('rust_server')
     assert rust.post(path,json=body,headers=auth(owner)).status_code==503
     assert rust.post(path,json=body,headers=auth(guest)).status_code==403

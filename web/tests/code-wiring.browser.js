@@ -7,7 +7,7 @@ async page=>{
  const nid=i=>String(i).padStart(32,'0'),eid='10000000-0000-4000-8000-000000000001';
  const start={id:nid(1),kind:'manual',title:'Manuell starten',config:JSON.stringify({kind:'text',text:'Synthetischer Text',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'daily',time:'09:00',date:'2026-10-20',days:[],month_day:1,minutes:60}}})};
  let entry={id:eid,kind:'automation',title:'Langer Ablauf für die gemeinsame Planung und deutlich sichtbare Zustände',description:'',definition:{flow:JSON.stringify({version:3,nodes:[start,{id:nid(2),kind:'delay',title:'Warten',config:'0'}]})},project_id:null,favorite:false,archived:false,revision:1,last_task:null};
- let runs=[],trigger={entry_id:eid,owner_id:'synthetic',entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,observed:{},error:null,updated:'2026-10-20T06:00:00Z',daily_budget:24,max_parallel:1},stale=false,revoke=false,late=false,gateConflict=false,pauseConflict=false,holdPause=false,releasePause,pauseStarted;
+ let runs=[],trigger={entry_id:eid,owner_id:'synthetic',entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,observed:{},error:null,updated:'2026-10-20T06:00:00Z',daily_budget:480000000,max_parallel:1},stale=false,revoke=false,late=false,gateConflict=false,pauseConflict=false,holdPause=false,releasePause,pauseStarted;
  const open=r=>!['completed','cancelled'].includes(r.state);
  const complete=r=>{r.state='completed';r.revision++;r.value.steps.forEach(s=>s.state='completed');if(r.testing&&r.entry_revision===entry.revision){trigger.test_run_id=r.id;trigger.revision++;}};
  await page.route('**/api/**',async route=>{

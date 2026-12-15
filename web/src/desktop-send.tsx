@@ -54,7 +54,7 @@ export function DesktopSend({ fileId }: { fileId: string }) {
                 });
                 setMessage(
                   tr(
-                    "Anfrage gesendet. Bestätige das Öffnen auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
+                    "Anfrage gesendet. Erlaube das Öffnen auf deinem Desktop. Die Anfrage gilt fünf Minuten.",
                   ),
                 );
               } catch (e) {

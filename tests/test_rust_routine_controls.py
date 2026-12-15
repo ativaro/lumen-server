@@ -125,21 +125,6 @@ def test_native_enable_uses_current_permanent_service_revision(rust_server):
     assert result.status_code == 409, result.text
 
 
-def test_native_code_plan_requires_future_start_and_separate_editor(rust_server):
-    from psycopg.types.json import Jsonb
-    owner, user = account()
-    row = rust_server.post("/api/routines", headers=auth(owner), json=body()).json()
-    path = "/api/routines/" + row["id"]
-    clock = {"kind": "once", "date": "2000-01-01", "time": "09:00", "days": [0], "month_day": 1, "minutes": 60}
-    with connection(user["id"]) as db:
-        db.execute("UPDATE routines SET code_plan=%s WHERE id=%s", (Jsonb({"clock": clock}), row["id"]))
-    result = rust_server.patch(path, headers=auth(owner), json={"enabled": True, "revision": 1})
-    assert result.status_code == 422, result.text
-    assert rust_server.put(path, headers=auth(owner), json=body(revision=1)).status_code == 409
-    with connection(user["id"]) as db:
-        assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (row["id"],)).fetchone()["enabled"]
-
-
 def test_native_archived_code_binding_cannot_be_enabled(rust_server):
     from psycopg.types.json import Jsonb
     owner, user = account()

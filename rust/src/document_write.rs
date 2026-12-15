@@ -27,6 +27,7 @@ pub(crate) struct Write {
     payload: Value,
     operation: Option<Uuid>,
     override_present: bool,
+    from_message: Option<Uuid>,
 }
 impl Write {
     pub(crate) fn parse(value: Value, create: bool) -> Result<Self, ApiError> {
@@ -136,6 +137,7 @@ impl Write {
             payload,
             operation,
             override_present: fields.contains_key("ai_override"),
+            from_message: None,
         })
     }
     fn fingerprint(&self, id: Option<Uuid>) -> String {
@@ -318,12 +320,9 @@ pub(crate) async fn create(
 ) -> Result<Json<Value>, ApiError> {
     let (headers, mut value, slot) = crate::notes::document_input(&db, request).await?;
     // "Daraus anlegen" in Chat & Meet: the message whose words the note or memory takes, recorded with it.
-    let from = value
-        .as_object_mut()
-        .and_then(|fields| fields.remove("from_message"));
-    let from: Option<Uuid> =
-        serde_json::from_value(from.unwrap_or_default()).map_err(|_| invalid())?;
-    let body = Write::parse(value, true)?;
+    let from = crate::chat_links::take_origin(&mut value)?;
+    let mut body = Write::parse(value, true)?;
+    body.from_message = from;
     let kind = body.payload["kind"]
         .as_str()
         .ok_or_else(invalid)?
@@ -384,8 +383,8 @@ pub(crate) async fn create_in(
     } else {
         json!({})
     };
-    let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
-       .bind(id).bind(owner.sql()).bind(actor).bind(&kind).bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(override_value).bind(SqlJson(meta)).fetch_one(tx.connection()).await.map_err(policy)?;
+    let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta,holds_foreign) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$7,$8,$9,$10,$11::uuid IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chat_messages WHERE id=$11 AND sender_id=lumen_uid() AND forwarded IS NULL)) RETURNING to_jsonb(documents)||jsonb_build_object('can_write',true)")
+       .bind(id).bind(owner.sql()).bind(actor).bind(&kind).bind(body.payload["title"].as_str()).bind(body.payload["body"].as_str()).bind(body.payload["confirmed"].as_bool()).bind(path).bind(override_value).bind(SqlJson(meta)).bind(body.from_message).fetch_one(tx.connection()).await.map_err(policy)?;
     crate::notes::document_event(tx, &owner, "document.changed", &row.0).await?;
     finish(tx, &body, None, &row.0).await?;
     Ok((row.0, true))

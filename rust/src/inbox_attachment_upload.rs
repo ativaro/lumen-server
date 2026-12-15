@@ -18,6 +18,8 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
+pub(crate) const MAX_ATTACHMENTS: usize = 1000;
+
 const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Entwurf inzwischen geändert. Bitte neu laden.",
@@ -356,7 +358,7 @@ pub(crate) async fn save(
     if row["revision"] != revision {
         return Err(CHANGED);
     }
-    if row["details"]["attachments"].as_array().map_or(0, Vec::len) >= 1000 {
+    if row["details"]["attachments"].as_array().map_or(0, Vec::len) >= MAX_ATTACHMENTS {
         return Err(ApiError(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Für mehr als 1000 Anhänge mehrere Nachrichten verwenden.",
@@ -406,27 +408,7 @@ pub(crate) async fn save(
     if row["revision"] != revision || row["state"] != "pending" || old.0["removed"] == true {
         return Err(CHANGED);
     }
-    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    let marker = sqlx::query("SELECT 1 FROM storage_gc WHERE target_id=$1 AND key=$2 FOR UPDATE")
-        .bind(&target)
-        .bind(&key)
-        .fetch_optional(tx.connection())
-        .await?;
-    if marker.is_none() {
-        return Err(CHANGED);
-    }
-    sqlx::query("SET LOCAL ROLE lumen_app")
-        .execute(tx.connection())
-        .await?;
-    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
-        .execute(tx.connection())
-        .await?;
-    tokio::time::timeout(
-        Duration::from_secs(240),
-        db.write_inbox_attachment(&target, id, file.into_std().await),
-    )
-    .await
-    .map_err(|_| SPACE)??;
+    write_object(db, &mut tx, &target, id, file.into_std().await).await?;
     sqlx::query("UPDATE inbox_draft_attachments SET ready=true WHERE id=$1")
         .bind(id)
         .execute(tx.connection())
@@ -444,13 +426,50 @@ pub(crate) async fn save(
         details["attachment_sources"][id.to_string()] = source;
     }
     let changed:SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET details=$2,revision=revision+1,approved_revision=NULL,expires=now()+interval '24 hours' WHERE id=$1 RETURNING to_jsonb(mail_drafts)").bind(draft).bind(SqlJson(details)).fetch_one(tx.connection()).await?;
-    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-    sqlx::query("DELETE FROM storage_gc WHERE target_id=$1 AND key=$2")
-        .bind(&target)
-        .bind(&key)
-        .execute(tx.connection())
-        .await?;
     let result = inbox_drafts::public(changed.0, true)?;
     tx.commit().await?;
     Ok(Json(result))
+}
+
+/// Keep the committed recovery marker locked through the encrypted write. Its removal
+/// commits together with the caller's attachment row and draft revision.
+pub(crate) async fn write_object(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    target: &str,
+    object: Uuid,
+    file: std::fs::File,
+) -> Result<(), ApiError> {
+    let key = format!("inbox-attachment-{}", object.simple());
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    let marker = sqlx::query("SELECT 1 FROM storage_gc WHERE target_id=$1 AND key=$2 FOR UPDATE")
+        .bind(target)
+        .bind(&key)
+        .fetch_optional(tx.connection())
+        .await?;
+    if marker.is_none() {
+        return Err(CHANGED);
+    }
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
+        .execute(tx.connection())
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(240),
+        db.write_inbox_attachment(target, object, file),
+    )
+    .await
+    .map_err(|_| SPACE)??;
+    sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+    sqlx::query("DELETE FROM storage_gc WHERE target_id=$1 AND key=$2")
+        .bind(target)
+        .bind(&key)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SET LOCAL ROLE lumen_app")
+        .execute(tx.connection())
+        .await?;
+    Ok(())
 }

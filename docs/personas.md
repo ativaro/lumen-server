@@ -1,6 +1,6 @@
 # Lumen Server Personas
 
-Unter **Einstellungen → Personas** stehen dieselben sechs Vorlagen wie auf dem
+Unter **Einstellungen → Lumen → Persönlichkeit** stehen dieselben sechs Vorlagen wie auf dem
 Desktop bereit: Lotse, Profi, Begleiter, Sparringspartner, Werkstattpartner und Kate.
 Name, bevorzugter Nutzername, Auftreten, Anrede, Nähe, Antwortlänge, Direktheit,
 Humor und Eigeninitiative lassen sich persönlich anpassen. Die Vorschau ist

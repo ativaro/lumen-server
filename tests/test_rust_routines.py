@@ -142,6 +142,24 @@ def test_native_routine_tools_cannot_leak_private_routines_into_shared_tasks():
 
 
 @pytest.mark.usefixtures("drive_tools")
+def test_open_run_with_a_mismatched_routine_still_checks_the_destination_at_the_tool():
+    from test_account_sync import share
+
+    owner, user = account()
+    _, member = account()
+    saved = routine(owner)
+    task = running(owner, user, destination=share(user, member))
+    assert task["quellen"] is None
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s",
+                   (saved["id"], saved["revision"], task["id"]))
+    assert invoke(task, "lumen_routines_list", {}) == []
+    with pytest.raises(HTTPException) as denied:
+        invoke(task, "lumen_routine_history", {})
+    assert denied.value.status_code in (403, 404)
+
+
+@pytest.mark.usefixtures("drive_tools")
 def test_native_mcp_routine_reads_match_http_and_recheck_device(rust_server):
     owner, user = account()
     other, _ = account()

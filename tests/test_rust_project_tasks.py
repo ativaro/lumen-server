@@ -8,6 +8,10 @@ from test_project_checklist import task, edit
 from test_rust_api import rust_server as rust_server, auth
 
 
+def listed(client,project,identity):
+    return next(i for i in client.get('/api/projects/'+project).json()['items'] if i['id']==identity)
+
+
 def test_project_task_reads_match_personal_reminders_and_current_code(rust_server):
     owner,user=account()
     reader,person=account()
@@ -56,11 +60,14 @@ def test_native_project_task_create_retry_and_parent_rules(rust_server):
     retried=rust_server.post(base,headers=auth(owner),json=body)
     assert retried.json()['notes']=='Keep my later edit'
     hierarchy='/api/projects/'+project+'/items'
-    invalid=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':project,'kind':'analysis','title':'Needs a section'})
-    assert invalid.status_code==400,invalid.text
+    for kind in ('research','analysis','automation'):
+        removed=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':project,'kind':kind,'title':'Removed kind'})
+        assert removed.status_code==422,removed.text
     parent=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':project,'kind':'initiative','title':'Section'})
     assert parent.status_code==200,parent.text
-    child=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':parent.json()['id'],'kind':'analysis','title':'Analysis'})
+    nested=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':parent.json()['id'],'kind':'initiative','title':'Nested section'})
+    assert nested.status_code==400,nested.text
+    child=rust_server.post(hierarchy,headers=auth(owner),json={'id':str(uuid4()),'parent_id':parent.json()['id'],'kind':'manual','title':'Step'})
     assert child.status_code==200,child.text
     assert child.json()['attachments']==[] and 'code_entry_id' not in child.json()
     refs=owner.get('/api/project-collections/'+project).json()['links']
@@ -120,18 +127,17 @@ def test_item_retry_does_not_reveal_withdrawn_attachment(rust_server):
     owner,_=account()
     project=collection(owner)['id']
     parent=planned(owner,project,project,'Section')
-    item=planned(owner,project,parent['id'],'Analysis','analysis')
+    item=planned(owner,project,parent['id'],'Step','manual')
     note=owner.post('/api/documents',json={'title':'Withdrawn source','body':'Private','ai_allowed':True}).json()
     changed=save(owner,project,item,attachments=[{'kind':'note','id':note['id'],'revision':note['revision'],'mode':'reference'}])
     assert changed.status_code==200,changed.text
     with connection() as db:
         db.execute('UPDATE documents SET deleted=true WHERE id=%s',(note['id'],))
-    replay=rust_server.post('/api/projects/'+project+'/items',headers=auth(owner),json={'id':item['id'],'parent_id':parent['id'],'kind':'analysis','title':item['title']})
+    replay=rust_server.post('/api/projects/'+project+'/items',headers=auth(owner),json={'id':item['id'],'parent_id':parent['id'],'kind':'manual','title':item['title']})
     assert replay.status_code==200,replay.text
     assert replay.json()['attachments'][0]['available'] is False
     assert 'Withdrawn source' not in replay.text
-    expected=owner.get('/api/project-collections/resources/project-task/'+item['id']).json()['item']
-    assert replay.json()==expected
+    assert {**replay.json(),'state':'open'}==listed(owner,project,item['id'])
     empty=collection(owner)['id']
     archived=rust_server.patch('/api/projects/'+empty+'/items/'+empty+'/archive',headers=auth(owner),json={'revision':0,'archived':True})
     assert archived.status_code==200,archived.text
@@ -176,7 +182,7 @@ def test_project_overview_has_same_flat_metadata_and_independent_sources(rust_se
     assert empty.status_code==200,empty.text
     assert empty.json()==owner.get(path).json()
     parent=planned(owner,project,project,'Section')
-    item=planned(owner,project,parent['id'],'Analysis','analysis')
+    item=planned(owner,project,parent['id'],'Step','manual')
     note=owner.post('/api/documents',json={'title':'Source','body':'Never include this body','ai_allowed':True}).json()
     changed=save(owner,project,item,attachments=[{'id':note['id'],'kind':'note','revision':note['revision'],'mode':'reference'}])
     assert changed.status_code==200,changed.text
@@ -248,7 +254,7 @@ def test_native_planned_item_edit_checks_graph_and_manual_completion(rust_server
     assert done.status_code==200,done.text
     done=native(second,done=True)
     assert done.status_code==200,done.text
-    assert done.json()==owner.get('/api/project-collections/resources/project-task/'+second['id']).json()['item']
+    assert {**done.json(),'state':'completed'}==listed(owner,project,second['id'])
     without_due={k:v for k,v in done.json().items() if k!='due'}
     preserved=native(without_due,notes='Keep due date')
     assert preserved.status_code==200,preserved.text
@@ -263,7 +269,7 @@ def test_native_item_source_prepare_and_stale_source_edit(rust_server):
     owner,_=account()
     project=collection(owner)['id']
     section=planned(owner,project,project,'Section')
-    item=planned(owner,project,section['id'],'Analysis','analysis')
+    item=planned(owner,project,section['id'],'Step','manual')
     note=owner.post('/api/documents',json={'title':'Evidence','body':'Private source','ai_allowed':True}).json()
     path='/api/projects/'+project+'/items/'+item['id']
     source={'id':note['id'],'kind':'note','revision':note['revision'],'mode':'copy'}
@@ -272,7 +278,7 @@ def test_native_item_source_prepare_and_stale_source_edit(rust_server):
     item=saved.json()
     assert item['attachments'][0]['title']=='Evidence'
     assert 'text' not in item['attachments'][0]
-    assert item==owner.get('/api/project-collections/resources/project-task/'+item['id']).json()['item']
+    assert {**item,'state':'open'}==listed(owner,project,item['id'])
     with connection() as db:
         db.execute('UPDATE documents SET deleted=true WHERE id=%s',(note['id'],))
     edited=rust_server.put(path,headers=auth(owner),json={**item,'notes':'May still edit my own notes'})

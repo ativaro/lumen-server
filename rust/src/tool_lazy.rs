@@ -18,10 +18,10 @@ const ANSWER: usize = 12_000;
 pub(crate) fn listing(names: &[String]) -> [Value; 2] {
     [
         json!({"name":DESCRIBE,
-            "description":"Definitions of the tools of Lumen that are not listed with their definition (their names are in lumen_tool_call). Read a definition before you call the tool for the first time: what it does, when to use it and its parameters. Up to 8 names per call.",
+            "description":"Before first use, read the purpose and parameters of up to 8 tools named in lumen_tool_call.",
             "inputSchema":{"type":"object","properties":{"names":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":NAMES}},"required":["names"],"additionalProperties":false}}),
         json!({"name":CALL,
-            "description":"Call a tool of Lumen that is not listed with its definition: name is one of the names of this list, arguments are as its definition from lumen_tool_describe says. The call is checked, recorded and answered exactly like a call of a listed tool. Before you use a shell or the web for something an app of Lumen does (mail, calendar, Drive, notes, projects, notifications, vault, infrastructure, media), look in this list for its tool.",
+            "description":"Call a named tool with arguments from lumen_tool_describe. Its usual checks, receipt and result apply. Look here for a Lumen app tool before using the shell or web.",
             "inputSchema":{"type":"object","properties":{"name":{"type":"string","enum":names},"arguments":{"type":"object","additionalProperties":true}},"required":["name"],"additionalProperties":false}}),
     ]
 }

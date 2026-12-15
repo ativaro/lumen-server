@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 /// Höchstzahl gleichzeitig bestehender, von Lumen gesetzter Wecken je Person. Ein Lauf darf neue Wecken
 /// setzen („weck mich morgen wieder“), aber nicht beliebig viele: Zwanzig reichen für mehrere laufende
-/// Vorhaben mit je einem Termin und einer Beobachtung und sind weit unter dem Tagesbudget (96 Läufe).
+/// Vorhaben mit je einem Termin und einer Beobachtung und sind weit unter dem Tagesbudget (480 Millionen Token).
 const LIMIT: i64 = 20;
 /// Auch beendete Zeilen der letzten zwei Tage zählen, damit eine Setzen-und-Beenden-Schleife nicht
 /// unbegrenzt Zeilen erzeugt: fünfmal die Obergrenze der bestehenden.
@@ -195,7 +195,7 @@ enum Tail {
 }
 
 /// Der jüngste Zug des Gesprächs ohne Fortsetzung, gesperrt, damit die Person nicht gleichzeitig
-/// einen anderen Zug anhängt. Ein Zug, der noch läuft oder auf ein Ja wartet, ist besetzt.
+/// einen anderen Zug anhängt. Ein Zug, der noch läuft oder auf eine Erlaubnis wartet, ist besetzt.
 async fn tail(
     tx: &mut RequestTransaction,
     routine: Uuid,
@@ -250,19 +250,17 @@ pub(crate) async fn gate(
     {
         return Ok(Some(Hold::Wait(at)));
     }
-    // Zusammen höchstens die Hälfte des Tagesbudgets: Routinen der Person und die Infrastruktur behalten
-    // ihren Teil.
-    // Abgerundet, ohne Mindestwert: Bei einem Tageslimit von eins bleibt für die Wecken nichts.
+    // Zusammen höchstens die Hälfte des Tagesbudgets (in Token): Routinen der Person und die Infrastruktur
+    // behalten ihren Teil. Die Token eines geweckten Laufs zählen mit denen seiner Teilaufträge.
+    // Ist die Hälfte kleiner als ein Lauf mindestens kostet, bleibt für die Wecken nichts.
     let share = policy::budget(tx).await?["limit"].as_i64().unwrap_or(0) / 2;
-    if share == 0 {
+    if share < policy::LEAST {
         return Ok(Some(Hold::Share(now + SignedDuration::from_secs(3600))));
     }
-    let used: Vec<String> = sqlx::query_scalar("SELECT to_jsonb(t.created)#>>'{}' FROM tasks t WHERE t.actor_id=lumen_uid() AND jsonb_exists(t.engine_trace,'woken') AND NOT t.manual_run AND t.created>now()-interval '24 hours' ORDER BY t.created DESC LIMIT $1")
-        .bind(share).fetch_all(tx.connection()).await?;
-    if used.len() as i64 >= share
-        && let Some(oldest) = used.last().and_then(|v| v.parse::<Timestamp>().ok())
+    if let Some(at) =
+        policy::full_until(tx, "AND jsonb_exists(r.engine_trace,'woken')", share).await?
     {
-        return Ok(Some(Hold::Share(oldest + SignedDuration::from_secs(86400))));
+        return Ok(Some(Hold::Share(at)));
     }
     if matches!(row["trigger"].as_str(), Some("interval" | "schedule")) {
         let progress: Vec<bool> = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND c.name=ANY($2)) FROM tasks t WHERE t.routine_id=$1 AND t.state IN ('completed','failed','interrupted') AND NOT t.manual_run AND t.created>coalesce($3::text::timestamptz,'-infinity') ORDER BY t.created DESC,t.id DESC LIMIT $4")
@@ -980,11 +978,12 @@ pub(crate) async fn tool(
             if policy::budget(&mut call.request).await?["limit"]
                 .as_i64()
                 .unwrap_or(0)
-                < 2
+                / 2
+                < policy::LEAST
             {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Das KI-Budget der Person erlaubt nur einen Lauf am Tag; davon bekommen Wecken nichts. Sie kann es unter Routinen erhöhen.",
+                    "Das KI-Budget der Person ist zu klein: Davon bekommen Wecken nichts. Sie kann es unter Routinen erhöhen.",
                 ));
             }
             let foreign = crate::outflow::foreign(&mut call.request, task).await?;

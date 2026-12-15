@@ -91,6 +91,7 @@ pub(crate) fn public(mut row: Value, origin: &str) -> Value {
     row = crate::file_read::public(row);
     if let Some(fields) = row.as_object_mut() {
         fields.remove("photo_background");
+        fields.remove("quellen");
     }
     if let Some(references) = row["attachments"].as_array()
         && let Some(inbox) = references.iter().find(|r| r["kind"] == "inbox")
@@ -146,9 +147,9 @@ async fn optional_result(
 }
 
 /// One page of candidates in candidate order. Plain tasks pass the same fences as `result`, set-wise in a
-/// handful of statements instead of about seventeen per row; an app-bound task (Inbox, Code turn, Audio,
-/// PDF, a Mobile media kind) and every page with a refusal or an error is read row by row as before.
-async fn page(
+/// handful of statements. An ID-only search can also batch Code turns without a linked project and
+/// Audio tasks without sources. Other app proofs and failed proofs go through the single-row reader.
+pub(crate) async fn page(
     tx: &mut RequestTransaction,
     ids: &[Uuid],
     origin: &str,
@@ -246,7 +247,7 @@ async fn plain_rows(
         Option<bool>,
         bool,
     );
-    // Kinds an app proof can bind; with a Code turn of the reader they are left to the row reader at once.
+    // These kinds and Code turns need an app proof, including when they are the conversation root.
     const BOUND: [&str; 5] = [
         "transcription",
         "speech",
@@ -261,6 +262,8 @@ async fn plain_rows(
         .await?;
     // id -> the root `result` reads as well: itself, its conversation, or none.
     let mut roots: HashMap<Uuid, Option<Uuid>> = HashMap::new();
+    let simple_apps = columns == task_read::Columns::Id
+        && matches!(tx.session.device, Device::Browser | Device::Worker);
     for (id, kind, refs, conversation, root_refs, root_conversation, same_owner, bound) in found {
         let media = mobile
             && matches!(
@@ -284,7 +287,7 @@ async fn plain_rows(
                         && matches!(task_read::inbox_context(&refs.0), Ok(false))
                 }
             };
-        if !media && !bound && own && root {
+        if !media && (!bound || simple_apps) && own && root {
             roots.insert(id, (same_owner == Some(true)).then_some(conversation));
         }
     }
@@ -298,7 +301,7 @@ async fn plain_rows(
             checked.push(*root);
         }
     }
-    let fences = task_read::plain_fences(tx, &checked, origin, "tasks")
+    let fences = task_read::plain_fences(tx, &checked, origin, "tasks", simple_apps)
         .await?
         .into_iter()
         .filter_map(|(id, bound)| Some((id, bound?)))
@@ -317,7 +320,7 @@ async fn plain_rows(
         .into_iter()
         .collect::<HashMap<_, _>>();
     // The task rows are held by the fences; `result` proves them once more after the read.
-    let again = task_read::plain_fences(tx, &passed, origin, "tasks").await?;
+    let again = task_read::plain_fences(tx, &passed, origin, "tasks", simple_apps).await?;
     if again.len() != passed.len()
         || again
             .iter()
@@ -344,7 +347,8 @@ pub(crate) async fn details(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &uri).await?;
     let id = id.parse().map_err(|_| invalid())?;
-    let row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    let mut row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
+    crate::task_sources::report::attach(&mut tx, &mut row, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -381,7 +385,7 @@ pub(crate) async fn list(
             .as_ref()
             .map(|(a, c, id)| (*a, c.as_str(), *id))
             .unwrap_or((false, "1970-01-01T00:00:00Z", Uuid::nil()));
-        let rows:Vec<(Uuid,bool,String)>=sqlx::query_as(concat!("SELECT id,state NOT IN ('completed','failed','cancelled','interrupted') AS active,created::text FROM tasks WHERE NOT photo_background AND ($1 OR (NOT dismissed AND ", crate::task_read::listed!("tasks"), ")) AND ", crate::task_read::not_trashed!("tasks"), " AND NOT kind=ANY($2) AND (NOT $3 OR (actor_id=lumen_uid() AND kind='text_transform' AND target='server' AND NOT tools_enabled)) AND ($4 OR (state NOT IN ('completed','failed','cancelled','interrupted'),created,id)<($5,$6::text::timestamptz,$7)) ORDER BY active DESC,created DESC,id DESC LIMIT $8"))
+        let rows:Vec<(Uuid,bool,String)>=sqlx::query_as(concat!("SELECT id,state NOT IN ('completed','failed','cancelled','interrupted') AS active,created::text FROM tasks WHERE NOT conversation_deleted AND NOT photo_background AND ($1 OR (NOT dismissed AND ", crate::task_read::listed!("tasks"), ")) AND ", crate::task_read::not_trashed!("tasks"), " AND NOT kind=ANY($2) AND (NOT $3 OR (actor_id=lumen_uid() AND kind='text_transform' AND target='server' AND NOT tools_enabled)) AND ($4 OR (state NOT IN ('completed','failed','cancelled','interrupted'),created,id)<($5,$6::text::timestamptz,$7)) ORDER BY active DESC,created DESC,id DESC LIMIT $8"))
             .bind(include).bind(&hidden).bind(compose).bind(cursor.is_none()).bind(active).bind(created).bind(id).bind(limit.min(100)).fetch_all(tx.connection()).await?;
         if rows.is_empty() {
             break;
@@ -433,7 +437,7 @@ pub(crate) async fn conversations(
             if let Some(row) = row
                 && row["kind"] == "assistant"
             {
-                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"waits_for_part":row["waits_for_part"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"]}));
+                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"waits_for_part":row["waits_for_part"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"],"can_delete":row["can_delete"] == true && matches!(tx.session.device, Device::Browser | Device::Mobile(_))}));
             }
             if items.len() == 6 {
                 break;

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
-import { api, states, type Task } from "./api";
+import { api, states, type Profile, type Task } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { Answer } from "./answer";
 import { locale, tr } from "./i18n";
@@ -72,7 +72,7 @@ function PhotoTaskDialog({ task: initial, close }: { task: Task; close: () => vo
   </dialog>;
 }
 
-export default function Photos({ ready = true, ...props }: ComponentProps<typeof PhotosLibrary> & { ready?: boolean }) {
+export default function Photos({ ready = true, profile, ...props }: ComponentProps<typeof PhotosLibrary> & { ready?: boolean; profile: Profile }) {
   const [library, setLibrary] = useState<PhotoLibraries | null>(null), [error, setError] = useState("");
   const [reload, setReload] = useState(0), [locked, setLocked] = useState(false);
   const [task, setTask] = useState<Task | null>(null);
@@ -90,7 +90,7 @@ export default function Photos({ ready = true, ...props }: ComponentProps<typeof
     {task && <PhotoTaskDialog key={task.id} task={task} close={() => setTask(null)}/>}</>;
   return <section className="photos"><PageTitle eyebrow="Lumen" title="Photos"/>
     {error ? <><p role="alert" className="error">{error}</p><button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button></> : library ? <>
-      <AccountPhotoSettings changed={() => setReload(n => n + 1)}/>
+      <AccountPhotoSettings profile={profile} changed={() => setReload(n => n + 1)}/>
       <button onClick={() => setLocked(v => !v)}>{tr("Gesperrter Ordner")}</button>
       {locked && <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={props.user}/></Suspense>}
     </> : <p role="status">{tr("Wird geladen …")}</p>}

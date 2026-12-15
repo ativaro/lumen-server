@@ -151,8 +151,8 @@ const need = (file, text) => { if (!known(text) && !same.has(text.trim()) && !in
 {
   const file = "server/lumen_about.json", about = JSON.parse(read(file));
   for (const app of about.apps) for (const text of [app.name, app.text, app.way]) if (text) need(file, text);
-  for (const section of about.settings.sections) for (const text of [section.title, section.description]) need(file, text);
-  for (const text of [...Object.values(about.settings.scopes), ...Object.values(about.search_modes)]) need(file, text);
+  for (const section of [...about.settings.sections, ...about.settings.links]) for (const text of [section.title, section.description, section.keywords]) need(file, text);
+  for (const text of [...about.settings.groups.map(group => group.title), ...Object.values(about.search_modes)]) need(file, text);
   // It is written in English as it is: an umlaut, or two different German words, is a slip.
   for (const entry of about.news)
     if (/[äöüÄÖÜß„]/.test(entry.text) || new Set(words(entry.text).filter(w => germanWords.has(w))).size > 1) report("the change list is English", file, 0, entry.stage);

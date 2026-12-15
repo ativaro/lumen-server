@@ -59,7 +59,7 @@ async (page, screenshot) => {
   assert(JSON.stringify(await dialog.locator(".infra-plan .infra-kind").allInnerTexts()) === JSON.stringify(["laut Lumen nur lesend", "ändert", "laut Lumen nur lesend"]), "Kind of each line");
   const text = await dialog.innerText();
   for (const part of ["Plan von Lumen, aus keiner freigegebenen Aufgabe", "aus keiner freigegebenen Aufgabe · Quelle: Records API – Herstellerdoku (hersteller.example)", "Rückweg",
-    "Dein Ja gibt jede gezeigte Zeile frei, lesend oder ändernd: Lumen führt genau diese 3 Zeilen aus, in dieser Reihenfolge."])
+    "Du erlaubst jede gezeigte Zeile, lesend oder ändernd: Lumen führt genau diese 3 Zeilen aus, in dieser Reihenfolge."])
     assert(text.includes(part), "The dialog says: " + part + "\n" + text);
   for (const [theme, word] of [["glass", "glas"], ["graphite", "graphit"], ["atelier", "atelier"], ["midnight", "mitternacht"]]) {
     await page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
@@ -77,7 +77,7 @@ async (page, screenshot) => {
   await page.setViewportSize({width: 1440, height: 900});
   // The yes names exactly this plan, by its hash; nothing else is sent.
   const before = calls.length;
-  await dialog.getByRole("button", {name: "Ja – Plan ausführen"}).click();
+  await dialog.getByRole("button", {name: "Plan erlauben"}).click();
   await page.waitForFunction(() => document.querySelector("dialog.infra-dialog h2")?.textContent !== "Plan ausführen?");
   const made = calls.slice(before);
   assert(made.length === 1 && made[0].path === `/infrastructure/proposals/${shown.id}/approve` && JSON.stringify(made[0].input) === JSON.stringify({plan: shown.plan}),

@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 pub(crate) async fn load(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let actor = tx.session.id;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('enabled',enabled,'learn',learn,'solutions',solutions,'automatic',automatic,'revision',revision) FROM memory_preferences WHERE user_id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('enabled',enabled,'learn',learn,'solutions',solutions,'automatic',false,'revision',revision) FROM memory_preferences WHERE user_id=$1")
         .bind(actor).fetch_optional(tx.connection()).await?;
     if let Some(row) = row {
         return Ok(row.0);
@@ -48,7 +48,9 @@ struct Preferences {
     enabled: bool,
     learn: bool,
     solutions: bool,
-    automatic: bool,
+    // Older apps still send this switch. Validate the type but never change the stored value.
+    #[serde(default, rename = "automatic")]
+    _legacy_automatic: bool,
     revision: i64,
 }
 
@@ -82,8 +84,8 @@ pub(crate) async fn update(
             "Gedächtniseinstellungen wurden geändert. Neu laden.",
         ));
     }
-    sqlx::query("INSERT INTO memory_preferences(user_id,enabled,learn,solutions,automatic) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,learn=excluded.learn,solutions=excluded.solutions,automatic=excluded.automatic,revision=memory_preferences.revision+1")
-        .bind(actor).bind(body.enabled).bind(body.learn).bind(body.solutions).bind(body.automatic).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO memory_preferences(user_id,enabled,learn,solutions) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET enabled=excluded.enabled,learn=excluded.learn,solutions=excluded.solutions,revision=memory_preferences.revision+1")
+        .bind(actor).bind(body.enabled).bind(body.learn).bind(body.solutions).execute(tx.connection()).await?;
     let value = load(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(value))

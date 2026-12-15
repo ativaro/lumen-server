@@ -289,7 +289,7 @@ async fn tasks(
     project: Option<Uuid>,
 ) -> Result<Vec<Value>, ApiError> {
     principal.area(tx, "projects").await?;
-    rows(tx,"SELECT jsonb_build_object('id',i.id,'project_id',i.project_id,'title',i.title,'due',i.due,'revision',i.revision,'updated',greatest(i.updated,r.updated),'state',CASE WHEN i.done THEN 'completed' ELSE coalesce(r.state,'open') END) FROM project_items i JOIN project_collections p ON p.id=i.project_id LEFT JOIN LATERAL (SELECT state,updated FROM lumen_project_run_states(i.project_id) WHERE item_id=i.id) r ON true WHERE i.kind NOT IN ('project','initiative') AND NOT i.archived AND NOT p.archived AND (($1::uuid IS NOT NULL AND i.project_id=$1) OR ($1::uuid IS NULL AND p.owner_id=lumen_uid())) ORDER BY i.updated DESC,i.id LIMIT 1001",project).await
+    rows(tx,"SELECT jsonb_build_object('id',i.id,'project_id',i.project_id,'title',i.title,'due',i.due,'revision',i.revision,'updated',i.updated,'state',CASE WHEN i.done THEN 'completed' ELSE 'open' END) FROM project_items i JOIN project_collections p ON p.id=i.project_id WHERE i.kind NOT IN ('project','initiative') AND NOT i.archived AND NOT p.archived AND (($1::uuid IS NOT NULL AND i.project_id=$1) OR ($1::uuid IS NULL AND p.owner_id=lumen_uid())) ORDER BY i.updated DESC,i.id LIMIT 1001",project).await
 }
 
 pub(crate) async fn reference(

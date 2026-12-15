@@ -103,7 +103,7 @@ def test_raw_existing_object_is_never_overwritten(destination, queue_binary, tmp
         assert current.read() == b"original"
 
 
-@pytest.mark.parametrize("destination", ["s3"], indirect=True)
+@pytest.mark.parametrize("destination", [pytest.param("s3-in-process", id="s3")], indirect=True)
 @pytest.mark.parametrize("failure", ["error-in-200", "lost-success-reply"])
 def test_multipart_failure_abort_and_uncertain_reply(destination, queue_binary, tmp_path, monkeypatch, failure):
     from moto.s3.responses import S3Response

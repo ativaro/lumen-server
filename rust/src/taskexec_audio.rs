@@ -123,16 +123,25 @@ pub(crate) fn digest(path: &Path) -> Result<String, Failure> {
 
 /// Whether `path` has the pinned digest. A file is hashed once per process and again only after it
 /// changed: a write or a replacement changes its inode, size or one of its times.
-// remembers one file, the recognizer's model; a map once a second one uses this.
-fn has_digest(path: &Path, expected: &str) -> Result<bool, Failure> {
+fn has_digest(path: &Path, expected: &'static str) -> Result<bool, Failure> {
+    use std::collections::BTreeMap;
     use std::os::unix::fs::MetadataExt;
-    type Seen = (PathBuf, String, [u64; 3], [i64; 4]);
-    static PROVEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    use std::sync::{Arc, Mutex};
+    type Seen = (&'static str, [u64; 3], [i64; 4]);
+    type Entry = Arc<Mutex<Option<Seen>>>;
+    static PROVEN: Mutex<BTreeMap<PathBuf, Entry>> = Mutex::new(BTreeMap::new());
+    // Concurrent runs share the first check of this file. Other models can be checked independently.
+    let entry = PROVEN
+        .lock()
+        .map_err(other)?
+        .entry(path.to_owned())
+        .or_default()
+        .clone();
+    let mut proven = entry.lock().map_err(other)?;
     // Looked at before hashing: a change during the hash is seen again the next time.
     let file = path.metadata().map_err(other)?;
     let seen: Seen = (
-        path.to_owned(),
-        expected.to_owned(),
+        expected,
         [file.dev(), file.ino(), file.size()],
         [
             file.mtime(),
@@ -141,14 +150,11 @@ fn has_digest(path: &Path, expected: &str) -> Result<bool, Failure> {
             file.ctime_nsec(),
         ],
     );
-    if PROVEN
-        .lock()
-        .is_ok_and(|proven| proven.as_ref() == Some(&seen))
-    {
+    if proven.as_ref() == Some(&seen) {
         return Ok(true);
     }
     let matching = digest(path)? == expected;
-    if matching && let Ok(mut proven) = PROVEN.lock() {
+    if matching {
         *proven = Some(seen);
     }
     Ok(matching)
@@ -855,10 +861,10 @@ pub(crate) async fn render(
     for (path, expected) in models {
         let path = std::path::absolute(path).map_err(other)?;
         let pinned = path.clone();
-        let actual = tokio::task::spawn_blocking(move || digest(&pinned))
+        if !tokio::task::spawn_blocking(move || has_digest(&pinned, expected))
             .await
-            .map_err(other)??;
-        if actual != expected {
+            .map_err(other)??
+        {
             return Err(shown(
                 "Das Sprachmodell ist beschädigt. Bitte erneut einrichten.",
             ));

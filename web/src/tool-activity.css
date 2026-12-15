@@ -17,6 +17,12 @@
 .tool-activity .tool-activity-note { margin: 0 16px 12px; font-size: 12px; line-height: 1.6; }
 
 .tool-activity.memory-sources > p { margin: .5rem 1rem .75rem; }
-.tool-activity .tool-parts { margin: 4px 0; padding: 0; list-style: none; }
+.tool-activity .tool-parts { margin: 4px 0; padding: 0 16px; list-style: none; }
+.tool-activity .tool-parts strong { font-size: 14px; overflow-wrap: anywhere; color: var(--text); }
+.tool-activity .tool-parts button { min-height: 32px; margin-inline-start: auto; }
+.tool-activity .part-sources { flex: 0 0 100%; min-width: 0; display: grid; gap: 4px; overflow-wrap: anywhere; }
+.tool-activity > .part-sources { padding: 0 16px 8px; }
+.tool-activity .part-sources small, .tool-activity .tool-parts small { font-size: 12px; line-height: 1.5; }
+@media (pointer: coarse) { .tool-activity .tool-parts button { min-height: 44px; } }
 .tool-activity .tool-parts li { flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 4px 0; font-size: 12px; }
 .tool-activity .tool-parts small { margin: 0; }

@@ -65,18 +65,7 @@ struct Edit {
     done: bool,
     #[serde(default)]
     due: Value,
-    #[serde(default = "analysis")]
-    operation: String,
-    #[serde(default = "interval")]
-    interval_minutes: i64,
 }
-fn analysis() -> String {
-    "analysis".into()
-}
-fn interval() -> i64 {
-    1440
-}
-
 fn active(item: &Value, items: &HashMap<Uuid, Value>, project: Uuid) -> Result<(), ApiError> {
     if item["archived"] == true
         || items.get(&project).is_some_and(|v| v["archived"] == true)
@@ -125,36 +114,12 @@ async fn planning(
         ));
     }
     active(item, &items, project)?;
-    let runs: HashMap<Uuid, String> =
-        sqlx::query_as("SELECT item_id,state FROM lumen_project_run_states($1)")
-            .bind(project)
-            .fetch_all(tx.connection())
-            .await?
-            .into_iter()
-            .collect();
-    if runs.get(&id).is_some_and(|s| {
-        !matches!(
-            s.as_str(),
-            "completed" | "failed" | "cancelled" | "interrupted"
-        )
-    }) {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Die Aufgabe läuft noch. Zuerst den Auftrag beenden.",
-        ));
-    }
     if matches!(item["kind"].as_str(), Some("project" | "initiative"))
         && (!body.depends.is_empty() || body.done || !body.due.is_null())
     {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "Nur Aufgaben haben Abhängigkeiten und einen Erledigt-Status.",
-        ));
-    }
-    if body.done && item["kind"] != "manual" {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "Nur manuelle Aufgaben werden von Hand erledigt.",
         ));
     }
     for dep in &body.depends {
@@ -169,13 +134,7 @@ async fn planning(
                 "Abhängigkeiten müssen Aufgaben sein.",
             ));
         }
-        if body.done
-            && !(if target["kind"] == "manual" {
-                target["done"] == true
-            } else {
-                runs.get(dep).is_some_and(|s| s == "completed")
-            })
-        {
+        if body.done && target["done"] != true {
             return Err(ApiError(
                 StatusCode::CONFLICT,
                 "Zuerst die abhängigen Aufgaben erledigen.",
@@ -262,8 +221,6 @@ pub(crate) async fn edit(
         || body.goal.contains('\0')
         || body.attachments.len() > 20
         || body.depends.len() > 50
-        || !(60..=525600).contains(&body.interval_minutes)
-        || !matches!(body.operation.as_str(), "analysis" | "research")
     {
         return Err(invalid());
     }
@@ -291,7 +248,7 @@ pub(crate) async fn edit(
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         if paired && let Some(row)=crate::project_items::paired_item(&mut tx,project,id).await?
             && row["revision"].as_i64().is_some_and(|v|v>revision) {
-            let expected=json!({"title":body.title,"notes":body.notes,"goal":body.goal,"done":body.done,"due":due,"operation":body.operation,"interval_minutes":body.interval_minutes,"depends":body.depends,"attachments":refs});
+            let expected=json!({"title":body.title,"notes":body.notes,"goal":body.goal,"done":body.done,"due":due,"depends":body.depends,"attachments":refs});
             let mut current=row.clone();
             current["attachments"]=json!(row["attachments"].as_array().ok_or_else(invalid)?.iter().map(|v|json!({"id":v["id"],"kind":v["kind"],"revision":v["revision"],"mode":v["mode"]})).collect::<Vec<_>>());
             if expected.as_object().ok_or_else(invalid)?.iter().all(|(key,value)|&current[key]==value) {
@@ -320,9 +277,8 @@ pub(crate) async fn edit(
             crate::project_items::root(&mut tx,project).await?;
             sqlx::query("UPDATE project_collections SET title=$2,notes=$3,revision=revision+1,updated=now() WHERE id=$1").bind(project).bind(&body.title).bind(&body.notes).execute(tx.connection()).await?;
         }
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET title=$2,notes=$3,goal=$4,attachments=$5,depends=$6,done=$7,due=CASE WHEN $8 THEN $9::text::date ELSE due END,operation=$10,interval_minutes=$11,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)")
-            .bind(id).bind(body.title).bind(body.notes).bind(body.goal).bind(SqlJson(attachments)).bind(body.depends).bind(body.done).bind(due_set).bind(due).bind(body.operation).bind(body.interval_minutes as i32).fetch_one(tx.connection()).await?;
-        sqlx::query("UPDATE routines SET enabled=false,revision=revision+1 WHERE enabled AND project_id=$1 AND project_item_id IN(SELECT id FROM project_items WHERE project_id=$1 AND (id=$2 OR parent_id=$2 OR $2=$1))").bind(project).bind(id).execute(tx.connection()).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET title=$2,notes=$3,goal=$4,attachments=$5,depends=$6,done=$7,due=CASE WHEN $8 THEN $9::text::date ELSE due END,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)")
+            .bind(id).bind(body.title).bind(body.notes).bind(body.goal).bind(SqlJson(attachments)).bind(body.depends).bind(body.done).bind(due_set).bind(due).fetch_one(tx.connection()).await?;
         project_collections::changed(&mut tx,project,id).await?;
         let result=crate::project_items::public(&mut tx,row).await?;tx.commit().await?;Ok(Json(result).into_response())
     }).await

@@ -141,6 +141,6 @@ pub(crate) async fn publish(
         .bind(used.into_iter().collect::<Vec<_>>())
         .execute(tx.connection())
         .await?;
-    sqlx::query("INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES($1,$2::text::lumen_data_owner,'dlib-resnet-v1-clip-laion2b-v1',$3)").bind(source).bind(owner.sql()).bind(SqlJson(categories)).execute(tx.connection()).await?;
+    sqlx::query("INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES($1,$2::text::lumen_data_owner,$3,$4)").bind(source).bind(owner.sql()).bind(crate::photo_catalog::ANALYSIS_MODEL).bind(SqlJson(categories)).execute(tx.connection()).await?;
     crate::drive_edit::event(tx, owner, "photos.changed", json!({"id":source})).await
 }

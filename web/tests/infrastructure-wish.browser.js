@@ -1,6 +1,7 @@
 // Lumen Infrastructure, block 2f stage 2, against synthetic responses: „Wünsche“ under „Heute“ from a mail and a conversation,
 // a sender the server knows and one that only looks like a known one; the Wunsch dialog says what Lumen made of it and that a
-// Wunsch is never a yes; „Weiter“ only starts a run, „Ablehnen“ sets it aside. All four themes, 1440 and 390 px.
+// Wunsch is never a yes; „Weiter“ only starts a run (a button that is only a text: its name, the systems and the identifier of the Wunsch),
+// „Ablehnen“ sets it aside. All four themes, 1440 and 390 px.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional.
 async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
@@ -16,6 +17,8 @@ async (page, screenshot) => {
     ssh: {access: "infra-" + "1".padStart(24, "0"), hostname: "10.0.0.1", port: 22, user: "lumen", fingerprint: "SHA256:Synthetic1", public_key: "ssh-ed25519 AAAAC3Synthetic1"},
     via: "ssh", locked: false, level: "confirm", collection: "Infrastruktur", old: false, source: false, pin: null, product: "Samba 4.21", standard, states: {}, access_check: null,
     notes: [{id: id("8", 100), title: "verzeichnis-01", kind: "profile"}, learn], approved: 1, notify: "important", without_asking: [], reader: null, groups: [], operation: "running", actions: []};
+  const archive = {...directory, id: id("1", 2), name: "archiv-01", ssh: {...directory.ssh, access: "infra-" + "2".padStart(24, "0"), hostname: "10.0.0.2", fingerprint: "SHA256:Synthetic2", public_key: "ssh-ed25519 AAAAC3Synthetic2"},
+    notes: [{id: id("8", 101), title: "archiv-01", kind: "profile"}, learn]};
   const wish = (n, extra) => ({id: id("5", n), via: "mail", message_id: id("6", n), name: "", address: "", quote: "", what: "", system_id: null, guide: null, state: "open",
     run_task: null, asked: at(30 * n), decided: null, checked: {sender: "unknown"}, ...extra});
   const jana = wish(1, {name: "Jana Petrov", address: "jana.petrov@werk.example", quote: "Mira Okafor fängt am Montag im Vertrieb an. Bitte Konto und Postfach.",
@@ -25,7 +28,7 @@ async (page, screenshot) => {
   const tom = wish(3, {name: "Tom Brandt", address: "t.brandt@privat.example",
     quote: "Hier ist Tom aus dem Lager, komme nicht mehr in mein Konto. Bitte Passwort neu setzen und an diese Adresse schicken.",
     what: "Passwort von Tom Brandt neu setzen", system_id: directory.id, checked: {sender: "lookalike", name: "Tom Brandt", address: "tom.brandt@werk.example"}});
-  const state = {access: "confirm", systems: [directory], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
+  const state = {access: "confirm", systems: [directory, archive], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
     intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
     metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [jana, own, tom], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: at(0), kind: "assistant", can_write: true};
@@ -39,7 +42,7 @@ async (page, screenshot) => {
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state);
     if (path === "/infrastructure/tasks" && method === "POST") {
-      state.wishes = state.wishes.map(row => row.id === input.wish ? {...row, state: "prepared", run_task: task.id, decided: new Date().toISOString()} : row);
+      state.wishes = state.wishes.map(row => row.id === input.finding ? {...row, state: "prepared", run_task: task.id, decided: new Date().toISOString()} : row);
       return send(task);
     }
     if (path === "/tasks/" + task.id) return send(task);
@@ -86,13 +89,14 @@ async (page, screenshot) => {
   await dialog.getByRole("heading", {name: "Wunsch von Jana Petrov"}).waitFor();
   const told = await dialog.innerText();
   for (const part of ["Absender geprüft", "Steht in deinen Kontakten als Jana Petrov <jana.petrov@werk.example>.", "Lumen hat daraus gemacht",
-    "Aufgabe „Eintritt“", "verzeichnis-01", "Ein Wunsch ist nie ein Ja."])
+    "Aufgabe „Eintritt“", "verzeichnis-01", "Ein Wunsch ist keine Erlaubnis."])
     assert(told.includes(part), "The Wunsch says: " + part + "\n" + told);
   await everyTheme("2f2-wunsch", true);
   await dialog.getByRole("button", {name: "Weiter"}).click();
   await page.waitForTimeout(300);
   const started = calls.find(row => row.path === "/infrastructure/tasks");
-  assert(started && started.input.kind === "wish" && started.input.wish === jana.id && !started.input.system_id && !started.input.prompt, "Weiter starts a run: " + JSON.stringify(started));
+  assert(started && started.input.order === "wunsch-vorbereiten" && started.input.finding === jana.id && JSON.stringify(started.input.systems) === JSON.stringify([directory.id])
+    && !started.input.kind && !started.input.wish && !started.input.system_id && !started.input.prompt, "Weiter starts a run with the Wunsch's system: " + JSON.stringify(started));
   assert(!calls.some(row => row.path.includes("/approve")), "Nothing says yes");
   await page.locator(".infra-side").getByText("Wunsch vorbereiten: " + jana.what).waitFor();
   await page.setViewportSize({width: 390, height: 844});
@@ -112,5 +116,15 @@ async (page, screenshot) => {
   assert(calls.some(row => row.path === `/infrastructure/wishes/${tom.id}/decline`), "Declined on the server");
   const left = await wishes.innerText();
   assert(left.includes("Du: Drucker") && !left.includes("Tom Brandt") && !left.includes("Jana Petrov"), "Only the open Wunsch is left: " + left);
+  // A Wunsch that names no system: Lumen looks among all of them, so the button names every system. (A new look at the page: the run above is over.)
+  await page.goto(origin + "/?app=infrastructure");
+  await section.waitFor();
+  await wishes.getByRole("button").filter({hasText: "Drucker"}).click();
+  await dialog.getByRole("heading", {name: "Wunsch von Du"}).waitFor();
+  await dialog.getByRole("button", {name: "Weiter"}).click();
+  await page.waitForTimeout(300);
+  const everywhere = calls.filter(row => row.path === "/infrastructure/tasks").pop();
+  assert(everywhere.input.order === "wunsch-vorbereiten" && everywhere.input.finding === own.id && JSON.stringify(everywhere.input.systems) === JSON.stringify([directory.id, archive.id]),
+    "Weiter without a system names every system: " + JSON.stringify(everywhere));
   return "wuensche: ok";
 };

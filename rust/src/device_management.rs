@@ -345,7 +345,11 @@ pub(crate) async fn bridge_devices(
             row
         })
         .collect();
-    for device in own.into_iter().filter(|d| d["revoked"] != true) {
+    // Keep expired phones off the desktop management list without disconnecting them.
+    for device in own
+        .into_iter()
+        .filter(|d| d["revoked"] != true && d["session_active"] != false)
+    {
         let index = match rows.iter().position(|r| r["id"] == device["id"]) {
             Some(index) => index,
             None => {

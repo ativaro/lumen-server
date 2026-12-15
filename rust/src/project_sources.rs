@@ -10,7 +10,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sqlx::types::Json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub(crate) async fn search(
@@ -42,8 +42,7 @@ pub(crate) async fn search_values(
     lookup(tx, kind, query, after, category).await
 }
 
-/// The same search over everything that has a name here: also projects, Inbox tasks and appointments, which Chat
-/// links to but a project does not take as material.
+/// The same name lookup for project materials and Chat links.
 pub(crate) async fn lookup(
     tx: &mut RequestTransaction,
     kind: &str,
@@ -51,38 +50,310 @@ pub(crate) async fn lookup(
     after: i64,
     category: &str,
 ) -> Result<Value, ApiError> {
-    let required = match kind {
-        "project" => "projects",
-        "inbox_task" | "event" | "mail" => "inbox",
-        "recording" => "audio",
-        "code" => "code",
-        "system" | "incident" => "infrastructure",
-        "bookmark" => "bookmarks",
-        "household" => "household",
-        _ => area(kind)?,
-    };
     if !(0..=5000).contains(&after) {
         return Err(invalid());
     }
-    if query.chars().count() > 200
-        || !matches!(category, "all" | "results")
-        || (category == "results" && !matches!(kind, "task" | "project_task"))
+    let rows = matching(
+        tx,
+        &[kind],
+        MatchPage {
+            query,
+            offset: after,
+            most: 51,
+            category,
+            text: MatchText::Name,
+            from: None,
+            to: None,
+            task_origin: None,
+        },
+    )
+    .await?;
+    let next = (rows.len() > 50).then_some(after + 50);
+    let items: Vec<Value> = rows
+        .into_iter()
+        .take(50)
+        .map(|mut row| {
+            row.as_object_mut().unwrap().retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "title" | "updated" | "task_kind" | "kind"
+                )
+            });
+            crate::drive::public_row(Json(row))
+        })
+        .collect();
+    Ok(json!({"items":items,"next_offset":next}))
+}
+
+/// The shared metadata search: the browser and the existing agent search use the same rows and filters.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchText {
+    Name,
+    Words,
+    Ranked,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MatchPage<'a> {
+    pub query: &'a str,
+    pub offset: i64,
+    pub most: i64,
+    pub category: &'a str,
+    pub text: MatchText,
+    pub from: Option<&'a str>,
+    pub to: Option<&'a str>,
+    /// Common search tasks pass the same source and app fences as their detail reader.
+    pub task_origin: Option<&'a str>,
+}
+
+pub(crate) async fn matching(
+    tx: &mut RequestTransaction,
+    kinds: &[&str],
+    page: MatchPage<'_>,
+) -> Result<Vec<Value>, ApiError> {
+    if page.offset < 0 || !(1..=51).contains(&page.most) {
+        return Err(invalid());
+    }
+    if page.text != MatchText::Ranked {
+        return visible(tx, kinds, page).await;
+    }
+    // As in the original project search, rank the newest 5000 readable rows, not just a
+    // literal-match page. Partial and related words must reach the existing Ranking.
+    let mut rows = visible(
+        tx,
+        kinds,
+        MatchPage {
+            offset: 0,
+            most: 5000,
+            ..page
+        },
+    )
+    .await?;
+    let query = page.query.to_owned();
+    let (offset, most) = (page.offset as usize, page.most as usize);
+    tokio::task::spawn_blocking(move || {
+        let mut ranking = lumen_memory::Ranking::new(&query);
+        for (index, row) in rows.iter().enumerate() {
+            let title = row["title"].as_str().unwrap_or_default();
+            let text = row["text"].as_str().unwrap_or_default();
+            let id: Uuid = row["id"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?;
+            let updated = row["updated"]
+                .as_str()
+                .ok_or_else(invalid)?
+                .parse::<jiff::Timestamp>()
+                .map_err(|_| invalid())?;
+            // Ranking deduplicates equal text; distinct resources must remain distinct.
+            let text = format!("{text}\n{}", id.simple());
+            ranking.push(
+                index,
+                title,
+                &text,
+                updated.as_microsecond() as f64 / 1_000_000.0,
+                false,
+            );
+        }
+        Ok(ranking
+            .ordered(None, &[], false)
+            .into_iter()
+            .skip(offset)
+            .take(most)
+            .map(|index| {
+                let mut row = rows[index].take();
+                row["text"] = json!(
+                    row["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(200)
+                        .collect::<String>()
+                );
+                row
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Die Suche konnte nicht verarbeitet werden.",
+        )
+    })?
+}
+
+async fn visible(
+    tx: &mut RequestTransaction,
+    kinds: &[&str],
+    page: MatchPage<'_>,
+) -> Result<Vec<Value>, ApiError> {
+    if page.task_origin.is_none() || !kinds.contains(&"task") {
+        return matching_page(tx, kinds, page).await;
+    }
+    let mut offset = 0;
+    let mut skipped = 0;
+    let mut found = Vec::new();
+    loop {
+        let candidates = matching_page(tx, kinds, MatchPage { offset, ..page }).await?;
+        let more = candidates.len() == page.most as usize;
+        offset += candidates.len() as i64;
+        let ids: Vec<Uuid> = candidates
+            .iter()
+            .filter(|row| row["kind"] == "task")
+            .filter_map(|row| row["id"].as_str()?.parse().ok())
+            .collect();
+        let visible = crate::task_api::page(
+            tx,
+            &ids,
+            page.task_origin.unwrap(),
+            crate::task_read::Columns::Id,
+        )
+        .await?;
+        let allowed: HashSet<String> = ids
+            .into_iter()
+            .zip(visible)
+            .filter(|(_, row)| row.is_some())
+            .map(|(id, _)| id.to_string())
+            .collect();
+        for row in candidates {
+            if row["kind"] == "task" && !row["id"].as_str().is_some_and(|id| allowed.contains(id)) {
+                continue;
+            }
+            if skipped < page.offset {
+                skipped += 1;
+                continue;
+            }
+            found.push(row);
+            if found.len() == page.most as usize {
+                return Ok(found);
+            }
+        }
+        if !more {
+            return Ok(found);
+        }
+    }
+}
+
+async fn matching_page(
+    tx: &mut RequestTransaction,
+    kinds: &[&str],
+    page: MatchPage<'_>,
+) -> Result<Vec<Value>, ApiError> {
+    if page.offset < 0
+        || !(1..=if page.text == MatchText::Ranked {
+            5000
+        } else {
+            51
+        })
+            .contains(&page.most)
+        || page.query.chars().count() > 200
+        || kinds.is_empty()
+        || !matches!(page.category, "all" | "results")
+        || (page.category == "results" && kinds.iter().any(|kind| *kind != "task"))
     {
         return Err(invalid());
     }
     let grants = tx.project_resource_grants().await?;
     let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|s| s == area));
-    let mobile_files =
-        matches!(tx.session.device, Device::Mobile(_)) && matches!(kind, "file" | "folder");
-    if (mobile_files && !allowed("photos") && !allowed("drive"))
-        || (!mobile_files && !allowed(required))
-    {
-        return Err(ApiError(
-            StatusCode::FORBIDDEN,
-            "Diese Gerätefähigkeit ist nicht freigegeben.",
-        ));
+    let mut sql = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT hit || jsonb_build_object('text',left(coalesce(hit->>'text',''),",
+    );
+    sql.push(if page.text == MatchText::Ranked {
+        // The old project-task ranking searched the project name plus 20000 note characters.
+        "CASE WHEN hit->>'kind'='project_task' THEN char_length(hit->>'project')+20001 ELSE 20000 END"
+    } else {
+        "200"
+    })
+    .push(")) FROM (");
+    for (at, kind) in kinds.iter().enumerate() {
+        let required = match *kind {
+            "project" => "projects",
+            "inbox_task" | "event" | "mail" => "inbox",
+            "recording" => "audio",
+            "code" => "code",
+            "system" | "incident" => "infrastructure",
+            "bookmark" => "bookmarks",
+            "household" => "household",
+            _ => area(kind)?,
+        };
+        let mobile_files =
+            matches!(tx.session.device, Device::Mobile(_)) && matches!(*kind, "file" | "folder");
+        if (mobile_files && !allowed("photos") && !allowed("drive"))
+            || (!mobile_files && !allowed(required))
+        {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Diese Gerätefähigkeit ist nicht freigegeben.",
+            ));
+        }
+        if at > 0 {
+            sql.push(" UNION ALL ");
+        }
+        sql.push("SELECT to_jsonb(r)||jsonb_build_object('kind',")
+            .push_bind((*kind).to_owned())
+            .push("::text) AS hit,r.id,r.title,r.updated FROM (")
+            .push(selection(kind)?);
+        if *kind == "task" && page.task_origin.is_some() {
+            sql.push(" AND NOT photo_background AND kind<>'memory_learning' AND ")
+                .push(crate::task_read::not_trashed!("tasks"));
+        }
+        if mobile_files {
+            sql.push(if *kind == "file" {
+                " AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN "
+            } else {
+                " AND CASE WHEN lumen_photo_contains(data_owner,id) THEN "
+            });
+            sql.push_bind(allowed("photos"))
+                .push(" ELSE ")
+                .push_bind(allowed("drive"))
+                .push(" END");
+        }
+        sql.push(") r");
     }
-    let selection = match kind {
+    sql.push(") found WHERE ");
+    match page.text {
+        MatchText::Words => {
+            sql.push("concat_ws(E'\\n',title,hit->>'text') ILIKE ALL(")
+                .push_bind(crate::search::patterns(page.query))
+                .push(")");
+        }
+        MatchText::Name => {
+            sql.push("strpos(lower(title),lower(")
+                .push_bind(page.query)
+                .push("))>0");
+        }
+        MatchText::Ranked => {
+            sql.push("TRUE");
+        }
+    }
+    if page.category == "results" {
+        sql.push(" AND hit->>'task_kind' IN ('analysis','research','photo_analyze')");
+    }
+    if let Some(from) = page.from {
+        sql.push(" AND updated>=")
+            .push_bind(from)
+            .push("::timestamptz");
+    }
+    if let Some(to) = page.to {
+        sql.push(" AND updated<")
+            .push_bind(to)
+            .push("::timestamptz");
+    }
+    sql.push(" ORDER BY updated DESC,id,hit->>'kind' LIMIT ")
+        .push_bind(page.most)
+        .push(" OFFSET ")
+        .push_bind(page.offset);
+    let rows = sql
+        .build_query_scalar::<Json<Value>>()
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+fn selection(kind: &str) -> Result<&'static str, ApiError> {
+    Ok(match kind {
         "note" => "SELECT id,title,updated FROM documents WHERE kind='note' AND NOT deleted",
         "file" => {
             "SELECT id,name AS title,updated FROM files WHERE purpose='user' AND current AND NOT trashed"
@@ -91,15 +362,17 @@ pub(crate) async fn lookup(
             "SELECT id,name AS title,created AS updated FROM file_folders WHERE NOT trashed"
         }
         "url" => "SELECT id,title,updated FROM project_web_links",
-        "project" => "SELECT id,title,updated FROM project_collections WHERE NOT archived",
+        "project" => {
+            "SELECT id,title,updated,notes AS text,left(notes,200) AS notes FROM project_collections WHERE NOT archived"
+        }
         "inbox_task" => {
-            "SELECT id,title,updated FROM inbox_tasks WHERE NOT trashed AND state='ready'"
+            "SELECT id,title,updated,done,due FROM inbox_tasks WHERE NOT trashed AND state='ready'"
         }
         "event" => {
-            "SELECT id,payload->>'title' AS title,updated FROM inbox_calendar_events WHERE payload->>'_trashed' IS DISTINCT FROM 'true'"
+            "SELECT e.id,e.payload->>'title' AS title,e.updated,concat_ws(E'\n',e.payload->>'description',e.payload->>'location',(SELECT string_agg(person,', ') FROM jsonb_array_elements_text(coalesce(e.payload->'attendees','[]'::jsonb)) person)) AS text,e.calendar_id,e.payload->>'start' AS start,c.title AS calendar FROM inbox_calendar_events e JOIN inbox_calendars c ON c.id=e.calendar_id WHERE e.payload->>'_trashed' IS DISTINCT FROM 'true'"
         }
         "mail" => {
-            "SELECT m.id,coalesce(m.metadata->>'subject','') AS title,m.created AS updated FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked"
+            "SELECT m.id,coalesce(m.metadata->>'subject','') AS title,m.created AS updated,concat_ws(E'\n',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') AS text,m.metadata->>'sender' AS sender,m.account_id,m.folder,m.uid,m.validity::text AS validity FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked"
         }
         "recording" => "SELECT id,title,updated FROM audio_records WHERE NOT archived",
         "code" => "SELECT id,title,updated FROM code_library WHERE NOT archived",
@@ -111,12 +384,12 @@ pub(crate) async fn lookup(
         "household" => "SELECT id,title,updated FROM household WHERE NOT archived",
         "task" => {
             concat!(
-                "SELECT id,title,updated,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed AND ",
+                "SELECT id,title,updated,prompt AS text,kind AS task_kind FROM tasks WHERE kind!='assistant' AND NOT dismissed AND ",
                 crate::task_read::listed!("tasks")
             )
         }
         "project_task" => {
-            "SELECT id,title,updated,kind AS task_kind FROM project_items WHERE kind NOT IN ('project','initiative') AND NOT archived"
+            "SELECT i.id,i.title,i.updated,i.kind AS task_kind,concat_ws(E'\n',p.title,i.notes) AS text,left(i.notes,200) AS notes,i.project_id,p.title AS project,i.done,i.due FROM project_items i JOIN project_collections p ON p.id=i.project_id WHERE i.kind NOT IN ('project','initiative') AND NOT i.archived AND NOT p.archived"
         }
         "conversation" => {
             concat!(
@@ -126,43 +399,7 @@ pub(crate) async fn lookup(
             )
         }
         _ => return Err(invalid()),
-    };
-    let mut sql = sqlx::QueryBuilder::<sqlx::Postgres>::new("SELECT to_jsonb(r) FROM (");
-    sql.push(selection);
-    if mobile_files {
-        sql.push(if kind == "file" {
-            " AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN "
-        } else {
-            " AND CASE WHEN lumen_photo_contains(data_owner,id) THEN "
-        });
-        sql.push_bind(allowed("photos"))
-            .push(" ELSE ")
-            .push_bind(allowed("drive"))
-            .push(" END");
-    }
-    sql.push(") r WHERE strpos(lower(title),lower(")
-        .push_bind(query)
-        .push("))>0");
-    if category == "results" {
-        sql.push(" AND task_kind IN ('analysis','research','photo_analyze')");
-    }
-    sql.push(" ORDER BY updated DESC,id LIMIT 51 OFFSET ")
-        .push_bind(after);
-    let rows = sql
-        .build_query_scalar::<Json<Value>>()
-        .fetch_all(tx.connection())
-        .await?;
-    let next = (rows.len() > 50).then_some(after + 50);
-    let items = rows
-        .into_iter()
-        .take(50)
-        .map(|row| {
-            let mut row = crate::drive::public_row(row);
-            row["kind"] = json!(kind);
-            row
-        })
-        .collect::<Vec<_>>();
-    Ok(json!({"items":items,"next_offset":next}))
+    })
 }
 
 pub(crate) fn area(kind: &str) -> Result<&'static str, ApiError> {
@@ -250,7 +487,7 @@ pub(crate) async fn resolve(
         (
             "project_task",
             "projects",
-            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'done',done,'archived',archived,'revision',revision,'project_id',project_id,'state',CASE WHEN done THEN 'completed' ELSE coalesce((SELECT state FROM lumen_project_run_states(project_id) WHERE item_id=project_items.id),'open') END) FROM project_items WHERE id=ANY($1) AND kind!='project'",
+            "SELECT id,jsonb_build_object('id',id,'title',title,'kind',kind,'done',done,'archived',archived,'revision',revision,'project_id',project_id,'state',CASE WHEN done THEN 'completed' ELSE 'open' END) FROM project_items WHERE id=ANY($1) AND kind!='project'",
         ),
         (
             "project",
@@ -266,6 +503,16 @@ pub(crate) async fn resolve(
             "event",
             "inbox",
             "SELECT e.id,jsonb_build_object('id',e.id,'title',e.payload->>'title','start',e.payload->'start','calendar_id',e.calendar_id,'calendar',c.title) FROM inbox_calendar_events e JOIN inbox_calendars c ON c.id=e.calendar_id WHERE e.id=ANY($1) AND e.payload->>'_trashed' IS DISTINCT FROM 'true'",
+        ),
+        (
+            "contact",
+            "inbox",
+            "SELECT id,jsonb_build_object('id',id,'title',payload->>'name') FROM inbox_contacts WHERE id=ANY($1) AND payload->>'trashed' IS DISTINCT FROM 'true'",
+        ),
+        (
+            "mail_draft",
+            "inbox",
+            "SELECT d.id,jsonb_build_object('id',d.id,'title',d.subject) FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id WHERE d.id=ANY($1) AND NOT a.revoked AND d.state<>'declined'",
         ),
         (
             "mail",
@@ -290,7 +537,7 @@ pub(crate) async fn resolve(
         (
             "incident",
             "infrastructure",
-            "SELECT id,jsonb_build_object('id',id,'title',title,'done',state='closed') FROM infrastructure_incidents WHERE id=ANY($1)",
+            "SELECT id,card FROM lumen_chat_incidents($1)",
         ),
         (
             "bookmark",

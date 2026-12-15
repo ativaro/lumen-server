@@ -29,8 +29,7 @@ RUST = Path(__file__).resolve().parents[1] / "rust/src"
 
 # Every way a task begins, and whether the person watches it run. A new way is a new line here, with its reason.
 INSERTS = {
-    "task_create.rs": 1,       # the one door of conversations: classified per caller by `Start` (below)
-    "project_runs.rs": 1,      # a project's own run: its caller says by `Start`
+    "task_create.rs": 2,       # the one door of conversations, and `queue` (a project question, a saved tool, a flow step): classified per caller by `Start` (below)
     "routine_jobs.rs": 1,      # a routine's clock, an event, a webhook, „Jetzt ausführen“: nobody watches
     "memory_learning.rs": 1,   # the learning pass: no tools, Lumen's own
     "inbox_calendar.rs": 1,    # a mail analysis: no tools; she asked for it, or Lumen checks the mail that arrived (`Start`)
@@ -57,7 +56,6 @@ STARTS = {
     "infrastructure.rs": (1, 2),          # the question she types in the app / a button of the app, the schedule and the window of a Dauerfreigabe
     "infrastructure_metrics.rs": (0, 1),  # a threshold breach and an event a system sends: both here, nobody watches
     "infrastructure_incidents.rs": (0, 1),  # the report of a closed Störfall
-    "project_runs.rs": (1, 2),            # the click on „Ausführen“ (a repeat inherits) / the project's schedule
     "task_rerun.rs": (1, 1),              # „Wiederholen“: the same kind of start as the original
     "project_question.rs": (1, 0),        # a question in a project conversation
     "chat.rs": (1, 0),                    # „@Lumen“ in a chat and „Nur ich“: the question she writes, browser only (`chat::begin`)
@@ -89,7 +87,7 @@ def test_every_way_a_task_begins_is_classified():
     person, clock = counted(r"Start::Person\b"), counted(r"Start::Clock\b")
     assert {name: (person.get(name, 0), clock.get(name, 0)) for name in set(person) | set(clock)} == STARTS
     # A repeat of what she asked for and nobody watched stays unwatched: the two places that repeat, and `mark`.
-    assert counted(r"Start::Unwatched\b") == {"task_create.rs": 1, "task_rerun.rs": 1, "project_runs.rs": 1}
+    assert counted(r"Start::Unwatched\b") == {"task_create.rs": 1, "task_rerun.rs": 1}
     # Every way a task begins says who begins it, or is a job of hers that keeps the default.
     assert set(INSERTS) - set(STARTS) == BY_DEFAULT
     # Nothing but the creation of a task writes `watched` and `asked` (`mark`, from the one `Start`), and no insert names them.
@@ -123,13 +121,14 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     """The conversation of the desktop application sends the person's own key (`devices.seat_hash`, issued when she
     pairs); a program holds only the device token. One route takes the key, and nothing but the creation reads it."""
     # The sites that take the key: the task route (its input and its admission), the check of the task's model, and the
-    # shared receiver of task decisions (a device session says yes only with her own key: `person_key`). Nothing else.
+    # shared receiver of task decisions (a device session says yes only with her own key: `person_key`).
+    # On desktop the profile shows the role only with the person's key and grants nothing on that basis.
     code = lambda pattern: {name: n for name, n in counted(pattern).items() if name != "tests.rs"}  # the contract test is no route
     assert code(r"\bbegin_seat\(") == {"access.rs": 1, "notes.rs": 1, "provider_models.rs": 1,
                                            "task_approvals.rs": 1, "task_create.rs": 1}, "a route that takes the desktop key"
     assert code(r"task_approvals::receiver\(") == {"proposal_api.rs": 3, "proposal_decision.rs": 1,
                                                    "service_decision.rs": 1, "tool_approval.rs": 1}
-    assert code(r"\bperson_key\(") == {"access.rs": 1, "auth_pairing.rs": 1, "task_approvals.rs": 1}
+    assert code(r"\bperson_key\(") == {"access.rs": 1, "api.rs": 1, "auth_pairing.rs": 1, "task_approvals.rs": 1}
     # ...and the routes that confirm, release or send for her through a device or an app session of her desktop ask
     # for it first (`task_approvals::needs_key`): the two decisions of the bridge, the proposals of the Code app, the
     # release of a mail draft and the approval of a calendar change. A new such route is a new line here.
@@ -210,6 +209,7 @@ def test_a_member_who_asks_in_a_shared_bestand_gets_only_what_belongs_to_both(is
 
     owner, user = account()
     member, who = account()
+    owner.post("/api/infrastructure/shares", json=dict(email=who["email"], role="change")).raise_for_status()
     asked = infrastructure_task(user, initiator_id=who["id"])
     assert asked["actor_id"] == user["id"] and asked["initiator_id"] == who["id"] and asked["watched"] is True
     offered = names(asked)
@@ -315,17 +315,16 @@ def run_of(identity):
         return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *", (identity,)).fetchone()
 
 
-def test_a_run_of_a_project_reads_only_its_project_and_a_member_none_of_the_owners(isolated_database):
-    from test_project_identity import collection, create, save
+def test_a_project_conversation_reads_only_its_project_and_a_member_none_of_the_owners(isolated_database):
+    from test_project_chat import setup, start
+    from test_project_identity import collection
     from test_tool_rights import infrastructure_task
 
-    owner, user = account()
-    project, other = collection(owner), collection(owner)
-    initiative = create(owner, project["id"], project["id"], "Plan")
-    item = save(owner, project["id"], create(owner, project["id"], initiative["id"], "Research", "research"), goal="Lies.").json()
-    made = owner.post(f"/api/projects/{project['id']}/items/{item['id']}/runs", json=dict(revision=item["revision"], request_id=str(uuid4())))
+    owner, user, project, _ = setup()
+    other = collection(owner)
+    made = start(owner, project)
     assert made.status_code == 200, made.text
-    run = run_of(made.json()["id"])
+    run = run_of(made.json()["task"]["id"])
     assert run["watched"] is True
     shared_only = {name for name, spec in tool_dispatch.TOOLS.items() if spec.get("shared")}
     assert names(run) <= shared_only and "lumen_project_read" in names(run)
@@ -334,6 +333,8 @@ def test_a_run_of_a_project_reads_only_its_project_and_a_member_none_of_the_owne
     status, text = refused(run, "lumen_project_read", {"project_id": other["id"]})
     assert status == 403 and "gehört nicht zu diesem Gespräch" in text
     # A member's question in someone's Bestand has no project at all.
-    member = infrastructure_task(user, initiator_id=uuid4())
+    _, who = account()
+    owner.post("/api/infrastructure/shares", json=dict(email=who["email"], role="change")).raise_for_status()
+    member = infrastructure_task(user, initiator_id=who["id"])
     status, text = refused(member, "lumen_project_read", {"project_id": project["id"]})
     assert status == 403 and "Mitglied" in text

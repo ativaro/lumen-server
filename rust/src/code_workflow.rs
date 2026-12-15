@@ -115,7 +115,7 @@ pub(crate) async fn project_snapshot(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<Value, ApiError> {
-    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'kind',i.kind,'done',i.done,'task_id',CASE WHEN i.kind!='manual' THEN r.id ELSE NULL END,'state',CASE WHEN i.kind='manual' THEN CASE WHEN i.done THEN 'completed' ELSE 'open' END ELSE coalesce(r.state,'open') END) FROM project_items i LEFT JOIN LATERAL (SELECT id,state FROM lumen_project_run_states(i.project_id) WHERE item_id=i.id) r ON true WHERE i.project_id=$1 AND i.kind NOT IN ('project','initiative') AND NOT i.archived ORDER BY i.id").bind(id).fetch_all(tx.connection()).await?;
+    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',i.id,'kind',i.kind,'done',i.done,'task_id',NULL,'state',CASE WHEN i.done THEN 'completed' ELSE 'open' END) FROM project_items i WHERE i.project_id=$1 AND i.kind NOT IN ('project','initiative') AND NOT i.archived ORDER BY i.id").bind(id).fetch_all(tx.connection()).await?;
     let rows = rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
     let completed = !rows.is_empty() && rows.iter().all(|v| v["state"] == "completed");
     let rows = Value::Array(rows);

@@ -5,10 +5,29 @@ import { tr } from "./i18n";
 type State = {id: string; offset: number; size: number};
 const chunkSize = 4 * 1024 ** 2;
 
+/** The server forgets the session. While the part that was stopped is still being written it answers 409 (busy):
+ *  then it is asked again a few times. Gone already (404) is as good as forgotten. */
+async function letGo(session: string) {
+  for (let turn = 0; turn < 6; turn++) {
+    try { await api(`/drive/uploads/${session}`, undefined, "DELETE"); return true; }
+    catch (error) {
+      const status = (error as {status?: number}).status;
+      if (status === 404) return true;
+      if (status !== 409) return false;
+      await new Promise(done => setTimeout(done, 300));
+    }
+  }
+  return false;
+}
+
+/** `signal` calls the upload off: what the server holds of it is let go (it is not left to be gone on with), and
+ *  nothing is finished. Once the last part is there and the file is being finished, it is no more called off. */
 export async function uploadDrive<T>(file: File, account: string, folder: string | null,
-  previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void): Promise<T> {
+  previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void,
+  signal?: AbortSignal): Promise<T> {
   const hash = await createSHA256(); hash.init();
   for (let offset = 0; offset < file.size; offset += chunkSize) {
+    signal?.throwIfAborted();
     hash.update(new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer()));
     progress(0, file.size);
   }
@@ -21,22 +40,32 @@ export async function uploadDrive<T>(file: File, account: string, folder: string
   let requestId = localStorage.getItem(pendingKey);
   if (!requestId) { requestId = crypto.randomUUID(); localStorage.setItem(pendingKey, requestId); }
 
-  let state = await api<State>("/drive/uploads/" + requestId, {
-    folder, name: file.name, size: file.size, sha256,
-    mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
-    replaces: previous?.id ?? null, revision: previous?.revision ?? null,
-  });
-  while (state.offset < file.size) {
-    progress(state.offset, file.size);
-    const end = Math.min(state.offset + chunkSize, file.size);
-    const response = await fetch(`/api/drive/uploads/${state.id}?offset=${state.offset}`, {
-      method: "PUT", headers: {"Content-Type": "application/octet-stream", "X-Lumen-CSRF": csrf},
-      body: file.slice(state.offset, end),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(tr(result.detail || "Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."));
-    if (result.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
-    state = result;
+  let state: State, session: string | undefined;
+  try {
+    state = await api<State>("/drive/uploads/" + requestId, {
+      folder, name: file.name, size: file.size, sha256,
+      mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
+      replaces: previous?.id ?? null, revision: previous?.revision ?? null,
+    }, undefined, signal);
+    session = state.id;
+    while (state.offset < file.size) {
+      progress(state.offset, file.size);
+      const end = Math.min(state.offset + chunkSize, file.size);
+      const response = await fetch(`/api/drive/uploads/${state.id}?offset=${state.offset}`, {
+        method: "PUT", headers: {"Content-Type": "application/octet-stream", "X-Lumen-CSRF": csrf},
+        body: file.slice(state.offset, end), signal,
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(tr(result.detail || "Übertragung unterbrochen. Dieselbe Datei erneut auswählen, um fortzusetzen."));
+      if (result.offset !== end) throw new Error(tr("Ungültiger Übertragungsstand."));
+      state = result;
+    }
+    signal?.throwIfAborted();
+  } catch (error) {
+    // Called off: the part that is there is of no use to anyone. Without an answer from the server it stays, and the
+    // same file goes on from it.
+    if (signal?.aborted && session && await letGo(session)) localStorage.removeItem(pendingKey);
+    throw error;
   }
   progress(file.size, file.size);
   const saved = await api<T>(`/drive/uploads/${state.id}/finish`, {});

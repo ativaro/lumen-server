@@ -76,7 +76,7 @@ def test_a_yes_takes_exactly_the_stored_step_and_zuruecknehmen_restores_the_old_
     assert row["title"] == "Zählertausch" and row["body"] == "Donnerstag 10 Uhr" and not row["deleted"]
     assert "Von Lumen" in (row["note_path"] or "")
     told = notice(user, note)
-    assert told["kind"] == "result" and told["body"] == "Mit deinem Ja erledigt." and told["origin"]["kind"] == "act"
+    assert told["kind"] == "result" and told["body"] == "Mit deiner Erlaubnis erledigt." and told["origin"]["kind"] == "act"
     assert told["read"] and told["resolved"]
     assert client.post(f"/api/acts/{note}/decision", json=dict(allow=True)).status_code == 409
     back = client.post(f"/api/acts/{note}/undo")

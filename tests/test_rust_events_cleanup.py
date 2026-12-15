@@ -7,7 +7,7 @@ from test_chat import group
 from test_chat_lumen import person
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_chat_watch import watching, write
-from test_rust_routine_scheduler import clock as clock, probe as probe, ready
+from test_rust_routine_scheduler import clock as clock, ready
 
 # Read later: the history of a file and of a run, the device sync, the trail of a project.
 READ_LATER = ("file.created", "folder.created", "task.changed", "document.changed", "project.capture")

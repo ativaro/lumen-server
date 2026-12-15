@@ -15,6 +15,11 @@ pub trait Observer {
     type Error: From<Error>;
     async fn check(&self) -> Result<(), Self::Error>;
     async fn text(&self, text: &str) -> Result<(), Self::Error>;
+    /// A provider's transient notice, separate from the public history.
+    /// Any displayed text must be masked by the owner of the exchange.
+    async fn provider_retry(&self, _next: Option<(i64, &str)>) -> Result<(), Self::Error> {
+        Ok(())
+    }
     async fn messages(&self, _messages: &Value) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -238,7 +243,34 @@ fn provider_message(info: &Value) -> Value {
     {
         data["statusCode"] = json!(status);
     }
-    json!({"info":{"role":"assistant","error":{"name":name,"data":data}},"parts":[]})
+    let mut error = json!({"name":name,"data":data});
+    // Only preserve the normalized categories produced by V2. Never copy an
+    // upstream error object, its message, or an arbitrary category string.
+    if let Some(kind @ ("auth" | "quota" | "busy" | "model" | "failed" | "interrupted")) =
+        info["error"]["lumen_v2"].as_str()
+    {
+        error["lumen_v2"] = json!(kind);
+    }
+    json!({"info":{"role":"assistant","error":error},"parts":[]})
+}
+
+// V2 has no completion stream. Insert one early read without shifting the
+// regular two-tick cadence for slower replies or polling faster while waiting.
+#[derive(Default)]
+struct V2Poll {
+    started: bool,
+    regular: Option<Instant>,
+}
+
+impl V2Poll {
+    fn next(&mut self, now: Instant, waiting: bool) -> Instant {
+        let regular = now + Duration::from_millis(200);
+        if !std::mem::replace(&mut self.started, true) && !waiting {
+            self.regular = Some(regular);
+            return now + Duration::from_millis(10);
+        }
+        self.regular.take().unwrap_or(regular)
+    }
 }
 
 /// One prompt to `session` and its final assistant message.
@@ -263,6 +295,8 @@ pub async fn response<O: Observer>(
 ) -> Result<Value, O::Error> {
     let deadline = deadline.into();
     let parent = payload["messageID"].as_str().map(str::to_owned);
+    // V2 reports completion through idle records, not the V1 SSE stream.
+    let streaming = streaming && !engine.is_v2();
     let mut stream = if streaming {
         guarded(observer, deadline, engine.events()).await?
     } else {
@@ -276,6 +310,7 @@ pub async fn response<O: Observer>(
     let mut previous = String::new();
     let mut last_text = Instant::now() - Duration::from_millis(75);
     let mut next_poll = Instant::now();
+    let mut v2_poll = V2Poll::default();
     let mut idle_since = None;
     let mut reconnect = Instant::now() + Duration::from_secs(1);
     guarded(observer, deadline, async {
@@ -296,10 +331,12 @@ pub async fn response<O: Observer>(
             last_text = Instant::now();
         }
         if Instant::now() >= next_poll {
-            let value = guarded(observer, deadline, async {
-                engine.messages(session, engine.page).await?.json()
-            })
-            .await?;
+            let (value, retry) = guarded(observer, deadline, engine.reply_page(session)).await?;
+            if engine.is_v2() {
+                observer
+                    .provider_retry(retry.as_ref().map(|(at, message)| (*at, message.as_str())))
+                    .await?;
+            }
             let messages = value.as_array().ok_or(FAILED)?;
             observer.messages(&value).await?;
             if let Some(prompt) = parent.as_deref() {
@@ -360,6 +397,17 @@ pub async fn response<O: Observer>(
                     Ok(engine.session_status().await.and_then(|a| a.json()))
                 })
                 .await?;
+                if !engine.is_v2()
+                    && let Ok(rows) = &status
+                {
+                    let row = &rows[session];
+                    let next = row["next"].as_i64().filter(|_| row["type"] == "retry");
+                    observer
+                        .provider_retry(
+                            next.map(|at| (at, row["message"].as_str().unwrap_or_default())),
+                        )
+                        .await?;
+                }
                 match status {
                     Ok(status) if status[session]["type"].as_str().unwrap_or("idle") == "idle" => {
                         if let Some(message) = complete {
@@ -377,7 +425,12 @@ pub async fn response<O: Observer>(
                     _ => idle_since = None,
                 }
             }
-            next_poll = Instant::now() + Duration::from_secs(1);
+            let now = Instant::now();
+            next_poll = if engine.is_v2() {
+                v2_poll.next(now, waiting)
+            } else {
+                now + Duration::from_secs(1)
+            };
         }
         if streaming && stream.is_none() && Instant::now() >= reconnect {
             stream = guarded(observer, deadline, engine.events()).await?;
@@ -396,7 +449,7 @@ pub async fn response<O: Observer>(
                     _=>{stream=None;next_poll=Instant::now();reconnect=Instant::now()+Duration::from_millis(500);}
                 }
             }
-            _=tokio::time::sleep(Duration::from_millis(100))=>{}
+            _=tokio::time::sleep_until(next_poll.min(Instant::now() + Duration::from_millis(100)))=>{}
         }
     }
 }
@@ -404,6 +457,41 @@ pub async fn response<O: Observer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_probe_is_once_per_prompt_and_keeps_the_regular_deadline() {
+        let mut poll = V2Poll::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(poll.next(start, false), at(10));
+        assert_eq!(poll.next(at(16), false), at(200));
+        assert_eq!(poll.next(at(202), false), at(402));
+
+        let mut waiting = V2Poll::default();
+        assert_eq!(waiting.next(start, true), at(200));
+        assert_eq!(waiting.next(at(205), false), at(405));
+    }
+
+    #[test]
+    fn safe_reply_keeps_only_the_normalized_categories() {
+        for kind in [
+            "auth",
+            "quota",
+            "busy",
+            "model",
+            "failed",
+            "interrupted",
+            "SECRET",
+        ] {
+            let message = provider_message(&json!({"error":{"lumen_v2":kind,
+                "message":"SECRET","data":{"body":"SECRET"}}}));
+            assert!(!message.to_string().contains("SECRET"));
+            assert_eq!(
+                message["info"]["error"]["lumen_v2"].as_str(),
+                (kind != "SECRET").then_some(kind)
+            );
+        }
+    }
 
     #[test]
     fn provider_error_contains_no_upstream_secret() {

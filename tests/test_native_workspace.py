@@ -3,19 +3,16 @@
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
-from test_projects import collection, create, save
+from test_projects import collection
 from database import connection
 
 
-def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
+def test_native_projects_keep_activity_scopes(isolated_database):
     owner, user = account()
     reader, person = account()
     client, device = paired(owner, ["projects", "tasks"])
     denied, _ = paired(owner, ["projects"])
     space = collection(owner, "Connected project")['id']
-    parent = create(owner, space, space, "Work")
-    item = create(owner, space, parent["id"], "Review", "automation")
-    item = save(owner, space, item, goal="Summarize the project", interval_minutes=60).json()
     path = f"/bridge/projects/{space}"
     assert denied.get(path + "/activity").status_code == 403
     activity = client.get(path + "/activity")
@@ -24,35 +21,6 @@ def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
     assert state["members"][0]["role"] == "manager"
     assert state['members'] == owner.get('/api/project-collections/' + space + '/members').json()['items']
     assert state["notes"] == [] and state["files"] == []
-    run = path + f"/items/{item['id']}/runs"
-    payload = {"revision": item["revision"], "request_id": str(uuid4())}
-    first = client.post(run, json=payload)
-    assert first.status_code == 200, first.text
-    task = first.json()
-    assert client.post(run, json=payload).json()["id"] == task["id"]
-    assert len(client.get(run).json()) == 1
-    wrong_project = collection(owner, "Other project")['id']
-    wrong = f"/bridge/projects/{wrong_project}/tasks/{task['id']}/cancel"
-    assert client.post(wrong, json={}).status_code == 404
-    cancelled = client.post(path + f"/tasks/{task['id']}/cancel", json={}).json()
-    assert cancelled["state"] == "cancelled"
-    schedule = path + f"/items/{item['id']}/automation"
-    body = {"revision": item["revision"], "routine_revision": 0, "enabled": True}
-    result = client.post(schedule, json=body)
-    assert result.status_code == 200, result.text
-    assert result.json()["enabled"]
-    assert client.post(schedule, json=body).status_code == 409
-    assert (
-        client.post(
-            schedule, json={**body, "enabled": False, "routine_revision": result.json()["revision"]}
-        ).json()["enabled"]
-        is False
-    )
-    rerun = path + f"/tasks/{task['id']}/rerun"
-    replay = {"revision": cancelled["revision"], "request_id": str(uuid4())}
-    next_run = client.post(rerun, json=replay)
-    assert next_run.status_code == 200, next_run.text
-    assert client.post(rerun, json=replay).json()["id"] == next_run.json()["id"]
     note = owner.post(
         "/api/documents",
         json={"title": "Shared material", "body": "Private full note"},
@@ -74,9 +42,6 @@ def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
     assert activity.status_code == 200, activity.text
     assert activity.json()['members'] == reader.get('/api/project-collections/' + space + '/members').json()['items']
     assert {row['id'] for row in activity.json()['members']} == {str(user['id']),str(person['id'])}
-    assert r.post(run, json=payload).status_code == 404
-    assert r.post(schedule, json=body).status_code == 404
-    assert r.post(path + f"/tasks/{task['id']}/cancel", json={}).status_code == 404
     outsider, _ = account(); outside, _ = paired(outsider, ['projects', 'tasks'])
     assert outside.get(path + '/activity').status_code == 404
     assert outsider.get('/api/project-collections/' + space + '/members').status_code == 404

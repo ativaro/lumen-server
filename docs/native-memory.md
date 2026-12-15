@@ -69,8 +69,9 @@ Karte steht am Auftrag und, für alle offenen Merkvorschläge der Person, im Dia
 „Erinnerungen prüfen“ (`GET /api/memory/review`). Jeder Vorschlag, auch zu einer Notiz,
 wartet sieben Tage.
 Ein neuer Lauf liest die bestätigte Fassung erneut über das Werkzeug.
-Die getrennte automatische Lernübernahme folgt den persönlichen Einstellungen
-und aktueller Auftragsgeneration. Erreicht ein Ziel mehr Leser als das Gespräch,
+Auch die nachgelagerte Lernprüfung legt nur Vorschläge vor. Erst wenn die Person
+eine Korrektur erlaubt, ändert sich die gespeicherte Erinnerung.
+Erreicht ein Ziel mehr Leser als das Gespräch,
 bleibt der Vorschlag manuell und zeigt einen Veröffentlichungshinweis. Eine erst
 nach Erstellung erweiterte Leserschaft einer unmarkierten Vorschau verlangt einen
 neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weitergabe.
@@ -84,9 +85,10 @@ Auftrag passen (höchstens sechs, zusammen höchstens 12 000 Zeichen, `MEMORY_CH
 Suchmodells), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
 wird nichts. Eine Anleitung ist eine Erinnerung der Art `solution`
 ([Server-Lernen](memory/learning.md#eigene-anleitungen)). Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
-Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen und
-Projektläufen und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebenes zählt für
-die Abfluss-Leitplanke als gelesenes Privates ([Handeln](acts.md)). Eine nur geänderte
+Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen
+und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebene Erinnerungen
+zählen nicht als gelesenes Privates (außer einer, die selbst Fremdes enthält): Ein Lauf ohne Zuschauer
+behält mit ihnen und Fremdem seine Dienste und das Netz ([Handeln](acts.md)); mitgegebene Notizen zählen. Eine nur geänderte
 Erinnerung beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
 auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde, und der Auftrag sagt das und
 dass ein neues Gespräch beginnt (`MEMORY_GONE`). Notizen bekommt nur ein Lauf
@@ -212,7 +214,35 @@ wie auch `/bridge/knowledge-context` für gekoppelte Desktops. Leere Anfragen
 blättern ohne Bedeutungsbewertung. Bestehende Geräte-/Bereichsrechte gelten.
 
 Normale Suchfelder in Notizlisten (`/api/documents`), die Suche über alle Apps
-(`/api/search`: Chat & Meet, Notes, Gedächtnis, Drive) und Projekt-/Ressourcenlisten
+(`/api/search`: Chat & Meet, Notes, Gedächtnis, Drive, E-Mail, Kalender, Projekte und Aufgaben) und Projekt-/Ressourcenlisten
 (`project_collections.py`) bleiben Textsuche. Der Dienst fügt keine semantische Datei-/Projektindexierung
 hinzu. Die lokale Offline-Suche des Desktops verwendet weiterhin dessen eigenen
 Suchprozess; sie wird durch diesen Serverdienst nicht umgestellt.
+
+Die gemeinsame Suche verwendet für die neuen Bereiche den vorhandenen
+Ressourcen-Suchweg `project_sources::matching`. Sie durchsucht gespeicherte
+Mail-Betreffzeilen und Adressen, gespeicherte Kalendertexte, Projektnamen und
+-notizen sowie Inbox-Aufgabentitel, Projektaufgaben und sichtbare Aufträge.
+Mailtexte und extern gespeicherte Inbox-Aufgabentexte werden dabei nicht geladen;
+es gibt keinen Anbieterabruf oder neuen Index. Zeitfilter beziehen sich auf den
+Zeitstempel der vorhandenen Metadatensuche (bei Mail auf das erste Speichern,
+sonst auf die letzte Änderung). Die vorhandenen Zeilenrechte gelten vor jeder
+Ausgabe; archivierte Projekte und Aufgaben, gelöschte Termine und widerrufene
+Mailkonten werden ausgelassen. Aufträge passieren zusätzlich denselben Leser
+mit Quellen- und App-Rechten wie ihre Detailansicht; interne Hintergrundaufträge
+bleiben wie in der Aufgabenliste ausgeblendet.
+
+`lumen_notes_search` benutzt auf seiner ersten nicht leeren Suchseite denselben
+Ressourcen-Suchweg. Die zusätzlichen Treffer erscheinen nur bei einem privaten
+Ziel und mit den bestehenden Bereichs-/Geräterechten. Ihre `kind`- und
+Eltern-IDs führen zu den bestehenden Lesewerkzeugen und Web-Detailansichten.
+Der Agent verwendet dabei wieder `lumen_memory::Ranking`: Schon passende Teile
+einer mehrteiligen Anfrage oder verwandte Wortformen liefern Treffer, die besten
+zuerst. Je Bereichsgruppe (Projekte/Projektaufgaben, Inbox, Aufträge) werden die
+neuesten 5000 lesbaren Einträge mit bis zu 20.000 Textzeichen (bei Projektaufgaben
+zuzüglich Projektname) bewertet und danach
+höchstens zehn Treffer mit kurzen Ausschnitten ausgegeben. Die Browsersuche
+behält ihren wörtlichen Filter über alle Suchwörter und die Reihenfolge nach Datum.
+Ressourcentreffer werden nicht als Notes-Quellen gebunden; Inbox-Inhalte bleiben wie bei den bestehenden Lesewerkzeugen
+fremde Inhalte. `offset` zählt weiterhin nur Notizen; die Bedeutungssuche für
+Notizen und Gedächtnis bleibt erhalten. Es gibt kein zusätzliches Werkzeug.

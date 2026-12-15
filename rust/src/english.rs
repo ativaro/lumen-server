@@ -257,6 +257,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn new_server_completion_and_transform_labels_follow_the_language() {
+        for (german, english) in [
+            ("PDF fertig.", "PDF ready."),
+            ("Text korrigieren", "Correct text"),
+            ("Text überarbeiten", "Rewrite text"),
+        ] {
+            assert_eq!(say(true, german), english);
+            assert_eq!(say(false, german), german);
+        }
+    }
+
+    #[test]
     fn texts_and_composed_sentences_come_out_in_english() {
         assert_eq!(
             tr("Lumen: Neue Mitteilungen warten auf dich."),

@@ -50,6 +50,53 @@ def emit(db, owner, kind, payload):
     ).fetchone()["id"]
 
 
+def test_foreign_personal_events_do_not_cost_a_role_lookup_each(isolated_database):
+    with connection() as db:
+        owner, reader = person(db), person(db)
+        for _ in range(70):
+            emit(db, DataOwner(owner), "chat.changed", {})
+        mine = emit(db, DataOwner(reader), "chat.changed", {})
+
+    # Count work in this transaction, independent of server load or other readers.
+    with connection() as db:
+        db.execute("SET LOCAL track_functions = 'all'")
+        db.execute("SET LOCAL ROLE lumen_app")
+        db.execute("SELECT set_config('lumen.user_id', %s, true)", (str(reader),))
+        assert [row["id"] for row in db.execute("SELECT id FROM events ORDER BY id LIMIT 200")] == [mine]
+        db.execute("RESET ROLE")
+        calls = {row["funcname"]: row["calls"] for row in db.execute(
+            "SELECT funcname,calls FROM pg_stat_xact_user_functions "
+            "WHERE funcname IN ('lumen_data_role','lumen_collection_role')"
+        )}
+        assert sum(calls.values()) <= 2, calls
+
+
+def test_both_project_destinations_follow_current_membership_and_account_state(isolated_database):
+    with connection() as db:
+        owner, reader = person(db), person(db)
+        project = uuid4()
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES (%s,%s,'Shared')", (project, owner))
+        db.execute("INSERT INTO project_collection_members VALUES (%s,%s,'reader')", (project, reader))
+        mine = emit(db, DataOwner(reader), "notification.changed", {})
+        emit(db, DataOwner(owner), "notification.changed", {})
+        material = emit(db, DataOwner(owner, project), "document.changed", {})
+        direct = db.execute(
+            "INSERT INTO events(project_id,kind,payload) VALUES (%s,'project.changed','{}') RETURNING id", (project,)
+        ).fetchone()["id"]
+
+    def visible():
+        with connection(reader) as db:
+            return {row["id"] for row in db.execute("SELECT id FROM events")}
+
+    assert visible() == {mine, material, direct}
+    with connection() as db:
+        db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (project, reader))
+    assert visible() == {mine}
+    with connection() as db:
+        db.execute("UPDATE users SET active=false WHERE id=%s", (reader,))
+    assert visible() == set()
+
+
 def test_shared_file_and_folder_events_are_read_by_exactly_the_recipient(isolated_database):
     with connection() as db:
         o, r, s, x = (person(db) for _ in range(4))

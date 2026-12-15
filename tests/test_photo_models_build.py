@@ -41,3 +41,21 @@ def test_the_image_build_checks_the_editing_models_inside_the_address_space_of_a
     found = re.search(r"prlimit --as=(\d+) lumen-photo-ai check /opt/photo-edit-models", dockerfile)
     assert found, "the image build must run `lumen-photo-ai check` on the editing models under `prlimit --as`"
     assert int(found[1]) == gibibytes << 30
+
+
+def test_the_category_models_and_prepared_prompts_match_the_release_state():
+    import hashlib
+    import json
+    from fetch_photo_models import MODEL_FILES, SOURCES
+
+    siglip = read("rust/photo-ai/src/siglip.rs")
+    pins = dict(line.split("  ")[::-1] for line in read("deploy/photo-models.sha256").splitlines())
+    for name in ("siglip2-vision.onnx", "text_model.onnx", "tokenizer.json"):
+        assert MODEL_FILES[name] in siglip
+        assert "/resolve/dedd1e35000301332db9d8d769b3c0f9d5af72ad/" in SOURCES[name][0]
+    assert pins["opt/photo-models/siglip2-vision.onnx"] == MODEL_FILES["siglip2-vision.onnx"]
+    assert "opt/photo-models/text_model.onnx" not in pins and "opt/photo-models/tokenizer.json" not in pins
+    frozen = (ROOT / "deploy/photo-models/siglip2.json").read_bytes()
+    digest = hashlib.sha256(frozen).hexdigest()
+    assert pins["opt/photo-models/siglip2.json"] == digest and digest in siglip
+    assert json.loads(frozen)["categories"] == json.loads(read("rust/photo-ai/src/categories.json"))

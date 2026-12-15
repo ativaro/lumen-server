@@ -24,6 +24,8 @@ const MISSING: ApiError = ApiError(StatusCode::NOT_FOUND, "Gespräch nicht gefun
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Intent {
+    #[serde(skip_deserializing, default, skip_serializing_if = "Option::is_none")]
+    quellen: Option<Value>,
     prompt: String,
     #[serde(default = "assistant")]
     kind: String,
@@ -50,10 +52,12 @@ struct Intent {
     photo_recipe: Option<Value>,
     #[serde(default = "automatic")]
     speech_language: String,
-    /// What the maker of the task knows about its text (`outflow::stated`): set by `media` for an Audio
-    /// Studio script, never by a request.
+    /// What the maker of the task knows about its text (`outflow::stated`): set by a server producer, never by a request.
     #[serde(skip)]
     said: Option<Value>,
+    /// A fixed title supplied by a server producer, never by a request or an idempotent replay.
+    #[serde(skip)]
+    label: Option<&'static str>,
 }
 fn assistant() -> String {
     "assistant".into()
@@ -606,8 +610,28 @@ async fn submit_to(
         }
     }
     let hash = intent.fingerprint(&owner)?;
+    // Only buttons with a server-owned title use the dictionary. Personal task text stays verbatim.
+    let label = if intent.kind == "transcription" {
+        Some("Aufnahme zu Text machen")
+    } else {
+        intent
+            .said
+            .as_ref()
+            .filter(|s| s.get("audio").is_some())
+            .map(|said| {
+                if said["audio"] == "meeting" {
+                    "Aufnahme zusammenfassen"
+                } else {
+                    "Hörskript erstellen"
+                }
+            })
+    };
+    let title = match intent.label.or(label) {
+        Some(label) => crate::english::say(crate::english::chosen(tx).await?, label),
+        None => intent.prompt.chars().take(100).collect::<String>(),
+    };
     sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id,photo_background,dismissed,model,media_file,photo_recipe,photo_import_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$6,$16,$14,$7,$8,$9,$10,$15,$17,$18,$11,$12,$13,false,false,$19,$20,$21,$22)")
-        .bind(id).bind(owner.sql()).bind(actor).bind(intent.prompt.chars().take(100).collect::<String>()).bind(&intent.prompt).bind(&intent.kind)
+        .bind(id).bind(owner.sql()).bind(actor).bind(title).bind(&intent.prompt).bind(&intent.kind)
         .bind(&intent.idempotency_key).bind(hash).bind(intent.parent_id).bind(conversation).bind(persona).bind(intent.kind=="assistant" && intent.target=="server").bind(task_read::device(tx))
         .bind(sqlx::types::Json(&intent.context_ids)).bind(sqlx::types::Json(attachments))
         .bind(&intent.target).bind(sqlx::types::Json(services)).bind(&intent.speech_language).bind(&intent.model)
@@ -653,6 +677,7 @@ pub(crate) async fn part(
     title: &str,
     prompt: &str,
     origin: &str,
+    wanted: Option<Vec<crate::task_sources::selection::Key>>,
 ) -> Result<Uuid, ApiError> {
     let (parent, generation) = main;
     let row: sqlx::types::Json<Value> =
@@ -670,7 +695,7 @@ pub(crate) async fn part(
     // Set after the bounds of one message: a conversation may have gathered more over its turns. An app's own
     // snapshot (the opened Inbox view) has no source behind it and stays with its conversation.
     let given = crate::conversation_context::load(tx, &row.0).await?;
-    let attachments: Vec<Value> = given
+    let mut attachments: Vec<Value> = given
         .attachments
         .into_iter()
         .filter(|source| {
@@ -680,13 +705,32 @@ pub(crate) async fn part(
             )
         })
         .collect();
+    let mut ids = given.ids;
+    intent.quellen =
+        crate::task_sources::selection::resolve(&row.0, wanted, &mut attachments, &mut ids)?;
     intent.attachments = attachments
         .iter()
         .map(|source| serde_json::from_value(source.clone()))
         .collect::<Result<_, _>>()
         .map_err(|_| invalid())?;
-    intent.context_ids = given.ids;
+    intent.context_ids = ids;
     let owner = Owner(tx.session.id, None);
+    if intent.quellen.is_some() {
+        let documents = crate::taskexec_context::sources(tx, &intent.context_ids, &owner).await?;
+        let material = json!({"kind":"assistant","quellen":intent.quellen,"attachments":attachments,"context_ids":intent.context_ids});
+        crate::task_sources::selection::verify(&material, &documents)?;
+        crate::task_sources::selection::live(tx, &row.0).await?;
+        crate::task_sources::selection::device(tx, parent, &material).await?;
+    }
+    if let Some(id) = replay(tx, &intent, &owner).await? {
+        let same:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN tasks m ON m.id=t.delegated_by WHERE t.id=$1 AND m.id=$2 AND t.delegated_generation=m.generation AND t.tool_device_id IS NOT DISTINCT FROM m.tool_device_id AND t.quellen IS NOT DISTINCT FROM $3 AND t.attachments=$4 AND t.context_ids=$5)")
+        .bind(id).bind(parent).bind(intent.quellen.as_ref().map(sqlx::types::Json)).bind(sqlx::types::Json(&attachments)).bind(sqlx::types::Json(&intent.context_ids)).fetch_one(tx.connection()).await?;
+        if !same {
+            return Err(CONFLICT);
+        }
+        task_read::result_area(tx, id, origin, "tasks").await?;
+        return Ok(id);
+    }
     let id = submit_to(
         tx,
         &intent,
@@ -698,11 +742,12 @@ pub(crate) async fn part(
         Start::Clock,
     )
     .await?;
-    sqlx::query("UPDATE tasks t SET title=$2,delegated_by=$3,delegated_generation=$4,tool_device_id=m.tool_device_id,engine_trace=CASE WHEN m.engine_trace ? 'automation_origin' THEN coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('automation_origin',m.engine_trace->'automation_origin') ELSE t.engine_trace END FROM tasks m WHERE t.id=$1 AND m.id=$3 AND m.delegated_by IS NULL")
+    sqlx::query("UPDATE tasks t SET quellen=$5,title=$2,delegated_by=$3,delegated_generation=$4,tool_device_id=m.tool_device_id,engine_trace=CASE WHEN m.engine_trace ? 'automation_origin' THEN coalesce(t.engine_trace,'{}'::jsonb)||jsonb_build_object('automation_origin',m.engine_trace->'automation_origin') ELSE t.engine_trace END FROM tasks m WHERE t.id=$1 AND m.id=$3 AND m.generation=$4 AND m.state='running' AND m.delegated_by IS NULL AND t.delegated_by IS NULL")
         .bind(id)
         .bind(title.chars().take(100).collect::<String>())
         .bind(parent)
         .bind(generation)
+        .bind(intent.quellen.as_ref().map(sqlx::types::Json))
         .execute(tx.connection())
         .await?
         .rows_affected()
@@ -779,6 +824,20 @@ pub(crate) async fn repeat(
             StatusCode::CONFLICT,
             "Dienstfreigabe geändert. Bitte die Quellen erneut prüfen.",
         ));
+    }
+    // A repeat can copy the prompt without the history. It starts with a verified origin
+    // only if the original Infrastructure family has no gap, even across worker versions.
+    if saved["engine_trace"]["infrastructure_context"].is_number() {
+        let original: Uuid = serde_json::from_value(saved["id"].clone()).map_err(|_| invalid())?;
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT lumen_infrastructure_unknown(ARRAY(SELECT lumen_family($1)))",
+        )
+        .bind(original)
+        .fetch_one(tx.connection())
+        .await?
+        {
+            intent.said = Some(json!({"infrastructure_origin":true}));
+        }
     }
     submit_to(
         tx,
@@ -861,8 +920,20 @@ pub(crate) async fn infrastructure(
     key: String,
     origin: &str,
     start: Start,
+    mut said: Value,
 ) -> Result<Uuid, ApiError> {
-    personal_turn(tx, prompt, parent, key, &json!([]), origin, start).await
+    // submit_to writes this only for a fresh insert, never on an idempotent replay.
+    said["infrastructure_origin"] = json!(true);
+    turn(
+        tx,
+        (prompt, Some(said)),
+        parent,
+        key,
+        &json!([]),
+        origin,
+        start,
+    )
+    .await
 }
 
 pub(crate) async fn personal_turn(
@@ -874,9 +945,22 @@ pub(crate) async fn personal_turn(
     origin: &str,
     start: Start,
 ) -> Result<Uuid, ApiError> {
+    turn(tx, (prompt, None), parent, key, attachments, origin, start).await
+}
+
+async fn turn(
+    tx: &mut RequestTransaction,
+    (prompt, said): (String, Option<Value>),
+    parent: Option<Uuid>,
+    key: String,
+    attachments: &Value,
+    origin: &str,
+    start: Start,
+) -> Result<Uuid, ApiError> {
     let mut intent: Intent =
         serde_json::from_value(json!({"prompt":prompt,"parent_id":parent,"idempotency_key":key}))
             .map_err(|_| invalid())?;
+    intent.said = said;
     intent.validate()?;
     let owner = Owner(tx.session.id, None);
     submit_to(
@@ -939,8 +1023,10 @@ pub(crate) async fn code(
     value: Value,
     attachments: &Value,
     origin: &str,
+    label: Option<&'static str>,
 ) -> Result<Uuid, ApiError> {
     let mut intent: Intent = serde_json::from_value(value).map_err(|_| invalid())?;
+    intent.label = label;
     intent.validate()?;
     if intent.parent_id.is_some() {
         return Err(invalid());
@@ -1784,6 +1870,94 @@ async fn request_admission(
     };
     task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
     Ok(tx)
+}
+
+/// One personal queued task for a project question, a saved tool or a flow step; its key replays it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn queue(
+    tx: &mut RequestTransaction,
+    prompt: &str,
+    title: Option<&str>,
+    sources: &[crate::project_item_edit::Material],
+    attachments: &Value,
+    key: &str,
+    origin: &str,
+    code: Option<&crate::project_code::CodeTask>,
+    start: Start,
+) -> Result<Uuid, ApiError> {
+    let owner = Owner(tx.session.id, None);
+    for key in [
+        format!("task-user:{}", owner.0),
+        format!("task-space:{}", owner.key()),
+        format!("task-owner:{}", owner.key()),
+    ] {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(tx.connection())
+            .await?;
+    }
+    sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
+        .bind(owner.sql())
+        .execute(tx.connection())
+        .await?;
+    let mut request = json!({"prompt":prompt,"kind":"assistant","target":"server","context_ids":[],"idempotency_key":key,"data_owner":[owner.0,null]});
+    if !sources.is_empty() {
+        request["attachments"] = json!(
+            sources
+                .iter()
+                .map(crate::project_item_edit::Material::normalized)
+                .collect::<Result<Vec<_>, _>>()?
+        );
+    }
+    let hash = python_digest(&python_json(&request));
+    let existing: Option<sqlx::types::Json<Value>> = sqlx::query_scalar(
+        "SELECT to_jsonb(t) FROM tasks t WHERE actor_id=$1 AND idempotency_key=$2",
+    )
+    .bind(owner.0)
+    .bind(key)
+    .fetch_optional(tx.connection())
+    .await?;
+    let task = if let Some(value) = existing {
+        if value.0["request_hash"] != hash {
+            return Err(CONFLICT);
+        }
+        let task = value.0["id"]
+            .as_str()
+            .and_then(|v| v.parse::<Uuid>().ok())
+            .ok_or_else(invalid)?;
+        if let Some(code) = code {
+            code.check(tx, task).await?;
+        } else if let Device::Desktop { .. } = tx.session.device {
+            let bound: bool = sqlx::query_scalar("SELECT lumen_lock_project_chat_task($1,$2)")
+                .bind(task)
+                .bind(origin)
+                .fetch_one(tx.connection())
+                .await
+                .map_err(|e| task_read::policy(e, task_read::DENIED))?;
+            if !bound {
+                return Err(ApiError(StatusCode::FORBIDDEN, task_read::DENIED));
+            }
+        } else {
+            task_read::result(tx, task, origin).await?;
+        }
+        task
+    } else {
+        crate::translate::limits(tx, &owner).await?;
+        let task = Uuid::new_v4();
+        let device = task_read::device(tx);
+        sqlx::query("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,conversation_id,attachments,service_refs,speech_language,persona_choice,tools_enabled,tool_device_id) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,'assistant','server','[]',$6,$7,$1,$8,'[]','auto','',true,$9)").bind(task).bind(owner.sql()).bind(owner.0).bind(title.unwrap_or(prompt).chars().take(100).collect::<String>()).bind(prompt).bind(key).bind(&hash).bind(sqlx::types::Json(attachments)).bind(device).execute(tx.connection()).await?;
+        sqlx::query("INSERT INTO outbox(task_id) VALUES($1)")
+            .bind(task)
+            .execute(tx.connection())
+            .await?;
+        crate::drive_edit::event(tx, &owner, "task.created", json!({"id":task})).await?;
+        mark(tx, task, start).await?;
+        task
+    };
+    if let Some(code) = code {
+        code.bind(tx, task).await?;
+    }
+    Ok(task)
 }
 
 #[cfg(test)]

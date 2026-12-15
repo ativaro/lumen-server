@@ -4,19 +4,34 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def web_inventory():
+    # npm --omit=dev drops even some optional dependencies of production
+    # packages. Use the lock's flags, retaining both direct and nested versions.
+    web = ROOT / "web"
+    lock = json.loads((web / "package-lock.json").read_bytes())["packages"]
+    required = {path.rsplit("node_modules/", 1)[-1] + "@" + row["version"]
+                for path, row in lock.items() if path and not row.get("dev")}
+    bom = json.loads(subprocess.check_output(
+        ["npm", "sbom", "--package-lock-only", "--include=dev", "--sbom-format=cyclonedx"], cwd=web
+    ))
+    bom["components"] = [p for p in bom["components"] if p["bom-ref"] in required]
+    if required != {p["bom-ref"] for p in bom["components"]}:
+        raise ValueError("Missing web dependency from package-lock.json")
+    included = required | {bom["metadata"]["component"]["bom-ref"]}
+    bom["dependencies"] = [{"ref": d["ref"], "dependsOn": [r for r in d["dependsOn"] if r in required]}
+                           for d in bom["dependencies"] if d["ref"] in included]
+    return bom
+
+
 def main():
-    raw = subprocess.check_output(
-        ["npm", "sbom", "--package-lock-only", "--omit=dev", "--sbom-format=cyclonedx"], cwd=ROOT / "web"
-    )
-    bom = json.loads(raw)
+    bom = web_inventory()
     packages = bom["components"]
-    dependencies = bom.setdefault("dependencies", [])
+    dependencies = bom["dependencies"]
     backend = []
     for filename in ("compose.yaml", "deploy/container/compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web", "deploy/Dockerfile.code-runtime", "deploy/Dockerfile.updater", "deploy/rest-server/Dockerfile"):
         for image in re.findall(r"[\w./:-]+@sha256:[a-f0-9]{64}", (ROOT / filename).read_text()):
@@ -39,9 +54,8 @@ def main():
                 }
             )
             backend.append(ref)
-    engine = (ROOT / "deploy/engine/build-engine.py").read_text()
-    version = json.loads((ROOT / "deploy/engine-sdk/package.json").read_text())["dependencies"]["@opencode-ai/plugin"]
-    commit = re.search(r'^COMMIT = "([a-f0-9]{40})"', engine, re.M)[1]
+    engine = json.loads((ROOT / "deploy/engine/upstream.json").read_bytes())
+    version, commit = engine["version"], engine["commit"]
     ref = "pkg:generic/opencode@" + version
     packages.append(
         {
@@ -50,10 +64,16 @@ def main():
             "name": "opencode",
             "version": version,
             "purl": ref,
+            "hashes": [{"alg": "SHA-256", "content": engine["release"]["binary_sha256"]}],
             "licenses": [{"license": {"id": "MIT"}}],
             "externalReferences": [
                 {
                     "type": "distribution",
+                    "url": f"https://github.com/anomalyco/opencode/releases/download/v{version}/opencode-linux-x64-baseline.tar.gz",
+                    "hashes": [{"alg": "SHA-256", "content": engine["release"]["archive_sha256"]}],
+                },
+                {
+                    "type": "vcs",
                     "url": "https://github.com/anomalyco/opencode/tree/" + commit,
                 }
             ],

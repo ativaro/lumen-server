@@ -32,14 +32,14 @@ Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
   Dauerhafter Always-on-Zugriff ist ein ausdrücklicher, verschlüsselt gespeicherter
   Opt-in pro Dienst. Widerruf und Versionswechsel werden vor jedem Request geprüft.
 - GET darf nach Dienstfreigabe lesen. Änderungen erzeugen eine unveränderliche
-  Vorschau und benötigen Browserbestätigung. Höchstens eine Ausführung;
+  Vorschau; jede einzelne erlaubst du im Browser. Höchstens eine Ausführung;
   unklare Transportabbrüche werden als unklar markiert und niemals automatisch
   erneut gesendet. Keine Erfolgsmeldung allein aufgrund eines gestarteten Requests.
 - Geräte erhalten eine eigene, standardmäßig ausgeschaltete Fähigkeit
   „Dienstzugänge“. Bestehende Verbindungen bekommen sie nicht automatisch.
 
 Abnahmefälle vor Nutzung echter Token: fremder Benutzer/fremdes Projekt, geänderte
-Revision, Widerruf, Neustart/Unlock, konkurrierende Bestätigung, Redirect,
+Revision, Widerruf, Neustart/Unlock, konkurrierendes Erlauben, Redirect,
 DNS-Rebinding/Metadatenziel, ungültiges Zertifikat, Secret-Echo, Größenlimit und
 Transportabbruch. Tests verwenden nur synthetische Zugangswerte und lokale
 kontrollierte HTTPS-Fixtures.
@@ -53,9 +53,9 @@ Schreibanfragen erscheinen unter „Anfragen und Freigaben“ mit Ziel und Inhal
 HTTP 202 bedeutet nur „vom Dienst angenommen“, nicht den Abschluss der externen Arbeit.
 Geräte-MCP benötigt zusätzlich die neue Fähigkeit `services`; ältere Geräte
 bekommen sie nicht automatisch. `lumen_service_catalogue` und `lumen_service_call`
-enthalten keine Authentifizierungsargumente und können keine Schreibfreigabe erteilen. Über den Gerätezugang
+enthalten keine Authentifizierungsargumente und können kein Schreiben erlauben. Über den Gerätezugang
 schaut niemand zu (jedes Programm auf dem Rechner kann ihn halten): `lumen_service_call` liest weiter, eine ändernde
-Operation legt auch keine Browser-Freigabe mehr an, sondern wird mit dem Weg zum Server verweigert
+Operation fragt auch nicht mehr im Browser nach der Erlaubnis, sondern wird mit dem Weg zum Server verweigert
 ([Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)).
 
 Der dedizierte Fernet-Schlüssel liegt mit Modus 0600 unter `/service-keys/key`
@@ -98,10 +98,10 @@ Auftrag. Ein geänderter oder widerrufener Zugang wird nicht mehr benutzt: Der A
 
 Eine Änderung steht als Anfrage unter „Anfragen und Freigaben“, bevor etwas gesendet wird, und der Lauf
 wartet auf die Person („Wartet auf Erlaubnis“; die Anfrage bleibt offen, bis sie entscheidet, und gilt nach
-sieben Tagen ohne Antwort als abgelehnt). Erst ihr Ja im Browser sendet sie, genau einmal; die Freigabe
+sieben Tagen ohne Antwort als abgelehnt). Erst ihre Erlaubnis im Browser sendet sie, genau einmal; die Erlaubnis
 prüft zusätzlich Auftrag, Generation und Abbruch, Ausführungsergebnis und erneute Queue-Zustellung werden
 zusammen committet. Danach läuft der Lauf in derselben Sitzung weiter und erfährt, was die Person
-entschieden hat und was der Dienst antwortete. Ein Nein sendet nichts, dieselbe Änderung wird im selben
+entschieden hat und was der Dienst antwortete. Eine Ablehnung sendet nichts, dieselbe Änderung wird im selben
 Auftrag nicht noch einmal vorgeschlagen, und unklar bleibt unklar: Nach einem Neustart löst nichts eine
 Wiederholung der externen Änderung aus.
 
@@ -118,7 +118,7 @@ die Werkzeugtests nicht aufheben.
 
 ## Eigene Modellanbieter
 
-Unter Einstellungen → KI & Modelle → Erweitert können Administratoren eine eigene
+Unter Einstellungen → KI und Modelle → Erweitert können Administratoren eine eigene
 HTTPS-Anbieteradresse erlauben oder wieder sperren. Dafür wird ausschließlich der
 Origin übertragen, kein API-Schlüssel. Anbieter- und Dienstfreigaben sind getrennt;
 das Erlauben einer API macht sie nicht automatisch zum Modellanbieter. Sperren

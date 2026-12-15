@@ -25,6 +25,9 @@ web/public/pdfjs/
 !web/vite.recovery.config.ts
 !deploy/
 !deploy/**
+!docs/
+docs/**
+!docs/server-recovery.md
 !LICENSE
 
 web/node_modules/

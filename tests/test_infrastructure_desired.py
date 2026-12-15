@@ -12,7 +12,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (administrator, account_as, call, enter_ssh, guide, refusal, run, sectioned, start,
+from test_infrastructure import (administrator, account_as, call, enter_ssh, guide, order, refusal, run, sectioned, start,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
 from test_native_tools import refused as outflow
@@ -83,14 +83,16 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
         def act(task):
             native = task["_native"]
             value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=f"cat {config}"), n))
-            return dict(recorded=value(call(native, "lumen_infrastructure_record", {"items": [
+            return dict(desired=value(call(native, "lumen_infrastructure_read", {}, n + 2))["desired"],
+                        recorded=value(call(native, "lumen_infrastructure_record", {"items": [
                 point(system, 1, config_severity, config_reading), point(system, 2, clock_severity, clock_reading),
                 point(system, 3, "unknown", backup)]}, n + 1)))
         return checked(monkeypatch, owner, system, act)
 
     # The first check that compares: the run reads the Soll with its points, a point that does not hold is a finding.
     seen = compare("PasswordAuthentication no", "ok", "Abweichung 40 s", "important", 40)
-    assert '"desired"' in seen["context"] and "Sicherung läuft täglich" in seen["context"]
+    assert "Sicherung läuft täglich" not in seen["context"]
+    assert seen["desired"] == [soll]
     found = compared(owner)
     assert found["Punkt 1"]["desired"]["holds"] == "yes" and found["Punkt 2"]["desired"]["holds"] == "no"
     assert found["Punkt 2"]["severity"] == "important" and found["Punkt 2"]["desired"]["changed_by"] is None
@@ -168,7 +170,8 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
                 kind="advisory", system_id=system["id"], title="Sicherheitslücke in der Firewall-Software 24.7", text="Von außen ausnutzbar.",
                 severity="important", advisory=dict(version=version, affects="24.7 bis 24.7.2", fixed="24.7.3"),
                 sources=[dict(title="Sicherheitsmeldung", url=url)]), n)
-        return dict(fits=value(notice(one, "24.7", 50)), newer=refusal(notice(two, "24.7", 51)), unread=refusal(notice(one, "24.8", 52)),
+        fits = value(notice(one, "24.7", 50))
+        return dict(fits=fits, newer=refusal(notice(two, "24.7", 51)), unread=refusal(notice(one, "24.8", 52)),
                     unsourced=refusal(notice(one, "24.7", 53, "https://vendor.example/other")))
 
     seen = checked(monkeypatch, owner, one, act)
@@ -181,17 +184,25 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
     assert stranger.get("/api/infrastructure").json()["advisories"] == []
     assert stranger.post(f"/api/infrastructure/advisories/{advisory['id']}/dismiss", json={}).status_code == 404
 
-    # Preparing the update is one run over the systems the notice fits that may be changed, with the notice as data.
-    # Nothing runs; each plan the run proposes waits for its own yes.
-    prepared = start(owner, "advisory", advisory=advisory["id"])
+    # Preparing the update is a button that is only a text (`order`): the notice stands in it by its identifier, the run reads
+    # what it says itself (`lumen_infrastructure_read`), and the systems are those the page names. Nothing runs; each plan
+    # the run proposes waits for its own yes.
+    prepared = order(owner, "meldung-aktualisieren", [one["id"]], finding=advisory["id"])
     assert prepared.status_code == 200, prepared.text
-    assert "Herstellermeldung „Sicherheitslücke in der Firewall-Software 24.7“" in prepared.json()["prompt"]
-    assert "nur das System „fw-01“" in prepared.json()["prompt"] and "Behoben ab: 24.7.3" in prepared.json()["prompt"]
+    prompt = prepared.json()["prompt"]
+    assert advisory["id"] in prompt and "„fw-01“" in prompt, prompt
+    assert "Behoben ab" not in prompt and "Sicherheitslücke" not in prompt and "vendor.example" not in prompt, prompt
     with connection() as db:
         row = db.execute("SELECT kind,systems,standing_id FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone()
         assert db.execute("SELECT count(*) FROM infrastructure_proposals WHERE user_id=%s", (user["id"],)).fetchone()["count"] == 0
     assert (row["kind"], [str(system) for system in row["systems"]], row["standing_id"]) == ("ask", [one["id"]], None)
-    assert start(owner, "advisory", advisory=advisory["id"], system_id=one["id"]).status_code == 422
+    # The kind of request is gone; the notice must fit the system named (fw-02 runs 24.7.3), belong to the caller and be named.
+    assert start(owner, "advisory", advisory=advisory["id"]).status_code == 422
+    assert order(owner, "meldung-aktualisieren", [one["id"]]).status_code == 422
+    assert order(owner, "meldung-aktualisieren", [two["id"]], finding=advisory["id"]).status_code == 404
+    assert order(owner, "meldung-aktualisieren", [one["id"]], finding=str(uuid4())).status_code == 404
+    # A stranger has no system of her own yet: nothing starts for her.
+    assert order(stranger, "meldung-aktualisieren", [one["id"]], finding=advisory["id"]).status_code == 409
     # Its run may read the page the notice stems from, which an earlier run read; the text of the button names no other address.
     monkeypatch.setenv("LUMEN_TEST_WEB", "1")
     with connection() as db:
@@ -202,10 +213,28 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (task["id"],))
 
+    # The run reads the notice with the tool it already has: its words, what it affects, what fixes it and the version read.
+    again = order(owner, "meldung-aktualisieren", [one["id"]], finding=advisory["id"])
+    assert again.status_code == 200, again.text
+    read_by = {}
+
+    def reads(task, context, check, progress):
+        read_by["advisories"] = value(call(task["_native"], "lumen_infrastructure_read", {}, 60))["advisories"]
+        check()
+        return "Aktualisierung vorbereitet."
+
+    monkeypatch.setattr(native_worker, "respond", reads)
+    _, finished = run(again.json()["id"])
+    assert finished["state"] == "completed", finished["error"]
+    read = [row for row in read_by["advisories"] if row["id"] == advisory["id"]]
+    assert [(row["text"], row["affects"], row["fixed"], row["url"]) for row in read] == [("Von außen ausnutzbar.", "24.7 bis 24.7.2", "24.7.3", page_url)]
+    assert [(row["system_id"], row["version"]) for row in read[0]["systems"]] == [(one["id"], "24.7")]
+
     # „Betrifft mich nicht“ sets it aside; it stays so.
     assert owner.post(f"/api/infrastructure/advisories/{advisory['id']}/dismiss", json={}).status_code == 200
     (advisory,) = owner.get("/api/infrastructure").json()["advisories"]
     assert advisory["dismissed"]
+    assert order(owner, "meldung-aktualisieren", [one["id"]], finding=advisory["id"]).status_code == 404
     # Like a finding, a notice holds until the next completed check of its system.
     checked(monkeypatch, owner, one, lambda task: {})
     assert owner.get("/api/infrastructure").json()["advisories"] == []

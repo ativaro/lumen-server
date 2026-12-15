@@ -151,6 +151,10 @@ pub(crate) async fn browse(
 }
 
 pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
+    // Direct responses to project and photo creation also pass through this projection.
+    if row.get("generation").is_some() {
+        crate::task_read::hide_sources(&mut row);
+    }
     // PostgreSQL trims fractional trailing zeros; the existing JSON contract keeps six digits.
     for key in [
         "created",
@@ -169,12 +173,16 @@ pub(crate) fn public_row(SqlJson(mut row): SqlJson<Value>) -> Value {
         "saved_at",
         "recorded_at",
     ] {
-        if let Some(Value::String(value)) = row.get_mut(key)
-            && let Some(dot) = value.find('.')
-            && let Some(digits) = value[dot + 1..].find(['+', '-', 'Z'])
-            && (1..6).contains(&digits)
-        {
-            value.insert_str(dot + 1 + digits, &"0".repeat(6 - digits));
+        if let Some(Value::String(value)) = row.get_mut(key) {
+            if let Some(dot) = value.find('.') {
+                if let Some(digits) = value[dot + 1..].find(['+', '-', 'Z'])
+                    && (1..6).contains(&digits)
+                {
+                    value.insert_str(dot + 1 + digits, &"0".repeat(6 - digits));
+                }
+            } else if let Some(zone) = value.get(19..).and_then(|tail| tail.find(['+', '-', 'Z'])) {
+                value.insert_str(19 + zone, ".000000");
+            }
         }
     }
     row

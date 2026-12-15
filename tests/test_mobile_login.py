@@ -97,15 +97,19 @@ def test_concurrent_exchange_creates_only_one_mobile_session():
         assert db.execute("SELECT count(*) AS n FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL", (user["id"],)).fetchone()["n"] == 1
 
 
-def test_cancel_after_exchange_revokes_racing_session():
+def test_cancel_after_exchange_preserves_device_and_session():
     browser, _ = account()
     ticket, body = start(browser)
     mobile = phone()
     mobile.post("/api/auth/mobile/claim", json=body)
     browser.post(f"/api/auth/mobile/{ticket['id']}/approve", json={})
-    mobile.post("/api/auth/mobile/exchange", json=body)
-    browser.delete(f"/api/auth/mobile/{ticket['id']}")
-    assert mobile.get("/api/me").status_code == 401
+    assert mobile.post("/api/auth/mobile/exchange", json=body).status_code == 200
+    assert browser.delete(f"/api/auth/mobile/{ticket['id']}").status_code == 200
+    assert mobile.get("/api/me").status_code == 200
+    assert browser.get(f"/api/auth/mobile/{ticket['id']}").json()["state"] == "connected"
+    with connection() as db:
+        row = db.execute("SELECT revoked,disconnected_at FROM devices WHERE id=%s", (ticket["id"],)).fetchone()
+        assert not row["revoked"] and row["disconnected_at"] is None
 
 
 def test_origin_and_validation_never_echo_token():

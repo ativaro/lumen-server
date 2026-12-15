@@ -96,11 +96,10 @@ def test_a_routine_run_has_no_format_of_findings_and_the_server_compares_no_answ
     assert "/findings" not in production("api.rs"), HINT
     routine = production("taskexec_routine.rs")
     assert not [word for word in ("Evaluation", "fn parse", "fn record", "Deserialize") if word in routine], HINT
-    # `finish` bleibt für den Ablauf mit freigegebenem Plan und den Projektlauf; ein gewöhnlicher Routinenlauf tut dort nichts.
-    assert re.findall(r"pub\(crate\) async fn finish\(([^)]*)\)", routine)[0].count(":") == 5, HINT
-    assert 'routine["project_item_id"].is_null()' in routine and 'plan.is_none()' in routine, HINT
-    # Der Vergleich der Antwort (Fingerabdruck) gehört nur zu diesen beiden und steht an keiner anderen Stelle des Servers.
-    assert [path.name for path in sorted(RUST.rglob("*.rs")) if "last_fingerprint" in production(str(path.relative_to(RUST)))] == ["taskexec_routine.rs"], HINT
+    # Der Server arbeitet an keiner Antwort nach: kein `finish`, kein Vergleich mit dem letzten Lauf, keine Projektläufe.
+    assert "fn finish" not in routine, HINT
+    assert not [word for word in ("last_fingerprint", "project_runs", "project_item_id", "code_flow_receipts") if word in everything], HINT
+    assert not [name for name in ("project_runs.rs", "project_schedule.rs") if (RUST / name).exists()], HINT
     # Der Lauf entscheidet nicht nach der Art, sondern nach `watched`: kein Feld und keine Verzweigung „ist Routine“ im Austausch mit der Engine.
     assert "run.routine" not in production("taskexec_engine.rs") and "evaluation" not in production("taskexec.rs"), HINT
     # Die Tabelle fällt mit einer Migration, die bei vorhandenen Zeilen anhält (nichts wird umgeschrieben).
@@ -121,7 +120,7 @@ def test_kinds_of_infrastructure_run():
     """Arten eines Infrastruktur-Laufs, jede mit festem Auftragstext und Verzweigung im Server."""
     arms = block(production("infrastructure.rs"), "let valid = match body.kind.as_str() {", "\n    };\n")
     kinds = {kind for line in arms.splitlines() if "=>" in line for kind in re.findall(r'"(\w+)"', line.split("=>")[0])}
-    assert kinds == {"check", "advisory", "wish", "learn", "ask", "draft", "guide", "key"}, HINT
+    assert kinds == {"check", "learn", "ask", "draft", "guide", "key"}, HINT
 
 
 def test_a_button_with_a_text_is_no_kind_of_run():
@@ -176,8 +175,8 @@ def test_tool_rules_by_kind_of_run():
     permitted = block(production("tool_dispatch.rs"), "async fn permitted(", "\n    }\n")
     general = {"task", "db", "owner", "generation", "device", "mobile", "watched", "member"}  # wer ruft, ob jemand zuschaut, wer fragt
     assert set(re.findall(r"self\.(\w+)", permitted)) - general == {"policy"}, HINT
-    # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` und `OUTSIDE` sind nur Fehlertexte.
-    assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED", "infrastructure::OUTSIDE"} == set(), HINT
+    # Keine Liste von Werkzeugen je Art des Laufs; `DENIED` ist nur ein Fehlertext.
+    assert set(re.findall(r"crate::(\w+::[A-Z_]+)\b", permitted)) - {"task_read::DENIED"} == set(), HINT
     fields = set(re.findall(r"^    pub (\w+):", block(production("tool_dispatch.rs"), "pub(crate) struct Tools {", "\n}\n"), re.M))
     # `limit` ist die Meldung der einen Grenzregel, die den Lauf beendet hat (`taskexec_engine::LIMITS`). Das Feld stand schon in `Tools`,
     # bevor diese Prüfung geschrieben wurde, und gehört zu keiner Art von Lauf: kein neuer Sonderweg.
@@ -198,7 +197,7 @@ UNTIL_B3 = {"lumen_wake", "lumen_subtask"}
 
 def test_the_code_turn_has_the_one_catalogue_and_two_named_interim_entries():
     """Code-Zug B1: Der Code-Zug hat keine feste Werkzeugliste, kein Feld in `Tools`, keinen Sonderfall im Abfluss und keine Zeile
-    „alles erlaubt“ für die Engine. Die sieben Projektwerkzeuge hängen mit `needs: code` am Lauf eines Code-Projekts, wie die der Dienste am
+    „alles erlaubt“ für die Engine. Die vier Projektwerkzeuge hängen mit `needs: code` am Lauf eines Code-Projekts, wie die der Dienste am
     Auftrag; das Planen ist die vorhandene Regel „nur lesen“; die Engine bekommt nur, was ein Lauf braucht, und kein eigenes Web."""
     dispatch = production("tool_dispatch.rs")
     assert not re.search(r"CODE_TOOLS|\bstruct Code\b|Option<Code>|self\.code\b|STDIO_RESULTS|fn keepalive", dispatch), HINT
@@ -207,8 +206,7 @@ def test_the_code_turn_has_the_one_catalogue_and_two_named_interim_entries():
     assert "stdio" not in dispatch, HINT
     contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
     assert {name for name, spec in contract.items() if spec.get("needs") == "code"} == {
-        "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_process_start",
-        "lumen_code_process_status", "lumen_code_process_stop", "lumen_code_result"}, HINT
+        "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_result"}, HINT
     # Zwei benannte Zwischeneinträge bis B3, nicht mehr.
     assert {name for name, spec in contract.items() if spec.get("needs") == "resumable"} == UNTIL_B3, HINT
     assert "B3" in dispatch, HINT  # der Verweis steht im Quelltext an der Stelle
@@ -267,8 +265,8 @@ def test_a_subtask_is_no_kind_of_run():
     calls = {path.name: len(re.findall(r"\bparent_only\(", code(path))) for path in RUST.rglob("*.rs")}
     assert {name: count for name, count in calls.items() if count} == {"tool_contract.rs": 1, "subtask.rs": 1}, HINT
     assert len(re.findall(r"subtask::allowed\(", permitted_source())) == 1, HINT
-    # Das Werkzeug nimmt Titel und Auftragstext, keine Pläne, keine Listen von Teilen, keine Quellen (Stufe 1).
-    assert set(contract["lumen_subtask"]["inputSchema"]["properties"]) == {"titel", "auftrag"}, HINT
+    # Titel, Auftragstext und optionale Quellen, keine Pläne oder Listen von Teilen.
+    assert set(contract["lumen_subtask"]["inputSchema"]["properties"]) == {"titel", "auftrag", "quellen"}, HINT
     # Der Server legt einen Teil nur auf den Aufruf des Werkzeugs an, an einer Stelle; die Uhr ändert nur Zustände vorhandener Zeilen und
     # bestimmt weder den nächsten Teil noch fasst sie Ergebnisse zusammen.
     made = {path.name: len(re.findall(r"task_create::part\(", production(str(path.relative_to(RUST))))) for path in RUST.rglob("*.rs")}
@@ -280,8 +278,8 @@ def test_a_subtask_is_no_kind_of_run():
 # Die Werkzeuge, die jeder Lauf mit ihrer Definition gelistet bekommt (`direct` im Vertrag). Ein Skill oder ein fester Text nennt sie beim
 # Namen, oder ein Lauf hat kein anderes Werkzeug. Die Liste darf nur kürzer werden.
 DIRECT = {
-    "lumen_about", "lumen_app_diagnose", "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_process_start",
-    "lumen_code_process_status", "lumen_code_process_stop", "lumen_code_result", "lumen_computer_run", "lumen_computer_status",
+    "lumen_about", "lumen_app_diagnose", "lumen_code_git", "lumen_code_material_read", "lumen_code_ports",
+    "lumen_code_result", "lumen_computer_run", "lumen_computer_status",
     "lumen_computer_stop", "lumen_conversation_read", "lumen_devices_list", "lumen_files_read", "lumen_files_search", "lumen_memory_propose",
     "lumen_notes_read", "lumen_notes_search", "lumen_notification_send", "lumen_output_submit", "lumen_subtask", "lumen_tasks_list",
     "lumen_tool_read", "lumen_vault_mcp_propose", "lumen_vault_mcp_status", "lumen_wait", "lumen_wake", "lumen_web_read", "lumen_web_search",

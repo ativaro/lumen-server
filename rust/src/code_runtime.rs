@@ -1,4 +1,6 @@
 //! Authenticated project runtime operations; the runtime never receives a user session.
+pub(crate) mod history;
+pub(crate) mod transfer;
 use crate::{
     access::{Database, Device, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -321,6 +323,18 @@ async fn runtime(
     value: Option<Value>,
     head: Option<&str>,
 ) -> Result<Value> {
+    exchange(owner, id, method, path, value, head, None).await
+}
+
+async fn exchange(
+    owner: Uuid,
+    id: Uuid,
+    method: Method,
+    path: &str,
+    value: Option<Value>,
+    head: Option<&str>,
+    snapshot: Option<Vec<u8>>,
+) -> Result<Value> {
     let unreachable = || fail(StatusCode::SERVICE_UNAVAILABLE, UNREACHABLE);
     let mut request = client()
         .request(method, endpoint(owner, id, path))
@@ -328,7 +342,17 @@ async fn runtime(
     if let Some(head) = head {
         request = request.header("x-lumen-code-head", head);
     }
-    if let Some(value) = value {
+    if let Some(data) = snapshot {
+        if path != "open" {
+            return Err(invalid().into());
+        }
+        let control = serde_json::to_vec(&value.ok_or_else(invalid)?).map_err(|_| invalid())?;
+        request = request
+            .header("content-type", transfer::MIME)
+            .body(reqwest::Body::wrap_stream(
+                transfer::send(control, data).map_err(|_| invalid())?,
+            ));
+    } else if let Some(value) = value {
         request = request
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&value).map_err(|_| invalid())?);
@@ -970,6 +994,14 @@ async fn main_session(tx: &mut RequestTransaction, id: Uuid, session: &str) -> R
         Some(&head),
     )
     .await?;
+    if info["version"]
+        .as_str()
+        .is_some_and(|v| v.starts_with("1."))
+    {
+        return Err(conflict(
+            "Dieses frühere Gespräch bleibt lesbar. Bitte ein neues Gespräch beginnen.",
+        ));
+    }
     if info["parentID"]
         .as_str()
         .is_some_and(|parent| !parent.is_empty())
@@ -1777,6 +1809,7 @@ struct Guard {
     id: Uuid,
     apps: bool,
     lineage: Option<Vec<String>>,
+    publication: Option<(String, i64)>,
     /// The folder import is bound to the entry revision it was started for.
     revision: Option<i64>,
 }
@@ -1800,6 +1833,9 @@ impl Guard {
         }
     }
     async fn check(&self) -> Result<()> {
+        self.current().await.map(|_| ())
+    }
+    async fn current(&self) -> Result<bool> {
         let call = self.call();
         let mut tx = self.entry(self.method != Method::GET).await?;
         if let Some(lineage) = &self.lineage {
@@ -1812,7 +1848,12 @@ impl Guard {
             )
             .await?;
         }
-        call.finish(tx).await
+        let same = match &self.publication {
+            Some((session, n)) => history::count(&mut tx, self.id, session).await? == *n,
+            None => true,
+        };
+        call.finish(tx).await?;
+        Ok(same)
     }
 }
 
@@ -1885,8 +1926,11 @@ fn download(
             loop {
                 let next = if events {
                     let next = tokio::time::timeout(second, stream.next()).await;
-                    if guard.check().await.is_err() {
-                        return Some((Err(io("revoked")), (stream, checked, true)));
+                    match guard.current().await {
+                        Ok(true) => {}
+                        // The standard reconnect fetches the new committed page.
+                        Ok(false) => return None,
+                        Err(_) => return Some((Err(io("revoked")), (stream, checked, true))),
                     }
                     match next {
                         Err(_) => continue,
@@ -2005,6 +2049,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
         id,
         apps: preview,
         lineage: None,
+        publication: None,
         revision: None,
     };
     let call = guard.call();
@@ -2065,7 +2110,52 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
         None => None,
     };
     let head = saved_head(&mut tx, id).await?;
+    let mut publication = None;
+    if let Some(sid) = &session
+        && !write
+        && matches!(
+            pieces.as_slice(),
+            ["engine", "session", _, "message"]
+                | ["engine", "session", _, "message", _]
+                | ["engine", "session", _, "events"]
+        )
+    {
+        let info = runtime(
+            owner,
+            id,
+            Method::GET,
+            &format!("engine/session/{sid}"),
+            None,
+            Some(&head),
+        )
+        .await?;
+        if info["version"] == lumen_engine::V2_VERSION {
+            if pieces[3] == "events" {
+                publication = Some((sid.clone(), history::count(&mut tx, id, sid).await?));
+            } else {
+                let history = history::History::load(&mut tx, id, sid, None).await?;
+                let one = pieces.get(4).map(|s| s.to_string());
+                let limit = query
+                    .get("limit")
+                    .map(|s| s.parse::<usize>())
+                    .transpose()
+                    .map_err(|_| invalid())?
+                    .unwrap_or(50);
+                let before = query.get("before").cloned();
+                call.finish(tx).await?;
+                let page = tokio::task::spawn_blocking(move || {
+                    history.page(one.as_deref(), before.as_deref(), limit)
+                })
+                .await
+                .map_err(|_| history::INVALID)??;
+                guard.lineage = lineage;
+                guard.check().await?;
+                return Ok(([("cache-control", "no-store")], Json(page)).into_response());
+            }
+        }
+    }
     call.finish(tx).await?;
+    guard.publication = publication;
     guard.lineage = lineage;
     forwarded.insert("x-lumen-code-head", head.parse().map_err(|_| invalid())?);
     forwarded.insert(
@@ -2181,6 +2271,7 @@ pub(crate) async fn import_folder(
         id,
         apps: false,
         lineage: None,
+        publication: None,
         revision: Some(revision),
     };
     let mut tx = guard.entry(true).await?;
@@ -2360,8 +2451,9 @@ pub(crate) async fn turn_call(
     path: &str,
     value: Option<Value>,
     head: Option<&str>,
+    snapshot: Option<Vec<u8>>,
 ) -> std::result::Result<Value, ApiError> {
-    runtime(owner, project, method, path, value, head)
+    exchange(owner, project, method, path, value, head, snapshot)
         .await
         .map_err(plain)
 }

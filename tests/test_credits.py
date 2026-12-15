@@ -35,7 +35,7 @@ def test_the_photo_models_it_names_are_the_ones_the_photo_program_loads():
     catalog = (ROOT / "rust/src/photo_catalog.rs").read_text()
     credits = CREDITS.read_text()
     for file, name in (
-        ("birefnet-lite.onnx", "BiRefNet_lite"), ("clip-image.onnx", "CLIP"), ("realesr.onnx", "Real-ESRGAN"),
+        ("birefnet-lite.onnx", "BiRefNet_lite"), ("siglip2-vision.onnx", "SigLIP 2"), ("realesr.onnx", "Real-ESRGAN"),
     ):
         assert (file in catalog) == (name in credits), f"{name}: {file} and CREDITS.md disagree"
 
@@ -86,11 +86,24 @@ def test_the_notices_name_natural_earth_and_the_packages_without_a_license_text(
     svg = (ROOT / "web/public/photos-world.svg").read_text()
     assert "Natural Earth" in svg[:400] and not INTERNAL.search(svg[:400]) and "world-110m" not in svg[:400]
     manifest = json.loads((ROOT / "licenses/opencode/manifest.json").read_text())
-    bare = [p for p in manifest["packages"] if not p["notices"]]
-    assert len(bare) == 9
-    for package in bare:
+    packages = [p for p in manifest["packages"] if "package_source" in p]
+    assert len(manifest["packages"]) == 655
+    assert len(packages) == 11
+    assert all(p["license"] and p["notices"] for p in manifest["packages"])
+    assert {p["name"] for p in packages if p["evidence"] == "sdk-reference"} == {
+        "@anthropic-ai/claude-agent-sdk", "@anthropic-ai/claude-agent-sdk-linux-x64",
+    }
+    assert {(p["name"], p["version"]) for p in manifest["packages"] if p["name"] == "@modelcontextprotocol/sdk"} == {
+        ("@modelcontextprotocol/sdk", "1.32.2"),
+    }
+    for package in manifest["packages"]:
+        for notice in package["notices"]:
+            path = ROOT / "licenses/opencode" / notice["file"]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == notice["sha256"]
+    for package in packages:
         row = f"| {package['name']} | {package['version']} | {package['license'] or 'none declared'} |"
-        assert row in notices, row
+        assert row in notices and package["package_source"] in notices
+
 
 
 if __name__ == "__main__":

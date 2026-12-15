@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AlarmClock, Copy } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
@@ -45,14 +45,10 @@ export function Wakes({ rows, action, reload, openConversation }: {
 }) {
   const [secret, setSecret] = useState<{ id: string; token: string; url: string } | null>(null);
   const [copied, setCopied] = useState(false);
-  // With a daily budget below two runs nothing is left for the wakes (they take at most half of it).
-  const [limit, setLimit] = useState<number | null>(null);
-  useEffect(() => { api<{ limit: number }>("/automation-budget").then(budget => setLimit(budget.limit), () => setLimit(null)); }, [rows.length]);
   return (
     <section className="routine-wakes" aria-labelledby="routine-wakes-title">
       <h2 id="routine-wakes-title"><AlarmClock size={18} aria-hidden="true" />{tr("Von Lumen gesetzt")}</h2>
-      <p className="muted">{tr("Diese Wecken hat sich Lumen selbst gesetzt, ohne dass du jedem zustimmen musstest. Jedes zählt im KI-Budget und wartet das Ende deiner Ruhezeit ab. Ein Wecken nach der Uhr hält an, wenn nichts dabei herauskommt. Du siehst jeden Auftrag im Wortlaut und kannst jedes beenden.")}</p>
-      {limit !== null && limit < 2 && <p role="status">{tr("Dein KI-Budget erlaubt nur einen Lauf am Tag. Davon bekommen die Wecken nichts: Sie starten erst, wenn du das Budget unten erhöhst.")}</p>}
+      <p className="muted">{tr("Diese Wecken hat sich Lumen selbst gesetzt, ohne dass du jedes einzeln erlauben musstest. Jedes zählt im KI-Budget und wartet das Ende deiner Ruhezeit ab. Ein Wecken nach der Uhr hält an, wenn nichts dabei herauskommt. Du siehst jeden Auftrag im Wortlaut und kannst jedes beenden.")}</p>
       {rows.length === 0
         ? <p role="status" className="muted">{tr("Lumen hat sich gerade nichts gesetzt.")}</p>
         : (

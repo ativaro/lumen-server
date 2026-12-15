@@ -51,7 +51,7 @@ Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/
 
 ## Update-Verwaltung
 
-Updates bedient der Administrator unter **Einstellungen → Server → Updates**.
+Updates bedient der Administrator unter **Einstellungen → Verwaltung → Serverupdates**.
 Der Hintergrunddienst bleibt bei einem App-Neustart aktiv.
 [Host-Befehle und einmalige Einrichtung](../docs/host-console.md).
 

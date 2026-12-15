@@ -903,3 +903,28 @@ def test_a_project_reader_can_use_a_shared_note_in_a_personal_run(monkeypatch, i
     _, task = run(identity)
     assert task["state"] == "completed", task["error"]
     assert seen["read"]["body"] == "Bounded source text" and not seen["after"].get("isError")
+
+
+def test_closed_selection_has_no_history_or_services(monkeypatch, isolated_database, rust_server, peer):
+    client, user = account()
+    client.post("/api/services/mcp", json=dict(id=str(uuid4()), revision=0, title="Synthetic MCP",
+        url=peer["origin"] + "/mcp", headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=True)).raise_for_status()
+    first = submit(client, "SECRET-993")
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='PRIOR-994' WHERE id=%s", (first,))
+    identity = submit(client, "Check", tools=True, parent_id=first)
+    with connection() as db:
+        db.execute("UPDATE tasks SET quellen='[]',checkpoint='OLD-995' WHERE id=%s", (identity,))
+    seen = []
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen.append((context, offered(native), native["remote_mcp"]))
+        return "Done"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    _, task = run(identity)
+    assert task["state"] == "completed", task["error"]
+    (context, tools, services), = seen
+    assert not tools and not services
+    assert all(marker not in context for marker in ("SECRET-993", "PRIOR-994", "OLD-995", "House:"))

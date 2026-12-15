@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json,
     extract::{Path, Request, State},
-    http::{StatusCode, Uri},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -178,27 +178,6 @@ pub(crate) async fn rerun(
     let mut tx = begin(&db, &headers, bridge).await?;
     let mut before = current(&mut tx, id, false).await?;
     crate::task_library::check(&mut tx, id).await?;
-    if sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM project_runs WHERE task_id=$1)")
-        .bind(id)
-        .fetch_one(tx.connection())
-        .await?
-    {
-        tx.commit().await?;
-        let uri = Uri::from_static(if bridge {
-            "/bridge/projects"
-        } else {
-            "/api/projects"
-        });
-        return crate::project_runs::repeat(
-            &db,
-            &headers,
-            &uri,
-            id,
-            input.revision,
-            input.request_id,
-        )
-        .await;
-    }
     if let Some(model) = before["model"].as_str().map(str::to_owned) {
         tx.commit().await?;
         if !crate::provider_models::available(&db, &headers, &model, false, false).await? {

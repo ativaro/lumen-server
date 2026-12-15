@@ -212,7 +212,7 @@ def test_paired_project_code_calls_start_nothing_and_keep_the_grants(drive_tools
             mcp.lumen_server_project_task_result(project,item['id'])
         assert nothing.value.status_code==404
         with connection() as db:
-            assert db.execute('SELECT count(*) n FROM project_runs WHERE item_id=%s',(item['id'],)).fetchone()['n']==0
+            assert db.execute('SELECT count(*) n FROM tasks WHERE data_owner=%s',(user['data_owner'],)).fetchone()['n']==0
             db.execute("UPDATE devices SET capabilities=ARRAY['projects','tasks'] WHERE id=%s",(device['id'],))
         with pytest.raises(HTTPException) as revoked:
             mcp.lumen_server_project_task_result(project,item['id'])

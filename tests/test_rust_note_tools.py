@@ -17,7 +17,7 @@ def test_native_note_tool_reads_approved_bounded_current_sources(drive_tools):
     alien=other.post('/api/documents',json={'title':'Foreign','body':'Never','ai_allowed':True}).json()
     call=receipt(task,'lumen_notes_read',{'id':allowed['id']})
     result=direct(drive_tools,task,call)
-    assert result=={'result':{'id':allowed['id'],'title':'Approved','body':'🙂'*16000,'revision':1}}
+    assert result=={'result':{'id':allowed['id'],'title':'Approved','body':'🙂'*16000,'revision':1,'holds_foreign':False}}
     for identity in (denied['id'],alien['id'],str(uuid4())):
         result=direct(drive_tools,task,receipt(task,'lumen_notes_read',{'id':identity}))
         assert result['status']==404

@@ -1,5 +1,5 @@
 {
-  "cargo_lock_sha256": "b3dcb3c9141515e5bbe3940265f72ab205c1762c139f6cf323c651e5b7ad270f",
+  "cargo_lock_sha256": "bd58f2c0793557e7f7456097003bd8c362aa7dbc68686db615967b5ba6e290b3",
   "scope": "Every package locked for the program on SSH build machines (lumen-code-agent); original notice texts. It links musl 1.2.5 of the Rust musl targets statically: musl-COPYRIGHT is https://git.musl-libc.org/cgit/musl/plain/COPYRIGHT?h=v1.2.5.",
   "packages": [
     {
@@ -736,7 +736,7 @@
     },
     {
       "name": "serde_json",
-      "version": "1.0.154",
+      "version": "1.0.157",
       "license": "MIT OR Apache-2.0",
       "repository": "https://github.com/serde-rs/json",
       "notices": [

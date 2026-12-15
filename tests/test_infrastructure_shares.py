@@ -1,5 +1,5 @@
 """Infrastructure app, Mehrere Admins in einem Bestand (block 2g): a person shares their systems with further active accounts, each with
-one role. Only „mit Ja ändern“ and „verwalten“ give a yes, the server checks it; every yes, approval and allowance carries the name of the
+one role. Only „mit Erlaubnis ändern“ and „verwalten“ give a yes, the server checks it; every yes, approval and allowance carries the name of the
 person who gave it; nobody reads a credential, whoever manages replaces it; a Bestand nobody shared with someone does not exist for them;
 the Mitteilungen reach the people who get them and name everyone they reached.
 
@@ -76,26 +76,27 @@ def test_only_a_role_that_may_change_says_yes_and_the_verlauf_names_the_person(m
     # Lumen proposes in a run of the owner's Bestand. The plan that waits for a yes reaches who may say it, naming everyone it reached;
     # who may only read gets no such notice.
     touch = f"touch {place}/<name>"
-    seen = propose_in_task(monkeypatch, owner, system, [(touch, {"name": "von-bo"}), (touch, {"name": "von-ali"})])
+    seen = propose_in_task(monkeypatch, changer, system, [(touch, {"name": "von-bo"}), (touch, {"name": "von-ali"})], at=at)
     first, second = (value(result)["id"] for result in seen["results"][:2])
     (copy, _) = [row for row in notices(changing) if row["kind"] == "decision"]
     assert copy["source_key"] == f"infrastructure-shared:{user['id']}:infrastructure-proposal:{first}" and copy["task_id"] is None
-    assert copy["origin"] == {"kind": "infrastructure", "id": first, "owner": str(user["id"])}
+    assert (copy["origin"]["kind"], copy["origin"]["id"], copy["origin"]["owner"], copy["origin"]["shared_initiator"]) == ("infrastructure", first, str(user["id"]), str(changing["id"]))
     assert copy["body"].endswith("Informiert: Ada Owner und Bo Bauer.")
     assert [row["body"] for row in notices(user) if row["kind"] == "decision"][0].endswith("Informiert: Ada Owner und Bo Bauer.")
     assert not [row for row in notices(reading) if row["kind"] == "decision"]
 
-    # The run is the owner's; whoever reads the Bestand follows it through the app, never as a task of their own.
+    # The starter can follow it through the app. Reading the inventory confers no run access.
     with connection() as db:
         task = str(db.execute("SELECT task_id FROM infrastructure_proposals WHERE id=%s", (first,)).fetchone()["task_id"])
     followed = reader.get(f"/api/infrastructure/runs/{task}{at}")
-    assert followed.status_code == 200 and followed.json()["id"] == task, followed.text
-    assert reader.get(f"/api/infrastructure/runs/{task}/tools{at}").status_code == 200
+    assert followed.status_code == 404
+    assert changer.get(f"/api/infrastructure/runs/{task}{at}").json()["id"] == task
+    assert reader.get(f"/api/infrastructure/runs/{task}/tools{at}").status_code == 404
     assert reader.get(f"/api/tasks/{task}").status_code == 404 and stranger.get(f"/api/infrastructure/runs/{task}{at}").status_code == 404
 
     # „lesen“: no yes and no no, refused by the server; without naming the Bestand the plan is not even found.
     plan = shown_plan(owner, first)
-    assert next(row for row in reader.get("/api/infrastructure" + at).json()["proposals"] if row["id"] == first)["plan"] == plan
+    assert first not in [row["id"] for row in reader.get("/api/infrastructure" + at).json()["proposals"]]
     refused = reader.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan})
     assert refused.status_code == 403 and "nur lesen" in refused.text, refused.text
     assert reader.post(f"/api/infrastructure/proposals/{first}/decline{at}").status_code == 403
@@ -103,7 +104,7 @@ def test_only_a_role_that_may_change_says_yes_and_the_verlauf_names_the_person(m
     assert stranger.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan}).status_code == 404
     assert not list(place.iterdir())
 
-    # „mit Ja ändern“: the yes runs; the proposal, the change log and the yes in the database name Bo, not the owner.
+    # „mit Erlaubnis ändern“: the yes runs; the proposal, the change log and the yes in the database name Bo, not the owner.
     answer = changer.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": plan})
     assert answer.status_code == 200, answer.text
     done = settled(owner, first)
@@ -111,7 +112,7 @@ def test_only_a_role_that_may_change_says_yes_and_the_verlauf_names_the_person(m
     with connection() as db:
         assert db.execute("SELECT decided_by FROM infrastructure_proposals WHERE id=%s", (first,)).fetchone()["decided_by"] == changing["id"]
     log = next(row for row in owner.get("/api/infrastructure").json()["systems"][0]["notes"] if row["kind"] == "profile")
-    assert "Zugestimmt: Bo Bauer (im Browser)" in owner.get("/api/documents/" + log["id"]).json()["body"]
+    assert "Erlaubt: Bo Bauer (im Browser)" in owner.get("/api/documents/" + log["id"]).json()["body"]
     # Settled for the owner, settled for the copies.
     assert all(row["resolved"] for row in notices(changing) if row["source_key"].endswith(first))
     assert changer.post(f"/api/infrastructure/proposals/{second}/decline{at}").json()["state"] == "declined"
@@ -123,7 +124,7 @@ def test_only_a_role_that_may_change_says_yes_and_the_verlauf_names_the_person(m
     assert reader.post("/api/infrastructure/stop" + at, json={"stopped": False}).status_code == 403
     assert changer.post("/api/infrastructure/stop" + at, json={"stopped": False}).json() == {"stopped": False}
 
-    # „mit Ja ändern“ manages nothing: no approval, no level, no sharing.
+    # „mit Erlaubnis ändern“ manages nothing: no approval, no level, no sharing.
     assert changer.post("/api/infrastructure/guides" + at, json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).status_code == 403
     assert changer.post(f"/api/infrastructure/systems/{system['id']}/level{at}", json={"level": "read"}).status_code == 403
     assert changer.post(SHARES + at, json=dict(email=strange["email"], role="manage")).status_code == 403
@@ -218,7 +219,7 @@ def test_who_manages_a_bestand_brings_only_their_own_rights():
 
 def test_a_yes_reaches_a_system_by_the_right_of_the_person_the_bestand_belongs_to(monkeypatch, target, rust_server, tmp_path):
     # An administrator entered her system by her own right; no target is approved for everyone. Bo, no administrator, says yes
-    # with „mit Ja ändern“ and the plan runs there, as her own runs do. (Found on Staging: the yes was refused as „Ziel nicht freigegeben“.)
+    # with „mit Erlaubnis ändern“ and the plan runs there, as her own runs do. (Found on Staging: the yes was refused as „Ziel nicht freigegeben“.)
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     owner, user = administrator()
     _, saved = enter_ssh(owner, target)
@@ -232,7 +233,7 @@ def test_a_yes_reaches_a_system_by_the_right_of_the_person_the_bestand_belongs_t
     changer, changing = named("Bo Bauer")
     assert owner.post(SHARES, json=dict(email=changing["email"], role="change")).status_code == 200
     at = f"?owner={user['id']}"
-    seen = propose_in_task(monkeypatch, owner, system, [(f"touch {tmp_path}/<name>", {"name": "von-bo"})])
+    seen = propose_in_task(monkeypatch, changer, system, [(f"touch {tmp_path}/<name>", {"name": "von-bo"})], at=at)
     first = value(seen["results"][0])["id"]
     answer = changer.post(f"/api/infrastructure/proposals/{first}/approve{at}", json={"plan": shown_plan(owner, first)})
     assert answer.status_code == 200, answer.text
@@ -292,19 +293,21 @@ def test_a_dauerfreigabe_is_given_by_who_manages_and_soll_meldung_and_wunsch_by_
     assert [client.post(wake, json={"wake": True}).status_code for client in (reader, changer, manager)] == [403, 403, 200]
     assert owner.get("/api/infrastructure").json()["systems"][0]["wake"] is True
 
-    # A Soll and a Herstellermeldung are seen with „lesen“ and decided with „mit Ja ändern“; a Wunsch quotes a mail of the owner
-    # and names its sender, so only who decides it sees it.
+    # The changer can see their own proposed Soll. A Wunsch quotes the owner's mail and names its sender.
+    from test_tool_rights import infrastructure_task
+    proposal = infrastructure_task(user, initiator_id=changing["id"])
     soll, meldung, wunsch = (str(uuid4()) for _ in range(3))
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_desired(id,user_id,kind,name,points,state) VALUES(%s,%s,'server','Linux-Server',%s,'proposed')",
-                   (soll, user["id"], json.dumps(["Anmeldung nur mit Schlüssel"])))
+        db.execute("INSERT INTO infrastructure_desired(id,user_id,task_id,kind,name,points,state) VALUES(%s,%s,%s,'server','Linux-Server',%s,'proposed')",
+                   (soll, user["id"], proposal["id"], json.dumps(["Anmeldung nur mit Schlüssel"])))
         db.execute("INSERT INTO infrastructure_advisories(id,user_id,url,source,read,title,body,severity,affects) "
                    "VALUES(%s,%s,'https://vendor.example/a1','Hersteller',now(),'Lücke in 1.0','Text','important','1.0')", (meldung, user["id"]))
         db.execute("INSERT INTO infrastructure_wishes(id,user_id,via,quote,what,asked) VALUES(%s,%s,'conversation','Bitte neu starten','Neustart',now())",
                    (wunsch, user["id"]))
     seen = reader.get("/api/infrastructure" + at).json()
-    assert (seen["desired"][0]["id"], seen["wishes"]) == (soll, []) and "Bitte neu starten" not in json.dumps(seen)
-    assert changer.get("/api/infrastructure" + at).json()["wishes"][0]["id"] == wunsch
+    assert seen["desired"] == seen["wishes"] == [] and "Bitte neu starten" not in json.dumps(seen)
+    changed = changer.get("/api/infrastructure" + at).json()
+    assert (changed["desired"][0]["id"], changed["wishes"][0]["id"]) == (soll, wunsch)
     confirm = dict(name="Linux-Server", points=["Anmeldung nur mit Schlüssel"])
     decisions = ((f"/api/infrastructure/desired/{soll}", confirm), (f"/api/infrastructure/advisories/{meldung}/dismiss", None),
                  (f"/api/infrastructure/wishes/{wunsch}/decline", None))
@@ -372,7 +375,9 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
         check()
         return "Gelesen."
 
-    for answer in pressed(changer):
+    buttons = pressed(changer)
+    assert buttons[-1].status_code == 404  # the finding came from the owner’s private run
+    for answer in buttons[:-1]:
         assert answer.status_code == 200, answer.text
         assert (answer.json()["kind"], answer.json()["state"]) == ("assistant", "queued") and "prompt" not in answer.json()
         task = finished(answer, quiet)
@@ -394,6 +399,7 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
     assert "durchsucht und öffnet keine anderen Gespräche" in seen["search"] and "durchsucht und öffnet keine anderen Gespräche" in seen["other"]
     assert {"lumen_infrastructure_read", "lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
     assert not seen["names"] & {"lumen_inbox_search", "lumen_notes_search", "lumen_memory_list"}
+    assert asked["engine_trace"]["foreign"] is True and asked["engine_trace"]["words"] == ""
     assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], True, 0)
     followed = changer.get(f"/api/infrastructure/runs/{asked['id']}{at}")
     assert (followed.json()["state"], followed.json()["result"]) == ("completed", "Alles läuft."), followed.text
@@ -404,9 +410,9 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
 
 
 def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but_a_person_releases_it(monkeypatch, target, rust_server):
-    """09.12.2026: a Mitbetreuerin with „mit Ja ändern“ or „verwalten“ may have a task drafted. The run is the owner's, so is the note: it is made in
+    """09.12.2026: a Mitbetreuerin with „mit Erlaubnis ändern“ or „verwalten“ may have a task drafted. The run is the owner's, so is the note: it is made in
     the owner's account, in the collection of the app, and the run reads and writes nowhere else of the owner's. A draft holds nothing; no tool
-    releases it, and „mit Ja ändern“ has no release in the app either."""
+    releases it, and „mit Erlaubnis ändern“ has no release in the app either."""
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     admin, _ = administrator()
     owner, user = named("Ada Owner")
@@ -457,7 +463,7 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
     # Without a role there is no Bestand, with „lesen“ no run of any kind.
     assert asking(stranger, "Fremd").status_code == 404 and asking(reader, "Lesen").status_code == 403
 
-    # „mit Ja ändern“: the draft is made, in the owner's account and her collection, and the run reaches nothing else of hers.
+    # „mit Erlaubnis ändern“: the draft is made, in the owner's account and her collection, and the run reaches nothing else of hers.
     seen, task = drafted("Wartung", edit=True)
     assert {"lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
     assert not seen["names"] & {"lumen_notes_search", "lumen_inbox_search", "lumen_memory_list", "lumen_memory_propose"}

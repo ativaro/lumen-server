@@ -37,16 +37,16 @@ def test_budget_concurrent_edits_have_one_revision_winner(rust_server):
     owner, _ = account()
     stranger, _ = account()
     path = "/api/automation-budget"
-    body = {"revision": 0, "daily_limit": 10}
+    body = {"revision": 0, "limit": 10 * 5_000_000}
     with ThreadPoolExecutor(max_workers=2) as pool:
         jobs = [pool.submit(rust_server.put, path, headers=auth(owner), json=body),
                 pool.submit(owner.put, path, json=body)]
         assert sorted(job.result().status_code for job in jobs) == [200, 409]
     current = rust_server.get(path, headers=auth(owner)).json()
-    assert current["revision"] == 1 and current["daily_limit"] == 10
-    assert current["remaining"] == 10
+    assert current["revision"] == 1 and current["limit"] == 50_000_000
+    assert current["remaining"] == 50_000_000
     assert rust_server.get(path, headers=auth(stranger)).json()["revision"] == 0
-    for change in ({"revision": True}, {"revision": -1}, {"daily_limit": 0}, {"daily_limit": 4097},
-                   {"daily_limit": True}, {"extra": "ignored"}):
+    for change in ({"revision": True}, {"revision": -1}, {"limit": 0}, {"limit": 10**12 + 1},
+                   {"limit": True}, {"extra": "ignored"}):
         assert rust_server.put(path, headers=auth(owner), json={**body, **change}).status_code == 422
     assert rust_server.put(path, headers={**auth(owner), "X-Lumen-CSRF": "wrong"}, json=body).status_code == 403

@@ -3,6 +3,7 @@
 The services are synthetic and listen on this machine's own address, never on loopback: the server asks nothing at itself.
 Only the administration's tiles are asked anywhere; every other account's only at an approved service target.
 """
+import hashlib
 import ssl
 import subprocess
 import threading
@@ -70,7 +71,8 @@ def service(tmp_path):
         servers.clear()
 
     plain, secure = (server.server_address[1] for server in servers)
-    yield SimpleNamespace(http=f"http://{host}:{plain}", https=f"https://{host}:{secure}", asked=asked, pages=pages, stop=stop)
+    yield SimpleNamespace(http=f"http://{host}:{plain}", https=f"https://{host}:{secure}", asked=asked, pages=pages, stop=stop,
+                          pin="SHA256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).hexdigest())
     stop()
 
 
@@ -142,15 +144,15 @@ def test_an_address_is_asked_only_on_demand_without_a_login_and_says_what_answer
     assert service.asked == [], "saving and opening the list asks nothing"
     now = checked(owner)
     assert {name: tile["state"] for name, tile in now.items()} == dict(
-        Plain="answers", Secure="answers", Broken="silent", Private="answers", Moved="answers", Away="answers",
+        Plain="answers", Secure="silent", Broken="silent", Private="answers", Moved="answers", Away="answers",
         Itself="unchecked", Unknown="unchecked")
-    assert (now["Plain"]["title"], now["Secure"]["title"], now["Moved"]["title"]) == ("Synthetic NAS",) * 3
+    assert (now["Plain"]["title"], now["Secure"]["title"], now["Moved"]["title"]) == ("Synthetic NAS", "", "Synthetic NAS")
     assert now["Away"]["title"] == "" and now["Plain"]["checked"] and now["Broken"]["checked"]
     # One GET without a credential; a redirect is followed only on the same host, and the server never asks itself.
     assert {method for method, _, _ in service.asked} == {"GET"}
     assert not any({"authorization", "cookie", "proxy-authorization"} & headers for _, _, headers in service.asked)
-    # The five that answer and have no logo are asked for one; this service offers none.
-    assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/", "/away", "/broken"] + ["/favicon.ico"] * 5 + ["/moved", "/private"]
+    # The four that answer and have no logo are asked for one; this service offers none.
+    assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/away", "/broken"] + ["/favicon.ico"] * 4 + ["/moved", "/private"]
     # The state is kept; a new address starts unchecked again.
     assert {tile["name"]: tile["state"] for tile in page(owner)["tiles"]}["Plain"] == "answers"
     changed, = saved(owner, dict(id=tiles["Plain"]["id"], url="https://neu.example"))
@@ -200,7 +202,7 @@ def test_the_logo_comes_from_the_service_itself_the_vector_image_first_then_the_
         saved(owner, dict(id=tile["id"], trashed=True))
     # A page that names none: `/favicon.ico`, served as what its bytes are.
     service.pages["/favicon.ico"] = ("image/x-icon", PNG + b"favicon")
-    tile, = saved(owner, dict(url=service.https + "/bare", name="Bare"))
+    tile, = saved(owner, dict(url=service.http + "/bare", name="Bare"))
     assert checked(owner)["Bare"]["logo"] is True
     assert paths(service) == ["/bare", "/favicon.ico"]
     assert (logo(owner, tile).content, logo(owner, tile).headers["content-type"]) == (PNG + b"favicon", "image/png")
@@ -244,7 +246,7 @@ def test_a_logo_is_fetched_once_goes_with_the_address_and_only_its_person_gets_i
     owner.cookies.update(owner_cookies)
     # Renaming keeps it; a new address drops it until that address is checked.
     assert saved(owner, dict(id=tile["id"], name="Ablage"))[0]["logo"] is True
-    assert saved(owner, dict(id=tile["id"], url=service.https))[0]["logo"] is False and logo(owner, tile).status_code == 404
+    assert saved(owner, dict(id=tile["id"], url=service.http + "/changed"))[0]["logo"] is False and logo(owner, tile).status_code == 404
     # A service that is switched off keeps the logo it showed.
     assert checked(owner)["Ablage"]["logo"] is True
     service.stop()
@@ -252,7 +254,7 @@ def test_a_logo_is_fetched_once_goes_with_the_address_and_only_its_person_gets_i
 
 
 def test_who_may_not_be_asked_is_not_asked_for_a_logo(isolated_database, service, monkeypatch):
-    owner, _ = account()
+    owner, user = account()
     monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", service.https)
     # The approved page names an image on the same host that is not an approved target.
     service.pages.update({"/start": linking(f'rel="icon" href="{service.http}/mark.png"'),
@@ -260,6 +262,18 @@ def test_who_may_not_be_asked_is_not_asked_for_a_logo(isolated_database, service
     saved(owner, dict(url=service.http + "/start", name="Plain"))
     assert checked(owner)["Plain"]["logo"] is False and paths(service) == []
     tile, = saved(owner, dict(url=service.https + "/start", name="Secure"))
+    assert checked(owner)["Secure"]["state"] == "silent" and paths(service) == []
+    # Only this person's linked service at the identical HTTPS origin supplies a pin.
+    from test_infrastructure import service_access
+    access = service_access(owner, SimpleNamespace(origin=service.https))
+    target = str(uuid4())
+    with connection() as db:
+        db.execute("INSERT INTO infrastructure_systems(id,user_id,service_id,name,kind,pin) "
+                   "VALUES(%s,%s,%s,'Fixture','server',%s)", (target, user["id"], access["id"], "SHA256:" + "0" * 64))
+    saved(owner, dict(id=tile["id"], system=target))
+    assert checked(owner)["Secure"]["state"] == "silent" and paths(service) == []
+    with connection() as db:
+        db.execute("UPDATE infrastructure_systems SET pin=%s WHERE id=%s", (service.pin, target))
     assert checked(owner)["Secure"]["logo"] is True and paths(service) == ["/start", "/favicon.ico"]
     assert logo(owner, tile).content == PNG + b"approved"
 
@@ -272,9 +286,9 @@ def told(user):
 def test_the_administrations_tiles_are_asked_without_a_listed_target(isolated_database, service):
     owner, user = administrator()
     saved(owner, dict(url=service.http, name="Plain"), dict(url=service.https, name="Secure"))
-    assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="answers", Secure="answers")
-    assert told(user) == dict(Plain="answers", Secure="answers")
-    assert len(service.asked) == 8, "each ask is the page and, as there is no logo yet, the icon"
+    assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="answers", Secure="silent")
+    assert told(user) == dict(Plain="answers", Secure="silent")
+    assert len(service.asked) == 4, "only the HTTP tile gets a page and icon request"
 
 
 def test_every_other_account_is_asked_only_at_an_approved_service_target(isolated_database, service, monkeypatch):
@@ -292,10 +306,10 @@ def test_every_other_account_is_asked_only_at_an_approved_service_target(isolate
     for purpose in (None, "provider"):
         approve(purpose)
         service.asked.clear()
-        assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="unchecked", Secure="answers"), purpose
-        assert told(user) == dict(Plain="unchecked", Secure="answers"), purpose
-        # The approved one is asked, and its redirect on the same host is followed as everywhere.
-        assert sorted(path for _, path, _ in service.asked) == ["/", "/", "/favicon.ico", "/favicon.ico", "/moved", "/moved"], purpose
+        assert {name: tile["state"] for name, tile in checked(owner).items()} == dict(Plain="unchecked", Secure="silent"), purpose
+        assert told(user) == dict(Plain="unchecked", Secure="silent"), purpose
+        # Origin approval alone does not authenticate a self-signed certificate.
+        assert sorted(path for _, path, _ in service.asked) == [], purpose
     approve("service")  # the administration approves the target
     assert checked(owner)["Plain"]["state"] == "answers" and told(user)["Plain"] == "answers"
     approve(None)  # and takes it back: what was seen before is not shown as current
@@ -312,9 +326,11 @@ def test_lumen_fills_and_reads_the_page_in_a_conversation(isolated_database, ser
     assert [tile["name"] for tile in done["tiles"]] == ["Speicher", service.https.split("//")[1].split(":")[0]]
     assert service.asked == [], "saving asks nothing"
     read = tool_dispatch.invoke(chat, "lumen_bookmarks_read", {})["tiles"]
-    assert [(tile["name"], tile["group"], tile["state"], tile["title"]) for tile in read][0] == ("Speicher", "Technik", "answers", "Synthetic NAS")
-    assert read[1]["note"] == "Alles ruhig." and read[1]["noted"] and read[0]["checked"]
-    assert page(owner)["tiles"][0]["state"] == "answers", "what Lumen saw stands on the page"
+    assert [(tile["name"], tile["group"], tile["state"], tile["title"]) for tile in read][0] == ("Speicher", "Technik", "unchecked", "")
+    assert read[1]["note"] == "Alles ruhig." and read[1]["noted"] and read[0]["checked"] is None
+    assert service.asked == []
+    saved(owner, dict(id=read[0]["id"], url=service.http))
+    assert checked(owner)["Speicher"]["state"] == "answers"
     tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=read[0]["id"], trashed=True)]))
     service.asked.clear()
     trash = tool_dispatch.invoke(chat, "lumen_bookmarks_read", dict(trashed=True))["tiles"]

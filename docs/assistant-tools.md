@@ -20,7 +20,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget (at most half for all wakes), quiet time, spacing, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
 | Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads and thinks, its run acts: nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. Called several times in one step, the subtasks run side by side. A subtask has the sources the person gave the conversation. The run waits like for a Yes and continues in its own session with only the answer texts (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
-| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it is Lumen's own computer with its own folder, not the project's folder (that follows with B2 of the Code turn). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
+| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)), with a headless browser as an ordinary program ([Browser](../deploy/code-execution.md#browser)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it is Lumen's own computer with its own folder, not the project's folder (that follows with B2 of the Code turn). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
 | Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file; each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#neues-in-drive)), her computer by the rules of `lumen_computer_run` (see [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a tile without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 tiles, writes the one sentence on a tile and names the Infrastructure system a tile stands for (the page then shows its Messwerte); deleting from the trash for good is the person's own on the page. A run nobody watches only writes sentences. See [Bookmarks](apps.md#bookmarks) |
@@ -29,7 +29,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
 | Media | Read the permitted library and use explicitly requested bounded media jobs; no implicit microphone or automatic playback |
-| Infrastructure | Read the entered foreign IT systems with current findings, facts and upgrade plans; recording a finding, presenting a plan and running a reading command (SSH) or call (web interface, GET or HEAD) of an owner-approved guide (read only: Lumen changes nothing there; what a reading line itself reaches is the system's account to limit, see the outflow guard) and proposing a changing line of such a guide to the user exist only where the Infrastructure app has a conversation (`needs` in the contract); a proposal executes nothing, only the user's yes in the browser does, once; there Notes drafts and proposals go only into the systems' collections, reading is open like in any run ([Infrastruktur](infrastructure.md)) |
+| Infrastructure | Any run with the required permissions can read a system, record findings, set up measurements and propose plans. A reading command needs an approved guide or read-only access. The owner approves each change in the app. Existing permissions to run without asking remain limited to the runs they cover. In an app run, Notes drafts and proposals stay in the systems' collections ([Infrastruktur](infrastructure.md)). |
 | External APIs | Existing selected, revision-bound service operations remain available in the same loop; writes retain approval/resume |
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
@@ -192,8 +192,7 @@ whole answer is the run's file), by the rights of the person like every read. Th
 the capability `tasks`, as it reads the tasks themselves; a run in an Inbox conversation needs `inbox`
 as well. Every run with tools is told the moment it begins in the person's time zone by one line
 (`Now: …`), whoever started it.
-Only an approved flow plan (its outputs) and a project run keep the fingerprint of their result
-(`routines.last_fingerprint`, `taskexec_routine::finish`). The notices of the former format
+The notices of the former format
 (`source_key` `routine:<id>`) stay readable and open their run.
 
 A run that Lumen began on its own (a clock, an event, a wake, a routine: `tasks.asked` is false), which is
@@ -236,7 +235,7 @@ declares in the contract what it needs and what it may do:
   preparation is offered unless its area is „nur lesen“, a record stays as it is. A conversation
   the person watches has the tools themselves, as before.
 - `needs`: a tool that works on something only some conversations have (`project`: the sources of a
-  project conversation; `infrastructure`: the Infrastructure app; `services`: services the person handed to
+  project conversation; `services`: services the person handed to
   this task) exists where that is.
 - `shared`: the tool answers only from what its own conversation grants and carries nothing of the
   person's own. A project conversation is read by others, so only these tools are offered to it and
@@ -262,18 +261,20 @@ declares in the contract what it needs and what it may do:
 - Remote services: in a run nobody watches a call runs only if the service declared the tool
   read-only in a listing this server saw (`mcp_tasks.rs`); every other call is refused, nothing is
   sent, and the receipt keeps the attempt. A system of the Infrastructure app only reads in every run.
-  Once such a run has read private content (a completed receipt of a `private` tool, a source handed
-  along) and foreign content, no call goes at all (`acts::exposed`), nor does a request for access
+  Once such a run has read private content (a completed receipt of a `private` tool, a source or a note handed
+  along; the memory every run is given at its start is none unless it holds foreign content itself, user decision of
+  12.12.2026) and foreign content, no call goes at all (`acts::exposed`), nor does a request for access
   (`credentials`). Free reading at a Lesezugang and `lumen_infrastructure_measure` are the same in
   every run (user decision of 09.12.2026). „Private“ content is what any tool with `reads_private` showed, a contract field set
   for EVERY tool (true when in doubt; false only for the web, weather, waiting, server counters, the time
   preview and `lumen_act`); a test fails for a tool without it.
 
 One guardrail remains run-specific by decision: an Infrastructure run is offered its systems' connections and no
-other. A Code turn is no kind of run: it has the one catalogue by the person's rights, with the seven tools of its
+other. A Code turn is no kind of run: it has the one catalogue by the person's rights, with the four tools of its
 project (`lumen_code_*`, `needs: code`, in no other run) added, and may read and change her private data like any run.
 While it only plans it has the policy „nur lesen“ of the automation steps (`permits_policy`; of the project it reads
-with `lumen_code_material_read` and `lumen_code_process_status`). Until B3 of the Code turn `lumen_wake` and
+with `lumen_code_material_read`). Its computer (`lumen_computer_*`) is the project folder, on Lumen's computer or on
+the SSH machine the project selected. Until B3 of the Code turn `lumen_wake` and
 `lumen_subtask` (`needs: resumable`) are not offered to it, because it does not continue in its own session after a wait yet.
 OpenCode's own web (`webfetch`, `websearch`, `codesearch`) is off in a Code turn: the engine is allowed its files, helpers,
 skills, the tools Lumen offers it and the person's connected services (`permission` in `rust/src/taskexec/code.rs`), so the
@@ -371,12 +372,24 @@ Infrastructure app.
 
 Every tool in `server/tool_contract.json` states four things besides `external` (a write outside
 Lumen's data, left out of the replay rules). A unit test fails for a tool that states one of them
-as anything but a boolean, so a new tool has to be placed before it can pass.
+as anything but a boolean (`reads_foreign` may also be `"content"`), so a new tool has to be placed
+before it can pass.
 
 - `reads_foreign`: its result can carry content that is not the person's: mail, web pages,
-  files, notes, calendar entries, contacts and projects (their text is untrusted), answers of
-  services and systems, and what Lumen recorded from those (earlier turns, notifications, the
-  state of the Infrastructure app).
+  files, calendar entries, contacts and projects (their text is untrusted), answers of
+  services and systems, and what Lumen recorded from those (notifications, the state of the
+  Infrastructure app). `true`: whatever it answers, a completed call counts as having read such
+  content. `"content"`: it counts by what it delivered. The tool says `holds_foreign` on its
+  answer, or on each row of it, and the receipt keeps it (`assistant_tool_calls.delivered_foreign`,
+  measured on the whole answer before it is cut for the model). A call whose answer does not say
+  counts as foreign; a list with no rows delivered nothing. These are the tools that show what
+  Lumen and the person write themselves: `lumen_notes_search`, `lumen_notes_read`,
+  `lumen_memory_list`, `lumen_memory_read`, `lumen_conversation_read`, `lumen_news_since`, and the
+  four that prepare a change of a note or a memory (`lumen_notes_propose_edit`,
+  `lumen_notes_propose_connections`, `lumen_memory_propose`, `lumen_memory_forget`: their answer
+  shows the entry as it is now). `lumen_tasks_list` and `lumen_routine_history` stay `true`: a title
+  is the name of a routine or the beginning of an order, and the texts of routines carry no mark yet.
+  See [Where content comes from](#where-content-comes-from).
 - `from_outside`: its result shows what stands outside Lumen, as it stands there: mail and
   calendar entries, attachments of mail, web pages and search hits, the weather. Never what Lumen
   stores itself (notes, files, projects, tasks, drafts, contacts, notifications, findings of the
@@ -394,16 +407,19 @@ as anything but a boolean, so a new tool has to be placed before it can pass.
 
 A conversation has read foreign content once one of these holds for one of its tasks:
 
-- a completed receipt of a `reads_foreign` tool in `assistant_tool_calls`;
+- a completed receipt in `assistant_tool_calls` of a `reads_foreign: true` tool, or of a `"content"`
+  tool whose answer held foreign content (`delivered_foreign`);
 - the answer of a remote MCP service in the ledger, completed or failed (the error message of a
   service is shown to the model too); one not begun, refused or of unknown outcome is none;
 - an external event started it (`routine_events`; cutting the events down never removes the row
   of a task that still runs or waits);
 - attachments or sources were handed to it (`attachments`, `context_ids`): content that is not
   typed by the person and came without a call of a tool;
-- it belongs to the Infrastructure app: its first context names what the systems delivered, so
-  the guard holds from its first step. This one is tied to the app and not to a stored mark
-  of the context, because the context is built at run time; a general mark would need a column;
+- an Infrastructure request includes foreign content such as an SSH banner, plan lines or a
+  measurement (`engine_trace.foreign`). The model gets the system list through a recorded
+  `lumen_infrastructure_read`. Until then the owner's question alone is clean. A missing
+  producer mark (`infrastructure_origin`) or a gap in worker generations
+  (`infrastructure_context`) keeps the whole family under the guard, including old sessions.
 - the server put a mail or a notice into its text (a handed mail, a notice discussed or answered
   outside the conversation of its run; told by how the text begins), or it repeats a turn and takes
   over earlier turns or a checkpoint of a conversation that had read foreign content
@@ -418,10 +434,21 @@ by it.
 What the person wrote herself (`outflow::WORDS`) is less than the text of her tasks. None of it is
 hers in a woken turn, a subtask, a task Lumen began on its own without a routine (`tasks.asked`:
 buttons and schedules of the Infrastructure app, an event of a system, a Störfall), a handed mail or
-notice, a run of a task of a project and a Code tool started on a to-do. Where the maker of a task
+notice and a Code tool started on a to-do. Where the maker of a task
 knows which words are hers, it says so (`engine_trace.words`): her answer to a notice, what she
 typed into the field of a button. Of a routine an event started only the routine's text is hers.
 What she writes in a later message of the same conversation is hers as in any message.
+
+Migration 324 updates the definition from migration 318 of `lumen_run_foreign(task, foreign_tools, known_tools, handed)`. The caller supplies
+the current tool names, the tools that always read foreign content and the prefixes of handed messages. A task the
+caller cannot see (it is gone, or belongs to someone else) counts as foreign, and so does a receipt
+of one of the six tools that were always foreign before the migration (`news_since`,
+`conversation_read`, `notes_read`, `notes_search`, `routine_history`, `tasks_list`) if it was written
+before it (`delivered_foreign` NULL: no entry; every call since says true or false). It is asked through
+`outflow::foreign` by everything that decides on it: the guard below, „ohne Rückfrage“
+(`acts::execute`), the closed channels (`acts::exposed`), the Wecken mark (`wake`), the automatic
+take-over of note proposals (`proposal_decision::finish`), and every writer that declares where its
+content comes from (below).
 
 From then on, for a `carries_out` tool, every address in an argument `url` or `query` must be:
 
@@ -470,8 +497,70 @@ ordinary conversation this means: after a mail, a page or an attachment, Lumen o
 that stood there and what you named, and otherwise searches first; a link that stands only in a
 note or a file is not opened without a search or your word.
 
+### Where content comes from
+
+Before the mark existed, every read of notes, memory, tasks or runs counted as foreign, though
+there stood only what the person or a clean run had written. Now the mark sits on the content
+(migration 318).
+
+- `documents.holds_foreign` and `note_versions.holds_foreign`: the note or memory holds foreign
+  content. A trigger (`note_origin`) sets it on every new or changed title, text, path, assets or
+  memory data, unless the writer declared itself `person`, and on every entry in a shared
+  owner (a project: until stage 2 it stays strict, for the mark does not know the writer, and the
+  owner is not the only one who writes there); once set, no writer takes it back:
+  not an edit by the person, not a restore of an older version or from the trash, not her yes
+  (`proposals`, `acts`), not the undoing of a change. Only what she writes anew (a new note) is
+  hers. An older version keeps the mark it had. Existing rows keep their stored content. Reads also use the project owner and existing
+  chat and Inbox records to identify material taken from others.
+- The writer declares itself with `set_config('lumen.origin', …, true)`, local to its
+  transaction, in these places only (`tests/test_content_origin.py` counts them):
+  a session the person sits at (browser, phone, a session of the desktop application issued with her
+  own key while its confirmation is current) says `person` in `Database::session_transaction`.
+  A desktop session with an expired confirmation or with the device token alone says `foreign`, as does the token itself; a tool call says `person` while the family of its run has read nothing foreign and
+  `foreign` after (`tool_call`, `outflow::stamp`); the person's yes or the end of a run that
+  applies what a run proposed (`proposal_decision::apply`), a step of Lumen (`acts::perform`), the
+  result note of an approved plan (`taskexec_routine`) and the saving of the answer of an Inbox
+  conversation (`inbox_chat::save`) say what the run says, so that a yes makes nothing hers; the
+  server's own copies of text she did not see say `foreign`: a mail made a note (`inbox_handoffs`),
+  the transcript or summary of a recording made a note (`audio_note`), and the step „Notiz
+  speichern“ of a Code flow (`code_flow`). Whoever says nothing is foreign: a program with the
+  device token, a worker, an import, a path that forgot.
+- Whoever copies from a stored source sets the mark on the new row himself (`holds_foreign`
+  in the `INSERT`): the trigger sees no source. The copies the server makes of a note do not exist
+  today; the copies of text from elsewhere are declared `foreign`, as above.
+- A `"content"` tool answers `holds_foreign` for what it shows: notes and memory per row from the
+  column; the failed runs of the area `runs` of `lumen_news_since` per row from `lumen_run_foreign`
+  of that run; the earlier turns of the conversation (`lumen_conversation_read`) from the family of the run, which they already belong to, so that
+  reading them back never makes a clean run foreign; a change prepared for a note or a memory from
+  the entry it is for and the notes it links. `lumen_news_since` says it per call: `true` for every
+  area except `notes` and `runs` (mail, calendar, tasks, projects, household, infrastructure, done,
+  decisions show text that stays foreign as before), from the items shown for these two (a failed
+  run of a routine is foreign: the texts of routines carry no mark), `false` for the overview,
+  which counts only. Where a call mixes rows, one foreign row makes the call foreign.
+- Stays foreign as before (stage 2): files, contacts, calendar, tasks, drafts, projects,
+  infrastructure, notifications, texts of routines (so `lumen_tasks_list` and
+  `lumen_routine_history` stay `true`), attachments, skills, and everything of the services
+  (`lumen_service_read` is unchanged: `reads_foreign` true, `reads_private` false).
+- What the start feeds into the prompt counts: `tasks.context_sources` keeps the id and revision
+  of every note and memory the server named to the model beforehand (`memory_sources::record`), and
+  the run is foreign as soon as one of them holds foreign content or can no longer be seen. A task
+  of kind `memory_learning` (the text of a desktop, without receipts) is foreign, and so is what is
+  taken over from it as a memory.
+
 Not covered, by decision or still open:
 
+- `/bridge/notes/{id}` and `/bridge/memories/{id}` (the sync of the desktop programs, the
+  collections' reconcile) take only the device token (`begin_device`) and declare nothing, so what
+  the person writes there is foreign (`tests/test_content_origin.py` keeps the finding). A way for the
+  desktop to declare the person (her own key of the desktop, as in `begin_seat`) is not decided.
+- A note made from a template note (`/api/note-drafts/template`) goes through the client: the person
+  sees the text and saves it as hers, like text she pastes from the web. A text a client sends
+  (the OCR of a photo, which stands in an editable field before she saves it, and the result of a
+  Code preview) is hers as well. The text the server copies itself is not (above).
+- A conversation in a shared owner that another member continues is one family
+  (`lumen_family` follows `conversation_id`, and the receipts and tasks of a shared owner are read
+  by its members). Not seen by that member: the rows that say an event or the Infrastructure app
+  started it (`routine_events`, `infrastructure_tasks` are readable by their owner only).
 - The guard limits the bandwidth; it does not close every channel. Out of many seen addresses,
   Lumen chooses one, and nothing limits how many it fetches (about as many bits per fetch as the
   logarithm of the number of seen addresses). A cap on fetches of addresses that neither the

@@ -26,38 +26,3 @@ def test_structured_rules_and_unsaved_test_are_actual_and_tool_free():
         assert 'Nach Terminen suchen' in task['prompt'] and '42 CHF' in task['prompt']
     assert a.get(url).json()['definition']==updated.json()['definition']
     assert a.post(url+'/tool-test',json={**req,'spec':json.dumps({**spec,'rules':[]})}).status_code==422
-
-
-@pytest.mark.parametrize('channel', ['browser', 'mobile', 'code'])
-def test_selected_adoption_updates_frozen_steps_and_pauses_only_selected_routine(channel):
-    from test_code_creation import plan as flow
-    from code_fixtures import credential
-    from code_fixtures import grant_native
-    a,user=account();tool=make(a);p=flow();p['steps'][0].update(tool_id=tool['id'],tool_revision=tool['revision'])
-    first=make(a,'automation',definition={'flow':json.dumps(p)});second=make(a,'automation',definition={'flow':json.dumps(p)})
-    client,principal,_=credential((a,user),channel,['code','tasks'])
-    usages=client.get('/api/code-library/'+tool['id']+'/tool-usages');assert usages.status_code==200,usages.text
-    assert {u['id'] for u in usages.json()}=={first['id'],second['id']}
-    body={k:tool[k] for k in ('kind','title','description','project_id','revision')};body.update(definition={'prompt':'New instruction'},adopt=[{'id':first['id'],'revision':first['revision']}])
-    r=a.put('/api/code-library/'+tool['id'],json=body);assert r.status_code==200,r.text
-    f=json.loads(a.get('/api/code-library/'+first['id']).json()['definition']['flow']);s=json.loads(a.get('/api/code-library/'+second['id']).json()['definition']['flow'])
-    assert f['steps'][0]['prompt']=='New instruction' and f['steps'][0]['tool_revision']==2
-    assert s['steps'][0]['tool_revision']==1
-    assert a.put('/api/code-library/'+tool['id'],json=body).status_code==409
-    other,_=account();hidden=make(other)
-    assert client.get('/api/code-library/'+hidden['id']+'/tool-usages').status_code==404
-    if channel!='browser':
-        grant_native(a,principal['device_id'],['tasks'])
-        assert client.get('/api/code-library/'+tool['id']+'/tool-usages').status_code==403
-
-
-@pytest.mark.parametrize('channel', ['mobile', 'code'])
-def test_tool_usages_require_the_current_device_grant(channel):
-    from code_fixtures import credential, grant_native
-    owner,user=account();tool=make(owner)
-    client,principal,_=credential((owner,user),channel,['code','tasks'])
-    path='/api/code-library/'+tool['id']+'/tool-usages'
-    response=client.get(path)
-    assert response.status_code==200 and response.json()==[] and response.headers['cache-control']=='no-store'
-    grant_native(owner,principal['device_id'],['code'])
-    assert client.get(path).status_code==403

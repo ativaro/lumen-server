@@ -18,7 +18,7 @@
   },
   "approval": {
    "group": "Steuern",
-   "title": "Auf Bestätigung warten",
+   "title": "Auf Erlaubnis warten",
    "description": "Ergebnis prüfen, bevor die nächsten Aktionen laufen."
   },
   "choose": {

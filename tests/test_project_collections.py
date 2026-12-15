@@ -152,23 +152,6 @@ def test_collection_archive_preserves_sources_and_retry_identity(monkeypatch, tm
         assert db.execute("SELECT sha256 FROM files WHERE id=%s AND current AND NOT trashed", (file["id"],)).fetchone()["sha256"] == file["sha256"]
 
 
-def test_planned_task_open_rechecks_source_access():
-    from test_projects import create as planned
-    owner, user = account()
-    other, _ = account()
-    scope = create(owner)["id"]
-    owner.get(f"/api/projects/{scope}")
-    initiative = planned(owner, scope, scope, "Existing initiative")
-    task = planned(owner, scope, initiative["id"], "Existing task", "manual")
-    route = f"/api/project-collections/resources/project-task/{task['id']}"
-    opened = owner.get(route)
-    assert opened.status_code == 200
-    assert opened.json()["item"]["id"] == task["id"]
-    assert opened.json()["project"]["id"] == scope
-    assert other.get(route).status_code == 404
-    assert owner.get(f"/api/project-collections/resources/project-task/{scope}").status_code == 404
-
-
 def test_project_search_paginates_literal_queries_without_cross_user_data():
     owner, _ = account()
     outsider, _ = account()
@@ -252,20 +235,19 @@ def test_resource_search_results_filter_type_before_pagination():
     project_id = create(owner)["id"]
     assert owner.get(f"/api/projects/{project_id}").status_code == 200
     parent = planned(owner, project_id, project_id, "Picker initiative")
-    result = planned(owner, project_id, parent["id"], "Picker research", "research")
     for i in range(51):
         planned(owner, project_id, parent["id"], f"Picker ordinary {i}", "manual")
     path = "/api/project-collections/resources/search?kind=project_task&query=Picker"
-    filtered = owner.get(path + "&category=results")
-    assert filtered.status_code == 200, filtered.text
-    assert [(r["id"], r["task_kind"]) for r in filtered.json()["items"]] == [(result["id"], "research")]
-    assert filtered.json()["next_offset"] is None
-    assert owner.get(path).json()["next_offset"] == 50
-    assert outsider.get(path + "&category=results").json()["items"] == []
+    listed = owner.get(path)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["next_offset"] == 50
+    assert outsider.get(path).json()["items"] == []
+    # A to-do produces nothing: only tasks have results.
+    assert owner.get(path + "&category=results").status_code == 422
     assert owner.get(path + "&category=unknown").status_code == 422
     assert owner.get("/api/project-collections/resources/search?kind=note&category=results").status_code == 422
     device, _ = paired(owner, ["projects"])
-    assert device.get(path.replace('/api/', '/bridge/') + "&category=results").json() == filtered.json()
+    assert device.get(path.replace('/api/', '/bridge/')).json() == listed.json()
     with connection() as db:
         for kind in ("research", "photo_analyze", "assistant", "manual"):
             identity = uuid4()

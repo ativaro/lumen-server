@@ -63,8 +63,10 @@ def test_all_areas_resolve_real_sources_and_result_handoffs_preserve_original(im
     assert result.status_code==200,result.text
     assert owner.post("/api/inbox/chat/"+task["id"]+"/save",json=body).json()["id"]==result.json()["id"]
     with connection(user["id"]) as db:
-        note=db.execute("SELECT body,ai_override FROM documents WHERE id=%s",(result.json()["id"],)).fetchone()
+        note=db.execute("SELECT body,ai_override,holds_foreign FROM documents WHERE id=%s",(result.json()["id"],)).fetchone()
         assert "Edited result" in note["body"] and source["reference_id"] in note["body"] and note["ai_override"] is False
+        # The conversation about a mail was handed that mail: what it answered is foreign, whoever saves it.
+        assert note["holds_foreign"] is True
     undone=owner.post("/api/inbox/chat/"+task["id"]+"/undo",json={"target":"note","operation_id":body["operation_id"],"revision":result.json()["revision"]})
     assert undone.status_code==200,undone.text
     with connection(user["id"]) as db:

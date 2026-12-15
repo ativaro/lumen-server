@@ -294,7 +294,6 @@ struct Submission {
 }
 
 async fn store(
-    db: &Database,
     tx: &mut RequestTransaction,
     input: &Input,
     task: &Value,
@@ -334,7 +333,7 @@ async fn store(
     }
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'body',body,'revision',revision,'memory_meta',memory_meta) FROM documents WHERE id=ANY($1) AND kind='memory' AND confirmed AND NOT deleted ORDER BY array_position($1,id) FOR SHARE")
         .bind(&ids).fetch_all(tx.connection()).await?;
-    let mut rows: Vec<_> = rows.into_iter().map(|row| row.0).collect();
+    let rows: Vec<_> = rows.into_iter().map(|row| row.0).collect();
     verify(tx, task, &submission.proof).await?;
     let previous = if let Some(previous) = &submission.proof.previous {
         let answer: String = sqlx::query_scalar("SELECT result FROM tasks WHERE id=$1 AND state='completed' AND NOT dismissed FOR SHARE")
@@ -357,7 +356,6 @@ async fn store(
         json!({"user_message":task["prompt"],"existing":candidates(&rows),"previous_answer":previous}),
         submission.items,
     )?;
-    let mut saved = 0;
     let mut pending = 0;
     for item in items {
         if item["scope"] != "global" {
@@ -376,6 +374,26 @@ async fn store(
         {
             continue;
         }
+        // The ordinary run may already have proposed this statement. Under the shared
+        // proposal-task lock, skip just that item, keeping the original preview intact.
+        let proposed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM proposals
+             WHERE task_id=$1 AND operation='remember' AND state='pending' AND expires>now()
+               AND (before->>'kind' IS NULL OR before->>'kind'='memory')
+               AND coalesce(memory_meta->>'kind',before->>'memory_kind','fact')<>'solution'
+               AND (document_id::text=$2 OR lower(btrim(title))=lower(btrim($3))
+                    OR lower(btrim(body)) IN (lower(btrim($4)),lower(btrim($5)))))",
+        )
+        .bind(input.task)
+        .bind(item["path"].as_str())
+        .bind(item["title"].as_str())
+        .bind(item["text"].as_str())
+        .bind(item["evidence"].as_str())
+        .fetch_one(tx.connection())
+        .await?;
+        if proposed {
+            continue;
+        }
         let digests = ["title", "text", "evidence"]
             .map(|key| lumen_memory::fingerprint(item[key].as_str().unwrap_or("")));
         let forgotten: bool = sqlx::query_scalar(
@@ -387,7 +405,7 @@ async fn store(
         if forgotten {
             continue;
         }
-        let preview = crate::memory_proposals::create(
+        crate::memory_proposals::create(
             tx,
             input.task,
             crate::memory_proposals::Proposal {
@@ -419,36 +437,11 @@ async fn store(
             },
         )
         .await?;
-        let result = if submission.proof.settings["automatic"] == true {
-            crate::proposal_decision::automatic_memory(
-                db,
-                tx,
-                input.task,
-                preview["id"]
-                    .as_str()
-                    .ok_or_else(invalid)?
-                    .parse()
-                    .map_err(|_| invalid())?,
-                input.generation,
-            )
-            .await?
-        } else {
-            Value::Null
-        };
-        if result.is_null() {
-            pending += 1;
-        } else {
-            saved += 1;
-            if let Some(index) = old {
-                rows[index] = result;
-            } else {
-                rows.push(result);
-            }
-        }
+        pending += 1;
     }
     sqlx::query("UPDATE tasks SET memory_learning='completed' WHERE id=$1 AND generation=$2 AND memory_learning='running'")
         .bind(input.task).bind(input.generation).execute(tx.connection()).await?;
-    Ok(json!({"saved":saved,"pending":pending}))
+    Ok(json!({"saved":0,"pending":pending}))
 }
 
 async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
@@ -467,7 +460,7 @@ async fn execute(db: &Database, input: &Input) -> Result<Value, ApiError> {
     }
     let (mut tx, task) = load(db, input).await?;
     let result = match input.operation.as_str() {
-        "store" => store(db, &mut tx, input, &task).await?,
+        "store" => store(&mut tx, input, &task).await?,
         "check" => {
             let proof: Proof =
                 serde_json::from_value(input.arguments.clone()).map_err(|_| invalid())?;

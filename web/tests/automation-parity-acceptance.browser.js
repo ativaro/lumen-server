@@ -13,7 +13,7 @@ async page => {
   const entry = (key,title,definition) => ({id:id(key),kind:'automation',title,description:'Synthetischer QA-Bestand',definition,project_id:null,favorite:false,archived:false,revision:7,last_task:null});
   const catalogue = {version:3,kinds:{
     ai:{group:'Verarbeiten',title:'KI befragen',description:'Text bewusst verarbeiten.'},
-    approval:{group:'Steuern',title:'Auf Bestätigung warten',description:'Erst nach Zustimmung weiter.'},
+    approval:{group:'Steuern',title:'Auf Erlaubnis warten',description:'Erst nach Zustimmung weiter.'},
     delay:{group:'Steuern',title:'Warten',description:'Später fortfahren.'},
     notify:{group:'Handeln',title:'Mich informieren',description:'Ergebnis melden.'},
     save_note:{group:'Handeln',title:'Notiz speichern',description:'Neue Notiz anlegen.'},
@@ -24,12 +24,11 @@ async page => {
     entries = {
       [id(1)]:entry(1,'QA Geplanter Ablauf',{flow:JSON.stringify({version:3,nodes:[start,action]}),prompt:'Bestandsmetadatum'}),
       [id(2)]:entry(2,'QA Legacy Version zwei',{flow:JSON.stringify({version:2,nodes:[{...start,config:''},action]}),prompt:'Legacy erhalten'}),
-      [id(3)]:entry(3,'QA Legacy Zeitplan',{flow:JSON.stringify({trigger:'interval',minutes:90,watch:'',cron:'0 9 * * *',timezone:'Europe/Zurich',steps:[{title:'Originalschritt',prompt:'Originalauftrag'}],condition:'always',outputs:['notify'],source_ids:[],service_ids:[]}),prompt:'Alter Zeitplan erhalten'}),
       [id(4)]:{...entry(4,'QA Listenwerkzeug',{prompt:toolPrompt}),kind:'tool',revision:4},
     };
     triggers = {}; created = null;
   }
-  const trigger = item => triggers[item.id] ||= {entry_id:item.id,owner_id:id(90),entry_revision:item.revision,revision:2,enabled:false,test_run_id:null,next_run:null,observed:null,error:null,updated:'2026-10-20T12:00:00Z',daily_budget:24,max_parallel:1};
+  const trigger = item => triggers[item.id] ||= {entry_id:item.id,owner_id:id(90),entry_revision:item.revision,revision:2,enabled:false,test_run_id:null,next_run:null,observed:null,error:null,updated:'2026-10-20T12:00:00Z',daily_budget:480000000,max_parallel:1};
   reset();
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -157,14 +156,6 @@ async page => {
     await page.getByRole('textbox',{name:'Name des Ablaufs',exact:true}).fill('QA Legacy zwei geändert');await saveBlocks();
     await page.getByRole('textbox',{name:'Name des Ablaufs',exact:true}).waitFor();
     check(entries[id(2)].revision===8&&entries[id(2)].definition.flow===original,'No implicit v2 upgrade or config rewrite');
-  });
-  await run('legacy interval entry saves without replacing its schedule',async()=>{
-    await openExisting('QA Legacy Zeitplan');const original=entries[id(3)].definition.flow;
-    await page.getByRole('textbox',{name:'Name',exact:true}).fill('QA Alter Zeitplan geändert');
-    const response=page.waitForResponse(r=>r.request().method()==='PUT'&&new URL(r.url()).pathname==='/api/code-library/'+id(3));
-    await page.getByRole('button',{name:'Speichern',exact:true}).click();await response;
-    await page.getByRole('status').filter({hasText:'Gespeichert.'}).waitFor();
-    check(entries[id(3)].revision===8&&entries[id(3)].definition.flow===original,'Legacy interval/steps/outputs remain exact');
   });
   return {passed:cases.every(c=>c.passed)&&unexpected.length===0&&errors.length===0,cases,unexpected,errors,calls,
     syntheticApi:true,mockPausedOnly:true,actualBackend:false,actualScheduler:false,realAccounts:false};

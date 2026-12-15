@@ -132,9 +132,10 @@ pub fn admissible(job: &Job) -> Result<(), &'static str> {
     match job.kind.as_str() {
         "reads" => Ok(()),
         "changes" => {
-            let plan = job.plan.as_ref().ok_or(
-                "Eine ändernde Zeile kommt nur mit dem Plan, zu dem jemand Ja gesagt hat.",
-            )?;
+            let plan = job
+                .plan
+                .as_ref()
+                .ok_or("Eine ändernde Zeile kommt nur mit dem Plan, den jemand erlaubt hat.")?;
             if plan.steps.is_empty() || plan_hash(&json!(job.system), &plan.steps) != plan.hash {
                 return Err("Der Plan passt nicht zu seinem Hash. Nichts wird ausgeführt.");
             }

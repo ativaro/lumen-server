@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, QrCode, Smartphone, X } from "lucide-react";
 import qrcode from "qrcode-generator";
 import { api } from "./api";
@@ -8,7 +8,6 @@ import "./mobile-login.css";
 type Ticket = { id: string; token: string; expires: string };
 type State = { state: "waiting" | "claimed" | "approved" | "connected"; check_code: string | null };
 export function MobileLogin({ device, onConnected }: { device?: { id: string; name: string }; onConnected?: () => Promise<void> } = {}) {
-  const completed = useRef(new Set<string>());
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [status, setStatus] = useState<State>({ state: "waiting", check_code: null });
   const [sessions, setSessions] = useState<{ id: string; expires: string }[]>([]);
@@ -29,7 +28,6 @@ export function MobileLogin({ device, onConnected }: { device?: { id: string; na
       try {
         const next = await api<State>("/auth/mobile/" + ticket.id);
         if (stopped) return;
-        if (next.state === "connected") completed.current.add(ticket.id);
         setStatus(next);
         if (next.state === "connected") { await loadSessions(); await onConnected?.(); return; }
         timer = setTimeout(poll, 1500);
@@ -40,11 +38,6 @@ export function MobileLogin({ device, onConnected }: { device?: { id: string; na
     void poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [ticket, status.state === "connected"]);
-  // Unmount cancels a still-pending grant; no QR token goes to an external service.
-  useEffect(() => {
-    if (!ticket || status.state === "connected") return;
-    return () => { if (!completed.current.has(ticket.id)) void api("/auth/mobile/" + ticket.id, undefined, "DELETE").catch(() => {}); };
-  }, [ticket]);
   useEffect(() => {
     if (!ticket) { setImage(""); return; }
     const qr = qrcode(0, "M");

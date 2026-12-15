@@ -261,7 +261,12 @@ async fn submit(tx: &mut RequestTransaction, request: Submission<'_>) -> Result<
         }
     }
     let id = Uuid::new_v4();
-    let title = prompt.chars().take(100).collect::<String>();
+    let title = if request.prompt.is_none() {
+        crate::english::say(crate::english::chosen(tx).await?, &prompt)
+    } else {
+        prompt.clone()
+    };
+    let title = title.chars().take(100).collect::<String>();
     let device = task_read::device(tx);
     let hash = fingerprint(&request);
     let created:Option<Uuid>=sqlx::query_scalar("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed) VALUES($1,$2::text::lumen_data_owner,$3,$4,$5,$10,'server','[]',$6,$7,NULL,$1,'[]','[]',$8,'auto',NULL,'',false,$9,$13,$12,$11,$11) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id")

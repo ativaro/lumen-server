@@ -130,6 +130,16 @@ denied(lambda: socket.create_connection(('127.0.0.1', foreign), timeout=1))
 ''', *ports, root=tmp_path))
 
 
+def test_only_a_scope_that_says_so_also_gets_packet_pairs(tmp_path):
+    own = tmp_path / "own"; own.mkdir()
+    passed(run("rust", dict(port=19283, native_pipes=True, packet_pairs=True), '''
+a, b = socket.socketpair(type=socket.SOCK_SEQPACKET); a.send(b'ok'); assert b.recv(2) == b'ok'
+socket.socketpair()
+denied(lambda: socket.socketpair(type=socket.SOCK_DGRAM))
+denied(lambda: socket.socket(socket.AF_UNIX))
+''', root=own))
+
+
 @BOTH
 @pytest.mark.parametrize("scope", [dict(port=19283, tool_port=19284), dict(port=19283, native_pipes=True)])
 def test_native_pipes_are_connected_stream_pairs_only(implementation, scope, tmp_path):

@@ -1,11 +1,11 @@
 //! Lumen handelt: per area what Lumen may change on its own in a run without a spectator – nur
-//! lesen, mit Ja ändern, ohne Rückfrage – and the steps it takes there. Every step is an `acts`
+//! lesen, mit Erlaubnis ändern, ohne Rückfrage – and the steps it takes there. Every step is an `acts`
 //! row written before anything changes: the receipt. A step without asking needs a way back, and
 //! „Zurücknehmen“ restores the old state while nothing changed it since. Sending, buying and
 //! deleting are no kind of step, so no level can allow them. Content from outside (mail, web
 //! pages, events) reaches these runs only as data; no tool changes a level, only the person does.
 //! „Ohne Rückfrage“ holds only while the person has switched on that Lumen may act on its own
-//! (`effective`); without that switch every area is at most „mit Ja ändern“. A run that has read
+//! (`effective`); without that switch every area is at most „mit Erlaubnis ändern“. A run that has read
 //! content that is not the person's takes no step without her yes either (`execute`, the outflow
 //! guard's finding). One thing needs neither step nor yes: her own routines and wakes add new files
 //! and folders to her Drive (`offered`).
@@ -37,16 +37,23 @@ static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 
 /// Whether the run has read something that is the person's own: a completed receipt of a tool with
 /// `reads_private` or of one removed since in its family (`lumen_family`: its conversation and its subtasks), what a run of that family was
-/// given along (`tasks.context_sources`: the memory that fits its task), or a source handed along by
-/// the start (a routine's chosen notes) to it or to the run that handed work to it.
+/// given along (`tasks.context_sources`: the notes that fit its task and the sources the person chose, but not
+/// the memory that fits its task, which every run is given: user decision of 12.12.2026; a memory that holds foreign
+/// content, `lumen_document_foreign`, still counts), or a source handed along by
+/// the start (a routine's chosen notes) to it or to the run that handed work to it. A Code turn can read its
+/// project files directly, so it holds private context even before it calls a Lumen tool. With `her_computer` a
+/// command on the person's own computer counts too (see `exposed`).
 pub(crate) async fn read_private(
     tx: &mut RequestTransaction,
     task: Uuid,
+    her_computer: bool,
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (t.context_sources<>'[]'::jsonb OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp')))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (EXISTS(SELECT 1 FROM jsonb_array_elements(t.context_sources) s WHERE jsonb_exists(t.context_ids,s->>'id') OR NOT EXISTS(SELECT 1 FROM documents d WHERE d.kind='memory' AND NOT lumen_document_foreign(d) AND d.id=CASE WHEN s->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (s->>'id')::uuid END)) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp') OR $4 AND c.name=ANY($5) AND coalesce(c.arguments->>'computer','')<>''))))")
         .bind(task)
         .bind(&*PRIVATE)
         .bind(crate::tool_contract::names())
+        .bind(her_computer)
+        .bind(crate::outflow::own_computer())
         .fetch_one(tx.connection())
         .await?)
 }
@@ -56,7 +63,14 @@ pub(crate) async fn read_private(
 /// and delegated services, a request for access, and Lumen's own computer has no network. Reading
 /// at a system of the Infrastructure app and its Messwerte stay open (user decision of 09.12.2026).
 pub(crate) async fn exposed(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(crate::outflow::foreign(tx, task).await? && read_private(tx, task).await?)
+    if !crate::outflow::foreign(tx, task).await? {
+        return Ok(false);
+    }
+    // What a command printed on the person's own computer is hers but not foreign (`outflow::foreign_here`): it
+    // counts as private content once the run also read what is not hers elsewhere. Lumen's own computer shows
+    // nothing of hers.
+    Ok(read_private(tx, task, false).await?
+        || crate::outflow::foreign_here(tx, &[task]).await? && read_private(tx, task, true).await?)
 }
 
 /// `exposed` for a call that may belong to no run: outside any run nothing was read.
@@ -124,7 +138,7 @@ fn highest(area: &str) -> Level {
     }
 }
 
-/// What may run now: the stored level, at most „mit Ja ändern“ while the person has not switched
+/// What may run now: the stored level, at most „mit Erlaubnis ändern“ while the person has not switched
 /// on that Lumen may act on its own. Only the person sets that switch (`autonomous`).
 pub(crate) fn effective(stored: Level, switch: bool) -> Level {
     if switch {
@@ -134,7 +148,7 @@ pub(crate) fn effective(stored: Level, switch: bool) -> Level {
     }
 }
 
-/// The stored levels of the caller; an account without its own row reads „mit Ja ändern“ and
+/// The stored levels of the caller; an account without its own row reads „mit Erlaubnis ändern“ and
 /// Lumen does not act on its own.
 async fn stored(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let row: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('household',coalesce(l.household,'confirm'),'mail',coalesce(l.mail,'confirm'),'calendar',coalesce(l.calendar,'confirm'),'tasks',coalesce(l.tasks,'confirm'),'notes',coalesce(l.notes,'confirm'),'files',coalesce(l.files,'confirm'),'house_service',l.house_service,'autonomous',coalesce(l.autonomous,false),'revision',coalesce(l.revision,0)) FROM (SELECT 1) one LEFT JOIN action_levels l ON l.user_id=lumen_uid()")
@@ -154,9 +168,12 @@ pub(crate) async fn level(tx: &mut RequestTransaction, area: &str) -> Result<Lev
 
 /// What a run nobody watches reads about taking steps: the skill and the levels that hold now. The
 /// levels are told so the model does not try in vain; the server holds them either way.
-pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, ApiError> {
+pub(crate) async fn instructions(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<String, ApiError> {
     let row = stored(tx).await?;
-    let house = serving_house(tx).await?;
+    let house = serving_house(tx, task).await?;
     let switch = row["autonomous"] == true;
     let levels = AREAS
         .iter()
@@ -172,7 +189,7 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
     Ok(format!(
         "{}\n\nLevels now ({}): {levels}. House: {}.",
         SKILL.splitn(3, "---\n").nth(2).unwrap_or(SKILL).trim(),
-        "read = nur lesen, confirm = mit Ja ändern, unasked = ohne Rückfrage",
+        "read = nur lesen, confirm = mit Erlaubnis ändern, unasked = ohne Rückfrage",
         house.map_or("none chosen, so no house step".to_owned(), |t| format!(
             "the connection „{t}“"
         ))
@@ -181,7 +198,10 @@ pub(crate) async fn instructions(tx: &mut RequestTransaction) -> Result<String, 
 
 /// The title of the chosen house while its connection still serves: not removed, switched on,
 /// with tools. The stored choice stays as it is; a house that no longer serves is no house.
-async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, ApiError> {
+async fn serving_house(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<Option<String>, ApiError> {
     let id: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
         .fetch_optional(tx.connection())
         .await?;
@@ -190,7 +210,11 @@ async fn serving_house(tx: &mut RequestTransaction) -> Result<Option<String>, Ap
     };
     Ok(match crate::mcp_grants::service(tx, id, false).await {
         Ok((row, cfg)) if cfg["enabled"] == true && cfg["allow_tools"] == true => {
-            row["title"].as_str().map(str::to_owned)
+            match crate::mcp_tasks::connection(tx, task, id, &cfg, None).await {
+                Ok(()) => row["title"].as_str().map(str::to_owned),
+                Err(e) if matches!(e.0.as_u16(), 403 | 404 | 409) => None,
+                Err(e) => return Err(e),
+            }
         }
         _ => None,
     })
@@ -246,7 +270,7 @@ pub(crate) async fn offered(
             );
         };
         if tool == "lumen_house_read" {
-            if serving_house(tx).await?.is_none() {
+            if serving_house(tx, task).await?.is_none() {
                 return no(
                     "Es ist keine Verbindung als Haus gewählt, die gerade Werkzeuge anbietet.",
                 );
@@ -614,7 +638,7 @@ fn checked(input: &Input) -> Result<(&'static str, &'static str, Step), ApiError
 }
 
 /// `lumen_act`: one step in Lumen's own run. The area's level decides: „nur lesen“ refuses,
-/// „mit Ja ändern“ stores the exact step as a decision for the person, „ohne Rückfrage“ takes it
+/// „mit Erlaubnis ändern“ stores the exact step as a decision for the person, „ohne Rückfrage“ takes it
 /// now. Retries keep the tool receipt's identity and return the stored step.
 pub(crate) async fn execute(
     db: &Database,
@@ -630,7 +654,7 @@ pub(crate) async fn execute(
     if let Some(known) = act(&mut call.request, operation, false).await? {
         return Ok(told(&known));
     }
-    // A project the run is bound to (a project chat, a project run) or a member's question in the owner's
+    // A project the run is bound to (a project chat) or a member's question in the owner's
     // Bestand changes nothing through a step either, as through the tools.
     if let Step::ProjectLink { project_id, .. }
     | Step::ProjectTask { project_id, .. }
@@ -653,7 +677,7 @@ pub(crate) async fn execute(
     }
     let mut stored_step = input.step.clone();
     if let Step::Household { .. } = step {
-        crate::acts_house::prepare(&mut call.request, &mut stored_step).await?;
+        crate::acts_house::prepare(db, call, &mut stored_step).await?;
     }
     let asked = level == Level::Confirm;
     sqlx::query("INSERT INTO acts(id,user_id,task_id,kind,area,title,why,step,asked,state) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -669,7 +693,7 @@ pub(crate) async fn execute(
         let mut answer = told(&row);
         if held {
             answer["held"] = json!(
-                "Dieser Lauf hat fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort). Darum wartet der Schritt auf das Ja der Person, auch wenn der Bereich auf „ohne Rückfrage“ steht. Es wurde ein Vorschlag angelegt und nichts geändert."
+                "Dieser Lauf hat fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort). Darum wartet der Schritt auf die Erlaubnis der Person, auch wenn der Bereich auf „ohne Rückfrage“ steht. Es wurde ein Vorschlag angelegt und nichts geändert."
             );
         }
         return Ok(answer);
@@ -682,6 +706,7 @@ pub(crate) async fn execute(
         reach(
             db,
             crate::acts_house::Principal::Actor(actor),
+            call.run(),
             kind,
             operation,
             false,
@@ -702,12 +727,13 @@ fn outside(kind: &str) -> bool {
 async fn reach(
     db: &Database,
     who: crate::acts_house::Principal,
+    run: Option<(Uuid, i32)>,
     kind: &str,
     id: Uuid,
     back: bool,
 ) -> Result<Value, ApiError> {
     if kind == "household" {
-        crate::acts_house::run(db, who, id, back).await
+        crate::acts_house::run(db, who, run, id, back).await
     } else {
         crate::acts_mail::run(db, who, id, back).await
     }
@@ -716,7 +742,7 @@ async fn reach(
 /// What the model learns about its step.
 fn told(row: &Value) -> Value {
     json!({"act":row["id"],"state":row["state"],"asked":row["asked"],"error":row["error"],
-        "note":"Lumen zeigt diesen Schritt selbst unter Heute, mit Zurücknehmen oder mit Ja und Nein. Schreibe dazu keine eigene Meldung."})
+        "note":"Lumen zeigt diesen Schritt selbst unter Heute, mit Zurücknehmen oder mit Erlauben und Ablehnen. Schreibe dazu keine eigene Meldung."})
 }
 
 pub(crate) async fn act(
@@ -754,6 +780,11 @@ async fn perform(db: &Database, tx: &mut RequestTransaction, id: Uuid) -> Result
     let taken = async {
         Ok::<_, ApiError>(match step {
             Step::Note { title, body } => {
+                // The step is the run's, also when the person's yes takes it: the note holds what the run had read.
+                match row["task_id"].as_str().and_then(|task| task.parse().ok()) {
+                    Some(task) => crate::outflow::stamp(tx.connection(), task).await?,
+                    None => crate::outflow::stamp_foreign(tx.connection()).await?,
+                }
                 let write = crate::document_write::Write::parse(
                     json!({"operation_id":id,"kind":"note","title":title,"body":body,"collection":COLLECTION,"ai_allowed":true}),
                     true,
@@ -945,9 +976,9 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
         "proposed" => (
             "decision",
             title.to_owned(),
-            "Lumen schlägt das vor und wartet auf dein Ja.",
+            "Lumen schlägt das vor und wartet auf deine Erlaubnis.",
         ),
-        "done" if asked => ("result", title.to_owned(), "Mit deinem Ja erledigt."),
+        "done" if asked => ("result", title.to_owned(), "Mit deiner Erlaubnis erledigt."),
         "done" => (
             "result",
             title.to_owned(),
@@ -1051,6 +1082,7 @@ pub(crate) async fn decide(
         let value = reach(
             &db,
             crate::acts_house::Principal::Session(headers.clone()),
+            None,
             row["kind"].as_str().unwrap_or_default(),
             id,
             false,
@@ -1093,6 +1125,7 @@ pub(crate) async fn undo(
         let value = reach(
             &db,
             crate::acts_house::Principal::Session(headers.clone()),
+            None,
             row["kind"].as_str().unwrap_or_default(),
             id,
             true,
@@ -1403,7 +1436,7 @@ mod tests {
     }
 
     #[test]
-    fn without_the_switch_no_area_goes_beyond_a_yes() {
+    fn without_the_switch_no_area_goes_beyond_permission() {
         for stored in [Level::Read, Level::Confirm, Level::Unasked] {
             assert_eq!(effective(stored, true), stored);
             assert!(effective(stored, false) <= Level::Confirm);

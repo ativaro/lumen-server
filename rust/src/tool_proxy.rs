@@ -15,6 +15,11 @@ use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 
 /// The largest request relayed to a connected service.
 pub(crate) const RELAY_BYTES: usize = 1024 * 1024;
+const MODEL_BYTES: usize = 16 * 1024 * 1024;
+const TOO_LARGE: ApiError = ApiError(
+    StatusCode::PAYLOAD_TOO_LARGE,
+    "Die einzelne Modellanfrage ist größer als 16 MiB. Bitte verkleinere den Inhalt und prüfe vor einem neuen Versuch die bisherigen Schritte.",
+);
 fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "Ungültige Werkzeuganfrage.")
 }
@@ -108,7 +113,7 @@ pub(crate) async fn forward(
     let path = request.uri().path();
     let model = path.starts_with("/model/");
     let (url, headers) = if model {
-        let provider = host.input.provider.as_ref().ok_or_else(invalid)?;
+        let provider = host.provider.get().ok_or_else(invalid)?;
         let path = path.strip_prefix("/model/").unwrap();
         if request.method() != "POST" || !inference(path) {
             return Err(ApiError(
@@ -185,29 +190,52 @@ pub(crate) async fn forward(
     };
     host.check().await?;
     let method = request.method().clone();
+    if model && axum::body::HttpBody::size_hint(request.body()).lower() > MODEL_BYTES as u64 {
+        return Err(host.fail(TOO_LARGE));
+    }
     let raw = tokio::time::timeout(
         Duration::from_secs(10),
         to_bytes(
             request.into_body(),
-            if model { 16 * 1024 * 1024 } else { RELAY_BYTES },
+            if model { MODEL_BYTES } else { RELAY_BYTES },
         ),
     )
     .await
     .map_err(|_| invalid())?
     .map_err(|_| ApiError(StatusCode::PAYLOAD_TOO_LARGE, "Anfrage zu groß."))?;
-    let response = host
-        .client
-        .request(method, url)
-        .headers(headers)
-        .body(raw)
-        .send()
-        .await
-        .map_err(|_| FAILED)?;
+    if model
+        || (method == "POST"
+            && serde_json::from_slice::<serde_json::Value>(&raw)
+                .is_ok_and(|msg| msg["method"] == "tools/call"))
+    {
+        host.before_action().await?;
+    }
+    let outgoing = host.client.request(method, url).headers(headers);
+    let outgoing = if model {
+        // A buffered body could leave after a long TLS handshake on an expired grant.
+        // Only release bytes when the connected transport asks for its first frame.
+        let gate = host.clone();
+        let (raw, devices) = host.prepare_model(raw)?;
+        if raw.len() > MODEL_BYTES {
+            return Err(host.fail(TOO_LARGE));
+        }
+        outgoing
+            .header("content-length", raw.len())
+            .body(reqwest::Body::wrap_stream(stream::once(async move {
+                gate.confirm_model(devices)
+                    .await
+                    .map_err(|_| std::io::Error::other("Task access ended"))?;
+                Ok::<Bytes, std::io::Error>(raw)
+            })))
+    } else {
+        outgoing.body(raw)
+    };
+    let response = outgoing.send().await.map_err(|_| FAILED)?;
     let status = response.status();
     let headers = copied(
         response.headers(),
         if model {
-            &["content-type"]
+            &["content-type", "retry-after"]
         } else {
             &["content-type", "mcp-session-id", "mcp-protocol-version"]
         },
@@ -223,7 +251,7 @@ pub(crate) async fn forward(
             content.extend_from_slice(&chunk);
         }
         host.check().await?;
-        let key = &host.input.provider.as_ref().unwrap().api_key;
+        let key = &host.provider.get().ok_or_else(invalid)?.api_key;
         let text = String::from_utf8_lossy(&content);
         let safe = if key.is_empty() {
             text.into_owned()
@@ -238,11 +266,21 @@ pub(crate) async fn forward(
     host.check().await?;
     let stream = stream::try_unfold(
         (response.bytes_stream(), host, Instant::now(), permit),
-        |(mut upstream, host, mut checked, permit)| async move {
+        move |(mut upstream, host, mut checked, permit)| async move {
             let Some(bytes) = upstream.next().await else {
                 return Ok::<_, std::io::Error>(None);
             };
-            let bytes: Bytes = bytes.map_err(std::io::Error::other)?;
+            let bytes: Bytes = bytes.map_err(|error| {
+                // After acceptance a partial model reply is not a refusal. Do
+                // not let an engine retry replay an indeterminate exchange.
+                if model {
+                    host.fail(ApiError(
+                        StatusCode::BAD_GATEWAY,
+                        "Die Antwort des Modells wurde unterbrochen. Bitte prüfe vor einem neuen Versuch die bisherigen Schritte.",
+                    ));
+                }
+                std::io::Error::other(error)
+            })?;
             if !host.is_active() || checked.elapsed() >= Duration::from_secs(1) {
                 host.check()
                     .await

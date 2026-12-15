@@ -7,7 +7,7 @@ COPY updater/src ./src
 COPY deploy/container/lumen deploy/container/updates /deploy/container/
 RUN cargo test --locked && cargo build --locked --release
 
-FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS docker
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS docker
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
 RUN apk add --no-cache git
 ADD --checksum=sha256:23d7472c80bc7483e57655085d687c631b398837bbc92535528c4582fc17e95b https://codeload.github.com/docker/cli/tar.gz/refs/tags/v29.9.3 /source.tar.gz
@@ -15,28 +15,28 @@ WORKDIR /source
 RUN tar -xzf /source.tar.gz --strip-components=1
 COPY deploy/updater-tools/docker/go.mod deploy/updater-tools/docker/go.sum ./
 RUN go mod download && go mod verify && go test ./cli/command/image ./cli-plugins/manager
-RUN go build -trimpath -ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3-lumen.1' -o /out/docker ./cmd/docker && go version -m /out/docker > /out/build-info.txt
+RUN go build -trimpath -ldflags='-s -w -X github.com/docker/cli/cli/version.Version=29.9.3-lumen.2' -o /out/docker ./cmd/docker && go version -m /out/docker > /out/build-info.txt
 
-FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS restic
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS restic
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
 ADD --checksum=sha256:bb9b1a19040744d26d8a79be029d4e6b189c45ccc9d8831d7fe367d3c33df725 https://codeload.github.com/restic/restic/tar.gz/refs/tags/v0.19.1 /source.tar.gz
 WORKDIR /source
 RUN tar -xzf /source.tar.gz --strip-components=1
 COPY deploy/updater-tools/restic/go.mod deploy/updater-tools/restic/go.sum ./
 RUN go mod download && go mod verify && go test -tags=disable_grpc_modules ./internal/crypto ./internal/repository
-RUN sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.1"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
+RUN sed -i 's/const Version = "0.19.1"/const Version = "0.19.1-lumen.3"/' internal/global/global.go && go build -tags=disable_grpc_modules -trimpath -ldflags='-s -w' -o /out/restic ./cmd/restic && go version -m /out/restic > /out/build-info.txt
 
-FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS compose
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS compose
 ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly
 ADD --checksum=sha256:98f5b7dd4a66d8a2d9289e918fa0f63e5ff9821623950e53e633571a78b30d63 https://codeload.github.com/docker/compose/tar.gz/refs/tags/v5.7.0 /source.tar.gz
 WORKDIR /source
 RUN tar -xzf /source.tar.gz --strip-components=1
 COPY deploy/updater-tools/compose/go.mod deploy/updater-tools/compose/go.sum ./
 RUN go mod download && go mod verify && go test ./pkg/api ./pkg/compose
-RUN go build -mod=readonly -trimpath -ldflags='-s -w -X github.com/docker/compose/v5/internal.Version=v5.7.0-lumen.1' -o /out/docker-compose ./cmd && go version -m /out/docker-compose > /out/build-info.txt
+RUN go build -mod=readonly -trimpath -ldflags='-s -w -X github.com/docker/compose/v5/internal.Version=v5.7.0-lumen.3' -o /out/docker-compose ./cmd && go version -m /out/docker-compose > /out/build-info.txt
 
 FROM scratch
-LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.1; restic 0.19.1-lumen.1; Compose v5.7.0-lumen.1; security dependency rebuilds"
+LABEL org.lumen.modified-tools="Docker CLI 29.9.3-lumen.2; restic 0.19.1-lumen.3; Compose v5.7.0-lumen.3; security dependency rebuilds"
 COPY --from=docker /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=restic /out/restic /usr/local/bin/restic
 COPY --from=docker /out/docker /usr/local/bin/docker

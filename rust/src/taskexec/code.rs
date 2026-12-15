@@ -5,11 +5,11 @@
 use super::{Body, hidden, shown};
 use crate::{
     api::ApiError,
-    code_runtime::{turn_call, turn_materials, turn_origin},
+    code_runtime::{history, transfer, turn_call, turn_materials, turn_origin},
     file_upload::python_json,
     taskexec_engine::{self as engine, Failure, Guard, Progress},
     tool_dispatch::Tools,
-    tool_host::{Listener, Provider},
+    tool_host::Listener,
 };
 use axum::http::StatusCode;
 use reqwest::Method;
@@ -22,33 +22,20 @@ use std::{
 use uuid::Uuid;
 
 const AGENT: &str = "Build and maintain real applications using the project files and normal OpenCode tools. Work only in this private working copy. Only the user applies reviewed changes. Load lumen-code for the project workflow and use other applicable skills. Use only tools exposed in this session and verify their actual results. Give short public progress updates at meaningful milestones in the user's language, without disclosing private reasoning. Finish with a concise final answer describing the actual changes, verified results and any remaining limits. Tool activity alone is not a final answer.";
-const NO_TARGET: &str = " No build or test execution target is configured or available. Continue creating and editing actual project files with normal file tools. Do not run shell commands or claim executed tests, builds or a running preview. Offer the real files for review/download and explain that running commands needs an explicitly configured external target.";
-const TARGET: &str = " Shell commands run on the explicitly selected external SSH build machine. Use paths relative to the shell working directory; absolute paths from file tools refer to the server copy. Each command receives the current files and returns changed files after it ends. Do not claim build success without a successful real exit code. An HTTP app must listen on 127.0.0.1:$PORT; the user can open its separate browser preview.";
-
-/// The provider address an SDK package uses when the connection names none.
-fn sdk_address(package: &str) -> Option<&'static str> {
-    Some(match package {
-        "@ai-sdk/openai" => "https://api.openai.com/v1",
-        "@ai-sdk/anthropic" => "https://api.anthropic.com/v1",
-        "@ai-sdk/google" => "https://generativelanguage.googleapis.com/v1beta",
-        "@ai-sdk/mistral" => "https://api.mistral.ai/v1",
-        "@ai-sdk/groq" => "https://api.groq.com/openai/v1",
-        "@ai-sdk/xai" => "https://api.x.ai/v1",
-        "@ai-sdk/togetherai" => "https://api.together.xyz/v1",
-        "@ai-sdk/cerebras" => "https://api.cerebras.ai/v1",
-        "@ai-sdk/deepinfra" => "https://api.deepinfra.com/v1",
-        "@ai-sdk/perplexity" => "https://api.perplexity.ai",
-        "@ai-sdk/cohere" => "https://api.cohere.com/v2",
-        _ => return None,
-    })
-}
+/// Where the project's commands run: Lumen's computer, the SSH machine the project selected, or nowhere
+/// (a selected machine that is no longer there).
+const LUMEN_COMPUTER: &str = " Run commands with lumen_computer_run: it is your computer, and its folder is this project (bash, git, node with npm, python with pip, a C toolchain; the internet over HTTPS only). Paths in commands are the project's files. There is no other shell. Do not claim build success without a successful real exit code. An HTTP app must listen on 127.0.0.1:$PORT; the user can open its separate browser preview.";
+const SSH_TARGET: &str = " Use lumen_computer_run for commands on the explicitly selected external SSH build machine. Use paths relative to the shell working directory; absolute paths from file tools refer to the server copy. Each command receives the current files and returns changed files after it ends. Do not claim build success without a successful real exit code. An HTTP app must listen on 127.0.0.1:$PORT; the user can open its separate browser preview.";
+const NO_TARGET: &str = " The execution target this project selected is not available. Continue creating and editing actual project files with normal file tools. Do not run commands or claim executed tests, builds or a running preview; say that the person can choose another target for this project under Build & Test.";
 
 /// What the engine of a turn may use: the project's files, its own helpers and skills, and the tools Lumen offers it
 /// (the one catalogue, the commands of the execution target and the person's connected services, `services` by the
 /// name of their connection). Nothing else: OpenCode's own web (`webfetch`, `websearch`, `codesearch`) is not among
 /// them, so the network is reached through Lumen's tools only, with their guardrails (decision of 09.12.2026). Only
 /// a Build turn edits files, and only with an execution target runs commands.
-fn permission(build: bool, available: bool, services: &[String]) -> Value {
+/// `shell` is the engine's own, which exists only for an SSH machine: on Lumen's computer a command goes
+/// through `lumen_computer_run`, where the rule about the network holds.
+fn permission(build: bool, shell: bool, services: &[String]) -> Value {
     let mut permission = json!({"*":"deny","external_directory":"deny","lumen_*":"allow"});
     for name in [
         "read",
@@ -70,11 +57,77 @@ fn permission(build: bool, available: bool, services: &[String]) -> Value {
     }
     if build {
         permission["edit"] = json!("allow");
-        if available {
+        if shell {
             permission["bash"] = json!("allow");
         }
     }
     permission
+}
+
+/// Only the final answer in the exported session can be confirmed. The control
+/// frame names it rather than carrying a second, possibly divergent copy.
+async fn completed(
+    response: reqwest::Response,
+    sid: String,
+    prompt: String,
+) -> Result<(Value, lumen_engine::SessionSnapshot), Failure> {
+    if !response.status().is_success() {
+        return Err(Failure::Shown(format!(
+            "OpenCode hat den Auftrag mit HTTP {} beendet.",
+            response.status().as_u16()
+        )));
+    }
+    if !response
+        .headers()
+        .get("content-type")
+        .is_some_and(|v| v == transfer::MIME)
+    {
+        let bytes = axum::body::to_bytes(
+            axum::body::Body::from_stream(response.bytes_stream()),
+            transfer::CONTROL,
+        )
+        .await
+        .map_err(|_| Failure::Other)?;
+        let reply: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Other)?;
+        let error = &reply["info"]["error"];
+        if truthy(error) {
+            if let Some(text) = engine::provider_reason(error) {
+                return Err(shown(text));
+            }
+            let message = match &error["data"]["message"] {
+                Value::Null => error["name"]
+                    .as_str()
+                    .unwrap_or("Modellanfrage fehlgeschlagen.")
+                    .to_owned(),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            return Err(Failure::Shown(format!("OpenCode: {message}")));
+        }
+
+        return Err(shown(history::INVALID.1));
+    }
+    let (control, saved) =
+        transfer::receive(axum::body::Body::from_stream(response.bytes_stream()))
+            .await
+            .map_err(|_| shown(history::INVALID.1))?;
+    tokio::task::spawn_blocking(move || {
+        let id: String = serde_json::from_slice(&control).ok()?;
+        let snapshot = lumen_engine::SessionSnapshot::decode(&sid, &saved).ok()?;
+        let mut messages = snapshot.messages().ok()?;
+        let at = lumen_engine::asked_at(&messages, &prompt)?;
+        let reply = messages.as_array_mut()?.pop()?;
+        let info = &reply["info"];
+        (info["id"] == id
+            && info["sessionID"] == sid
+            && info["role"] == "assistant"
+            && info["time"]["completed"].as_f64()? > 0.
+            && lumen_engine::answers(&prompt, Some(at), info))
+        .then_some((reply, snapshot))
+    })
+    .await
+    .map_err(|_| Failure::Other)?
+    .ok_or_else(|| shown(history::INVALID.1))
 }
 
 /// The final answer of a finished turn; tool activity alone is none.
@@ -118,6 +171,7 @@ impl Messages<'_> {
         let response = self
             .client
             .get(&self.url)
+            .header("x-lumen-turn-progress", "1")
             .bearer_auth(self.token)
             .send()
             .await
@@ -276,6 +330,13 @@ impl Commands {
             data["name"].as_str().ok_or(ENDED)?,
             data["method"].as_str().ok_or(ENDED)?,
         );
+        if !Body::watched(&self.body.row()) {
+            let mut tx = self.body.actor().await.map_err(|_| ENDED)?;
+            if crate::acts::exposed(&mut tx, self.body.id).await? {
+                return Err(ApiError(StatusCode::FORBIDDEN, crate::acts::CLOSED));
+            }
+            tx.commit().await?;
+        }
         let field = STDIO_RESULTS.iter().find(|(known, _)| *known == method);
         let granted = self.stdio["names"]
             .as_array()
@@ -351,11 +412,26 @@ impl Body {
         .bind(self.id)
         .fetch_one(tx.connection())
         .await?;
+        history::lock(&mut tx, entry).await.map_err(hidden)?;
         turn_origin(&mut tx, self.id, entry).await.map_err(hidden)?;
         let lineage = turn_materials(&mut tx, self.db.origin(), entry, Some(&session), None)
             .await
             .map_err(hidden)?;
+        let own = Some((self.id, self.generation));
+        let prior = history::History::load(&mut tx, entry, &session, own)
+            .await
+            .map_err(hidden)?;
         tx.commit().await?;
+        let (prior, previous, saved) = tokio::task::spawn_blocking(move || {
+            let (previous, snapshot) = prior.restore().map_err(hidden)?;
+            let saved = snapshot
+                .map(|s| s.encode())
+                .transpose()
+                .map_err(|_| hidden(history::INVALID))?;
+            Ok::<_, Failure>((prior, previous, saved))
+        })
+        .await
+        .map_err(|_| Failure::Other)??;
         let materials: Vec<Value> = task["attachments"]
             .as_array()
             .into_iter()
@@ -398,7 +474,10 @@ impl Body {
                 "Die Anbieteranbindung dieses Auftrags wurde geändert. Bitte den passenden Anbieter wieder verbinden oder einen neuen Auftrag mit dem gewünschten Modell senden.",
             ));
         }
-        let call = |method: Method, path: &'static str, body: Option<Value>| async move {
+        let call = |method: Method,
+                    path: &'static str,
+                    body: Option<Value>,
+                    snapshot: Option<Vec<u8>>| async move {
             let mut tx = self.actor().await?;
             turn_origin(&mut tx, self.id, entry).await.map_err(hidden)?;
             // Every project operation except the execution status is bound to the saved head.
@@ -411,33 +490,25 @@ impl Body {
                 ),
             };
             tx.commit().await?;
-            turn_call(self.actor, entry, method, path, body, head.as_deref())
-                .await
-                .map_err(hidden)
+            turn_call(
+                self.actor,
+                entry,
+                method,
+                path,
+                body,
+                head.as_deref(),
+                snapshot,
+            )
+            .await
+            .map_err(hidden)
         };
-        // Without an address of the person's own, the engine's model list says how the model is reached. The project
-        // runtime is not asked: that started an engine there, which a read of the conversation stopped meanwhile.
-        let (package, mut address) = match text("base_url") {
-            "" => crate::engine_process::model_api(provider, name).ok_or_else(|| {
-                shown("Dieses Modell ist für die Anbieteranbindung nicht bekannt.")
-            })?,
-            url => ("@ai-sdk/openai-compatible".to_owned(), url.to_owned()),
-        };
-        if address.is_empty() {
-            address = sdk_address(&package)
-                .ok_or_else(|| {
-                    shown("Bitte die Basisadresse dieser Anbieteranbindung in Lumen ergänzen.")
-                })?
-                .to_owned();
-        }
-        if !address.starts_with("https://") {
-            return Err(shown(
-                "Der Modellanbieter benötigt eine freigegebene HTTPS-Verbindung.",
-            ));
-        }
+        let (package, target) = engine::endpoint(cfg, provider, name)?;
         let build = mode == "build";
+        // The engine's own SSH shell and target programs cannot isolate a later call from the network.
+        // An unattended turn runs commands through the computer tool, which checks each call.
+        let watched = Self::watched(&task);
         let stdio = if build {
-            Some(call(Method::GET, "stdio", None).await?)
+            Some(call(Method::GET, "stdio", None, None).await?)
         } else {
             None
         };
@@ -489,10 +560,7 @@ impl Body {
             token.clone(),
             std::mem::take(&mut remote.relays),
             names.clone(),
-            Some(Provider {
-                base_url: address,
-                api_key: text("api_key").to_owned(),
-            }),
+            Some(target),
             Arc::new(move |operation, data| {
                 let (tools, commands) = (hook.clone(), relay.clone());
                 Box::pin(async move {
@@ -531,9 +599,15 @@ impl Body {
             );
         }
         let run = async {
-            let execution = call(Method::GET, "execution", None).await?;
+            let execution = call(Method::GET, "execution", None, None).await?;
             let available = truthy(&execution["available"]);
-            let permission = permission(build, available, &services);
+            let remote = !execution["target"].as_str().unwrap_or_default().is_empty();
+            let permission = permission(build, available && remote && watched, &services);
+            let computer = match (available, remote) {
+                (true, true) => SSH_TARGET,
+                (true, false) => LUMEN_COMPUTER,
+                (false, _) => NO_TARGET,
+            };
             let options = json!({
                 "skills":{"paths":["/runner/skills/lumen-code","/runner/skills/lumen-service-access"]},
                 "permission":permission,
@@ -542,8 +616,7 @@ impl Body {
                 "provider":{provider:{"npm":package,"options":{"baseURL":format!("http://127.0.0.1:{port}/model"),"apiKey":token},
                     "models":{name:{"name":name}}}},
                 "mcp":servers,
-                "agent":{"lumen-code":{"mode":"primary","description":"Lumen Code",
-                    "prompt":format!("{AGENT}{}", if available { TARGET } else { NO_TARGET })}}});
+                "agent":{"lumen-code":{"mode":"primary","description":"Lumen Code","prompt":format!("{AGENT}{computer}")}}});
             turn.check().await?;
             turn.progress("OpenCode arbeitet in deiner privaten Projektfassung.").await?;
             // From here the engine is held for this turn, until the abort below: no `?` in between.
@@ -551,6 +624,7 @@ impl Body {
                 Method::POST,
                 "open",
                 Some(json!({"configuration":options,"mode":mode,"broker_port":port,"session_id":session})),
+                saved,
             )
             .await?;
             let mut parts = vec![json!({"type":"text","text":task["prompt"]})];
@@ -572,12 +646,26 @@ impl Body {
             };
             // The session keeps the turns before this one: what it holds now is not this turn's to count.
             let earlier = session_messages.ids().await;
-            let message = client
-                .post(format!("{engine_url}/message"))
-                .bearer_auth(&runtime_token)
-                .header("content-type", "application/json")
-                .body(json!({"agent":"lumen-code","model":{"providerID":provider,"modelID":name},"parts":parts}).to_string())
-                .send();
+            let prompt = format!("msg_{}", self.id.simple());
+            let message = async {
+                let response = client
+                    .post(format!("{engine_url}/message"))
+                    .bearer_auth(&runtime_token)
+                    .header("content-type", "application/json")
+                    .body(json!({
+                        "agent":"lumen-code", "messageID":prompt,
+                        "model":{"providerID":provider,"modelID":name}, "parts":parts
+                    }).to_string())
+                    .send().await.map_err(|_| Failure::Other)?;
+                let (reply, snapshot) = completed(response, session.clone(), prompt.clone()).await?;
+                let meta = snapshot.info();
+                if meta["agent"] != "lumen-code" || meta["permissions"] != json!([])
+                    || meta["model"]["id"] != name || meta["model"]["providerID"] != provider
+                {
+                    return Err(shown(history::INVALID.1));
+                }
+                Ok((reply, snapshot))
+            };
             tokio::pin!(message);
             // The rule looks at the session every five seconds: how often it looks, no time of the turn.
             let reached = limit_reached(
@@ -587,7 +675,7 @@ impl Body {
                 Duration::from_secs(5),
             );
             tokio::pin!(reached);
-            let answered: Result<reqwest::Response, Failure> = async {
+            let answered: Result<_, Failure> = async {
                 loop {
                     // The turn lasts as long as its consent does and the one rule of every run lets it.
                     let intact = || shown("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.");
@@ -598,7 +686,7 @@ impl Body {
                         response = &mut message => {
                             // An answer counts only while the tool connection is still intact.
                             tools.validate().await.map_err(|_| intact())?;
-                            break response.map_err(|_| Failure::Other);
+                            break response;
                         }
                         failure = &mut reached => break Err(failure),
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -612,31 +700,28 @@ impl Body {
                 client.post(format!("{engine_url}/abort")).bearer_auth(&runtime_token).send(),
             )
             .await;
-            let response = answered?;
-            if !response.status().is_success() {
-                return Err(Failure::Shown(format!(
-                    "OpenCode hat den Auftrag mit HTTP {} beendet.",
-                    response.status().as_u16()
-                )));
-            }
-            let reply: Value =
-                serde_json::from_slice(&response.bytes().await.map_err(|_| Failure::Other)?)
-                    .map_err(|_| Failure::Other)?;
-            let error = &reply["info"]["error"];
-            if truthy(error) {
-                let message = match &error["data"]["message"] {
-                    Value::Null => error["name"].as_str().unwrap_or("Modellanfrage fehlgeschlagen.").to_owned(),
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                };
-                return Err(Failure::Shown(format!("OpenCode: {message}")));
-            }
+            let (reply, snapshot) = answered?;
             let result = answer(&reply)?;
             turn.check().await?;
+            let (prior, write) = tokio::task::spawn_blocking(move || {
+                prior.stage(previous, &snapshot).map(|w| (prior, w))
+            }).await.map_err(|_| Failure::Other)?.map_err(hidden)?;
             let mut tx = self.actor().await?;
+            history::lock(&mut tx, entry).await.map_err(hidden)?;
             turn_origin(&mut tx, self.id, entry).await.map_err(hidden)?;
-            let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='completed',result=$1,lease_until=NULL,revision=revision+1,updated=now() WHERE id=$2 AND generation=$3 AND state='running' AND lease_until>clock_timestamp() RETURNING id")
-                .bind(&result).bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
+            turn_materials(&mut tx, self.db.origin(), entry, None, Some(turn.lineage.clone()))
+                .await.map_err(hidden)?;
+            if prior != history::History::load(&mut tx, entry, &session, own).await.map_err(hidden)? {
+                return Err(shown(history::INVALID.1));
+            }
+            let changed: Option<Uuid> = sqlx::query_scalar(
+                "UPDATE tasks SET state='completed',result=$1,
+                 engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{code_snapshot}',to_jsonb($4::uuid)),
+                 lease_until=NULL,revision=revision+1,updated=now()
+                 WHERE id=$2 AND generation=$3 AND state='running'
+                   AND engine_trace->>'code_snapshot' IS NULL AND lease_until>clock_timestamp() RETURNING id")
+                .bind(&result).bind(self.id).bind(self.generation).bind(write)
+                .fetch_optional(tx.connection()).await?;
             if changed.is_none() {
                 return Err(shown("Der Code-Auftrag wurde inzwischen beendet."));
             }
@@ -665,6 +750,7 @@ impl Body {
                 &path,
                 None,
                 head.as_deref(),
+                None,
             )
             .await
             .is_err()
@@ -739,10 +825,10 @@ mod tests {
             matches!(answer(&json!({"info":{},"parts":[{"type":"tool"}]})), Err(Failure::Shown(text)) if text.contains("keine abschließende Antwort"))
         );
         assert_eq!(
-            sdk_address("@ai-sdk/groq"),
+            engine::sdk_address("@ai-sdk/groq"),
             Some("https://api.groq.com/openai/v1")
         );
-        assert_eq!(sdk_address("@ai-sdk/openai-compatible"), None);
+        assert_eq!(engine::sdk_address("@ai-sdk/openai-compatible"), None);
     }
 
     /// The project runtime's proxy as a turn reads its session: the list of messages, or a refusal (`None`).

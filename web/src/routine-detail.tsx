@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, Copy, Trash2 } from "lucide-react";
 import { api, states } from "./api";
 import { Answer } from "./answer";
+import { usedText } from "./automation-budget";
 import { tr, locale } from "./i18n";
 import { eventOutcomes, isEvent, onNews, startLabel, type Action, type Routine } from "./routines";
 
@@ -10,13 +11,13 @@ type Run = { id: string; state: string; error: string | null; created: string; a
 const ran = (event: Event) => event.outcome === "started" || event.outcome === "duplicate";
 
 /** One routine: what it received and did, its instruction, and for an event routine its connection. */
-export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdit }: {
-  routine: Routine; action: Action; reload: () => Promise<void>; openCode?: (id: string) => void; onBack: () => void; onEdit: () => void;
+export function RoutineDetail({ routine, action, reload, onBack, onEdit }: {
+  routine: Routine; action: Action; reload: () => Promise<void>; onBack: () => void; onEdit: () => void;
 }) {
   const event = isEvent(routine);
   const [events, setEvents] = useState<Event[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
-  const [budget, setBudget] = useState<{ remaining: number; limit: number } | null>(null);
+  const [budget, setBudget] = useState<{ used: number; limit: number } | null>(null);
   const [filter, setFilter] = useState<"all" | "ran" | "refused">("all");
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [confirming, setConfirming] = useState<"" | "renew" | "revoke" | "delete">("");
@@ -32,7 +33,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
   };
   useEffect(() => {
     void action(refresh);
-    api<{ remaining: number; limit: number }>("/automation-budget").then(setBudget, () => setBudget(null));
+    api<{ used: number; limit: number }>("/automation-budget").then(setBudget, () => setBudget(null));
     if (!event) return;
     const timer = setInterval(() => void refresh().catch(() => undefined), 5000);
     return () => clearInterval(timer);
@@ -43,7 +44,6 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
   const today = events.filter(row => new Date(row.at).toDateString() === new Date().toDateString());
   const shown = events.filter(row => filter === "all" || ran(row) === (filter === "ran"));
   const mutate = (work: () => Promise<unknown>) => action(async () => { await work(); await reload(); await refresh(); });
-  const coded = !!routine.code_plan?.steps;
   return (
     <section className="routine-detail" aria-labelledby="routine-detail-title">
       <header>
@@ -59,9 +59,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
         <div className="routine-detail-actions">
           <button type="button" className="secondary" disabled={!routine.can_write}
             onClick={() => mutate(() => api(base, { enabled: !routine.enabled, revision: routine.revision }, "PATCH"))}>{tr(routine.enabled ? "Pausieren" : "Aktivieren")}</button>
-          {coded
-            ? <button type="button" className="secondary" disabled={!routine.code_entry_id} onClick={() => routine.code_entry_id && openCode?.(routine.code_entry_id)}>{tr("In Code öffnen")}</button>
-            : <button type="button" className="secondary" disabled={!routine.can_write} onClick={onEdit}>{tr("Bearbeiten")}</button>}
+          <button type="button" className="secondary" disabled={!routine.can_write} onClick={onEdit}>{tr("Bearbeiten")}</button>
           {event && <button type="button" className="primary" disabled={!routine.can_write || !routine.enabled}
             onClick={() => mutate(() => api(base + "/event-test", { revision: routine.revision }, "POST"))}>{tr("Routine jetzt einmal ausführen")}</button>}
         </div>
@@ -162,7 +160,7 @@ export function RoutineDetail({ routine, action, reload, openCode, onBack, onEdi
                 <div><dd>{today.filter(ran).length}</dd><dt>{tr("ausgeführt")}</dt></div>
                 <div><dd>{today.filter(row => !ran(row)).length}</dd><dt>{tr("abgelehnt")}</dt></div>
               </dl>}
-              {budget && <p className="muted">{tr("Noch")} {budget.remaining} {tr("von")} {budget.limit} {tr("automatischen KI-Läufen frei.")}</p>}
+              {budget && <p className="muted">{usedText(budget)}</p>}
             </section>
           )}
 

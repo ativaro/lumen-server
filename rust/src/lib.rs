@@ -11,6 +11,7 @@ mod audio_setup;
 pub mod chart_init; // chart: the init container of the Helm chart
 pub mod container_install; // audio // audio
 pub mod http_probe; // health checks of the images and the chart test
+pub mod server_backup;
 pub mod server_updates; // the admin bridge to the update service and its maintenance marker
 // backups-admin
 mod automation_policy;
@@ -125,6 +126,7 @@ mod inbox_contact_provider;
 mod inbox_contact_tool;
 mod inbox_contacts;
 mod inbox_download;
+mod inbox_draft_files;
 pub mod inbox_draft_tool;
 mod inbox_draft_write;
 mod inbox_drafts;
@@ -288,8 +290,6 @@ mod acts_house;
 mod acts_mail;
 mod mounted_sources;
 mod news;
-mod project_runs;
-mod project_schedule;
 
 mod notification_actions;
 mod notification_delivery;
@@ -323,6 +323,7 @@ mod project_outputs;
 mod project_question;
 
 mod conversation_context;
+mod conversation_delete;
 mod conversation_read;
 mod desktop_artifact;
 mod project_tool;
@@ -368,7 +369,7 @@ mod devices_registry;
 // devices2
 mod code_tools; // r24: Code automation tools of the assistant and paired MCP
 pub mod coderun;
-mod computer_files; // one file in pieces: what a computer answers
+use lumen_computer_files as computer_files; // one shared implementation for both computers
 mod device_actions;
 mod device_management;
 pub mod diagnostics;
@@ -384,7 +385,7 @@ mod taskexec_audio; // r24: local speech recognition and synthesis of a task
 mod taskexec_device; // r24: phone grants of a running task
 mod taskexec_pdf; // r24: the model exchange of a Compose PDF job
 mod taskexec_photo; // r24: photo previews, edits, text recognition, analysis and imports
-mod taskexec_routine; // r24: what the run of a flow plan or of a project leaves behind
+mod taskexec_routine; // r24: the saved routine of a run, held until its publication
 mod tool_dispatch; // r24: task-bound tool dispatcher of the native worker
 mod tool_lazy; // tools a run loads when it needs them (`lumen_tool_describe`, `lumen_tool_call`)
 mod tool_remote; // r24: remote MCP connections of a native task run

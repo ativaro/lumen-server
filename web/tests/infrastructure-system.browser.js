@@ -142,7 +142,7 @@ async (page, screenshot) => {
   await page.goto(origin + "/?app=infrastructure");
   await page.getByRole("button", {name: "Alle Systeme patchen · nacheinander"}).click();
   await page.waitForTimeout(200);
-  assert(ordered() === JSON.stringify({order: "alle-patchen", systems: systems.filter(row => row.level === "confirm").map(row => row.id)}), "Patching names the systems on „mit Ja ändern“: " + ordered());
+  assert(ordered() === JSON.stringify({order: "alle-patchen", systems: systems.filter(row => row.level === "confirm").map(row => row.id)}), "Patching names the systems on „mit Erlaubnis ändern“: " + ordered());
   // A reload leaves the task of the Lumen column behind.
   await page.goto(origin + "/?app=infrastructure");
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
@@ -287,7 +287,7 @@ async (page, screenshot) => {
 
   await pane("Was Lumen darf");
   await view.getByRole("heading", {name: "Was Lumen darf"}).waitFor();
-  assert(await view.getByRole("radio", {name: /Mit Ja ändern/}).isChecked(), "Two levels");
+  assert(await view.getByRole("radio", {name: /Mit Erlaubnis ändern/}).isChecked(), "Two levels");
   // „Ohne Rückfrage“: the lines the person allowed, each with its limit; a resting one is allowed again, any is taken back.
   const unaskedRows = view.locator(".infra-pane .infra-set-row").filter({has: page.getByRole("button", {name: "Zurücknehmen"})});
   assert(await unaskedRows.count() === 2, "Two allowed lines");
@@ -307,7 +307,7 @@ async (page, screenshot) => {
     await page.waitForTimeout(200);
     assert(last().method === "DELETE" && last().path === "/infrastructure/allowances/" + row, "Taken back: " + JSON.stringify(last()));
   }
-  assert((await view.locator(".infra-pane").innerText()).includes("Nichts. Jede Änderung braucht dein Ja."), "Nothing left: every change needs the yes");
+  assert((await view.locator(".infra-pane").innerText()).includes("Nichts. Jede Änderung braucht deine Erlaubnis."), "Nothing left: every change needs the permission");
 
   await pane("Prüfung");
   await view.getByRole("heading", {name: "Prüfung"}).waitFor();

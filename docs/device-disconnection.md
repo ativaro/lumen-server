@@ -22,7 +22,7 @@ zuerst aktualisiert werden. Offline gibt es keinen stillen lokalen Trenn-Fallbac
 
 ## Wiederverbinden und Entfernen
 
-Unter **Einstellungen → Persönlich → Geräte** stehen für Desktop und Mobile
+Unter **Einstellungen → Verbindungen und Geräte → Geräte** stehen für Desktop und Mobile
 „Verbindung wiederherstellen“ und „Gerät entfernen“ bereit. Auch „Gerät hinzufügen“
 bietet die bisherigen Einträge zur Auswahl. Namen werden nie automatisch zusammengeführt.
 

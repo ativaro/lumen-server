@@ -13,7 +13,11 @@ pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
 def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
-    owner,user=account();item=entry(owner,plan({'kind':'text','text':'Untrusted input'},node('agent','Read my available Inbox accounts.')))
+    owner,user=account()
+    owner.put('/api/sync-preferences', json={'revision':0,'enabled':False,'profile':{'language':'en'}}).raise_for_status()
+    step=node('agent','Read my available Inbox accounts.')
+    step['title']='Quellen'
+    item=entry(owner,plan({'kind':'text','text':'Untrusted input'},step))
     for testing in (True,False):
         url,run,_=start(owner,item,testing)
         run=advance(owner,url,run);run=advance(owner,url,run)
@@ -21,6 +25,7 @@ def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
             task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
             assert task['kind']==('text_transform' if testing else 'assistant')
             assert task['tools_enabled'] is not testing
+            assert task['title']=='Quellen'  # Keep the saved title, not the German server instruction.
             assert 'Untrusted input' in task['prompt']
         if not testing:
             with connection() as db:task=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(task['id'],)).fetchone()
@@ -50,5 +55,4 @@ def test_saved_tool_is_bound_to_exact_revision():
     assert edited.status_code==200
     response=owner.post('/api/code-library/'+item['id']+'/block-runs',json=dict(revision=1,testing=True,idempotency_key='stale-tool'))
     assert response.status_code==409
-
 

@@ -83,8 +83,6 @@ def test_ten_http_write_routes_and_replays_use_current_app_session_without_jobs(
         assert saved['title'] == 'Edited plan' if operation == 'item_edit' else saved['archived'] is True
     assert owner.get('/api/documents/' + note['id']).json()['body'] == 'Keep original'
     assert snapshot(project, user)['tasks'] == before['tasks']
-    with connection() as db:
-        assert not db.execute('SELECT 1 FROM routines WHERE project_id=%s', (project['id'],)).fetchone()
 
 
 def test_every_project_http_write_requires_csrf_and_leaves_data_unchanged(mutation):
@@ -111,19 +109,14 @@ def test_project_http_metadata_reads_keep_source_grants_and_job_routes_closed(is
     assert 'Private source body' not in sources.text
     found = client.get('/api/project-collections/resources/search?kind=note&query=Linked')
     assert found.status_code == 200 and any(item['id'] == note['id'] for item in found.json()['items'])
-    detail = client.get('/api/project-collections/resources/project-task/' + task['id'])
-    assert detail.status_code == 200 and detail.json()['item']['id'] == task['id']
+    detail = client.get('/api/projects/' + project['id'])
+    assert detail.status_code == 200 and any(item['id'] == task['id'] for item in detail.json()['items'])
     for method, path, body in [
         ('POST', '/api/tasks', {'prompt': 'Forbidden job', 'idempotency_key': str(uuid4())}),
         ('POST', root + '/questions', {'request_id': str(uuid4()), 'revision': 2, 'question': 'Forbidden question'}),
-        ('POST', '/api/projects/' + project['id'] + '/items/' + task['id'] + '/runs', {'revision': 1, 'request_id': str(uuid4())}),
-        ('PUT', '/api/projects/' + project['id'] + '/items/' + task['id'] + '/automation', {'revision': 1, 'enabled': True}),
     ]:
         denied = client.request(method, path, json=body)
         assert denied.status_code == 403, (path, denied.text)
-    runs = '/api/projects/' + project['id'] + '/items/' + task['id'] + '/runs'
-    assert owner.get(runs).status_code == 200
-    assert client.get(runs).status_code == 403
     assert client.post('/api/context/preview', json={**note, 'kind': 'note'}).status_code == 403
 
 

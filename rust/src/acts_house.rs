@@ -70,8 +70,10 @@ pub(crate) async fn begin(
 /// The person's house now: still chosen, on, offering tools and with an approved target. A stored
 /// step names the connection and revision it was made for.
 async fn house(
+    db: &Database,
     tx: &mut RequestTransaction,
     expected: Option<(Uuid, i64)>,
+    run: Option<(Uuid, i32)>,
 ) -> Result<(Uuid, Value, Value), ApiError> {
     // A removed connection is no house; the stored choice stays as it is.
     let chosen: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
@@ -85,6 +87,10 @@ async fn house(
     {
         return Err(CHANGED);
     }
+    if let Some((task, generation)) = run {
+        let scope = crate::mcp_tasks::authority(db, tx, task, generation, false).await?;
+        crate::mcp_tasks::connection(tx, task, id, &cfg, Some(scope)).await?;
+    }
     service_config::approved(tx, row["origin"].as_str().ok_or_else(invalid)?).await?;
     Ok((id, row, cfg))
 }
@@ -92,6 +98,7 @@ async fn house(
 struct House {
     db: Database,
     principal: Principal,
+    run: Option<(Uuid, i32)>,
     id: Uuid,
     revision: i64,
     nonce: Option<Uuid>,
@@ -101,7 +108,8 @@ impl Authority for House {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
         Box::pin(async {
             let mut tx = begin(&self.db, &self.principal).await?;
-            let (_, _, cfg) = house(&mut tx, Some((self.id, self.revision))).await?;
+            let (_, _, cfg) =
+                house(&self.db, &mut tx, Some((self.id, self.revision)), self.run).await?;
             tx.commit().await?;
             if let Some(nonce) = self.nonce {
                 if grants::live(&self.db, self.id, self.revision).await?.nonce != nonce {
@@ -142,9 +150,10 @@ async fn connect(
     db: &Database,
     principal: &Principal,
     expected: Option<(Uuid, i64)>,
+    run: Option<(Uuid, i32)>,
 ) -> Result<(Client, Arc<House>, Vec<Value>, Value), ApiError> {
     let mut tx = begin(db, principal).await?;
-    let (id, row, cfg) = house(&mut tx, expected).await?;
+    let (id, row, cfg) = house(db, &mut tx, expected, run).await?;
     tx.commit().await?;
     let revision = row["revision"].as_i64().ok_or_else(invalid)?;
     let mut values = HeaderMap::new();
@@ -164,6 +173,7 @@ async fn connect(
         let authority = Arc::new(House {
             db: db.clone(),
             principal: principal.clone(),
+            run,
             id,
             revision,
             nonce: None,
@@ -177,7 +187,7 @@ async fn connect(
                     let (db, principal) = (db.clone(), principal.clone());
                     async move {
                         let mut tx = begin(&db, &principal).await?;
-                        let (_, row, cfg) = house(&mut tx, Some((id, revision))).await?;
+                        let (_, row, cfg) = house(&db, &mut tx, Some((id, revision)), run).await?;
                         Ok((tx, row, cfg))
                     }
                 },
@@ -207,6 +217,7 @@ async fn connect(
     let authority = Arc::new(House {
         db: db.clone(),
         principal: principal.clone(),
+        run,
         id,
         revision,
         nonce,
@@ -240,8 +251,13 @@ fn timeout() -> ApiError {
 
 /// Binds a stored house step to the house as it is now: a yes or „Zurücknehmen“ later reaches
 /// exactly this connection at this revision, or nothing.
-pub(crate) async fn prepare(tx: &mut RequestTransaction, step: &mut Value) -> Result<(), ApiError> {
-    let (id, row, _) = house(tx, None).await?;
+pub(crate) async fn prepare(
+    db: &Database,
+    call: &mut ToolCall,
+    step: &mut Value,
+) -> Result<(), ApiError> {
+    let run = call.run().ok_or_else(invalid)?;
+    let (id, row, _) = house(db, &mut call.request, None, Some(run)).await?;
     step["service"] = json!(id);
     step["revision"] = row["revision"].clone();
     Ok(())
@@ -268,8 +284,9 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
     let input: Read = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
     let actor = call.request.session.id;
     let principal = Principal::Actor(actor);
+    let run = call.run().ok_or_else(invalid)?;
     let operation = async {
-        let (mut client, authority, tools, row) = connect(db, &principal, None).await?;
+        let (mut client, authority, tools, row) = connect(db, &principal, None, Some(run)).await?;
         let Some(name) = input.tool else {
             return Ok(
                 json!({"house":row["title"],"tools":tools.iter().map(|tool| json!({
@@ -307,6 +324,7 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
 pub(crate) async fn run(
     db: &Database,
     principal: Principal,
+    run: Option<(Uuid, i32)>,
     id: Uuid,
     back: bool,
 ) -> Result<Value, ApiError> {
@@ -335,7 +353,8 @@ pub(crate) async fn run(
     let arguments = call["arguments"].clone();
     let mut sent = false;
     let outcome = tokio::time::timeout(Duration::from_secs(40), async {
-        let (mut client, authority, tools, _) = connect(db, &principal, Some(expected)).await?;
+        let (mut client, authority, tools, _) =
+            connect(db, &principal, Some(expected), run).await?;
         let tool = tools
             .iter()
             .find(|t| t["name"] == tool_name.as_str())

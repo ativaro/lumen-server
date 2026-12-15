@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from accounts import no_quiet, quiet_time
+from automation_policy_oracle import LEAST, RUN, spend
 from database import connection
 from native_worker import execute, routine_tick as tick
 from rust_tool_fixture import drive_tools as drive_tools, invoke, native_routines as native_routines, running
@@ -240,8 +241,8 @@ def test_the_answer_names_the_real_start_when_the_quiet_time_moves_it():
 def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns():
     client, user = account()
     turn = conversation(client, user)
-    # Two runs a day: the wakes may use one of them, the routines of the person use both.
-    client.put("/api/automation-budget", json={"daily_limit": 2, "revision": 0}).raise_for_status()
+    # Two runs of the size one run may use at most: the wakes may use one of them, the routines of the person use both.
+    client.put("/api/automation-budget", json={"limit": 2 * RUN, "revision": 0}).raise_for_status()
     made = wake(turn, at=stamp(2))
     finish(turn["id"])
     for name in ("Counted", "Counted too"):
@@ -257,7 +258,7 @@ def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns(
     assert saved["ended"] is None and saved["enabled"] and tasks_of(made["id"]) == []
     assert saved["next_run"] > now + timedelta(hours=20)
     # More budget brings it back at once; it was never lost.
-    client.put("/api/automation-budget", json={"daily_limit": 8, "revision": 1}).raise_for_status()
+    client.put("/api/automation-budget", json={"limit": 8 * RUN, "revision": 1}).raise_for_status()
     assert tick(datetime.now(timezone.utc) + timedelta(seconds=5)) == 1
     assert len(tasks_of(made["id"])) == 1
 
@@ -557,18 +558,22 @@ def test_f2_ending_in_the_list_stops_a_queued_and_a_running_woken_turn(monkeypat
 def test_f3_wakes_together_use_at_most_half_of_the_daily_budget_and_leave_the_rest_to_the_routines(monkeypatch):
     client, user = account()
     turn = conversation(client, user)
-    client.put("/api/automation-budget", json={"daily_limit": 8, "revision": 0}).raise_for_status()
+    client.put("/api/automation-budget", json={"limit": 8 * RUN, "revision": 0}).raise_for_status()
     made = wake(turn, every={"minutes": 15})
     finish(turn["id"])
     base = datetime.now(timezone.utc)
     for run in range(4):
         assert tick(base + timedelta(minutes=16 * (run + 1))) == 1
-        finish(tasks_of(made["id"])[-1]["id"])
+        done = tasks_of(made["id"])[-1]["id"]
+        finish(done)
+        # The scripted model reports no counters: each woken run used as much as one run may.
+        with connection() as db:
+            spend(db, done, RUN)
     # The fifth waits for the share, not for the whole budget.
     assert tick(base + timedelta(minutes=16 * 5)) == 0 and len(tasks_of(made["id"])) == 4
     saved = row(made["id"])
     assert saved["enabled"] and saved["ended"] is None and saved["next_run"] > base + timedelta(hours=20)
-    assert client.get("/api/automation-budget").json()["remaining"] == 4
+    assert client.get("/api/automation-budget").json()["remaining"] == 4 * RUN
     # A routine of the person keeps its part.
     own = client.post("/api/routines", json={"name": "Person", "kind": "assistant"}).json()
     client.patch("/api/routines/" + own["id"], json={"enabled": True, "revision": own["revision"]}).raise_for_status()
@@ -940,7 +945,8 @@ def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_
     turn = conversation(client, user)
     made = wake(turn, at=stamp(1))
     finish(turn["id"])
-    client.put("/api/automation-budget", json={"daily_limit": 1, "revision": 0}).raise_for_status()
+    # A budget of one run of the least size: half of it, what the wakes may use, is not enough for a run.
+    client.put("/api/automation-budget", json={"limit": LEAST, "revision": 0}).raise_for_status()
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=2)) == 0
     saved = row(made["id"])
     assert saved["enabled"] and saved["ended"] is None and tasks_of(made["id"]) == []
@@ -949,8 +955,8 @@ def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_
     with pytest.raises(HTTPException) as small:
         invoke(again, "lumen_wake", {"action": "set", "titel": "Wecken", "auftrag": "Noch eines.", "at": stamp(30)})
     assert small.value.status_code in (409, 422) and "Budget" in str(small.value.detail)
-    # Two a day leave one to the wakes.
-    client.put("/api/automation-budget", json={"daily_limit": 2, "revision": 1}).raise_for_status()
+    # Two runs of the least size leave one to the wakes.
+    client.put("/api/automation-budget", json={"limit": 2 * LEAST, "revision": 1}).raise_for_status()
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (made["id"],))
     finish(again["id"])

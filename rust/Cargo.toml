@@ -17,7 +17,7 @@ subtle = "=2.6.1"
 uuid = { version = "=1.29.3", features = ["v4", "v5", "serde"] }
 
 serde = "=1.0.229"
-serde_json = { version = "=1.0.154", features = ["float_roundtrip", "raw_value"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "raw_value"] }
 ring = "=0.17.14"
 base64 = "=0.23.1"
 fernet = { version = "=0.2.2", default-features = false, features = ["rustcrypto"] }
@@ -49,6 +49,8 @@ jiff = { version = "=1.0.3", default-features = false, features = ["std", "tzdb-
 croner = { version = "=5.0.0", default-features = false, features = ["std", "jiff"] }
 async-imap = { version = "=0.12.0", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+# Identify directly connected networks even when they use globally routable addresses.
+if-addrs = "=0.15.0"
 rustls-native-certs = "=0.8.5"
 futures-util = "=0.3.34"
 # code-preview: preview sockets take over the upgraded browser connection.
@@ -80,6 +82,8 @@ lumen-persona = { path = "shared/persona" }
 # memory: Unicode 16 terms and folding, the memory/Notes ranking and the forgetting fingerprint shared
 # with the desktop.
 lumen-memory = { path = "shared/memory" }
+# File chunks use the same implementation on the person's desktop and the server's computer.
+lumen-computer-files = { path = "shared/computer-files" }
 tar = { version = "=0.4.46", default-features = false }
 # photo-raster: the working raster of a photo. Only the still formats of the Photos registry; HEIC/AVIF
 # and camera RAW arrive as PNG/TIFF from ImageMagick and LibRaw's dcraw_emu.

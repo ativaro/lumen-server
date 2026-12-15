@@ -1,4 +1,6 @@
-use std::{env, error::Error, future::IntoFuture, net::SocketAddr, time::Duration};
+use std::{
+    env, error::Error, ffi::OsStr, future::IntoFuture, net::SocketAddr, path::Path, time::Duration,
+};
 
 use axum::serve::ListenerExt;
 use lumen_backend::{access::Database, api};
@@ -8,13 +10,27 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | learning-session | memory-learning | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | learning-session | memory-learning | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    // chromium: the browser of Lumen's computer is this program under that name.
+    let mut called = env::args_os();
+    if called
+        .next()
+        .is_some_and(|name| Path::new(&name).file_name() == Some(OsStr::new("chromium")))
+    {
+        return Err(lumen_backend::own_computer::browser(called).into());
+    }
     // isolate: restrict this still single-threaded process, then become the helper program.
     let arguments: Vec<_> = env::args().skip(1).collect();
     if arguments.first().is_some_and(|mode| mode == "isolate") {
         std::process::exit(lumen_isolate::main(&arguments[1..]));
+    }
+    if arguments
+        .first()
+        .is_some_and(|mode| mode == "backup-device")
+    {
+        return lumen_backend::server_backup::device::run(&arguments[1..]);
     }
     // photo-raster: one photo's working raster, single-threaded inside the job's sandbox.
     if arguments.first().is_some_and(|mode| mode == "photo-raster") {
@@ -24,10 +40,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     if arguments.first().is_some_and(|mode| mode == "speakers") {
         std::process::exit(lumen_backend::speakers::main(&arguments[1..]));
     }
-    serve(arguments)
+    // A turn can revalidate the entire source chain inside an engine poll.
+    // Use the stack budget exercised by the server gate on the runtime threads.
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()?
+        .block_on(serve(arguments))
 }
 
-#[tokio::main(worker_threads = 2)]
 async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     if arguments.first().is_some_and(|mode| mode == "diagnostics") {
@@ -125,6 +147,12 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     {
         std::process::exit(lumen_backend::coderun::ssh_command(command.clone()).await);
     }
+    // code-runtime: one command of a Code project on Lumen's computer.
+    if let [mode, command] = arguments.as_slice()
+        && mode == "computer-command"
+    {
+        std::process::exit(lumen_backend::own_computer::command(command.clone()).await);
+    }
     if arguments.first().is_some_and(|a| a == "update-probe") {
         return lumen_backend::server_updates::probe(&arguments[1..]).await;
     }
@@ -141,12 +169,7 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
         std::process::exit(tokio::task::spawn_blocking(installer).await?);
     }
     if arguments == ["code-runtime"] {
-        // The project runtime and, beside it, Lumen's own computer.
-        return tokio::try_join!(
-            lumen_backend::coderun::serve(),
-            lumen_backend::own_computer::serve()
-        )
-        .map(drop);
+        return lumen_backend::coderun::serve().await;
     }
     if arguments == ["code-runtime", "--health"] {
         return lumen_backend::coderun::health().await;

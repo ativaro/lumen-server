@@ -111,8 +111,9 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
     </>
   );
 }
-export function RecentConversations({ open, selectedId, selectedConversationId }: {
+export function RecentConversations({ open, selectedId, selectedConversationId, remove }: {
   open: (task: Task) => void;
+  remove: (task: Task) => void;
   selectedId?: string;
   selectedConversationId?: string;
 }) {
@@ -154,7 +155,8 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
   return <section className="recent-conversations" aria-label={tr("Letzte Gespräche")} aria-busy={busy}>
     <h3>{tr("Letzte Gespräche")}</h3>
     {!rows.length && !error && <p className="muted" role="status">{tr(busy ? "Gespräche werden geladen …" : "Deine Gespräche erscheinen hier.")}</p>}
-    {rows.map(row => <button className="list-row" key={row.conversation_id} disabled={busy}
+    {rows.map(row => <div className="recent-conversation-row" key={row.conversation_id}>
+    <button className="list-row" disabled={busy}
       aria-current={row.conversation_id === selectedConversationId ? "true" : undefined}
       onClick={async () => {
         if (busy) return;
@@ -175,7 +177,11 @@ export function RecentConversations({ open, selectedId, selectedConversationId }
         <time dateTime={row.created}>{new Date(row.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
         {" · "}{tr(stateLabel(row))}
       </small></span>
-    </button>)}
+    </button>
+    {row.can_delete && <button className="conversation-delete-button" disabled={busy}
+      aria-label={tr("Gespräch löschen") + ": " + row.title}
+      onClick={() => remove(row)}>{tr("Löschen")}</button>}
+    </div>)}
     {next && <button disabled={busy} onClick={() => { setBusy(true); setPages(n => n + 1); }}>{tr("Mehr laden")}</button>}
     {error && <p className="error" role="alert">{error}</p>}
   </section>;

@@ -148,6 +148,7 @@ pub struct RequestTransaction {
     pub session: Session,
     transaction: Transaction<'static, Postgres>,
     automation_origin: Vec<String>,
+    pub(crate) tool_scope: Option<crate::subtask::ToolScope>,
 }
 
 impl RequestTransaction {
@@ -511,7 +512,7 @@ impl Database {
                 .execute(&mut *tx)
                 .await?;
         }
-        let row:Option<Json<serde_json::Value>>=sqlx::query_scalar("WITH finished AS (UPDATE service_calls SET state=$4,status_code=$5,result=$6 WHERE id=$1 AND user_id=$2 AND task_id IS NOT DISTINCT FROM $3 AND state='executing' RETURNING *), resumed AS (UPDATE tasks t SET state='queued',generation=t.generation+1,revision=t.revision+1,lease_until=NULL,updated=now() FROM finished c WHERE t.id=c.task_id AND t.actor_id=c.user_id AND t.state='waiting_approval' AND t.generation=c.task_generation AND NOT EXISTS(SELECT 1 FROM service_calls other WHERE other.task_id=c.task_id AND other.id<>c.id AND other.state IN ('pending','executing')) RETURNING t.id,t.data_owner), unqueued AS (UPDATE outbox o SET queued=false FROM resumed t WHERE o.task_id=t.id), notified AS (INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',jsonb_build_object('id',id) FROM resumed) SELECT to_jsonb(finished) FROM finished")
+        let row:Option<Json<serde_json::Value>>=sqlx::query_scalar("WITH finished AS (UPDATE service_calls SET state=$4,status_code=$5,result=$6 WHERE id=$1 AND user_id=$2 AND task_id IS NOT DISTINCT FROM $3 AND state='executing' RETURNING *), resumed AS (UPDATE tasks t SET state='queued',generation=t.generation+1,revision=t.revision+1,lease_until=NULL,updated=now() FROM finished c WHERE t.id=c.task_id AND t.actor_id=c.user_id AND t.state='waiting_approval' AND t.generation=c.task_generation AND NOT lumen_run_blocked(t.id,c.id) RETURNING t.id,t.data_owner), unqueued AS (UPDATE outbox o SET queued=false FROM resumed t WHERE o.task_id=t.id), notified AS (INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',jsonb_build_object('id',id) FROM resumed) SELECT to_jsonb(finished) FROM finished")
             .bind(call).bind(actor).bind(task).bind(state).bind(status).bind(Json(result)).fetch_optional(&mut *tx).await?;
         let row = row
             .ok_or(crate::api::ApiError(
@@ -688,6 +689,7 @@ impl Database {
             session,
             transaction: tx,
             automation_origin: vec![],
+            tool_scope: None,
         })
     }
 
@@ -960,6 +962,7 @@ impl Database {
             },
             transaction: tx,
             automation_origin: vec![],
+            tool_scope: None,
         })
     }
 
@@ -1018,12 +1021,18 @@ impl Database {
         if scoped {
             sqlx::query("RESET ROLE").execute(&mut *tx).await?;
         }
+        // A session the person sits at (a browser, the phone, a session of her desktop application issued with her own
+        // key) writes what is hers (`lumen.origin` `person`, read by the trigger `note_origin` of `documents`); a session
+        // of the desktop application issued without the key, a bearer of a paired program (`begin_bearer`), a worker
+        // (`mcp_actor`) and any path that never says write as foreign. Where her yes applies what a run proposed, the writer declares
+        // the origin of the run instead (`outflow::stamp`).
+        //
         // The inner query locks the session and user; the outer projection runs only after those
         // locks are held, so its clock check sees any expiry that passed during a lock wait (a
         // row marked FOR SHARE keeps the subquery from being flattened). A browser session takes
         // no further fences and is scoped to its user in this same statement; device sessions
         // are scoped after their fences below.
-        let row = sqlx::query("SELECT l.id,l.name,l.email,l.admin,l.csrf,l.device_id,CASE WHEN l.device_id IS NULL AND l.expires>clock_timestamp() THEN set_config('lumen.user_id',l.id::text,true)||set_config('role','lumen_app',true) END AS scoped FROM (SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s) l")
+        let row = sqlx::query("SELECT l.id,l.name,l.email,l.admin,l.csrf,l.device_id,CASE WHEN l.device_id IS NULL AND l.expires>clock_timestamp() THEN set_config('lumen.user_id',l.id::text,true)||set_config('role','lumen_app',true)||set_config('lumen.origin','person',true) END AS scoped FROM (SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s) l")
             .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let browser_scoped = row.try_get::<Option<String>, _>("scoped")?.is_some();
         let csrf: String = row.try_get("csrf")?;
@@ -1094,9 +1103,18 @@ impl Database {
         // drop to the RLS role for this user. No row means the session ended while waiting, and
         // the transaction is dropped unscoped.
         if session.device != Device::Browser {
-            let scoped = sqlx::query("SELECT set_config('lumen.user_id',$2,true), set_config('role','lumen_app',true) FROM sessions WHERE token_hash=$1 AND expires>clock_timestamp()")
+            // The phone is the person's own sign-in; a session of the desktop application only if it was issued with her own
+            // key of that desktop and the confirmation is current: one issued with the device token alone, which every program may
+            // hold, writes as foreign, like the token itself.
+            let origin = if matches!(session.device, Device::Mobile(_)) || seated == Some("on") {
+                "person"
+            } else {
+                "foreign"
+            };
+            let scoped = sqlx::query("SELECT set_config('lumen.user_id',$2,true), set_config('role','lumen_app',true), set_config('lumen.origin',$3,true) FROM sessions WHERE token_hash=$1 AND expires>clock_timestamp()")
             .bind(hash)
             .bind(id.to_string())
+            .bind(origin)
             .fetch_optional(&mut *tx)
             .await?;
             if scoped.is_none() {
@@ -1113,6 +1131,7 @@ impl Database {
             session,
             transaction: tx,
             automation_origin: vec![],
+            tool_scope: None,
         })
     }
 

@@ -1,4 +1,4 @@
-# Lumen Code: Entwicklung und externe Ausführung
+# Lumen Code: Entwicklung und Ausführung
 
 OpenCode läuft als eigener, durch Landlock und seccomp eingeschränkter Prozess im
 festen Lumen-Code-Dienst. Projektdateien, Gesprächsprofile und gespeicherte Fassungen
@@ -15,20 +15,27 @@ mehr haben. Der native Prozess erhält ausschließlich die ausgewählte Modell-/
 Verbindung und, wenn eingerichtet, den privaten SSH-Befehlsbroker. Es werden keine
 Serverumgebung oder offenen Controller-Dateideskriptoren übernommen.
 
-Ohne Ausführungsziel sind Dateiwerkzeuge, Code-Chat, Git-Prüfung und Projektexport
-nutzbar. Shellbefehle, Tests und Builds werden nicht ausgeführt. Die Oberfläche und
-der Modellkontext zeigen diese Grenze ausdrücklich. Es gibt kein automatisch
-gewähltes lokales Ziel und keinen Ersatzlauf. Alte lokale Zielmarkierungen bedeuten
-nur „nicht eingerichtet“; vorhandene Projektdateien und Gesprächsprofile bleiben
-unverändert. Keine Datenmigration.
+Befehle laufen ohne weitere Einrichtung auf **Lumens Rechner**, direkt im Projektordner:
+`lumen_computer_run` im Code-Gespräch, Terminal, Git, App-Start, Vorschau und parallele
+Zweige. Es ist die Sandbox von Lumens Rechner (unten), schreibbar nur die Arbeitskopie
+`working/` und der Ordner `home/` daneben (HOME, TMPDIR, mit pip oder npm Installiertes);
+Netz nur HTTPS, DNS und die Ports des Projekts (zusätzliche Verbindungsports wirken hier
+nicht). Ein Befehl gehört dem Projekt und läuft, bis er endet, jemand ihn beendet, die
+Person den Auftrag abbricht oder der Dienst neu startet. Wählt ein Projekt unter
+**Build & Test** ein SSH-Ziel, laufen die Befehle dort. OpenCodes eigene Shell (`bash`)
+gibt es im beaufsichtigten Lauf mit SSH-Ziel. Ohne Zuschauer laufen Befehle über
+`lumen_computer_run`. Der Projektordner gehört zum privaten Kontext. Sobald der Lauf
+Fremdes gelesen hat, startet jeder weitere Befehl auf Lumens Rechner ohne Netz.
+Auf einem SSH-Ziel werden dann auch Aufrufe der dort freigegebenen MCP-Programme abgelehnt.
+Gespeicherte Einstellungen bleiben: „kein Ziel“ heißt Lumens Rechner. Keine Datenmigration.
 
 Statische HTML-/JavaScript-Apps werden über den vorhandenen isolierten Desktop-
 Vorschaubereich direkt als Dateien gelesen, ohne Startbefehl oder Buildziel. Eine
 CSP-Sandbox sperrt Serverzugriffe, Formulare und fremde Netzverbindungen. Apps mit
-eigenem Server verwenden das gewählte SSH-Ziel und einen privaten SSH-Tunnel.
+eigenem Server hören auf `$PORT`; läuft er auf einem SSH-Ziel, führt ein privater SSH-Tunnel dorthin.
 Die Browser-Vorschau wird auf einer getrennten HTTPS-Adresse geöffnet (Einrichtung unten).
 
-Prozessausgaben externer Jobs liegen unter jobs/build bzw. jobs/plan, getrennt von
+Prozessausgaben der Projektbefehle liegen unter jobs/build bzw. jobs/plan, getrennt von
 Projektdateien und Gesprächsprofilen. LUMEN_CODE_LOG_BYTES (Standard16MiB) und
 LUMEN_CODE_LOG_RETENTION_DAYS (StandardsiebenTage) begrenzen aufbewahrte Ausgaben.
 Archivieren/Widerruf beendet die zugehörigen Prozesse. Ein Dienstneustart startet
@@ -38,11 +45,12 @@ für seine gleichzeitig geöffneten Engines; keine dynamischen Projektcontainer.
 ## Lumens eigener Rechner
 
 Der Code-Dienst stellt neben den Projekten auf `127.0.0.1:8034` (Laufzeitschlüssel) jedem
-Auftrag eine Shell bereit (`rust/src/own_computer.rs`). Ordner:
+Auftrag eine Shell bereit (`rust/src/own_computer.rs`). Im Code-Gespräch ist ihr Ordner der
+Projektordner (oben); sonst:
 `LUMEN_CODE_ROOT/.computer/<Person>/<Gespräch>/` mit `box/` (Arbeitsordner, HOME, TMPDIR;
 dort bleiben Dateien und mit pip oder npm Installiertes) und `jobs/` (Ausgaben und
 Rückgabecodes, für Befehle unerreichbar). Befehle laufen in `bash` (mit der eigenen `~/.profile`) in derselben
-Landlock-/seccomp-Sandbox wie die Code-Engine: schreibbar nur `box/` (lesbar zusätzlich `/etc/passwd`, `group`, `debian_version`, `services`, `protocols`, `mime.types`, `/dev/zero`), Netz nur HTTPS, DNS
+Landlock-/seccomp-Sandbox wie die Code-Engine: schreibbar nur `box/` (lesbar zusätzlich `/etc/passwd`, `group`, `debian_version`, `services`, `protocols`, `mime.types`, `/etc/fonts`, `/dev/zero`), Netz nur HTTPS, DNS
 und der eigene Port des Gesprächs. Abweichend darf der Rechner Dateirechte, Eigentümer,
 Zeitstempel und erweiterte Attribute ändern (git, pip, tar); diese Aufrufe vermittelt
 Landlock nicht, sie treffen jede Datei, deren Pfad ein Befehl kennt, ohne sie lesen oder
@@ -51,6 +59,34 @@ starten Befehle ohne Netz. Ein Befehl läuft, bis er endet, die Person den Auftr
 `lumen_computer_stop` ihn beendet oder der Dienst neu startet; ein Neustart startet nichts
 erneut. Der Ordner liegt auf dem Datenträger der Lumen-Daten und bleibt nach dem Löschen
 eines Gesprächs bestehen. Die Speichergrenze des Dienstes ist in den Compose-Dateien 2 GB.
+
+### Browser
+
+Das Rechner-Abbild trägt Debians `chromium-headless-shell` (ohne Fenster). `chromium` ist dort
+`lumen-backend` unter anderem Namen (`own_computer::browser`) und startet ihn mit `--no-sandbox
+--no-zygote --in-process-gpu --disable-dev-shm-usage`: ein gewöhnliches Programm in Lumens Rechner,
+kein Werkzeug und keine Lauf-Art, mit denselben Ordner- und Netzgrenzen wie jeder Befehl. Nur dieser
+Rechner darf dafür zusätzlich verbundene SEQPACKET-Socketpaare (`packet_pairs` in `isolate`); die
+Code-Engine und die anderen Helfer nicht, dort startet der Browser nicht.
+
+`--dump-dom`, `--screenshot` und `--print-to-pdf` erledigen eine Seite in einem Befehl. Zum Klicken und
+Tippen läuft er mit `--remote-debugging-port=$PORT` im Hintergrund und wird über DevTools bedient (Node
+hat `WebSocket` eingebaut); wer Playwright will, installiert `playwright-core` in den Ordner und nennt
+`/usr/local/bin/chromium` als `executablePath`. Mitgeliefert ist es nicht.
+
+Das Ende eines Auftrags lässt Hintergrundprogramme laufen. Deshalb endet jeder so gestartete Browser
+nach einer Stunde von selbst (`LUMEN_BROWSER_SECONDS` im Befehl setzt eine andere Zeit);
+`lumen_computer_stop`, ein Abbruch durch die Person und ein Neustart beenden ihn früher.
+
+Grenzen:
+
+- Die eigene Absicherung des Browsers ist aus: Eine Lücke in ihm gäbe einer fremden Seite die Rechte
+  dieses Rechners (Ordner des Gesprächs samt Cookies darin, HTTPS und DNS überallhin).
+- Er erreicht wie `curl` auch Web-Oberflächen im Heimnetz oder Cluster auf Port 443, dort mit Klicken,
+  Tippen und Seiten-JavaScript.
+- Auf Kerneln unter Landlock ABI 10 ist UDP nicht beschränkt; Seiten könnten dort WebRTC oder QUIC nutzen.
+- Alle Gespräche teilen sich den Speicher des Dienstes; ein Browser mit einer Seite braucht etwa
+  180 MB, mit einer schweren Seite über 600 MB.
 
 ### Dateien wandern
 
@@ -70,7 +106,7 @@ braucht es eine Lumen-Desktop-Fassung, die `take` und `put` kennt; eine ältere 
 auszuführen. Was vom eigenen Rechner der Person nach Drive wandert, zählt dort als ihres (wie die
 Ausgaben ihres Rechners), was aus einem Mail-Anhang oder von Lumens Rechner kommt, nicht. Nach Drive
 schreibt das Werkzeug in einem Gespräch, dem die Person zuschaut, und in ihren eigenen Routinen und Wecken
-ohne Ja ([Neues in Drive](../docs/acts.md#neues-in-drive)).
+ohne Rückfrage ([Neues in Drive](../docs/acts.md#neues-in-drive)).
 
 ### Am Rechner der Person
 
@@ -89,15 +125,15 @@ länger als der Lauf, wartet ein Wecken darauf (`lumen_wake` mit `computer.back`
 
 **Wer:** das eigene Gespräch, dem die Person zuschaut (von einem anderen Gerät mit dem Recht „Geräte
 steuern“), und ihre eigenen Routinen und Wecken. Nicht: Teilaufträge, geteilte Gespräche, Mitglieder,
-Code- und Projekt-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
+Code-Automationen, und kein Lauf ohne Zuschauer in einem Gespräch, in dem ein Programm
 in ihrem Namen einen Zug begonnen hat (es kann Lumen dort ein Wecken setzen lassen). Was am Desktop
 gefragt wurde, während dessen Bestätigung abgelaufen war, sperrt ebenso, aber nur bis die Person das
 Gerät wieder bestätigt ([Bestätigung](../docs/acts.md)).
 
 **Ohne Zuschauer nach Fremdem** fragt der erste `lumen_computer_run` oder `lumen_files_transfer` dort die
 Person (`tool_approval`):
-Der Aufruf wird nicht ausgeführt, der Lauf wartet bis zu 7 Tage, nach ihrem Ja ruft das Modell erneut
-auf. Das Ja gilt für alle weiteren Befehle und Dateiübertragungen dieses Laufs, die nächste Ausführung fragt wieder; nach
+Der Aufruf wird nicht ausgeführt, der Lauf wartet bis zu 7 Tage, nach ihrer Erlaubnis ruft das Modell erneut
+auf. Die Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Laufs, die nächste Ausführung fragt wieder; nach
 Ablehnen oder Ablauf startet in diesem Lauf nichts und wird nicht erneut gefragt. Nachsehen und
 Beenden fragen nie. „Fremd“ ist hier enger als beim Abfluss
 (`outflow::foreign_here`, Zielbild-Entscheidung 58: Mail, Web, Dienstantwort, von anderen Geteiltes);
@@ -114,7 +150,7 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
   `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, ein Hausschritt
   mit `lumen_act`).
 
-Ohne Werkzeug fremd: Läufe der Infrastruktur-App, Anhänge, eine übergebene Mail oder Mitteilung, der
+Ohne Werkzeug zählen fremde oder ungeklärte Inhalte eines Infrastruktur-Auftrags, Anhänge, eine übergebene Mail oder Mitteilung, der
 Text eines externen Ereignisses (auch nach der Ruhezeit), eine übernommene Wiederholung, Antworten
 entfernter Dienste; mitgegebene Notizen und Erinnerungen, sobald eine davon nicht ihre ist. Belege
 von vor dieser Fassung tragen keinen Vermerk und zählen als fremd.
@@ -150,7 +186,7 @@ Die Prüfung schreibt keine Projektdateien und ändert das gewählte Ziel erst n
 der aktuelle Zugriff und der Hostschlüssel werden bei jeder weiteren Verbindung erneut geprüft.
 Die eingeschränkte OpenCode-Engine bleibt auf Lumen Server. Planung liest die lokale Projektkopie;
 Remote-Shellbefehle sind im Planmodus gesperrt. Ein nicht erreichbares oder
-widerrufenes Ziel erzeugt einen Fehler, keinen lokalen Ersatzlauf.
+widerrufenes Ziel erzeugt einen Fehler; Lumen wechselt nicht von selbst den Rechner.
 
 Der Betreiber richtet einen eigenen unprivilegierten SSH-Buildbenutzer pro
 Lumen-Nutzer ein. Dieser Benutzer darf ausschließlich die dafür vorgesehene
@@ -172,7 +208,7 @@ JSON-Datei setzen. Schlüssel und SSH-Konfiguration schreibgeschützt außerhalb
 passendem `runAsUser`/`fsGroup`. Niemals in ein Projekt, Image oder Repository
 kopieren. Für die SSH-Verbindung wird kein Passwort im Modell oder Browser
 gespeichert. Bestehende Betreiber-Konfigurationen bleiben lesbar. Neue Ziele lassen sich auch
-unter Einstellungen → Server → Code-Buildrechner einrichten (siehe unten).
+unter Einstellungen → Verwaltung → Buildrechner einrichten (siehe unten).
 
 Beispiel **ohne echte Zugangsdaten**:
 
@@ -272,8 +308,8 @@ aktuellen Projekt-/Geräterechte. Abmelden, Archivieren oder Rechteentzug beende
 Zugriff. Lumen-Cookies, Runtime-Zugang und SSH-Schlüssel werden nicht zur App geleitet.
 
 **Statische Dateien** öffnet `index.html` und relative Assets aus der Prüffassung.
-**Laufender App-Server** leitet HTTP und WebSockets über denselben privaten Tunnel
-zum Hauptport (`$PORT`) des gewählten SSH-Ziels weiter. Startbefehl zuvor im Code-Chat
+**Laufender App-Server** leitet HTTP und WebSockets zum Hauptport (`$PORT`) weiter, auf
+Lumens Rechner direkt, bei einem SSH-Ziel über denselben privaten Tunnel. Startbefehl zuvor im Code-Chat
 oder Terminal ausführen. Damit funktionieren auch Live-Aktualisierungen etwa mit Vite.
 Der Reverse Proxy muss WebSocket-Upgrades unverändert zur API weiterleiten.
 WebSockets benötigen die eigene Vorschau-Origin und dieselbe Cookie-Freigabe;
@@ -303,7 +339,7 @@ Jede Nutzer-/Projekt-/Zielkombination erhält eine eigene markierte private `lum
 
 ## Geschützte Erstregistrierung in der Oberfläche
 
-Unter **Einstellungen → Server → Code-Buildrechner** kann eine vollständige
+Unter **Einstellungen → Verwaltung → Buildrechner** kann eine vollständige
 Serververwaltungssitzung einen neuen Rechner vorbereiten, prüfen, für genau ein
 aktives Lumen-Konto freigeben und widerrufen. Geräte-/App-Sitzungen und normale
 Konten erhalten diese Rechte nicht. Es ist keine Datenmigration erforderlich.

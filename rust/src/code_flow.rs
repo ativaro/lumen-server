@@ -193,7 +193,7 @@ pub(crate) async fn save(tx: &mut RequestTransaction, mut run: Value) -> Result<
                     json!(run["value"]["approval_epoch"].as_i64().unwrap_or(0) + 1);
             }
             let key = format!("code-approval:{id}:{}", run["value"]["approval_epoch"]);
-            let notice=notification_delivery::publish(tx,Notice{task_id:None,title:"Eine Automation braucht deine Bestätigung",body:"Öffne den Durchlauf und prüfe Ergebnis, Quellen und folgende Aktionen. Bis dahin wird nichts fortgesetzt.",kind:"decision",key:&key,origin:json!({"kind":"code_run","id":id}),attention:true,proactive:false,visible:jiff::Timestamp::now()},&prefs).await?;
+            let notice=notification_delivery::publish(tx,Notice{task_id:None,title:"Eine Automation wartet auf deine Erlaubnis",body:"Öffne den Durchlauf und prüfe Ergebnis, Quellen und folgende Aktionen. Bis dahin wird nichts fortgesetzt.",kind:"decision",key:&key,origin:json!({"kind":"code_run","id":id}),attention:true,proactive:false,visible:jiff::Timestamp::now()},&prefs).await?;
             run["value"]["approval_notice_id"] = json!(notice);
         } else if let Some(notice) = run["value"]["approval_notice_id"].as_i64() {
             let changed:Option<i64>=sqlx::query_scalar("UPDATE notifications SET resolved=true,attention=false,updated=clock_timestamp() WHERE id=$1 AND user_id=lumen_uid() AND origin->>'id'=$2 AND NOT resolved RETURNING id").bind(notice).bind(id.to_string()).fetch_optional(tx.connection()).await?;
@@ -288,7 +288,7 @@ pub(crate) async fn advance(
             return Err(conflict());
         }
         run["value"]["steps"][cursor]["state"] = json!("completed");
-        run["value"]["steps"][cursor]["output"] = json!("Ausdrücklich bestätigt.");
+        run["value"]["steps"][cursor]["output"] = json!("Ausdrücklich erlaubt.");
         run["state"] = json!("running");
     } else if node["kind"] == "approval" {
         run["value"]["steps"][cursor]["state"] = json!("waiting_approval");
@@ -696,6 +696,9 @@ pub(crate) async fn perform(
                 .chars()
                 .take(200)
                 .collect::<String>();
+            // The text is what the earlier steps read (a file, a page, a model's answer on it), copied by the server: the
+            // person's session starts the step, her eyes are not on these words.
+            crate::outflow::stamp_foreign(tx.connection()).await?;
             let body = crate::document_write::Write::parse(
                 json!({"operation_id":token,"title":title,"body":text,"ai_allowed":false}),
                 true,

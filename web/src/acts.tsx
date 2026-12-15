@@ -4,7 +4,7 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 
 /** Heute → Lumen bleibt dran: the guardrails of runs nobody watches. What Lumen may do per area
- * (the levels, the one switch of acting on its own and the house) and its steps with Ja, Nein and
+ * (the levels, the one switch of acting on its own and the house) and its steps with Erlauben, Ablehnen and
  * Zurücknehmen are `rust/src/acts.rs`; the one quiet time and the push of its notices are Lumen
  * Notification's. */
 type Level = "read" | "confirm" | "unasked";
@@ -17,11 +17,11 @@ const AREAS: Record<string, [string, typeof Mail]> = {
   mail: ["Mail", Mail], calendar: ["Kalender", CalendarDays], tasks: ["Aufgaben", ListChecks],
   notes: ["Notizen", FileText], household: ["Haus", House], files: ["Dateien", Files],
 };
-const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Ja ändern"], ["unasked", "ohne Rückfrage"]];
+const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Erlaubnis ändern"], ["unasked", "ohne Rückfrage"]];
 /** What a step in an area can be: the only kinds `lumen_act` knows. */
 const STEPS: Record<string, string> = {
   household: "Schalten, mit Zurücknehmen", mail: "Labels und Nachfassen setzen, Mails als gelesen oder Favorit markieren und verschieben, nie senden oder löschen",
-  calendar: "Termine bleiben Vorschläge, die dein Ja einträgt", tasks: "Aufgaben und Erinnerungen anlegen, Projekte ergänzen, Mails und anderes in ein Projekt legen", notes: "Neue Notizen in „Von Lumen“ anlegen",
+  calendar: "Termine bleiben Vorschläge; erst deine Erlaubnis trägt sie ein", tasks: "Aufgaben und Erinnerungen anlegen, Projekte ergänzen, Mails und anderes in ein Projekt legen", notes: "Neue Notizen in „Von Lumen“ anlegen",
   files: "Eine Datei in einen Ordner kopieren",
 };
 const hour = (h: number) => String(h).padStart(2, "0") + ":00";
@@ -51,10 +51,10 @@ function stepLine(step: Record<string, unknown>) {
   }
 }
 
-/** A step Lumen took or proposes: Ja and Nein, or Zurücknehmen while nothing changed it since. */
+/** A step Lumen took or proposes: Erlauben and Ablehnen, or Zurücknehmen while nothing changed it since. */
 function StepItem({ step, act, busy }: { step: Step; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
   const [name, Icon] = AREAS[step.area] ?? AREAS.mail;
-  const chip = step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deinem Ja" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
+  const chip = step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
   const line = stepLine(step.step);
   return <article className="watch-notice" data-quiet={["undone", "declined"].includes(step.state) || undefined}>
     <time>{new Date(step.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
@@ -65,12 +65,12 @@ function StepItem({ step, act, busy }: { step: Step; act: (w: () => Promise<unkn
       {line && <p className="small muted watch-stepline">{line}</p>}
       <div className="watch-row">
         {step.state === "proposed" && <>
-          <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Ja, so machen")}</button>
-          <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Nein")}</button></>}
+          <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Erlauben")}</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Ablehnen")}</button></>}
         {step.state === "done" && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
       </div>
       <details className="watch-why"><summary>{tr("Warum?")}</summary><ul>{step.why.map((reason, i) => <li key={i}>{reason}</li>)}
-        <li>{tr("Stufe für")} {tr(name)}: {tr(step.asked ? "mit Ja ändern" : "ohne Rückfrage")}.</li></ul></details>
+        <li>{tr("Stufe für")} {tr(name)}: {tr(step.asked ? "mit Erlaubnis ändern" : "ohne Rückfrage")}.</li></ul></details>
     </div>
   </article>;
 }
@@ -95,7 +95,7 @@ function Switch({ close, on }: { close: () => void; on: () => void }) {
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="watch-dialog" aria-labelledby="watch-switch-title" onClose={close}>
     <h2 id="watch-switch-title">{tr("Lumen darf von sich aus handeln?")}</h2>
-    <p>{tr("Dann gilt „ohne Rückfrage“ auch in Läufen, bei denen niemand zuschaut. Bereiche, die auf „mit Ja ändern“ stehen, bleiben bei deinem Ja.")}</p>
+    <p>{tr("Dann gilt „ohne Rückfrage“ auch in Läufen, bei denen niemand zuschaut. Bereiche, die auf „mit Erlaubnis ändern“ stehen, bleiben bei deiner Erlaubnis.")}</p>
     <ul><li>{tr("Jeder Schritt steht danach hier unter Schritte.")}</li><li>{tr("Dort nimmst du ihn mit „Zurücknehmen“ zurück, solange nichts anderes ihn geändert hat.")}</li><li>{tr("Du kannst das jederzeit wieder ausschalten.")}</li></ul>
     <footer><button type="button" className="secondary" onClick={() => dialog.current?.close()}>{tr("Abbrechen")}</button>
       <button type="button" className="primary" onClick={() => { on(); dialog.current?.close(); }}>{tr("Einschalten")}</button></footer>
@@ -118,8 +118,8 @@ export function ActsSetup() {
   const house = levels.houses.find(h => h.id === levels.house_service);
   return <div className="watch-setup">
     <section aria-labelledby="watch-levels-title"><h2 id="watch-levels-title">{tr("Was darf Lumen von sich aus tun?")}</h2>
-      <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet sich, ändert aber nichts. Mit Ja ändern: Lumen schlägt es vor und wartet auf dein Ja. Ohne Rückfrage: Lumen erledigt es und sagt dir danach Bescheid.")}</p>
-      <div className="watch-line"><div><h3>{tr("Von sich aus handeln")}</h3><small className="muted">{tr("Gilt, wenn niemand zuschaut: bei Routinen, Ereignissen und Zeitplänen. Ausgeschaltet schlägt Lumen auch bei „ohne Rückfrage“ nur vor und wartet auf dein Ja. Eingeschaltet gilt die Stufe, die du je Bereich gewählt hast – außer Lumen hat in diesem Lauf fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort): Dann wartet jeder Schritt auf dein Ja, und hat der Lauf auch Privates von dir gelesen, ruft er keinen Dienst mehr auf.")}</small></div>
+      <p className="muted">{tr("Nur lesen: Lumen sieht hin und meldet sich, ändert aber nichts. Mit Erlaubnis ändern: Lumen schlägt es vor und wartet auf deine Erlaubnis. Ohne Rückfrage: Lumen erledigt es und sagt dir danach Bescheid.")}</p>
+      <div className="watch-line"><div><h3>{tr("Von sich aus handeln")}</h3><small className="muted">{tr("Gilt, wenn niemand zuschaut: bei Routinen, Ereignissen und Zeitplänen. Ausgeschaltet schlägt Lumen auch bei „ohne Rückfrage“ nur vor und wartet auf deine Erlaubnis. Eingeschaltet gilt die Stufe, die du je Bereich gewählt hast – außer Lumen hat in diesem Lauf fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort): Dann wartet jeder Schritt auf deine Erlaubnis, und hat der Lauf auch Privates von dir gelesen, ruft er keinen Dienst mehr auf.")}</small></div>
         <div className="watch-seg" role="group" aria-label={tr("Von sich aus handeln")}>{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={levels.autonomous === value} disabled={busy}
           onClick={() => value === levels.autonomous ? undefined : value ? setSwitching(true) : save({ autonomous: false })}>{tr(value ? "Eingeschaltet" : "Ausgeschaltet")}</button>)}</div></div>
       <div className="watch-levels">{levels.levels.map(({ area, level, highest }) => {
@@ -130,10 +130,10 @@ export function ActsSetup() {
               <option value="">{tr(levels.houses.length ? "Keine gewählt" : "Keine Verbindung mit Werkzeugen")}</option>
               {levels.houses.map(h => <option key={h.id} value={h.id}>{h.title}</option>)}</select></label>}</div>
           <div className="watch-seg" role="group" aria-label={tr(name)}>{LEVELS.map(([key, label]) => <button key={key} type="button" aria-pressed={level === key}
-            disabled={busy || (key === "unasked" && highest !== "unasked")} title={key === "unasked" && highest !== "unasked" ? tr("Termine trägt erst dein Ja ein.") : undefined}
+            disabled={busy || (key === "unasked" && highest !== "unasked")} title={key === "unasked" && highest !== "unasked" ? tr("Termine trägt erst deine Erlaubnis ein.") : undefined}
             onClick={() => key === level ? undefined : key === "unasked" ? setAsking(area) : save({ levels: { [area]: key } })}>{tr(label)}</button>)}</div></div>;
       })}</div>
-      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen in diesen Bereichen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht. Dein eigener Rechner gehört nicht dazu: Ist dort „Lumen darf diesen Rechner benutzen“ eingeschaltet, handeln deine Routinen und Wecken dort ohne einzelnes Ja, auch zum Ändern und Löschen. Neue Dateien und Ordner legen deine Routinen und Wecken auch ohne dein Ja in deinem Drive an, auch den Anhang einer fremden Mail; ersetzt wird dabei nichts. Steht „Dateien“ auf „nur lesen“, unterbleibt das.")}</p>
+      <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen in diesen Bereichen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht. Dein eigener Rechner gehört nicht dazu: Ist dort „Lumen darf diesen Rechner benutzen“ eingeschaltet, handeln deine Routinen und Wecken dort ohne Rückfrage, auch zum Ändern und Löschen. Neue Dateien und Ordner legen deine Routinen und Wecken auch ohne Rückfrage in deinem Drive an, auch den Anhang einer fremden Mail; ersetzt wird dabei nichts. Steht „Dateien“ auf „nur lesen“, unterbleibt das.")}</p>
       {asking && <Allow area={asking} close={() => setAsking(null)} allow={() => save({ levels: { [asking]: "unasked" } })}/>}
       {switching && <Switch close={() => setSwitching(false)} on={() => save({ autonomous: true })}/>}
     </section>

@@ -160,7 +160,7 @@ impl Record {
             self.meta["id"].as_str().ok_or_else(invalid)?,
             self.meta["tool"].as_str().ok_or_else(invalid)?
         );
-        sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions) SELECT $1,id,data_owner,actor_id,$3,'{}',$4 FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
+        sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions,delivered_foreign) SELECT $1,id,data_owner,actor_id,$3,'{}',$4,false FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
             .bind(self.id).bind(self.task).bind(name).bind(Json(json!({"_remote_mcp":self.meta}))).execute(tx.connection()).await?;
         self.event(&mut tx).await?;
         tx.commit().await?;

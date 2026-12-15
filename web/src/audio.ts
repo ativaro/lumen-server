@@ -30,7 +30,7 @@ export function pcmWav(chunks: Int16Array[]): Blob {
 /** No upload: caller must explicitly save the returned recording. Abort stops capture. */
 export async function recordAudio(
   signal: AbortSignal,
-  level: (value: number, seconds: number) => void,
+  level: (value: number, seconds: number, pcm: Int16Array) => void,
   autoStop: boolean,
   threshold: number,
   maxSeconds = 900,
@@ -122,7 +122,7 @@ export async function recordAudio(
       node.port.onmessage = ({ data }) => {
         received = Date.now();
         chunks.push(data.pcm);
-        level(data.level, data.seconds);
+        level(data.level, data.seconds, data.pcm);
         if (data.done) finish();
       };
       context!.createMediaStreamSource(stream!).connect(node);
