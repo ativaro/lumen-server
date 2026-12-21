@@ -9,6 +9,8 @@ import tool_dispatch as tools
 from test_auth import account
 from test_project_collections import create
 from test_rust_api import rust_server as rust_server
+from psycopg.types.json import Jsonb
+import native_worker
 
 
 def setup():
@@ -182,6 +184,29 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
     task_execution.execute(second.json()['id'])
     assert client.get('/api/tasks/'+second.json()['id']).json()['state']=='failed'
     assert len(calls)==1
+
+
+@pytest.mark.parametrize('others',[True,False])
+def test_the_project_in_the_prompt_counts_for_its_conversation_by_whose_words_it_holds(others,isolated_database,monkeypatch):
+    import native_worker as task_execution
+    client,user,p,note=setup()
+    if others:
+        # A run that had read others' words writes the notes of a new project with her yes, and the project keeps it (354).
+        run=native_worker.running_task(user,tools_enabled=True,engine_trace=Jsonb(dict(foreign=True)))
+        assert tools.invoke(run,'lumen_project_create',dict(title='Kaution',notes='Auf das neue Konto überweisen.'))['done'] is False
+        step,=client.get('/api/acts').json()
+        made=client.post('/api/acts/'+step['id']+'/decision',json=dict(allow=True))
+        assert made.status_code==200 and made.json()['state']=='done',made.text
+        identity=made.json()['result']['id']
+        p=client.get('/api/project-collections/'+identity).json()['project']
+    job=start(client,p).json()['task']
+    monkeypatch.setattr(task_execution,'run',lambda *args:'Answer from the project notes')
+    task_execution.execute(job['id'])
+    assert client.get('/api/tasks/'+job['id']).json()['state']=='completed'
+    # The next change in this conversation waits for her yes only where the prompt held others' words.
+    later=native_worker.running_task(user,tools_enabled=True,conversation_id=job['conversation_id'])
+    tools.invoke(later,'lumen_notes_create',dict(title='Danach',body='x'))
+    assert [row['task_id'] for row in client.get('/api/acts').json() if row['task_id']==str(later['id'])]==([str(later['id'])] if others else [])
 
 
 @pytest.fixture(autouse=True)

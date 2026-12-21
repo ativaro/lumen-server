@@ -652,6 +652,25 @@ code {
   align-items: center;
   margin-bottom: 20px;
 }
+/* The button of a notice that something failed ("Neu laden", the cross): 44 px to hit with a finger. The padding of the
+   notice (14 px above and below) holds the rest, so the notice does not look bigger. */
+.error.notice > button {
+  min-height: 44px;
+  margin-block: -14px;
+}
+/* The cross that closes it has only its icon (16 px, in a button as wide as its padding and the room the line leaves): 44 px to
+   hit across as well, from a layer that takes no room, so that the cross, the line and the notice stay where they are. */
+.error.notice > button:has(> svg:only-child) {
+  position: relative;
+}
+.error.notice > button:has(> svg:only-child)::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 50%;
+  width: 44px;
+  margin-left: -22px;
+}
 .auth {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -2059,6 +2078,46 @@ option {
 }
 .connection-advanced[open] summary > svg {
   transform: rotate(180deg);
+}
+/* The confirmation of an unencrypted address: an info area as in the Panorama reference (symbol, title, muted text), on the
+   window colour because the panel around it is already the content colour. Spacing 12/16 and 14 px text: the reference
+   shows 15/17 and 12 px, off the standard's scale and below its size for anything essential. */
+.connection-note {
+  display: flex;
+  gap: 12px;
+  margin: 12px 0;
+  padding: 12px 16px;
+  background: var(--window);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.connection-note > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent);
+}
+.connection-note > div {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.connection-note strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.connection-note p {
+  margin: 0;
+  color: var(--muted);
+}
+.connection-note code {
+  display: inline-block;
+  max-width: 100%;
+}
+.connection-note .inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .connection-submit {
   display: flex;

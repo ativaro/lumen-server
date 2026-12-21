@@ -200,15 +200,24 @@ zu speichern. KDE-Fremdmeldungen und deren Aktionen bleiben ausschließlich loka
 nur Lumen, zeitnah oder tägliche Zusammenfassung, dazu Zeitzone und die eine Ruhezeit. In ihr
 warten Meldungen, Push und Inbox-Hinweise bis zu ihrem Ende; geplante Routinen und Ereignisse
 laufen zu ihrer Zeit, nur ihre Meldung wartet. Ausnahme: Ein von Lumen selbst gesetztes Wecken
-(`lumen_wake`) startet in der Ruhezeit nicht, sondern danach; ein externes Ereignis dafür wartet bis dahin. Standard ist nur Lumen. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
+(`lumen_wake`) startet in der Ruhezeit nicht, sondern danach; ein externes Ereignis dafür wartet bis dahin. Standard ist nur Lumen. Ohne gespeicherte Zustellung gilt UTC; die Weboberfläche speichert dann einmal die Zeitzone des Browsers
+(`web/src/sync-preferences.tsx`), damit Zeiten in Mitteilungen („Offen bis …“) wie die Kopfzeile lauten, und rührt gespeicherte Einstellungen nie an. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
 neue Zustellungswahl sie ersetzt. Die alten und neuen Einstellwege widersprechen sich
 nicht. Eine spätere Aktivierung versendet keine gesamte Historie. Gleiche Digest-Fenster
 werden zusammengefasst; gelesene, erledigte, archivierte, aufgeschobene und abgelaufene
 Meldungen werden unmittelbar vor Zustellung erneut geprüft.
 
 Push braucht zusätzlich eine aktuelle Gerätefreigabe, Sitzungsbindung und eine explizite
-OS-/App-Registrierung. Er enthält ausschließlich einen allgemeinen Hinweis, Meldungs-ID
-und die öffentliche Server-Origin, keinen privaten Titel oder Inhalt. Mobile öffnet eine
+OS-/App-Registrierung. Er enthält den Satz „Neue Mitteilungen warten auf dich“, die Zahl der
+ungelesenen Mitteilungen für das Symbol der App (dieselbe Zählung wie `/api/notifications/count`,
+für alle Geräte einer Person gleich, 0 leert das Symbol), Meldungs-ID und die öffentliche
+Server-Origin, keinen privaten Titel und keinen Inhalt. Nur bei einer Mitteilung über eine
+Chat-Nachricht oder eine Besprechung steht statt des Satzes ein Name: der Name des Chats (Gruppe) oder der anderen Person (Zweiergespräch), bei
+einer Besprechung die Person, die sie gestartet oder angesetzt hat (auch in einer Gruppe); der
+Chatname ist der, den der Chat jetzt hat. Nachrichtentext, Vorschau und Dateinamen gehen nie an Apple,
+Namen werden auf höchstens 60 Zeichen gekürzt. Im Digest und nach einem Chat, den die Person
+verlassen hat, steht wieder der feste Satz. Der Anruf an ein iPhone mit VoIP-Kennung (PushKit)
+und der Tresor-Push tragen keine Zahl. Mobile öffnet eine
 Meldung nur am bereits gekoppelten passenden Server und lädt sie authentifiziert neu.
 Jeder Hinweis, auch der des Tresors, kommt mit dem Standardton (`sound: default`); ob er
 klingt, entscheiden die Mitteilungseinstellungen des iPhones.

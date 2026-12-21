@@ -9,14 +9,28 @@ import "../src/style.css";
 import "../src/appearance.css";
 import "../src/panorama.css";
 
-type Step = { id: string; name: string; state: string; error: null; source: string; uncertain?: boolean; created?: string };
+type Step = { id: string; name: string; label: string; state: string; error: null; source: string; uncertain?: boolean; step?: string | null; created?: string };
 const rows: Record<string, Step[]> = {
-  first: [{id:"engine:"+"1".repeat(24),name:"m_0123456789ab_read_counter",state:"started",error:null,source:"engine"}],
-  second: [{id:"engine:"+"2".repeat(24),name:"m_0123456789ab_write_counter",state:"started",error:null,source:"engine"}],
-  third: [{id:"engine:"+"3".repeat(24),name:"skill",state:"queued",error:null,source:"engine"}],
+  first: [{id:"engine:"+"1".repeat(24),name:"m_0123456789ab_read_counter",label:"Dienstwerkzeug: read counter",state:"started",error:null,source:"engine"}],
+  second: [{id:"engine:"+"2".repeat(24),name:"m_0123456789ab_write_counter",label:"Dienstwerkzeug: write counter",state:"started",error:null,source:"engine"}],
+  third: [{id:"engine:"+"3".repeat(24),name:"skill",label:"Anleitung verwenden",state:"queued",error:null,source:"engine"}],
+  // Calls that held a change for her yes: `step` is what became of the change.
+  held: [
+    {id:"held-1",name:"lumen_notes_create",label:"Notiz anlegen",state:"completed",error:null,source:"receipt",step:"proposed"},
+    {id:"held-2",name:"lumen_notification_remind",label:"Erinnerung anlegen",state:"completed",error:null,source:"receipt",step:"done"},
+    {id:"held-3",name:"lumen_inbox_task_create",label:"Aufgabe anlegen",state:"completed",error:null,source:"receipt",step:"declined"},
+    {id:"held-4",name:"lumen_project_update",label:"Projekt ändern",state:"completed",error:null,source:"receipt",step:"failed"},
+    {id:"held-5",name:"lumen_notes_search",label:"Notizen und Projekte suchen",state:"completed",error:null,source:"receipt",step:null},
+  ],
+  // Tools that had no name on this page (the server says what each is called with its steps).
+  unnamed: [
+    {id:"unnamed-1",name:"lumen_inbox_read",label:"Mail lesen",state:"completed",error:null,source:"receipt"},
+    {id:"unnamed-2",name:"lumen_weather_places",label:"Wetterorte suchen",state:"completed",error:null,source:"receipt"},
+    {id:"unnamed-3",name:"lumen_gone_since",label:"Serverwerkzeug",state:"completed",error:null,source:"receipt"},
+  ],
   evidence: [
-    {id:"receipt-1",name:"m_0123456789ab_read_counter",state:"completed",error:null,source:"receipt",created:"2026-11-04T12:00:00Z"},
-    {id:"receipt-2",name:"m_0123456789ab_write_counter",state:"failed",error:null,source:"receipt",uncertain:true},
+    {id:"receipt-1",name:"m_0123456789ab_read_counter",label:"Dienstwerkzeug: read counter",state:"completed",error:null,source:"receipt",created:"2026-11-04T12:00:00Z"},
+    {id:"receipt-2",name:"m_0123456789ab_write_counter",label:"Dienstwerkzeug: write counter",state:"failed",error:null,source:"receipt",uncertain:true},
   ],
 };
 const held = new Set<string>(), pending = new Map<string, (() => void)[]>();

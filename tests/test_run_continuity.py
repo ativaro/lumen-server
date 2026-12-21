@@ -1553,6 +1553,10 @@ def test_uncertain_second_write_after_worker_loss_waits_for_the_exact_decision(
     history = receipts(task)
     assert sum(r["state"] == "completed" for r in history) == 1 + written
     permission, = [r for r in history if r["confirmation"]]
+    # The plan of a repeated change says what the person is told and what the run hears: no new attempt unless she allowed one now.
+    assert permission["confirmation"]["notice"]["title"] == "Der Auftrag wartet auf deine Erlaubnis"
+    assert permission["confirmation"]["outcome"]["declined"] == permission["confirmation"]["outcome"]["restarted"] == \
+        "no new permission to repeat this operation. Do not retry it"
     if written:
         executed, = [r for r in history if r["state"] == "completed" and r["arguments"] == new]
         assert permission["confirmation"]["used"] == str(executed["id"])

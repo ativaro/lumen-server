@@ -122,7 +122,7 @@ const MAX: i64 = 512 * RUN;
 /// The largest budget the settings table accepts (`automatic_model_preferences.daily_tokens`).
 const LARGEST: i64 = 1_000_000_000_000;
 
-/// The tokens a task used so far, its answer and the learning pass after it, as the engine records them at every step.
+/// Include recorded learning costs from older tasks in the same budget as current work.
 macro_rules! spent {
     () => {
         "coalesce((t.engine_trace#>>'{spent,tokens}')::bigint,0)+coalesce((t.engine_trace#>>'{learning,spent,tokens}')::bigint,0)"

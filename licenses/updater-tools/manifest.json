@@ -2531,44 +2531,44 @@
     },
     {
       "name": "golang.org/x/crypto",
-      "version": "v0.58.1-0.20261009181718-2f1f834330b2",
+      "version": "v0.60.0",
       "notices": [
         {
-          "path": "golang.org/x/crypto@v0.58.1-0.20261009181718-2f1f834330b2/LICENSE",
+          "path": "golang.org/x/crypto@v0.60.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.58.1-0.20261009181718-2f1f834330b2.zip",
-      "archive_sha256": "62a5986cbd861e8f9e2e50ac18b95d5adefdc650178eb0cd5c59dd5c9c41b462",
+      "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.60.0.zip",
+      "archive_sha256": "9e6c799df7d9d95a47ca1773ba0d141ca6068059c9169bc79c18fe0e5b5e27a1",
       "status": "texts-collected"
     },
     {
       "name": "golang.org/x/mod",
-      "version": "v0.41.0",
+      "version": "v0.42.0",
       "notices": [
         {
-          "path": "golang.org/x/mod@v0.41.0/LICENSE",
+          "path": "golang.org/x/mod@v0.42.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/mod/@v/v0.41.0.zip",
-      "archive_sha256": "201e678d0a35b18b246abe58d80017b75d60be21cbaf4cbb9e963b48872565a9",
+      "source": "https://proxy.golang.org/golang.org/x/mod/@v/v0.42.0.zip",
+      "archive_sha256": "2770e372e42c30dd498d63bb094fe257edfad6882c611f8e0d82925feac159f3",
       "status": "texts-collected"
     },
     {
       "name": "golang.org/x/net",
-      "version": "v0.62.0",
+      "version": "v0.64.0",
       "notices": [
         {
-          "path": "golang.org/x/net@v0.62.0/LICENSE",
+          "path": "golang.org/x/net@v0.64.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/net/@v/v0.62.0.zip",
-      "archive_sha256": "50e869800f4921e910eb6550369f937c7187d130a7f7f78a26ef9b589a7071a6",
+      "source": "https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.zip",
+      "archive_sha256": "d6118fb0b4e314f520d73c7e3eed71f5442cdeeb49e6ef141b8826f95d5080d7",
       "status": "texts-collected"
     },
     {
@@ -2587,58 +2587,58 @@
     },
     {
       "name": "golang.org/x/sync",
-      "version": "v0.24.0",
+      "version": "v0.25.0",
       "notices": [
         {
-          "path": "golang.org/x/sync@v0.24.0/LICENSE",
+          "path": "golang.org/x/sync@v0.25.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/sync/@v/v0.24.0.zip",
-      "archive_sha256": "ca3fcf3ea8259e75891f7947e1a816a5b89402c542d45d8bbbd9e061b0c58019",
+      "source": "https://proxy.golang.org/golang.org/x/sync/@v/v0.25.0.zip",
+      "archive_sha256": "c27da17d7e217dec0c2f8c715e5ce2b92815fa76fc08da13c41a73dd6a67dfe0",
       "status": "texts-collected"
     },
     {
       "name": "golang.org/x/sys",
-      "version": "v0.49.0",
+      "version": "v0.50.0",
       "notices": [
         {
-          "path": "golang.org/x/sys@v0.49.0/LICENSE",
+          "path": "golang.org/x/sys@v0.50.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.49.0.zip",
-      "archive_sha256": "e73a06591ca0d7016ce3ccb45c36a8ed7128468aecc1a357f94d815c760c6b31",
+      "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.50.0.zip",
+      "archive_sha256": "b115e8a144a7c9d1df3ffb8af20b283e162844b5b624a97ee342955cca69b9e6",
       "status": "texts-collected"
     },
     {
       "name": "golang.org/x/term",
-      "version": "v0.47.0",
+      "version": "v0.48.0",
       "notices": [
         {
-          "path": "golang.org/x/term@v0.47.0/LICENSE",
+          "path": "golang.org/x/term@v0.48.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/term/@v/v0.47.0.zip",
-      "archive_sha256": "d990d5ab94dfa41ba980645b721bba7490064337a01bb03e6cacace70e8df0bf",
+      "source": "https://proxy.golang.org/golang.org/x/term/@v/v0.48.0.zip",
+      "archive_sha256": "3f6dfe1b6031005d556ad54027c191636299aa4496fd631d1b1dcd23ada8bec7",
       "status": "texts-collected"
     },
     {
       "name": "golang.org/x/text",
-      "version": "v0.43.0",
+      "version": "v0.44.0",
       "notices": [
         {
-          "path": "golang.org/x/text@v0.43.0/LICENSE",
+          "path": "golang.org/x/text@v0.44.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://proxy.golang.org/golang.org/x/text/@v/v0.43.0.zip",
-      "archive_sha256": "b75131f628f6e2e4892fd638d33127e952a5027775e0162b94ba069cb4e13863",
+      "source": "https://proxy.golang.org/golang.org/x/text/@v/v0.44.0.zip",
+      "archive_sha256": "e51c60a7d121a493048b1638023983ce183bd5d70df1db495423ce1415663202",
       "status": "texts-collected"
     },
     {
@@ -2859,14 +2859,14 @@
     },
     {
       "name": "stdlib",
-      "version": "go1.27.4",
+      "version": "go1.27.5",
       "notices": [
         {
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "source": "https://raw.githubusercontent.com/golang/go/go1.27.4/LICENSE",
+      "source": "https://raw.githubusercontent.com/golang/go/go1.27.5/LICENSE",
       "status": "texts-collected"
     },
     {

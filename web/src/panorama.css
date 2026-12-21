@@ -109,6 +109,7 @@
 .panorama .routine-flow-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
 .panorama .routine-flow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 .panorama .routine-flow-fields label, .panorama .routine-flow-step > label:not(.routine-flow-choice) { display: flex; flex-direction: column; gap: 6px; }
+.panorama .routine-flow-fields > label:has(input[type=number]) { justify-content: flex-end; }
 .panorama .routine-flow-fields details { grid-column: 1 / -1; }
 .panorama .routine-flow-save { display: flex; flex-wrap: wrap; gap: 8px; }
 .panorama .routine-layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
@@ -214,6 +215,9 @@
 .panorama .header-navigation { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; order: 1; }
 .panorama .header-navigation > .panorama-apps { display: flex; gap: 7px; flex: 1; width: 0; min-width: 0; padding: 0; }
 .panorama .header-navigation .panorama-apps button { width: var(--app-button-width, max-content); height: 44px; justify-content: center; }
+/* A count stands beside the app's name and widens that one button only, so it pushes no other app out of the header. */
+.panorama .header-navigation .panorama-apps button:has(.app-count) { width: max-content; min-width: var(--app-button-width, 0); }
+.app-count { flex-shrink: 0; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 18px; text-align: center; }
 .panorama .header-navigation [hidden] { display: none !important; }
 .panorama .server-nav :is(.panorama-apps button, .panorama-menu, .nav-tools > button, .account-menu summary),
 .panorama .app-navigation-popover nav button {

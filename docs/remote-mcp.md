@@ -10,7 +10,7 @@ ist persönlich; sie erlaubt dauerhaft alle veröffentlichten Werkzeuge für die
 eigenen Aufträge, einschließlich angeforderter Änderungen. Dies ist eine
 bewusste Dienstfreigabe, keine zusätzliche Einzelabfrage vor jedem Werkzeug.
 Widerrufen oder Deaktivieren verhindert neue Aufgaben und weitere
-Ergebnisannahme; bereits begonnene externe Aktionen werden nicht rückgängig.
+Ergebnisannahme; bereits begonnene externe Aktionen werden nicht zurückgenommen.
 
 Endpunktpfade, Query und Header bleiben mit dem bestehenden Dienstschlüssel
 verschlüsselt. Die API gibt nur Ursprung, Namen, Revision und Status zurück;
@@ -100,8 +100,8 @@ der Weg mit Brave 1.100.59 ohne Fenster; die Rückfrage im sichtbaren Browser ni
 Eine eigene Routine kann den Auslöser **Externes Ereignis** haben (`trigger:"external"`).
 Damit startet ein Dienst außerhalb von Lumen, etwa eine Home-Assistant-Automation, einen
 Lauf. Zusammen mit einer Hintergrundfreigabe kann die Routine anschließend über die
-verbundenen Dienstwerkzeuge lesen; Schalten im Haus ist ein Schritt mit `lumen_act` nach der
-Stufe des Bereichs Haus. Es gibt auch hier keinen Home-Assistant-Sonderweg.
+verbundenen Dienstwerkzeuge lesen; Schalten im Haus (`lumen_house_call`) wartet immer auf die Erlaubnis der Person, weil sich
+nichts im Haus zurücknehmen lässt. Es gibt auch hier keinen Home-Assistant-Sonderweg.
 
 `POST /api/routines/{id}/event-key` mit `{revision}` erzeugt für die gespeicherte Routine
 einen Schlüssel und gibt einmalig `{url,token,authorization:"Bearer"}` zurück. Gespeichert
@@ -185,7 +185,7 @@ Abfluss-Leitplanke ([assistant-tools.md](assistant-tools.md), „Outflow guard�
 eines Dienstes nach gelesenem Fremden schränkt sie nicht ein; das gehört zu den Stufen für
 Schreibwerkzeuge.
 
-Lernläufe erhalten keine privaten Dienstverbindungen. `rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
+`rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
 `rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben
 gesperrt. `lumen-service-access` befähigt das Modell zu Ermittlung, Aktion und

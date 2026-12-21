@@ -265,7 +265,7 @@ fn memory_size(kind: &str, payload: &Value) -> Result<(), ApiError> {
     if kind == "memory" && payload["body"].as_str().unwrap_or("").chars().count() > 16000 {
         Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Erinnerungen sind auf 16.000 Zeichen begrenzt.",
+            "Gedächtnis-Einträge sind auf 16.000 Zeichen begrenzt.",
         ))
     } else {
         Ok(())

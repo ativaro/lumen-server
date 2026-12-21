@@ -17,7 +17,7 @@ async page => {
     if(path==='/api/code-library/'+id)return send(entry);
     if(path==='/api/tasks/'+taskId){ if(holdPoll){oldPoll={route,snapshot:{...task}};holdPoll=false;return;} return send(task); }
     if(path==='/api/tasks/'+taskId+'/events')return send([{id:1,kind:'task.created',created:task.created,payload:{}}]);
-    if(path==='/api/tasks/'+taskId+'/tools')return send([{id:'step1',name:'lumen_notes_read',state:'completed',error:null}]);
+    if(path==='/api/tasks/'+taskId+'/tools')return send([{id:'step1',name:'lumen_notes_read',label:'Notiz lesen',state:'completed',error:null}]);
     if(path==='/api/tasks/'+taskId+'/sources')return send({items:[{id:proposal.document_id,title:'Lumen Angebotsnotiz',kind:'note',state:'current'}],unavailable:0});
     if(path==='/api/tasks/'+taskId+'/history')return send([]);
     if(path==='/api/tasks/'+taskId+'/proposals')return send([proposal]);
@@ -32,8 +32,8 @@ async page => {
   const dialog=page.getByRole('dialog',{name:task.title,exact:true});await dialog.waitFor();
   await dialog.getByText('Belege und Laufzeitmeldungen',{exact:false}).first().click();await dialog.getByText('Notiz lesen',{exact:false}).waitFor();
   await dialog.getByRole('button',{name:'Einmal erlauben',exact:true}).click();
-  await dialog.getByRole('button',{name:'Änderung rückgängig machen',exact:true}).click();
-  await dialog.getByText('Rückgängig gemacht',{exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'Änderung zurücknehmen',exact:true}).click();
+  await dialog.getByText('Zurückgenommen',{exact:true}).waitFor();
   await dialog.getByText('Kontextquellen',{exact:false}).first().click();
   await dialog.getByText('Öffne die Notiz zum Korrigieren in Lumen Notes.',{exact:true}).waitFor();
   await dialog.getByText('Warum ist das so?',{exact:true}).click();

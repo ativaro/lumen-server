@@ -31,8 +31,10 @@ def test_native_contact_tools_share_records_and_keep_revision_conflicts(drive_to
     assert saved["url"] == "/?app=inbox&contact=" + body["id"]
     assert invoke(task, "lumen_inbox_contact_save", {"contact": body}, call) == saved
     assert owner.get("/api/inbox/contacts/" + saved["id"]).json()["note"] == body["note"]
-    assert invoke(task, "lumen_inbox_contacts", {"search": "Mara"})["items"][0]["id"] == body["id"]
-    assert invoke(task, "lumen_inbox_recipients", {"query": "Mara"})[0]["email"] == body["email"]
+    # What a run reads of contacts may hold what others wrote: a run that only saves is another run.
+    reading = running(owner, user)
+    assert invoke(reading, "lumen_inbox_contacts", {"search": "Mara"})["items"][0]["id"] == body["id"]
+    assert invoke(reading, "lumen_inbox_recipients", {"query": "Mara"})[0]["email"] == body["email"]
     updated = {k: v for k, v in saved.items() if k != "url"}
     updated["name"] = "Mara Updated"
     assert invoke(task, "lumen_inbox_contact_save", {"contact": updated})["revision"] == 2
@@ -44,7 +46,7 @@ def test_native_contact_tools_share_records_and_keep_revision_conflicts(drive_to
     assert denied.value.status_code == 404
     archived = invoke(task, "lumen_inbox_contact_archive", {"contact_id": body["id"], "revision": 2})
     assert archived["trashed"]
-    assert invoke(task, "lumen_inbox_contacts", {"search": "Mara"})["items"] == []
+    assert invoke(reading, "lumen_inbox_contacts", {"search": "Mara"})["items"] == []
     assert not invoke(task, "lumen_inbox_contact_archive", {"contact_id": body["id"], "revision": 3, "trash": False})["trashed"]
 
 

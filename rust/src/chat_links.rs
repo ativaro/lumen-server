@@ -1,7 +1,8 @@
 //! References from a chat to things of other Lumen apps (migration 284). A link is a kind and an id: the thing
 //! stays where it is, and every reader resolves it with their own rights (`project_sources::resolve`). Whoever may
 //! not see it learns neither its title nor what kind of thing it is. The sender alone learns who in the chat cannot
-//! see what they sent, and for a file or folder may let those read it. No run, no model, no tool.
+//! see what they sent, and for a file or folder may let those read it. No tool reads or writes references itself; saved
+//! project notes record the messages they link to (`noted`).
 
 use crate::{
     access::{Database, Device, Error, RequestTransaction},
@@ -19,7 +20,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::types::Json as SqlJson;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// What can be attached to a message. Private contacts and drafts only have a way back.
@@ -239,7 +240,7 @@ pub(crate) async fn shown(
             continue;
         }
         let (kind, id) = &keys[at];
-        if matches!(kind.as_str(), "file" | "folder") {
+        if matches!(kind.as_str(), "file" | "folder") && drive_share::changes(&tx.session) {
             let may = drive_share::grantable(tx, kind == "folder", *id).await;
             links[at]["share"] = json!(matches!(may, Ok(Some(_))));
         }
@@ -282,7 +283,12 @@ pub(crate) async fn things(
     let mut tx = begin(&db, &headers, Method::GET).await?;
     let mut keys: Vec<Key> = Vec::new();
     for kind in KINDS.into_iter().filter(|kind| *kind != "memory") {
-        let found = project_sources::lookup(&mut tx, kind, search.query.trim(), 0, "all").await?;
+        let found =
+            match project_sources::lookup(&mut tx, kind, search.query.trim(), 0, "all").await {
+                // A device is offered what its rights open; a kind without them is left out.
+                Err(error) if error.0 == StatusCode::FORBIDDEN => continue,
+                found => found?,
+            };
         keys.extend(
             found["items"]
                 .as_array()
@@ -325,7 +331,7 @@ pub(crate) async fn linked(
     if !KINDS.contains(&thing.kind.as_str())
         && !matches!(
             thing.kind.as_str(),
-            "contact" | "mail_draft" | "vault_entry"
+            "contact" | "mail_draft" | "vault_entry" | "reminder"
         )
     {
         return Err(invalid());
@@ -382,6 +388,8 @@ pub(crate) async fn open_up(
 ) -> Result<Json<Value>, ApiError> {
     let (headers, thing, _slot): (_, Thing, _) = input(&db, request).await?;
     let mut tx = begin(&db, &headers, Method::POST).await?;
+    // A chat message is no way around the rights for Drive's sharing.
+    drive_share::gate(&mut tx, &Method::POST).await?;
     if !matches!(thing.kind.as_str(), "file" | "folder") {
         return Err(invalid());
     }
@@ -469,6 +477,71 @@ pub(crate) fn take_origin(value: &mut Value) -> Result<Option<Uuid>, ApiError> {
     serde_json::from_value(source.unwrap_or_default()).map_err(|_| invalid())
 }
 
+fn writes_chat(tx: &RequestTransaction) -> bool {
+    match tx.session.device {
+        Device::Browser => true,
+        Device::Mobile(_) | Device::Desktop { .. } => {
+            tx.session.capabilities.iter().any(|right| right == "chat")
+        }
+        _ => false,
+    }
+}
+
+/// The messages a text links to, as `lumen_chat_read` writes such a link (`chat_tool::sources`).
+fn linked_messages(text: &str) -> BTreeSet<(Uuid, i64)> {
+    text.split("app=chat&chat=")
+        .skip(1)
+        .filter_map(|rest| {
+            let chat = rest.get(..36)?.parse().ok()?;
+            let number = rest.get(36..)?.strip_prefix("&message=")?;
+            let end = number
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(number.len());
+            // `message=12ab…` is the id of a message (another address of the app), not message 12.
+            if number[end..].starts_with(|c: char| c.is_alphanumeric() || c == '-') {
+                return None;
+            }
+            Some((chat, number[..end].parse().ok()?))
+        })
+        .collect()
+}
+
+/// The notes of a project were saved: a message they newly link to is recorded as made into that project, one whose
+/// link went is not any more. So message and project lead to each other ("✓" on a marked message, "In Chat" at the
+/// project), whoever wrote the notes, and taking a change back takes the record along. Only for messages the caller
+/// can read; the record gives nobody a right.
+pub(crate) async fn noted(
+    tx: &mut RequestTransaction,
+    project: Uuid,
+    before: &str,
+    after: &str,
+) -> Result<(), ApiError> {
+    const ADD: &str = "INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) SELECT chat_id,id,'made','project',$3,lumen_uid() FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND note IS NULL ON CONFLICT DO NOTHING";
+    const TAKE: &str = "DELETE FROM chat_links WHERE chat_id=$1 AND how='made' AND kind='project' AND resource_id=$3 AND added_by=lumen_uid() AND message_id=(SELECT id FROM chat_messages WHERE chat_id=$1 AND seq=$2)";
+    let (old, new) = (linked_messages(before), linked_messages(after));
+    // A run writes for the person (`Worker`), like its chat tools.
+    if old == new || !(writes_chat(tx) || tx.session.device == Device::Worker) {
+        return Ok(());
+    }
+    let mut chats = BTreeSet::new();
+    let added = new.difference(&old).map(|link| (ADD, *link));
+    for (sql, (chat, number)) in added.chain(old.difference(&new).map(|link| (TAKE, *link))) {
+        let done = sqlx::query(sql)
+            .bind(chat)
+            .bind(number)
+            .bind(project)
+            .execute(tx.connection())
+            .await?;
+        if done.rows_affected() > 0 {
+            chats.insert(chat);
+        }
+    }
+    for chat in chats {
+        tx.chat_announce(chat, None).await?;
+    }
+    Ok(())
+}
+
 /// "Daraus anlegen" for what takes the words of the message with it (a note, a project task): the app's own create
 /// records the message in the same transaction. The record says whose words the thing holds (`lumen_chat_taken`),
 /// so the thing never exists without it, and no limit applies.
@@ -478,8 +551,8 @@ pub(crate) async fn record(
     kind: &str,
     id: Uuid,
 ) -> Result<(), ApiError> {
-    // Like every write of Chat (`chat::begin`).
-    if tx.session.device != Device::Browser {
+    // Like every write of Chat (`chat::begin`), here inside the transaction of another app's create.
+    if !writes_chat(tx) {
         return Err(Error::Scope.into());
     }
     let chat: Uuid =
@@ -496,6 +569,82 @@ pub(crate) async fn record(
         .execute(tx.connection())
         .await?;
     tx.chat_announce(chat, None).await
+}
+
+/// What a step of a run made (`made` of its way back: kind and id) is recorded as made from the message the run is
+/// about, like "Daraus anlegen" does by hand. The step's own take-back removes it again (`unmake`).
+pub(crate) async fn made_by_step(
+    tx: &mut RequestTransaction,
+    step: Uuid,
+    made: &Value,
+) -> Result<(), ApiError> {
+    let (Some(kind), Some(id)) = (
+        made["kind"].as_str(),
+        made["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()),
+    ) else {
+        return Ok(());
+    };
+    let task: Option<Uuid> = sqlx::query_scalar("SELECT task_id FROM acts WHERE id=$1")
+        .bind(step)
+        .fetch_optional(tx.connection())
+        .await?;
+    match task {
+        Some(task) => made_in_run(tx, task, kind, id).await,
+        None => Ok(()),
+    }
+}
+
+/// What a tool of a run made is recorded as made from the message the run is about (`chat_runs.about`): message and
+/// thing lead to each other. The one way for every kind of thing a run makes; a run about no message records
+/// nothing. A record that cannot be written never undoes what was already made: it is left out.
+pub(crate) async fn made_in_run(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    kind: &str,
+    id: Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("SAVEPOINT made_in_run")
+        .execute(tx.connection())
+        .await?;
+    let chat: Option<Uuid> = match sqlx::query_scalar("INSERT INTO chat_links(chat_id,message_id,how,kind,resource_id,added_by) SELECT m.chat_id,m.id,'made',$2,$3,lumen_uid() FROM chat_runs r JOIN chat_messages m ON m.chat_id=r.chat_id AND m.seq=r.about AND m.note IS NULL WHERE r.task_id=lumen_root($1) AND (SELECT count(*) FROM chat_links WHERE message_id=m.id AND how='made' AND added_by=lumen_uid())<$4 ON CONFLICT DO NOTHING RETURNING chat_id")
+        .bind(task)
+        .bind(kind)
+        .bind(id)
+        .bind(MOST as i64)
+        .fetch_optional(tx.connection())
+        .await
+    {
+        Ok(chat) => chat,
+        Err(_) => {
+            sqlx::query("ROLLBACK TO SAVEPOINT made_in_run")
+                .execute(tx.connection())
+                .await?;
+            None
+        }
+    };
+    if let Some(chat) = chat {
+        tx.chat_announce(chat, None).await?;
+    }
+    Ok(())
+}
+
+/// A step that is taken back takes the record of what it made along.
+pub(crate) async fn unmake(tx: &mut RequestTransaction, made: &Value) -> Result<(), ApiError> {
+    let (Some(kind), Some(id)) = (
+        made["kind"].as_str(),
+        made["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()),
+    ) else {
+        return Ok(());
+    };
+    let chats: Vec<Uuid> = sqlx::query_scalar("DELETE FROM chat_links WHERE how='made' AND kind=$1 AND resource_id=$2 AND added_by=lumen_uid() RETURNING chat_id")
+        .bind(kind)
+        .bind(id)
+        .fetch_all(tx.connection())
+        .await?;
+    for chat in chats.into_iter().collect::<BTreeSet<_>>() {
+        tx.chat_announce(chat, None).await?;
+    }
+    Ok(())
 }
 
 /// "Daraus anlegen": a reader records what they made from a message with an app's own way, so that message and

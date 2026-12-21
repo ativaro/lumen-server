@@ -93,6 +93,72 @@ export const back = (owner: string) => { away.delete(owner); };
 // What is typed and picked, in the browser's storage under the account and the chat: the words as they are ("draft"),
 // the rest as JSON.
 const at = (kind: string, owner: string, chat: string) => `lumen:chat-${kind}:${owner}:${chat}`;
+
+// The app around the page (the window of Lumen Desktop, the iPhone app) throws the browser's storage away when it ends.
+// Where it offers `lumenKept`, it keeps one text per account for the page: the words and what refers to them, and what
+// has not left, never a file. The app knows whose it is (the account it is paired with); the page cannot ask for another.
+// `get` answers what it kept (an empty text: nothing) and rejects when it cannot read it, never "nothing" for a failure.
+// `set` may answer whether it kept the text: `false` or a refusal means it did not.
+type AppStore = { get(): Promise<string>; set(text: string): unknown };
+const app = () => (globalThis as { lumenKept?: AppStore }).lumenKept;
+// Nothing goes to the app before the page has read what it kept: it would write over it.
+let taken = false, account = "", adopted: Outgoing[] = [], waiting: ReturnType<typeof setTimeout> | undefined;
+// What has not left, as it goes to the app.
+const unsent = new Map<string, Outgoing>();
+/** The app's text follows what the page keeps, a moment later and once for a burst of keystrokes. */
+function follow(owner: string) {
+  if (!taken || !app() || away.has(owner)) return;
+  account = owner;
+  clearTimeout(waiting);
+  waiting = setTimeout(give, 250);
+}
+function give() {
+  clearTimeout(waiting);
+  if (!taken || !account || away.has(account)) return;
+  const local: Record<string, string> = {};
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index)!;
+    if (key.startsWith("lumen:chat-") && key.split(":")[2] === account) local[key] = localStorage.getItem(key)!;
+  }
+  const rows = [...unsent.values()].filter(row => row.owner === account);
+  try { answered(app()?.set(Object.keys(local).length || rows.length ? JSON.stringify({ v: 1, owner: account, local, unsent: rows }) : "")); }
+  catch { failing = true; }
+}
+// The last write to the app did not go through (`set` answered `false` or was refused): until one does, it keeps nothing.
+let failing = false;
+const answered = (result: unknown) => { Promise.resolve(result).then(done => { failing = done === false; }, () => { failing = true; }); };
+/** Whether the app around this page keeps words and unsent messages over its restart: it offers the store, the page has
+ *  read it and the last write went through. Otherwise the page asks before closing as it does without a store. */
+export const appKeeps = () => taken && !failing;
+const within = <V,>(work: Promise<V>, ms: number) => new Promise<V>((ok, fail) => {
+  const timer = setTimeout(() => fail(new Error("no answer")), ms);
+  work.then(ok, fail).finally(() => clearTimeout(timer));
+});
+/** What the app kept, taken up where the page holds nothing yet: the words and what refers to them go back into the
+ *  browser's storage, and what had not left is handed to the device store (`left`). The account it belongs to, or
+ *  `null` for an app without the store, an unreadable one, or nothing kept. */
+export async function takeFromApp(): Promise<{ owner: string; unsent: Outgoing[] } | null> {
+  const store = app();
+  if (!store || taken) return null;
+  let text: string;
+  try { text = await within(store.get(), 5000); } catch { return null; }
+  taken = true;
+  // What is left of the last moments goes when the page is closed or put away (an app in the background may be ended there).
+  if (typeof addEventListener === "function") { addEventListener("beforeunload", give); addEventListener("pagehide", give); }
+  if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") give(); });
+  let copy: { v?: number; owner?: unknown; local?: Record<string, unknown>; unsent?: Outgoing[] } | null = null;
+  try { copy = text ? JSON.parse(text) : null; } catch { /* What is no text of ours is nothing. */ }
+  const owner = copy?.v === 1 && typeof copy.owner === "string" ? copy.owner : "";
+  if (!copy || !owner || away.has(owner)) return null;
+  account = owner;
+  for (const [key, words] of Object.entries(copy.local ?? {})) {
+    if (key.startsWith("lumen:chat-") && key.split(":")[2] === owner && typeof words === "string" && localStorage.getItem(key) === null) {
+      try { localStorage.setItem(key, words); } catch { /* A full store keeps what it has. */ }
+    }
+  }
+  adopted = (Array.isArray(copy.unsent) ? copy.unsent : []).filter(row => row?.owner === owner && typeof row.key === "string");
+  return { owner, unsent: adopted };
+}
 export function read<T = string>(kind: string, owner: string, chat = ""): T | null {
   try {
     const found = localStorage.getItem(at(kind, owner, chat));
@@ -106,6 +172,7 @@ export function write(kind: string, owner: string, chat: string, value: unknown)
     if (value === null || value === "") localStorage.removeItem(at(kind, owner, chat));
     else localStorage.setItem(at(kind, owner, chat), kind === "draft" ? String(value) : JSON.stringify(value));
   } catch { /* A full store keeps the older value. */ }
+  follow(owner);
 }
 /** Everything of this account in the browser's storage goes, and nothing of it is written from here on. */
 export function leave(owner: string) {
@@ -114,6 +181,9 @@ export function leave(owner: string) {
     const key = localStorage.key(index)!;
     if (key.startsWith("lumen:chat-") && key.split(":")[2] === owner) localStorage.removeItem(key);
   }
+  for (const [key, row] of unsent) if (row.owner === owner) unsent.delete(key);
+  // At once: the sign-out must not wait for the next quiet moment, and it does not wait for a read that went wrong either.
+  if (app() && (!account || account === owner)) { clearTimeout(waiting); try { app()?.set(""); } catch { /* The app keeps what it kept. */ } }
 }
 
 /** Reuse the connection so a picker change starts its transaction before the page can leave.
@@ -223,13 +293,24 @@ export function chatStore<T>(name = "lumen-chat-copy") {
 
 /** The device's store for what has not left; IndexedDB also holds files and recordings. Without it (no room, no
  *  storage) the page goes on with what it has in memory. */
-export function deviceStore<T extends Outgoing & { created: string }>(name = "lumen-chat-unsent") {
+export function deviceStore<T extends Outgoing & { created: string }>(name = "lumen-chat-unsent",
+  /** What of an entry the app around the page may keep: never a file. */
+  plain: (entry: T) => T = entry => entry) {
   const page = String(Math.random());
   // Held for as long as this page lives, so that other pages leave what it keeps alone.
   void globalThis.navigator?.locks?.request(name + page, () => new Promise<never>(() => undefined));
   const run = database(name, "unsent", { keyPath: "entry.key" });
-  const put = (entry: T) => away.has(entry.owner) ? Promise.resolve() : run("readwrite", store => store.put({ page, entry })).catch(() => undefined);
-  const remove = (key: string) => run("readwrite", store => store.delete(key)).catch(() => undefined);
+  const put = (entry: T) => {
+    if (away.has(entry.owner)) return Promise.resolve();
+    unsent.set(entry.key, plain(entry));
+    follow(entry.owner);
+    return run("readwrite", store => store.put({ page, entry })).catch(() => undefined);
+  };
+  const remove = (key: string) => {
+    follow(unsent.get(key)?.owner ?? account);
+    unsent.delete(key);
+    return run("readwrite", store => store.delete(key)).catch(() => undefined);
+  };
   const rows = () => run<{ page: string; entry: T }[]>("readonly", store => store.getAll()).catch(() => []);
   const of = async (owner: string) => (await rows()).filter(row => row.entry.owner === owner);
   async function take(owner: string) {
@@ -244,9 +325,21 @@ export function deviceStore<T extends Outgoing & { created: string }>(name = "lu
   return {
     put,
     delete: remove,
-    left: (owner: string): Promise<T[]> => navigator.locks ? navigator.locks.request(name, () => take(owner)) : take(owner),
+    /** What a page that is gone left, and what the app kept over its restart. The device's own copy wins where it has one
+     *  (a page loaded again keeps its files); the app's copy, which has none, fills in what the device does not have. */
+    async left(owner: string): Promise<T[]> {
+      const found = await (navigator.locks ? navigator.locks.request(name, () => take(owner)) : take(owner));
+      const there = new Set((await of(owner)).map(row => row.entry.key));
+      const back = (adopted as T[]).filter(row => row.owner === owner && !there.has(row.key));
+      adopted = adopted.filter(row => row.owner !== owner);
+      for (const entry of back) await put(entry);
+      return [...found, ...back].sort((a, b) => a.created.localeCompare(b.created));
+    },
     /** The keys of what of this account has not left, whichever page kept it. */
     waiting: async (owner: string) => (await of(owner)).map(row => row.entry.key),
-    forget: async (owner: string) => { for (const row of await of(owner)) await remove(row.entry.key); },
+    forget: async (owner: string) => {
+      for (const [key, row] of unsent) if (row.owner === owner) unsent.delete(key);
+      for (const row of await of(owner)) await remove(row.entry.key);
+    },
   };
 }

@@ -1,8 +1,4 @@
-"""Zielbild, Punkt 7: Lumen schreibt sich Anleitungen. Eine Anleitung ist eine Erinnerung der Art `solution`, die ein Lauf mit
-dem einen Merk-Werkzeug vorschlägt. Sie gilt erst nach dem Ja der Person und kommt dann beim Start ganz mit. Der Lernlauf kennt
-die Art nicht mehr; es gibt diesen einen Weg.
-
-Das Modell ist über die Debug-Naht der Engine geskriptet; Suche, Rechte, Belege und das Ja sind die echten."""
+"""Ordinary runs can save guides directly when allowed."""
 from contextlib import contextmanager
 import json
 import os
@@ -16,8 +12,6 @@ import native_worker
 from database import connection
 from test_auth import account
 from test_memory_in_every_run import executed, model, preferences, queued  # noqa: F401  (fixture)
-from test_memory_learner import completed
-from test_native_tools import rpc
 from test_rust_api import rust_server as rust_server  # noqa: F401  (fixture)
 from test_rust_memory_support import bundle
 from test_taskexec import submit
@@ -30,7 +24,7 @@ TITLE = "Aus Umzugsnotizen ein Projekt mit Aufgaben machen"
 GUIDE = ("Gilt, wenn aus Notizen zum Umzug ein Projekt mit Aufgaben entstehen soll.\n"
          + "".join(f"{n}. Schritt {n}: Notizen suchen, lesen, nach Datum ordnen und Aufgaben anlegen.\n" for n in range(1, 21))
          + "LETZTER-SCHRITT: Am Ende die Aufgaben nach Fälligkeit ordnen.")
-TOLD = "propose a guide"  # the sentence of the general instruction (`GUIDES` in rust/src/taskexec_engine.rs)
+TOLD = "save a guide"  # the sentence of the general instruction (`GUIDES` in rust/src/taskexec_engine.rs)
 OFF = "Anleitungen sind ausgeschaltet"
 
 
@@ -48,14 +42,12 @@ def document(client, identity):
     return client.get("/api/documents/" + identity).json()
 
 
-def turns(model):
-    """The runs of the person; with learning switched on a learning pass follows a conversation through the same seam."""
-    return [(task, context) for task, context in model.seen if not task.get("_memory_learning")]
+def turns(engine):
+    return engine.seen
 
 
-def working(model, work):
-    """`work` is what the model does in a run of the person; in the learning pass it does nothing."""
-    model.during = lambda task, context, check: None if task.get("_memory_learning") else work(task, context, check)
+def working(engine, work):
+    engine.during = work
 
 
 def propose(task, identity=2, **arguments):
@@ -69,7 +61,7 @@ def allow(client, proposal):
 
 
 @pytest.mark.parametrize("source", ["conversation", "routine"])
-def test_a_proposed_guide_is_given_only_after_the_yes_and_then_whole(model, source):
+def test_a_saved_guide_is_given_whole_on_the_next_run(model, source):
     client, user = account()
     switched_on(client)
     proposed = []
@@ -83,13 +75,18 @@ def test_a_proposed_guide_is_given_only_after_the_yes_and_then_whole(model, sour
         assert executed(submit(client, ASK, tools=True))["state"] == "completed"
     else:
         assert run(due(client, dict(name="Umzug", kind="assistant", prompt=ASK)))["state"] == "completed"
-    (proposal,) = proposed
-    assert proposal["state"] == "pending" and proposal["memory_meta"]["kind"] == "solution"
-    assert client.get("/api/documents", params=dict(kind="memory")).json() == []
-    # Open, it is not given.
-    task = executed(submit(client, ASK, tools=True))
-    assert task["state"] == "completed" and "LETZTER-SCHRITT" not in turns(model)[-1][1]
-    saved = allow(client, proposal)
+    (result,) = proposed
+    if source == "routine":
+        assert result["state"] == "pending" and result["memory_meta"]["kind"] == "solution"
+        assert client.get("/api/documents", params=dict(kind="memory")).json() == []
+        task = executed(submit(client, ASK, tools=True))
+        assert task["state"] == "completed" and "LETZTER-SCHRITT" not in turns(model)[-1][1]
+        saved = allow(client, result)
+    else:
+        assert result["status"] == "gemerkt"
+        saved, = client.get("/api/documents", params=dict(kind="memory")).json()
+        assert result["id"] == saved["id"]
+    assert client.get("/api/memory/review").json()["proposals"] == []
     assert saved["memory_meta"]["kind"] == "solution" and saved["memory_meta"]["automatic"] is False
     task = executed(submit(client, ASK, tools=True))
     assert task["state"] == "completed" and GUIDE in turns(model)[-1][1]
@@ -111,11 +108,8 @@ def test_a_change_without_a_kind_keeps_the_guide_and_a_kind_sets_it(model):
     working(model, work)
     assert executed(submit(client, ASK, tools=True))["state"] == "completed"
     kept, changed = proposed
-    # The card knows what it changes without the model saying so.
-    assert kept["memory_meta"] == {} and kept["before"]["memory_kind"] == "solution"
-    assert changed["memory_meta"]["kind"] == "solution" and changed["before"]["memory_kind"] == "fact"
-    allow(client, kept)
-    allow(client, changed)
+    assert kept["id"] == guide["id"] and changed["id"] == fact["id"]
+    assert kept["revision"] == changed["revision"] == 2
     assert document(client, guide["id"])["memory_meta"]["kind"] == "solution"
     assert document(client, guide["id"])["revision"] == 2
     assert document(client, fact["id"])["memory_meta"]["kind"] == "solution"
@@ -148,7 +142,8 @@ def test_with_guides_switched_off_a_new_one_is_refused_and_none_is_given(model):
     assert task["state"] == "completed", task["error"]
     refused, fact = seen
     assert refused["isError"] and OFF in refused["content"][0]["text"], refused
-    assert fact["state"] == "pending"
+    assert fact["status"] == "gemerkt"
+    assert document(client, fact["id"])["memory_meta"]["kind"] == "fact"
     assert "LETZTER-SCHRITT" not in turns(model)[-1][1] and task["context_sources"] == []
 
 
@@ -160,7 +155,7 @@ def told(model):
 @pytest.mark.parametrize("switches,said", [
     (dict(), True), (dict(learn=False), False), (dict(solutions=False), False), (dict(enabled=False), False)],
     ids=["all on", "learning off", "guides off", "memory off"])
-def test_the_run_is_told_to_propose_guides_only_while_memory_learning_and_guides_are_on(model, where, switches, said):
+def test_the_run_is_told_to_save_guides_only_while_memory_learning_and_guides_are_on(model, where, switches, said):
     client, user = account()
     switched_on(client, **switches)
     if where == "conversation":
@@ -242,32 +237,147 @@ def test_a_memory_found_by_meaning_comes_whole_up_to_1900_characters(model, monk
     assert "ANFANG" in context and "HINTER-DER-GRENZE" not in context
 
 
-def test_the_learning_pass_knows_no_guides(monkeypatch, isolated_database, rust_server):
-    client, user = account()
+
+
+def test_direct_correction_is_undoable_only_at_its_saved_revision(model):
+    client, _ = account()
     switched_on(client)
-    old = held(client)
-    with connection() as db:
-        db.execute("UPDATE documents SET memory_meta=memory_meta||'{\"automatic\":true}' WHERE id=%s", (old["id"],))
-    seen = {}
-
-    def respond(task, context, check):
-        check()
-        native = task["_native"]
-        listed = {tool["name"]: tool for tool in rpc(native, "tools/list").json()["result"]["tools"]}
-        seen["schema"] = listed["lumen_memory_learn"]["inputSchema"]["properties"]["memories"]["items"]
-        seen["context"] = value(call(native, "lumen_memory_learning_context", {}, 2))
-        item = dict(title="Weg", text="Gilt, wenn X.", evidence="geklappt", path="", scope="global", kind="solution",
-                    correction=False)
-        seen["refused"] = call(native, "lumen_memory_learn", dict(memories=[item]), 3)
-        return "done"
-
-    monkeypatch.setattr(native_worker, "respond", respond)
-    task = completed(client, user, "Das hat geklappt.")
-    native_worker.learn(task)
-    assert seen["schema"]["properties"]["kind"]["enum"] == ["preference", "fact", "decision"]
-    assert not {"source_answer", "confirmed"} & set(seen["schema"]["properties"])
-    # An old automatic guide is no candidate: the pass cannot turn it into something else.
-    assert seen["context"]["existing"] == []
-    assert seen["refused"]["isError"]
+    first = held(client, "Reise", "Mit der Bahn", "preference")
+    second = held(client, "Stichtag", "Mitte Mai", "fact")
+    def work(task, *_):
+        for index, row in enumerate([first, second], 2):
+            value(propose(task, index, id=row["id"], revision=1, title="Plan " + str(index), body="Ab Juni", kind="decision"))
+    working(model, work)
+    task = executed(submit(client, ASK, tools=True))
+    assert task["state"] == "completed"
+    url = f"/api/tasks/{task['id']}/sources"
+    shown = {r["id"]:r for r in client.get(url).json()["remembered"]}
     assert client.get(f"/api/tasks/{task['id']}/proposals").json() == []
-    assert [row["id"] for row in client.get("/api/documents", params=dict(kind="memory")).json()] == [old["id"]]
+    undo = "/api/proposals/" + shown[first["id"]]["undo"] + "/undo"
+    other, _ = account()
+    assert other.post(undo, json={}).status_code == 404
+    response = client.post(undo, json={})
+    assert response.status_code == 200, response.text
+    restored = document(client, first["id"])
+    assert restored["revision"] == 3 and restored["body"] == first["body"] and restored["title"] == first["title"]
+    assert restored["memory_meta"]["kind"] == "preference"
+    assert client.post(undo, json={}).status_code == 409
+    changed = client.patch("/api/documents/" + second["id"], json=dict(revision=2,title="Aktuell",body="Juli",confirmed=True))
+    changed.raise_for_status()
+    assert client.post("/api/proposals/" + shown[second["id"]]["undo"] + "/undo", json={}).status_code == 409
+    assert document(client, second["id"])["body"] == "Juli"
+    assert not client.get(url).json().get("remembered")
+
+
+def test_inbox_owner_saves_guide_but_cannot_create_arbitrary_proposals(model, monkeypatch, tmp_path):
+    from test_inbox import setup
+    from uuid import uuid4
+    owner, _, _ = setup(monkeypatch, tmp_path)
+    switched_on(owner)
+    started = owner.post("/api/inbox/chat", json={"area":"preferences", "operation_id":str(uuid4()),
+                                                "prompt":"Merk dir die Anleitung zur Farbauswahl."})
+    started.raise_for_status()
+    saved = []
+    working(model, lambda task, *_: saved.append(value(propose(task, title="Farbe", body="Zuerst Blau prüfen.", kind="solution"))))
+    identity = started.json()["id"]
+    assert executed(identity)["state"] == "completed"
+    assert saved[0]["status"] == "gemerkt" and document(owner, saved[0]["id"])["body"] == "Zuerst Blau prüfen."
+    assert owner.get("/api/memory/review").json()["proposals"] == []
+    assert owner.post(f"/api/tasks/{identity}/proposals", json={"title":"Extra", "body":"Fremd"}).status_code == 403
+
+
+def test_forgetting_a_corrected_memory_erases_the_undo_copy(model):
+    client, _ = account()
+    switched_on(client)
+    old = held(client, "Unique item", "Synthetic first version", kind="fact")
+    working(model, lambda task, *_: value(propose(task, id=old["id"], revision=1,
+                                                   title="Updated item", body="Synthetic second version")))
+    task = executed(submit(client, "Update my item.", tools=True))
+    assert task["state"] == "completed"
+    url = f"/api/tasks/{task['id']}/sources"
+    entry, = client.get(url).json()["remembered"]
+    assert entry["revision"] == 2 and entry["id"] == old["id"]
+    client.delete("/api/documents/" + old["id"], params={"revision": 2}).raise_for_status()
+    assert not client.get(url).json().get("remembered")
+    assert client.post("/api/proposals/" + entry["undo"] + "/undo", json={}).status_code in (404, 409)
+    with connection() as db:
+        history = db.execute("SELECT title,body,before FROM proposals WHERE id=%s", (entry["undo"],)).fetchone()
+        assert not history or not (history["before"] or history["body"] or history["title"])
+    assert client.get("/api/documents", params={"kind":"memory"}).json() == []
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_undo_covers_all_saves_of_one_memory_in_a_response(model, existing):
+    client, _ = account()
+    switched_on(client)
+    prior = []
+    if existing:
+        working(model, lambda task, *_: prior.append(value(propose(
+            task, title="Training", body="Freitag", kind="preference"))))
+        assert executed(submit(client, ASK, tools=True))["state"] == "completed"
+    original = document(client, prior[0]["id"]) if existing else None
+    saved = []
+
+    def work(task, *_):
+        previous = original
+        for index, day in enumerate(["Montag", "Donnerstag"], 2):
+            target = dict(id=previous["id"], revision=previous["revision"]) if previous else {}
+            previous = value(propose(task, index, title="Termin", body=day, kind="fact", **target))
+            saved.append(previous)
+        saved.append(value(propose(task, 4, title="Anderer Eintrag", body="Dienstag", kind="fact")))
+
+    working(model, work)
+    task = executed(submit(client, ASK, tools=True))
+    assert task["state"] == "completed" and saved[0]["id"] == saved[1]["id"]
+    identity = saved[1]["id"]
+    url = f"/api/tasks/{task['id']}/sources"
+    shown = client.get(url).json()["remembered"]
+    assert len(shown) == 2
+    entry, = [item for item in shown if item["id"] == identity]
+    assert entry["revision"] == saved[1]["revision"] and document(client, identity)["body"] == "Donnerstag"
+    undo = "/api/proposals/" + entry["undo"] + "/undo"
+    response = client.post(undo, json={})
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in client.get(url).json()["remembered"]] == [saved[2]["id"]]
+    assert document(client, saved[2]["id"])["body"] == "Dienstag"
+    active = client.get("/api/documents", params={"kind": "memory"}).json()
+    fresh = client.get("/api/documents/" + identity)
+    if existing:
+        assert {item["id"] for item in active} == {identity, saved[2]["id"]}
+        restored = fresh.json()
+        assert restored["revision"] == entry["revision"] + 1
+        for key in ("id", "title", "body", "memory_meta", "source_task", "confirmed"):
+            assert restored[key] == original[key]
+    else:
+        assert [item["id"] for item in active] == [saved[2]["id"]]
+        assert fresh.status_code == 404
+    assert client.post(undo, json={}).status_code in (404, 409)
+
+
+@pytest.mark.parametrize("between", [False, True])
+def test_undo_does_not_cross_a_manual_edit(model, between):
+    client, _ = account()
+    switched_on(client)
+
+    def manual(entry):
+        response = client.patch("/api/documents/" + entry["id"], json=dict(
+            title="Eigener Termin", revision=entry["revision"], body="Dienstag", confirmed=True))
+        response.raise_for_status()
+        return response.json()
+
+    def work(task, *_):
+        first = value(propose(task, 2, title="Training", body="Montag", kind="fact"))
+        previous = manual(first) if between else first
+        value(propose(task, 3, id=previous["id"], revision=previous["revision"],
+                      title="Training", body="Donnerstag", kind="fact"))
+
+    working(model, work)
+    task = executed(submit(client, ASK, tools=True))
+    assert task["state"] == "completed"
+    entry, = client.get(f"/api/tasks/{task['id']}/sources").json()["remembered"]
+    if not between:
+        manual(entry)
+    current = document(client, entry["id"])
+    assert current["body"] == ("Donnerstag" if between else "Dienstag")
+    assert client.post("/api/proposals/" + entry["undo"] + "/undo", json={}).status_code == 409
+    assert document(client, entry["id"]) == current

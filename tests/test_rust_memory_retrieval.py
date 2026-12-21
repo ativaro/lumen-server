@@ -124,31 +124,26 @@ def test_native_memory_reader_uses_current_revision_and_solution_consent(drive_t
     assert denied.value.status_code == 404
 
 
-def test_native_forget_only_proposes_exact_memory_and_needs_approval(drive_tools):
+def test_native_forget_removes_only_the_exact_memory_immediately(drive_tools):
     from fastapi import HTTPException
     owner, user = account()
-    memory = add(owner, 'Remembered', 'Forget only after approval')
+    memory = add(owner, 'Remembered', 'Forget me')
     note = owner.post('/api/documents', json=dict(title='Note', body='Keep', ai_allowed=True)).json()
     task = running(owner, user)
     for identity, revision, status in ((memory['id'], 2, 409), (note['id'], 1, 404)):
         with pytest.raises(HTTPException) as refused:
             invoke(task, 'lumen_memory_forget', dict(id=identity, revision=revision))
         assert refused.value.status_code == status
-    preview = invoke(task, 'lumen_memory_forget', dict(id=memory['id'], revision=1))
-    assert preview['state'] == 'pending' and preview['operation'] == 'forget'
-    assert preview['document_id'] == memory['id'] and preview['document_revision'] == 1
-    assert owner.get('/api/documents/' + memory['id']).json()['body'] == memory['body']
-    with connection(user['id']) as db:
-        db.execute("UPDATE tasks SET state='completed',result='Preview prepared' WHERE id=%s", (task['id'],))
-    approved = owner.post('/api/proposals/' + preview['id'] + '/approve')
-    assert approved.status_code == 200, approved.text
+    forgotten = invoke(task, 'lumen_memory_forget', dict(id=memory['id'], revision=1))
+    assert forgotten['status'] == 'vergessen'
+    assert forgotten['id'] == memory['id'] and forgotten['title'] == memory['title']
     assert owner.get('/api/documents/' + memory['id']).status_code == 404
     with connection(user['id']) as db:
         row = db.execute('SELECT title,body,memory_meta,deleted FROM documents WHERE id=%s', (memory['id'],)).fetchone()
         assert row == dict(title='', body='', memory_meta={}, deleted=True)
 
 
-def test_native_remember_requires_exact_preview_and_never_edits_notes(drive_tools):
+def test_native_remember_saves_immediately_and_never_edits_notes(drive_tools):
     from fastapi import HTTPException
     owner, user = account()
     stranger, _ = account()
@@ -161,15 +156,12 @@ def test_native_remember_requires_exact_preview_and_never_edits_notes(drive_tool
         with pytest.raises(HTTPException) as denied:
             invoke(task, 'lumen_memory_propose', dict(id=identity, revision=1, title='Change', body='Blocked'))
         assert denied.value.status_code == 404
-    proposal = invoke(task, 'lumen_memory_propose', dict(title='Requested fact', body='Only after approval'))
-    assert proposal['state'] == 'pending' and proposal['document_id'] is None
-    assert owner.get('/api/documents', params={'kind': 'memory'}).json() == []
-    with connection(user['id']) as db:
-        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
-    saved = owner.post('/api/proposals/' + proposal['id'] + '/approve')
-    assert saved.status_code == 200, saved.text
-    memory = saved.json()
-    corrected = invoke(running(owner, user), 'lumen_memory_propose', dict(
-        id=memory['id'], revision=memory['revision'], title='Corrected', body='New preview'))
-    assert corrected['document_revision'] == memory['revision']
-    assert owner.get('/api/documents/' + memory['id']).json()['body'] == 'Only after approval'
+    saved = invoke(task, 'lumen_memory_propose', dict(title='Requested fact', body='Immediately available'))
+    assert saved['status'] == 'gemerkt' and saved['title'] == 'Requested fact'
+    memory, = invoke(task, 'lumen_memory_list', {})
+    assert memory['id'] == saved['id'] and memory['revision'] == saved['revision'] == 1
+    corrected = invoke(task, 'lumen_memory_propose', dict(
+        id=memory['id'], revision=1, title='Corrected', body='New value'))
+    assert corrected['id'] == memory['id'] and corrected['revision'] == 2
+    assert owner.get('/api/documents/' + memory['id']).json()['body'] == 'New value'
+    assert owner.get(f"/api/tasks/{task['id']}/proposals").json() == []

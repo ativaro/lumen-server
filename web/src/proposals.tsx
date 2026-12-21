@@ -20,7 +20,7 @@ export type Change = {
   applied_automatically: boolean;
 };
 
-/** The one card of a proposal, wherever it is decided: at its task and in „Erinnerungen prüfen“. Why a decision
+/** The one card of a proposal, wherever it is decided: at its task and in „Gedächtnis-Einträge prüfen“. Why a decision
  * failed stands on the card itself, until the next decision on it. */
 export function ChangeCards({ rows, writable, navigation, decided }: {
   rows: Change[];
@@ -59,10 +59,10 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
               ) : (
                 <Brain size={18} />
               )}{" "}
-              {row.operation === "forget" ? tr(guide ? "Anleitung vergessen" : "Erinnerung vergessen") : row.document_id
+              {row.operation === "forget" ? tr(guide ? "Anleitung vergessen" : "Gedächtnis-Eintrag vergessen") : row.document_id
                 ? tr(
                     guide ? "Anleitung ändern" : row.before.kind === "memory"
-                      ? "Erinnerung aktualisieren"
+                      ? "Gedächtnis-Eintrag aktualisieren"
                       : "Notiz überarbeiten",
                   )
                 : tr(guide ? "Anleitung speichern" : "Für Lumen merken")}
@@ -70,7 +70,7 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
             <small>
               {row.state === "applied"
                 ? tr(row.applied_automatically ? "Durch Sammlungsfreigabe übernommen" : "Übernommen")
-                : row.state === "undone" ? tr("Rückgängig gemacht") : row.state === "revoked"
+                : row.state === "undone" ? tr("Zurückgenommen") : row.state === "revoked"
                   ? tr("Abgelehnt")
                   : row.expired
                     ? tr("Abgelaufen")
@@ -101,7 +101,7 @@ export function ChangeCards({ rows, writable, navigation, decided }: {
           </details>
           {failed.id === row.id && <p className="error" role="alert">{failed.text}</p>}
           {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}
-            onClick={() => act(row, "undone")}>{tr("Änderung rückgängig machen")}</button>}
+            onClick={() => act(row, "undone")}>{tr("Änderung zurücknehmen")}</button>}
           {row.state === "pending" && !row.expired && writable && (
             <div className="inline-actions">
               <button

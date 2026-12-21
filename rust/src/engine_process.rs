@@ -55,14 +55,19 @@ fn models(cfg: &Value) -> Option<String> {
         .map(|_| format!("{{{}:{}}}", json!(provider), entry.get()))
 }
 
-/// The entry of a provider in the model list, byte for byte; `None` inside if the list does not name it.
-fn listed(provider: &str) -> Option<Option<Box<RawValue>>> {
+/// The model list of the images, read once for every run of the process: unpacking and parsing its 5.9 MB took the
+/// same 15 ms each time a run asked for its provider's entry (twice a run), measured 20.12.2026.
+static LIST: LazyLock<Option<HashMap<String, Box<RawValue>>>> = LazyLock::new(|| {
     let mut list = String::new();
     flate2::read::GzDecoder::new(MODELS)
         .read_to_string(&mut list)
         .ok()?;
-    let mut list: HashMap<String, Box<RawValue>> = serde_json::from_str(&list).ok()?;
-    Some(list.remove(provider))
+    serde_json::from_str(&list).ok()
+});
+
+/// The entry of a provider in the model list, byte for byte; `None` inside if the list does not name it.
+fn listed(provider: &str) -> Option<Option<&'static RawValue>> {
+    Some(LIST.as_ref()?.get(provider).map(|entry| &**entry))
 }
 
 /// How a model of a listed provider is reached: the SDK package and the address the list names for it (empty: the
@@ -312,10 +317,23 @@ const BUSY: ApiError = ApiError(
 /// One engine at a time works in a folder: a worker that only hangs keeps its engine and this lock,
 /// and the run cannot continue next to it.
 fn hold(folder: &Path) -> Result<std::fs::File, ApiError> {
-    let file = std::fs::File::open(folder).map_err(|_| FAILED)?;
+    let file = std::fs::File::from(open(folder, DIRECTORY, Mode::empty()).map_err(|_| FAILED)?);
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
         .map_err(|_| BUSY)?;
     Ok(file)
+}
+
+/// Identify the locked directory itself, not just a path that could be reused.
+pub(crate) fn folder_id(file: &std::fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let info = file.metadata().ok()?;
+    Some(format!("{}:{}", info.dev(), info.ino()))
+}
+
+/// Only positive evidence of release permits an early takeover. An inaccessible
+/// directory or a different mount must leave recovery to the regular lease.
+pub(crate) fn released(folder: &Path, expected: &str) -> bool {
+    hold(folder).is_ok_and(|lock| folder_id(&lock).as_deref() == Some(expected))
 }
 
 /// What the worker writes into a run's folder starts from nothing each time: the folder is open to
@@ -337,7 +355,6 @@ pub(crate) struct Native {
     pub port: u16,
     pub remote_mcp: serde_json::Map<String, Value>,
     pub remote_ports: Vec<u16>,
-    pub learning: bool,
     /// The task whose run this is: its profile is a folder of its own that outlives the engine.
     pub task: Option<uuid::Uuid>,
 }
@@ -365,7 +382,6 @@ impl Native {
             || self.remote_mcp.len() > 32
             || self.remote_ports.len() > 16
             || self.remote_ports.contains(&0)
-            || self.learning && !self.remote_mcp.is_empty()
         {
             return Err(FAILED);
         }
@@ -408,6 +424,15 @@ impl Native {
 }
 
 pub(crate) const SESSION_PROMPT: &str = "Follow the instructions of this session.";
+
+/// The port an engine reaches the provider address of its configuration on, unless it is the HTTPS port its sandbox
+/// always allows: `11434` of `http://10.0.0.5:11434/v1`, `80` of `http://ollama.example/v1`.
+fn provider_port(cfg: &Value) -> Option<u16> {
+    reqwest::Url::parse(cfg["base_url"].as_str()?)
+        .ok()?
+        .port_or_known_default()
+        .filter(|port| *port != 443)
+}
 
 fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, ApiError> {
     let provider = cfg["provider"].as_str().unwrap_or("");
@@ -466,13 +491,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     if let Some(native) = &runtime.native {
         let names: Value = serde_json::from_str(include_str!("../../server/native_skills.json"))
             .map_err(|_| FAILED)?;
-        let names = names[if native.learning {
-            "learning"
-        } else {
-            "normal"
-        }]
-        .as_array()
-        .ok_or(FAILED)?;
+        let names = names["normal"].as_array().ok_or(FAILED)?;
         let source = PathBuf::from(
             std::env::var_os("LUMEN_ENGINE_SKILLS").unwrap_or_else(|| "/app/server/skills".into()),
         );
@@ -492,7 +511,7 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
         for name in native.remote_mcp.keys() {
             out["permission"][format!("{name}_*")] = json!("allow");
         }
-        out["agent"] = json!({"lumen-native":{"mode":"primary","description":if native.learning{"Lumen native learning assistant"}else{"Lumen application assistant"},"prompt":if native.learning{"You are Lumen. Call skill with name lumen-memory-learning and follow it. Use the available Lumen tools. Never invent tool results."}else{"You are Lumen. Use the available tools relevant to the user's task and their real results. Use configured remote MCP tools for the services they expose. Discover their capabilities before declaring access unavailable. Load applicable skills when useful. Never invent tool results."}}});
+        out["agent"] = json!({"lumen-native":{"mode":"primary","description":"Lumen application assistant","prompt":"You are Lumen. Use the available tools relevant to the user's task and their real results. Use configured remote MCP tools for the services they expose. Discover their capabilities before declaring access unavailable. Load applicable skills when useful. Never invent tool results."}});
         let mut mcp = native.remote_mcp.clone();
         // Without `timeout` the engine gives up on a tool after the 60 seconds of its MCP SDK;
         // Lumen's own listener answers or ends a call within 180 (`tool_host`).
@@ -545,6 +564,12 @@ impl std::ops::Deref for Engine {
 }
 
 impl Engine {
+    /// A duplicate shares the existing flock through result publication, even
+    /// when the engine is reaped before its worker commits the last transaction.
+    pub(crate) fn retain_run_lock(&self) -> Option<std::fs::File> {
+        self.lock.as_ref()?.try_clone().ok()
+    }
+
     pub(crate) fn spawn(user: uuid::Uuid, cfg: &Value) -> Result<Self, ApiError> {
         Self::spawn_inner(user, cfg, None)
     }
@@ -671,9 +696,16 @@ impl Engine {
                 .into_v2();
         drop(listener);
         let mut scope = json!({"network": true, "port": port});
-        if let Some(native) = runtime.and_then(|r| r.native.as_ref()) {
+        let native = runtime.and_then(|r| r.native.as_ref());
+        if let Some(native) = native {
             scope["tool_port"] = json!(native.port);
             scope["remote_ports"] = json!(native.remote_ports);
+        }
+        // A relayed engine only talks to the tool listener; every other one reaches its provider itself.
+        if !native.is_some_and(|native| native.relay_package.is_some())
+            && let Some(port) = provider_port(cfg)
+        {
+            scope["provider_port"] = json!(port);
         }
         let program = binary.to_str().ok_or(FAILED)?;
         let mut command = Command::new(launcher);
@@ -812,6 +844,18 @@ impl Drop for Engine {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn only_a_port_other_than_https_is_named_to_the_sandbox() {
+        let port = |address| provider_port(&json!({"base_url": address}));
+        assert_eq!(port("http://10.0.0.5:11434/v1"), Some(11434));
+        assert_eq!(port("http://ollama.example/v1"), Some(80));
+        assert_eq!(port("https://model.example:8443/v1"), Some(8443));
+        assert_eq!(port("https://model.example/v1"), None);
+        assert_eq!(port("https://model.example:443/v1"), None);
+        assert_eq!(port(""), None);
+        assert_eq!(provider_port(&json!({})), None);
+    }
 
     /// The tests need their own `LUMEN_*` environment, which a running test cannot set (`set_var` is
     /// unsafe here): each test runs again as a child test process with it. `None` in the parent
@@ -967,6 +1011,13 @@ mod tests {
             (form("", "custom/one".into(), own, key), None),
         ]);
         out
+    }
+
+    #[test]
+    fn the_model_list_is_read_once() {
+        let entry = |provider| listed(provider).unwrap().unwrap();
+        assert!(std::ptr::eq(entry("openai"), entry("openai")));
+        assert!(listed("nobody-knows-this-provider").unwrap().is_none());
     }
 
     #[test]
@@ -1281,15 +1332,14 @@ mod tests {
         ) else {
             return;
         };
-        for kind in ["normal", "native", "learning", "vision"] {
-            let native = matches!(kind, "native" | "learning").then(|| Native {
+        for kind in ["normal", "native", "vision"] {
+            let native = matches!(kind, "native").then(|| Native {
                 url: "http://127.0.0.1:39127/mcp".into(),
                 token: "private-tool-test".into(),
                 port: 39127,
                 remote_mcp: serde_json::Map::new(),
                 remote_ports: vec![],
                 relay_package: None,
-                learning: kind == "learning",
                 task: None,
             });
             let runtime = Runtime {
@@ -1325,16 +1375,11 @@ mod tests {
                 reqwest::Url::from_directory_path(entry).unwrap().as_str()
             );
             match kind {
-                "native" | "learning" => {
+                "native" => {
                     let names: Value =
                         serde_json::from_str(include_str!("../../server/native_skills.json"))
                             .unwrap();
-                    let key = if kind == "learning" {
-                        "learning"
-                    } else {
-                        "normal"
-                    };
-                    for name in names[key].as_array().unwrap() {
+                    for name in names["normal"].as_array().unwrap() {
                         let name = name.as_str().unwrap();
                         assert_eq!(cfg["permission"]["skill"][name], "allow");
                         assert!(
@@ -1371,7 +1416,6 @@ mod tests {
                 remote_mcp: serde_json::Map::new(),
                 remote_ports: vec![],
                 relay_package: None,
-                learning: false,
                 task: Some(task),
             }),
             vision: false,
@@ -1396,8 +1440,13 @@ mod tests {
         // One engine at a time works in the folder; a second one waits for the first to be gone.
         let busy = Engine::spawn_runtime(user, &configuration(), &run_runtime(task)).err();
         assert!(busy.is_some_and(|error| error.1.contains("Arbeitsordner")));
+        let owner = first.retain_run_lock().unwrap();
+        let id = folder_id(&owner).unwrap();
         first.close().await;
         assert!(gone(pid), "engine survived");
+        assert!(!released(&profile, &id));
+        drop(owner);
+        assert!(released(&profile, &id));
         assert_eq!(
             std::fs::read_to_string(profile.join("session")).unwrap(),
             "kept"

@@ -3,6 +3,8 @@
 Asking is an ordinary task of the asking person. Where her question stands in the chat the others read along; with
 "Nur ich" it is hers alone. Reading and sending are tools of any run of hers, and sending waits for her yes.
 """
+import json
+import re
 import uuid
 from types import SimpleNamespace
 
@@ -14,8 +16,11 @@ import tool_dispatch
 from database import connection
 from native_worker import execute, running_task
 from test_auth import account
-from test_chat import CHATS, group, ok, send, show, texts
+from test_chat import CHATS, drive, group, ok, send, show, texts
 from test_run_continuity import folder, keep
+from test_rust_api import rust_server as rust_server
+from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
+from test_rust_subtask import relay
 from test_taskexec_tools import call, value
 
 PERSONAL = ("lumen_inbox_read", "lumen_files_search", "lumen_tasks_list")
@@ -204,6 +209,29 @@ def test_nothing_is_sent_without_her_yes(people):
     assert texts(ben, chat) == ["Ich bringe Brot mit, @Ben."]
 
 
+@pytest.mark.parametrize("answer,step", [
+    ("allowed", None), ("declined", "declined"), ("waiting", "proposed"), ("expired", "declined"), ("changed", "failed"),
+    ("unreachable", "failed")])
+def test_the_steps_of_a_run_count_a_plan_by_her_answer_and_not_by_the_receipt_that_asked(people, answer, step):
+    """A plan (a message, a mark, an invitation) returns at once: its receipt says `completed` the moment it asks. The page of
+    the run counts "Ausgeführt" from the receipt unless the step says what became of the plan, as it does for a held change
+    (`acts`). A plan she declined, that lapsed or that waits is not executed; only her yes makes it so."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    task = running_task(anna.account, tools_enabled=True)
+    assert tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, text="Ich bringe Brot mit."))["sent"] is False
+    parked(task)
+    request, = [row["id"] for row in waiting(anna, task)]
+    if answer in ("allowed", "declined"):
+        ok(decide(anna, task, request, answer == "allowed"))
+    elif answer != "waiting":
+        with connection() as db:
+            db.execute("UPDATE assistant_tool_calls SET decision_state=%s WHERE id=%s", (answer, request))
+    rows = ok(anna.client.get(f"/api/tasks/{task['id']}/tools"))
+    # The words the page already knows for a held change (`acts`): the page counts "Ausgeführt" only where there is none.
+    assert [(row["name"], row["state"], row["step"]) for row in rows] == [("lumen_chat_write", "completed", step)]
+
+
 def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     anna, ben, _ = people
@@ -239,3 +267,192 @@ def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tm
     assert "she allowed it and the message has been sent" in prompts[1], prompts
     run, = show(anna, chat)["runs"]
     assert (run["state"], run["sent"], run["result"]) == ("completed", True, "Gesendet.")
+
+
+@pytest.mark.parametrize("says", [True, False])
+def test_what_follows_her_answer_is_what_the_plan_says_and_the_server_knows_no_kind_of_plan(people, monkeypatch, tmp_path, says):
+    """Stufe „planfelder“: The Mitteilung while the run waits (`notice`) and what the run hears of her yes (`outcome`) are read
+    from the plan: other words in the plan are what is said, and `{more}` and `{until}` are filled in by the server. A plan that
+    says nothing (a row from before) announces nothing and tells the run nothing, and breaks nothing: the page still knows that
+    the message was sent, from the chat itself."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(asks(anna, chat, "@Lumen sag allen, dass es um acht losgeht"))
+    identity = turns(anna)[-1]["id"]
+    prompts = []
+
+    def model(turn, *_):
+        prompts.append(turn["prompt"])
+        if len(prompts) == 1:
+            assert value(call(turn["_native"], "lumen_chat_write", dict(chat=chat, text="Um acht geht es los."), 2))["sent"] is False
+            with connection() as db:
+                plan = db.execute("SELECT confirmation FROM assistant_tool_calls WHERE task_id=%s", (identity,)).fetchone()["confirmation"]
+                # Every plan says it all: the one of a message names the chat where it goes and what is told of each answer.
+                assert plan["notice"]["title"] == "Eine Nachricht wartet auf deine Erlaubnis" and "„Gartenhaus“" in plan["notice"]["body"]
+                assert "{more}" in plan["notice"]["body"] and "{until}" in plan["notice"]["body"]
+                assert sorted(plan["outcome"]) == ["allowed", "declined", "expired"] and "effect" not in plan
+                if says:
+                    other = dict(notice=dict(title="Wartet", body="Zwei Wörter{more}, Frist {until}."),
+                                 outcome=dict(allowed="ERLAUBT-TEXT", declined="ABGELEHNT-TEXT", expired="ABGELAUFEN-TEXT"))
+                    db.execute("UPDATE assistant_tool_calls SET confirmation=confirmation||%s::jsonb WHERE task_id=%s",
+                               (json.dumps(other), identity))
+                else:
+                    db.execute("UPDATE assistant_tool_calls SET confirmation=confirmation-'notice'-'outcome' WHERE task_id=%s", (identity,))
+            return "Vorbereitet."
+        return "Gesendet."
+
+    monkeypatch.setattr(native_worker, "respond", model)
+    execute(identity)
+    with connection() as db:
+        notice = db.execute("SELECT title,body FROM notifications WHERE task_id=%s", (identity,)).fetchone()
+    if says:
+        assert notice["title"] == "Wartet"
+        assert re.fullmatch(r"Zwei Wörter, Frist \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2}\.", notice["body"]), notice
+    else:
+        assert notice is None
+    task = turns(anna)[-1]
+    assert task["state"] == "waiting_approval"
+    ok(decide(anna, task, waiting(anna, task)[0]["id"], True))
+    assert texts(ben, chat)[-1] == "Um acht geht es los."
+    keep(folder(tmp_path, anna.account, identity))
+    with connection() as db:
+        db.execute("UPDATE tasks SET engine_session='ses_synthetic' WHERE id=%s", (identity,))
+    execute(identity, generation=turns(anna)[-1]["generation"])
+    assert "she allowed it" not in prompts[1] and ("ERLAUBT-TEXT" in prompts[1]) is says, prompts
+    run, = show(anna, chat)["runs"]
+    assert (run["state"], run["sent"], run["result"]) == ("completed", True, "Gesendet.")
+
+
+def finished(identity):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Gern.' WHERE id=%s", (identity,))
+
+
+def asks_after(who, chat, words, after):
+    return who.client.post(f"{CHATS}/{chat}/lumen", json=dict(key=str(uuid.uuid4()), prompt=words, after=after))
+
+
+def test_a_question_to_herself_continues_her_conversation_and_never_one_others_read(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    first = ok(asks_alone(anna, chat, "Was braucht mich?"))["task"]
+    finished(first)
+    second = ok(asks_after(anna, chat, "Und sonst?", first))["task"]
+    rows = {str(row["id"]): row for row in turns(anna)}
+    assert str(rows[second]["parent_id"]) == first
+    assert rows[second]["conversation_id"] == rows[first]["conversation_id"] and rows[second]["message_id"] is None
+    # Continued already: a new conversation, not an error and not a second branch.
+    third = ok(asks_after(anna, chat, "Noch etwas?", first))["task"]
+    assert {str(row["id"]): row for row in turns(anna)}[third]["parent_id"] is None
+    # A deleted conversation is not continued either; the question is still asked.
+    finished(third)
+    with connection() as db:
+        db.execute("UPDATE tasks SET conversation_deleted=true WHERE id=%s", (third,))
+    fourth = ok(asks_after(anna, chat, "Und jetzt?", third))["task"]
+    assert {str(row["id"]): row for row in turns(anna)}[fourth]["parent_id"] is None
+    # The answer to a question the others read along is no start for one she asks herself, and neither is a
+    # question of somebody else.
+    ok(asks(anna, chat, "@Lumen wann?"))
+    public = next(row["id"] for row in turns(anna) if row["message_id"])
+    finished(public)
+    assert asks_after(anna, chat, "Und privat?", str(public)).status_code == 422
+    assert asks_after(ben, chat, "Zeig mir das", first).status_code == 422
+
+
+def test_what_lumen_reads_says_how_her_answer_shows_the_source(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Angebot kommt Freitag."))
+    ok(asks_alone(anna, chat, "Was ist passiert?"))
+    task = claimed(turns(anna)[-1]["id"])
+    link = f"/?app=chat&chat={chat}&message=n"
+    assert link in tool_dispatch.invoke(task, "lumen_chat_read", {"chat": chat})["sources"]
+    assert "message=n" in tool_dispatch.invoke(task, "lumen_chat_read", {"query": "Angebot"})["sources"]
+    # What the messages do not say is marked as unsure, and a correction is kept in her memory.
+    said = tool_dispatch.invoke(task, "lumen_chat_read", {"chat": chat})["sources"]
+    assert "unsure" in said and "who can clear it up" in said and "lumen-memory" in said
+
+
+def test_her_yes_binds_the_message_lumen_answers_and_the_file_it_sends(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Wann kommt das Angebot?"))
+    number = show(anna, chat)["messages"][-1]["seq"]
+    plan = drive(anna, "Angebot.txt", b"Preis")
+
+    def asked(**more):
+        task = running_task(anna.account, tools_enabled=True)
+        assert tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, text="Hier ist es.", **more))["sent"] is False
+        parked(task)
+        return task, waiting(anna, task)[0]
+
+    task, row = asked(answers_number=number, file=plan["id"])
+    assert row["lines"] == [dict(label="Antwort auf", text="Ben: Wann kommt das Angebot?"), dict(label="Datei", text="Angebot.txt")]
+    assert (row["title"], row["together"], row["chat"] is not None) == ("Nachricht in „Gartenhaus“ senden?", True, True)
+    ok(decide(anna, task, row["id"], True))
+    message = show(ben, chat)["messages"][-1]
+    assert (message["text"], message["quote"]["text"], message["file"]["name"], message["lumen"]) == (
+        "Hier ist es.", "Wann kommt das Angebot?", "Angebot.txt", True)
+
+    # Somebody else's file and a number of no message do not even ask.
+    other = running_task(anna.account, tools_enabled=True)
+    foreign = drive(ben, "Bens.txt", b"x")
+    assert "nicht senden" in refused(other, "lumen_chat_write", dict(chat=chat, text="x", file=foreign["id"]))
+    assert "gibt es nicht" in refused(other, "lumen_chat_write", dict(chat=chat, text="x", answers_number=999))
+    # A file changed after she was asked: nothing goes out.
+    sent = len(texts(ben, chat))
+    late, row = asked(file=plan["id"])
+    ok(anna.client.patch(f"/api/files/{plan['id']}", json=dict(name="Neu.txt", revision=plan["revision"], trashed=False)))
+    assert decide(anna, late, row["id"], True).status_code == 404
+    assert len(texts(ben, chat)) == sent
+
+
+def test_a_message_card_asked_before_the_one_card_still_sends_with_her_yes(people):
+    """The card of before (the long title, `quote`, `file`, no lines or note) is listed with what it has and is sent as it
+    was with her yes; `chat` stays on it (the installed desktop reads it)."""
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    task = running_task(anna.account, tools_enabled=True)
+    assert tool_dispatch.invoke(task, "lumen_chat_write", dict(chat=chat, text="Bis Samstag!"))["sent"] is False
+    parked(task)
+    card, = waiting(anna, task)
+    with connection() as db:
+        db.execute("UPDATE assistant_tool_calls SET confirmation=(confirmation-'lines'-'note'-'together')||%s::jsonb WHERE id=%s",
+                   ('{"title": "Nachricht in „Gartenhaus“ senden"}', card["id"]))
+    old, = waiting(anna, task)
+    assert (old["title"], old["lines"], old["note"], old["together"], old["body"]) == (
+        "Nachricht in „Gartenhaus“ senden", [], None, False, "Bis Samstag!")
+    assert old["chat"] == chat and old["device_name"] == "Gartenhaus"
+    ok(decide(anna, task, old["id"], True))
+    assert show(ben, chat)["messages"][-1]["text"] == "Bis Samstag!"
+
+
+@pytest.mark.parametrize("peer", ["modern"], indirect=True)
+def test_where_others_read_along_no_connected_service_of_hers_is_reached(people, monkeypatch, peer, rust_server):
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    service = ok(anna.client.post("/api/services/mcp", json=dict(
+        id=str(uuid.uuid4()), revision=0, title="Synthetic MCP", url=peer["origin"] + "/mcp",
+        headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=True)))
+    seen = []
+
+    def model(turn, *_):
+        offered = list(turn["_native"].get("remote_mcp") or {})
+        seen.append((len(offered), relay(rust_server, service, turn)))
+        return "Gut."
+
+    monkeypatch.setattr(native_worker, "respond", model)
+    ok(asks(anna, chat, "@Lumen was sagt der Dienst?"))
+    execute(str(turns(anna)[-1]["id"]))
+    execute(ok(asks_alone(anna, chat, "Was sagt der Dienst?"))["task"])
+    (public, denied), (hers, reached) = seen
+    assert (public, denied) == (0, 403), "others read along: neither offered nor called"
+    assert hers == 1 and reached != 403, "with „Nur ich“ it is hers as before"
+    # A guest reading along is a reader too.
+    since = ok(anna.client.post(f"{CHATS}/{chat}/guests/preview", json=dict(name="Frau Keller")))["since"]
+    ok(anna.client.post(f"{CHATS}/{chat}/guests", json=dict(name="Frau Keller", since=since)))
+    ok(asks(anna, chat, "@Lumen und jetzt?"))
+    execute(str(turns(anna)[-1]["id"]))
+    assert seen[-1] == (0, 403), "with a guest along: neither offered nor called"

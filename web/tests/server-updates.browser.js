@@ -25,6 +25,14 @@ async page => {
  const box=page.locator('.server-updates');
  await box.getByRole('button',{name:'Zurück zu null-null',exact:true}).waitFor();
  await box.locator('.settings-row',{hasText:'Lizenz'}).getByText('AGPL-3.0',{exact:true}).waitFor();
+ // The list of changes is English as it is written, but its heading, its fold and its dates are the page's own: in the
+ // person's language, and only the entries' text is marked as English.
+ await box.getByRole('heading',{name:'Neuigkeiten',exact:true}).waitFor();
+ check(await box.locator('.update-news').first().evaluate(list=>[...list.querySelectorAll('time')].every(time=>/^\d{1,2}\. (Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember) \d{4}$/.test(time.textContent))),
+  'The dates of the changes are written in German on the German page: '+await box.locator('.update-news time').first().innerText());
+ await box.locator('summary',{hasText:'Frühere Änderungen'}).waitFor();
+ check(await box.locator('.update-news p').first().getAttribute('lang')==='en','The text of an entry is marked as English');
+ check(await box.getByRole('heading',{name:'Neuigkeiten',exact:true}).evaluate(heading=>heading.closest('[lang]').lang)==='de','The heading is not marked as English');
  await box.getByRole('button',{name:'Jetzt installieren',exact:true}).click();
  await box.getByRole('button',{name:'Sichern und installieren',exact:true}).click();
  await box.locator('[aria-current="step"]',{hasText:'Sichern'}).waitFor();
@@ -55,5 +63,14 @@ async page => {
  // Without the download there is no install button, so the way back stays.
  await page.evaluate(()=>{window.server={...window.server,downloaded:null};});
  await box.getByRole('button',{name:'Zurück zu zwei',exact:true}).waitFor({timeout:10000});
+ // The English page says the same in English, with the date the way English writes it.
+ await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
+ await page.goto(origin+'/tests/server-updates.html');
+ await page.evaluate(()=>import('/src/i18n.tsx').then(module=>module.textsReady));
+ await mount(done);
+ await box.getByRole('heading',{name:'What’s new',exact:true}).waitFor();
+ await box.locator('summary',{hasText:'Earlier changes'}).waitFor();
+ const english=await box.locator('.update-news time').first().innerText();
+ check(/^\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/.test(english),'English date: '+english);
  return 'ok';
 }

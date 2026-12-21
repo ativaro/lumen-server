@@ -998,6 +998,12 @@ pub(crate) async fn page(
     }
     value["objects"] = json!(objects);
     value["log"] = json!(rows(&mut tx, "SELECT jsonb_build_object('id',c.id,'at',c.created,'name',c.name,'state',c.state,'refused',coalesce(c.result->>'status','')='refused' OR coalesce(c.error,'') LIKE 'Leitplanke %','tool',c.source_revisions->'_remote_mcp'->>'tool','connection_id',c.source_revisions->'_remote_mcp'->>'id','system_id',CASE WHEN c.name='lumen_infrastructure_run' THEN c.arguments->>'system_id' END,'command',CASE WHEN c.name='lumen_infrastructure_run' THEN left(c.arguments->>'command',500) END,'error',CASE WHEN c.name='lumen_infrastructure_run' THEN c.error END,'http',CASE WHEN c.name='lumen_infrastructure_run' THEN c.result->'http_status' END) FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE c.actor_id=lumen_uid() AND lumen_infrastructure_run_visible(t.id) AND t.conversation_id IN (SELECT r.conversation_id FROM infrastructure_tasks i JOIN tasks r ON r.id=i.task_id WHERE i.user_id=lumen_uid()) ORDER BY c.created DESC,c.id LIMIT 40").await?);
+    // What each call is called is said here once (`tool_contract::label`); the page keeps no table of names.
+    for row in value["log"].as_array_mut().into_iter().flatten() {
+        row["label"] = json!(crate::tool_contract::label(
+            row["name"].as_str().unwrap_or_default()
+        ));
+    }
     tx.commit().await?;
     Ok(Json(value))
 }

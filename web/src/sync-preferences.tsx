@@ -32,6 +32,17 @@ export function useAccountPreferences(user?: string) {
         if (!controller.signal.aborted) window.dispatchEvent(new Event('lumen-preference-conflict'));
       } finally { busy = false; }
     }
+    // The server names times to her ("Offen bis …", the clock of a run, quiet hours) in the zone of her notification
+    // settings, UTC until she has saved them. The form shows the zone of her browser at that point; so does this, once.
+    async function keepZone() {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const row = await api<{ revision: number }>('/notifications/delivery', undefined, undefined, controller.signal);
+      if (zone && row.revision === 0) {
+        await api('/notifications/delivery', { ...row, timezone: zone }, 'PUT', controller.signal);
+        window.dispatchEvent(new Event('lumen-delivery')); // The form of the settings, if open, takes the new revision.
+      }
+    }
+    void keepZone().catch(() => {}); // Refused or offline: the form still offers it.
     void refresh(true);
     const interval = setInterval(() => void refresh(), 60000);
     window.addEventListener('lumen-language-change', changed);

@@ -1,7 +1,7 @@
 /* The card of a thing from another app, the same in a message, in "Aus Lumen" and next to the thing itself. */
 .lk-card { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 520px; margin: 6px 0 2px; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); font-size: 14px; line-height: 20px; text-align: left; }
-.panorama button.lk-card, .panorama .ch-page button.lk-card { justify-content: flex-start; min-height: 48px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 400; cursor: pointer; }
-.panorama button.lk-card:hover, .panorama .ch-page button.lk-card:hover { border-color: var(--accent); }
+.panorama :is(a, button).lk-card, .panorama .ch-page :is(a, button).lk-card { justify-content: flex-start; min-height: 48px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-weight: 400; text-decoration: none; cursor: pointer; }
+.panorama :is(a, button).lk-card:hover, .panorama .ch-page :is(a, button).lk-card:hover { border-color: var(--accent); }
 .lk-card > span:not(.lumen-symbol) { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .lk-card b { font-weight: 600; overflow-wrap: anywhere; }
 .lk-card small { color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
@@ -38,5 +38,8 @@
 /* What was made from a message. */
 .lk-made { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px; margin: 2px 8px 0; }
 .own .lk-made { justify-content: flex-end; }
-.lk-made > span, .panorama .ch-page .lk-made button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); font-size: 12px; font-weight: 400; text-align: left; overflow-wrap: anywhere; }
-.lk-made > span.locked { border-style: dashed; color: var(--muted); }
+.lk-made > span, .panorama .ch-page .lk-made :is(a, button) { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 2px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--text); font-size: 12px; font-weight: 400; text-align: left; text-decoration: none; overflow-wrap: anywhere; }
+/* A finger gets what the other buttons of this page give it, 44 px like „Neu seit …“ (chat.css); the mouse keeps 32. The lines stay as high as their row. */
+@media (pointer: coarse) { .panorama .ch-page .lk-made :is(a, button) { min-height: 44px; } }
+.lk-made > span.locked, .panorama .ch-page .lk-made a.locked, .lk-made > span:is([data-state="proposed"], [data-state="undone"], [data-state="failed"], [data-state="uncertain"]) { border-style: dashed; color: var(--muted); }
+.panorama .ch-page a.lk-card.locked, .panorama a.lk-card.locked { border-style: dashed; color: var(--muted); }

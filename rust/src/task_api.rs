@@ -489,15 +489,18 @@ pub(crate) async fn history(
     let mut tx = begin(&db, &headers, &uri).await?;
     let id: Uuid = id.parse().map_err(|_| invalid())?;
     let mut values = history_values(&mut tx, id, db.origin()).await?;
+    crate::code_runtime::history::present_turns(&mut tx, values.iter_mut().collect()).await?;
     // The same words as the full row of a task says for a turn: whether it waits for a subtask, and whether it has
     // commands on a computer, whose cards stay with that turn in the conversation.
     let ids: Vec<Uuid> = values
         .iter()
         .filter_map(|value| value["id"].as_str()?.parse().ok())
         .collect();
-    let marks: Vec<(Uuid, bool)> = sqlx::query_as(concat!(
+    let marks: Vec<(Uuid, bool, SqlJson<Value>)> = sqlx::query_as(concat!(
         "SELECT t.id,",
         task_read::waits_for_part!("t"),
+        ",",
+        task_read::outcomes!(),
         " FROM tasks t WHERE t.id=ANY($1)"
     ))
     .bind(&ids)
@@ -505,9 +508,16 @@ pub(crate) async fn history(
     .await?;
     for value in &mut values {
         let id = value["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
-        let waits = marks.iter().any(|mark| Some(mark.0) == id && mark.1);
+        let mark = marks.iter().find(|mark| Some(mark.0) == id);
         if let Some(turn) = value.as_object_mut() {
-            turn.insert("waits_for_part".into(), json!(waits));
+            turn.insert("waits_for_part".into(), json!(mark.is_some_and(|m| m.1)));
+            // Historical snapshots can outlive the original task. Only attach live, authorized outcomes.
+            turn.remove("outcomes");
+            if let Some((_, _, SqlJson(rows))) = mark
+                && rows.as_array().is_some_and(|items| !items.is_empty())
+            {
+                turn.insert("outcomes".into(), rows.clone());
+            }
         }
     }
     tx.commit().await?;
@@ -537,7 +547,7 @@ pub(crate) async fn history_values(
             "Gesprächsverlauf inzwischen geändert. Bitte neu laden.",
         ));
     }
-    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
+    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,CASE WHEN jsonb_exists(engine_trace,'woken') THEN jsonb_build_object('woken',true) END AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN jsonb_build_object('woken',true) END,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
         .bind(id).fetch_all(tx.connection()).await?;
     let mut values = rows
         .first()

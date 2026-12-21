@@ -453,7 +453,7 @@ pub(crate) fn always() -> &'static [&'static str] {
 /// unknown Infrastructure context, attachments or sources handed to a task of it, a run an
 /// external event started, a completed call of a tool that reads such content, or an answer of a remote
 /// service (also its error). A subtask knows what its run read, and its run what the subtask read. The one
-/// definition is the SQL function `lumen_run_foreign` (migration 324), the same for every reader.
+/// definition is the SQL function `lumen_run_foreign` (migration 354), the same for every reader.
 pub(crate) async fn foreign(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
     Ok(sqlx::query_scalar("SELECT lumen_run_foreign($1,$2,$3,$4)")
         .bind(task)
@@ -564,6 +564,32 @@ pub(crate) async fn foreign_here(
         .await?)
 }
 
+/// A project `p` that is surely hers: her own, shared with nobody, and no words of others written into it (354).
+const HER_PROJECT: &str = "p.owner_id=lumen_uid() AND NOT p.holds_foreign AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid())";
+
+/// Says on each listed project whether it holds what is not the person's (`reads_foreign: "content"`).
+pub(crate) async fn mark_projects(
+    tx: &mut RequestTransaction,
+    rows: &mut Value,
+) -> Result<(), ApiError> {
+    let id = |row: &Value| row["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+    let rows = rows
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let sql =
+        format!("SELECT p.id FROM project_collections p WHERE p.id=ANY($1) AND {HER_PROJECT}");
+    let hers: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(rows.iter().filter_map(|row| id(row)).collect::<Vec<_>>())
+        .fetch_all(tx.connection())
+        .await?;
+    for row in rows {
+        row["holds_foreign"] = json!(!id(row).is_some_and(|id| hers.contains(&id)));
+    }
+    Ok(())
+}
+
 /// Whether everything one finished read showed is surely the person's own: written under her name, kept where
 /// nobody else is a member, nothing taken over from a mail or another's chat message (`from_mail`), no file copied from elsewhere or transferred from anywhere but her own computer (decision 58), and of
 /// another run only one that read nothing foreign itself. Judged when it is read and written on the receipt.
@@ -634,6 +660,7 @@ pub(crate) async fn own_read(
         "lumen_project_read" => {
             pieces.extend(rows(&result["links"]).map(|row| id(&row["resource_id"])));
             pieces.extend(rows(&result["sources"]).map(|row| id(&row["id"])));
+            pieces.extend(rows(&result["project"]["web_links"]).map(|row| id(&row["id"])));
         }
         "lumen_project_tasks" => pieces.extend(rows(&result["items"]).map(|row| id(&row["id"]))),
         "lumen_project_task_read" => pieces.push(id(&arguments["item_id"])),
@@ -645,8 +672,6 @@ pub(crate) async fn own_read(
             Some("drive") => shown[1].push(arguments["from"]["id"].as_str().unwrap_or_default()),
             _ => return Ok(false),
         },
-        // A step in the house hands back what the service answered.
-        "lumen_act" => return Ok(arguments["step"]["kind"] != "household"),
         _ => {}
     }
     shown[3].extend(listed.iter().map(String::as_str));
@@ -670,11 +695,13 @@ pub(crate) async fn own_read(
                  AND NOT EXISTS(SELECT 1 FROM inbox_handoff_receipts h WHERE h.owner_id=lumen_uid() AND h.result->>'id' IN (f.id::text,f.family::text))
                  AND NOT EXISTS(SELECT 1 FROM assistant_tool_calls m WHERE m.id IN (f.id,f.family) AND m.name='lumen_files_transfer' AND coalesce(m.arguments->'from'->>'computer','')=''))=cardinality($2::uuid[])
           AND (SELECT count(*) FROM household h WHERE h.id=ANY($3) AND {entry} AND NOT lumen_chat_taken(h.id))=cardinality($3::uuid[])
-          AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND p.owner_id=lumen_uid()
-                 AND NOT EXISTS(SELECT 1 FROM project_collection_members m WHERE m.project_id=p.id AND m.user_id<>lumen_uid()))=cardinality($4::uuid[])
+          AND (SELECT count(*) FROM project_collections p WHERE p.id=ANY($4) AND {project})=cardinality($4::uuid[])
           AND (SELECT count(*) FROM tasks t WHERE t.id=ANY($5) AND t.actor_id=lumen_uid() AND {task})=cardinality($5::uuid[])
-          AND NOT EXISTS(SELECT 1 FROM unnest($6::uuid[]) s(id) LEFT JOIN project_items i ON i.id=s.id LEFT JOIN project_web_links w ON w.id=s.id WHERE {piece})",
+          AND NOT EXISTS(SELECT 1 FROM unnest($6::uuid[]) s(id) LEFT JOIN project_items i ON i.id=s.id LEFT JOIN project_web_links w ON w.id=s.id WHERE {piece}
+                 OR EXISTS(SELECT 1 FROM documents d WHERE d.id=s.id AND NOT ({document}))
+                 OR EXISTS(SELECT 1 FROM project_collections c WHERE c.id=i.project_id AND c.holds_foreign))",
         document = her_document(),
+        project = HER_PROJECT,
         piece = from_mail("s.id", "concat(i.notes,w.url)"),
         file = hers("f.data_owner"),
         entry = hers("h.data_owner"),
@@ -1049,14 +1076,11 @@ mod tests {
         ] {
             assert!(!OUTSIDE.contains(&runs), "{runs}");
         }
-        // The three that stood outside the marker before count as foreign content now.
-        for read in [
-            "lumen_inbox_rule_sources",
-            "lumen_inbox_contacts",
-            "lumen_projects_list",
-        ] {
+        // Those that stood outside the marker before count as foreign content now; the list of projects by its rows.
+        for read in ["lumen_inbox_rule_sources", "lumen_inbox_contacts"] {
             assert!(FOREIGN.contains(&read), "{read}");
         }
+        assert!(tool_contract::content("lumen_projects_list"));
         // What the computer asks narrower: `own_if` is one of two, and the computer's own answer only where a
         // call can name a computer.
         for (name, spec) in tool_contract::all() {

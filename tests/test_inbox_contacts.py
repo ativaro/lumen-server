@@ -35,7 +35,8 @@ def test_contact_tools_reuse_the_same_private_record_and_revision(drive_tools):
     client,user=account();other,stranger=account();task=running(client,user);contact=person()
     created=invoke(task,'lumen_inbox_contact_save',{'contact':contact})
     assert client.get('/api/inbox/contacts/'+created['id']).json()['name']==contact['name']
-    found=invoke(task,'lumen_inbox_contacts',{'search':'Mara'})
+    # What a run reads of contacts may hold what others wrote: a run that only saves is another run.
+    found=invoke(running(client,user),'lumen_inbox_contacts',{'search':'Mara'})
     assert found['items'][0]['id']==created['id']
     updated={k:v for k,v in created.items() if k!='url'};updated.update(name='Mara Updated',favorite=True)
     result=invoke(task,'lumen_inbox_contact_save',{'contact':updated})

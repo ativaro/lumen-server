@@ -853,7 +853,7 @@ pub(crate) async fn clock_preview(
         .await?;
     let body: ClockPreview = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.timezone.chars().count() > 80
-        || !(15..=525600).contains(&body.minutes)
+        || !(1..=525600).contains(&body.minutes)
         || body.cron.chars().count() > 100
         || body.clock.as_ref().is_some_and(|v| !v.is_object())
     {

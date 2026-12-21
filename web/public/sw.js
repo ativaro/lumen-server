@@ -3,7 +3,7 @@
 const name='lumen-app-v1';
 // Built files carry their content in their name; these few do not.
 const built=path=>/^\/assets\/[a-zA-Z0-9_.-]+$/.test(path);
-const fixed=path=>/^\/(app-icons\/[a-z]+\/[a-z0-9-]+\.svg|lumen-[a-z-]+\.(css|png)|alpenlicht\.png|recorder\.js)$/.test(path);
+const fixed=path=>/^\/(app-icons\/[a-z]+\/[a-z0-9-]+\.svg|lumen-[a-z-]+\.(css|png|js)|alpenlicht\.png|recorder\.js)$/.test(path);
 const pages=['/','/inbox-offline.html','/inbox-message.html'];
 async function get(path){const value=await fetch(path,{cache:'no-cache',credentials:'omit'});if(!value.ok||value.redirected)throw Error('Offline-Datei nicht verfügbar.');return value;}
 async function prepare(loaded){
@@ -11,7 +11,8 @@ async function prepare(loaded){
  for(const entry of Object.values(manifest))for(const file of [entry.file,...entry.css||[],...entry.assets||[]]){if(!built('/'+file))throw Error('Ungültige Offline-Datei.');files.add('/'+file);}
  const cache=await caches.open(name);
  for(const path of files)if(!await cache.match(path))await cache.put(path,await get(path));
- for(const address of loaded){const url=new URL(address,self.location.origin),key=url.pathname+url.search;if(url.origin===self.location.origin&&fixed(url.pathname)&&!await cache.match(key))await cache.put(key,await get(key));}
+ // The page's start script is always kept: the page waits for it before its own code runs.
+ for(const address of [...loaded,'/lumen-start.js']){const url=new URL(address,self.location.origin),key=url.pathname+url.search;if(url.origin===self.location.origin&&fixed(url.pathname)&&!await cache.match(key))await cache.put(key,await get(key));}
  // The pages only once everything they load is there. A failed update keeps the old working ones.
  const entries=await Promise.all(pages.map(get));
  for(const[at,path]of pages.entries())await cache.put(path,entries[at]);

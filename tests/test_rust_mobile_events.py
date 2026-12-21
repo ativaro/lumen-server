@@ -23,7 +23,7 @@ def decode(raw):
 # Grant order of the mobile catalogue; a fully granted test device sees all of them.
 AREAS = ["notes", "memory", "memory_sync", "drive", "drive_sharing", "photos", "vault_sync", "tasks", "artifacts",
          "projects", "code", "notifications", "translate", "media", "services", "inbox", "household", "backup",
-         "device_control"]
+         "device_control", "chat"]
 
 
 def invalidate(identity, kind, area, resource):

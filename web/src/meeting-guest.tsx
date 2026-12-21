@@ -1,6 +1,7 @@
 // What a guest link opens (/gast#key): no account and no sign-in, this one meeting and nothing else of Lumen.
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api } from "./api";
+import { GuestChat } from "./chat-guests";
 import { locale, tr } from "./i18n";
 import { Loading } from "./loading";
 import "./meeting.css";
@@ -9,14 +10,19 @@ const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: mo
 
 export function Guest() {
   const key = location.hash.slice(1);
-  const [found, setFound] = useState<{ title: string; by: string; starts: string | null }>();
+  // A key of three parts lets into a chat, one of two into a single meeting.
+  return key.split(".").length === 3 ? <GuestChat guestKey={key} /> : <MeetingGuest meetingKey={key} />;
+}
+
+function MeetingGuest({ meetingKey: key }: { meetingKey: string }) {
+  const [found, setFound] = useState<{ title: string; by: string; starts: string | null; script: boolean }>();
   const [refused, setRefused] = useState<Error & { status?: number }>();
   useEffect(() => { void api<NonNullable<typeof found>>("/meetings/guest", { key }).then(setFound, setRefused); }, [key]);
   if (found) {
     const title = found.title || tr("Besprechung");
     const starts = found.starts && new Date(found.starts).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
     return <main className="mt-page"><Suspense fallback={<Loading />}>
-      <MeetingRoom title={title} invite={{ heading: tr("{0} lädt dich ein").replace("{0}", () => found.by), detail: [title, starts].filter(Boolean).join(" · ") }}
+      <MeetingRoom title={title} scripted={found.script} invite={{ heading: tr("{0} lädt dich ein").replace("{0}", () => found.by), detail: [title, starts].filter(Boolean).join(" · ") }}
         enter={name => api("/meetings/guest/join", { key, name })} />
     </Suspense></main>;
   }

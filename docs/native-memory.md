@@ -3,11 +3,8 @@
 Dieses Dokument beschreibt den Quellvertrag vom 22.10.2026 für den nativen
 Standardpfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
 als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneute
-Live-Modellabnahme des aktuellen Account-Kandidaten. Der nachgelagerte native
-Lerner vom 13.10.2026 wird unabhängig davon durch die persönlichen Lernschalter
-gesteuert; siehe [Server-Lernen](memory/learning.md).
-Der native Pfad ist der einzige Weg normaler Assistant-Aufträge mit Werkzeugen: Es gibt keinen
-Schalter und keine strukturierte Ersatzausführung mehr (Stufe „Entscheidungsschleife“, 01.12.2026).
+Live-Modellabnahme. Die persönlichen Schalter sind unter [Server-Lernen](memory/learning.md) beschrieben.
+Der native Pfad ist der einzige Weg normaler Assistant-Aufträge mit Werkzeugen.
 Der historische Name dieses Dokuments beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
 
 ## Ablauf und Einbauorte
@@ -35,9 +32,7 @@ Ausführung erneut. Code-Dateiwerkzeuge erscheinen nicht außerhalb ihres
 vorhandenen privaten Code-Auftrags. Dies behauptet keine Verfügbarkeit aller
 lokalen Desktop-Werkzeuge auf dem Server. Vault-Anfragen
 übernehmen keine Zugangswerte ins Modell und benötigen ihren eigenen expliziten
-Freigabeschritt. Der nachgelagerte Lerner erhält stattdessen nur seine zwei
-Werkzeuge für Lernkontext und Kandidatenabgabe.
-
+Erlaubnisschritt.
 Ein serverseitig erzeugter Zugang bindet die Verbindung an genau Auftrag,
 Generation und Konto. Das interne Speicherziel des Auftrags dient der bestehenden
 Zugriffs- und Empfängerprüfung; es ist kein globaler Produktkontext und kein
@@ -54,23 +49,12 @@ gesperrt. Diese engere Grenze ist ab Landlock ABI 6 möglich und wurde auf dem
 Talos-Kernel mit ABI 7 geprüft; die früher breite Socketpaar-Freigabe benötigte ABI 9.
 Bestehende und Offline-Pfade behalten ihre vollständige Socketpaar-Sperre.
 
-`rust/src/tool_dispatch.rs` und `rust/src/proposal_api.rs` verwenden die vorhandenen
-Fachrechte und Aufrufbelege. Korrekturen nehmen die bestehende Erinnerungs-ID samt
-Revision an. Die Vorschau speichert den vorherigen Inhalt und seine Herkunft;
-die Bestätigung aktualisiert genau diesen Eintrag und verweist auf den neuen
-Quellauftrag. Doppelte Bestätigung, konkurrierende Änderung oder entzogene Freigabe
-verhindern die Übernahme. Ein unklarer Schreibausgang stoppt den Lauf und seine
-automatische Wiederholung.
+Die Gedächtniswerkzeuge in `rust/src/memory_tool.rs` prüfen das Ziel und die Rechte im aktuellen Lauf.
+Sie verwenden dieselbe Prüfung und denselben Schreibvorgang wie bereits erlaubte Vorschläge.
+Bei einer Korrektur ist die erwartete Revision erforderlich. Unter der Antwort zeigt das Web
+die noch gültige Änderung mit „Zurücknehmen“. Eine zwischenzeitliche Änderung hat Vorrang.
 
-`web/src/proposals.tsx` zeigt diese Änderung als „Erinnerung aktualisieren“ (bei einer
-Anleitung „Anleitung ändern“, eine neue als „Anleitung speichern“) mit
-vorherigem und vorgeschlagenem Inhalt. Nur „Einmal erlauben“ speichert sie. Dieselbe
-Karte steht am Auftrag und, für alle offenen Merkvorschläge der Person, im Dialog
-„Erinnerungen prüfen“ (`GET /api/memory/review`). Jeder Vorschlag, auch zu einer Notiz,
-wartet sieben Tage.
-Ein neuer Lauf liest die bestätigte Fassung erneut über das Werkzeug.
-Auch die nachgelagerte Lernprüfung legt nur Vorschläge vor. Erst wenn die Person
-eine Korrektur erlaubt, ändert sich die gespeicherte Erinnerung.
+Für alte Vorschläge gelten weiterhin die bisherigen Rechte und die Frist von sieben Tagen.
 Erreicht ein Ziel mehr Leser als das Gespräch,
 bleibt der Vorschlag manuell und zeigt einen Veröffentlichungshinweis. Eine erst
 nach Erstellung erweiterte Leserschaft einer unmarkierten Vorschau verlangt einen
@@ -79,17 +63,17 @@ neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weiterg
 ## Kontext und Cache
 
 Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
-Auftragsdaten getrennt. Jeder Lauf bekommt beim Start die Erinnerungen, die zu seinem
+Auftragsdaten getrennt. Jeder Lauf bekommt beim Start die Gedächtnis-Einträge, die zu seinem
 Auftrag passen (höchstens sechs, zusammen höchstens 12 000 Zeichen, `MEMORY_CHARS` in
-`rust/src/taskexec.rs`; je Erinnerung ihr Text bis 1 900 Zeichen, nicht der Ausschnitt des
+`rust/src/taskexec.rs`; je Gedächtnis-Eintrag sein Text bis 1 900 Zeichen, nicht der Ausschnitt des
 Suchmodells), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
-wird nichts. Eine Anleitung ist eine Erinnerung der Art `solution`
+wird nichts. Eine Anleitung ist ein Gedächtnis-Eintrag der Art `solution`
 ([Server-Lernen](memory/learning.md#eigene-anleitungen)). Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
 Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen
-und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebene Erinnerungen
+und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebene Gedächtnis-Einträge
 zählen nicht als gelesenes Privates (außer einer, die selbst Fremdes enthält): Ein Lauf ohne Zuschauer
-behält mit ihnen und Fremdem seine Dienste und das Netz ([Handeln](acts.md)); mitgegebene Notizen zählen. Eine nur geänderte
-Erinnerung beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
+behält mit ihnen und Fremdem seine Dienste und das Netz ([Handeln](acts.md)); mitgegebene Notizen zählen. Ein nur geänderter
+Gedächtnis-Eintrag beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
 auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde, und der Auftrag sagt das und
 dass ein neues Gespräch beginnt (`MEMORY_GONE`). Notizen bekommt nur ein Lauf
 ohne Werkzeuge mit; die anderen suchen sie selbst.
@@ -166,9 +150,9 @@ Mit OpenCode 1.18.34 und der vorhandenen Ollama-Cloud-Verbindung
 `ollama/deepseek-v4.1-flash` bestand der Live-Test in 15,47 Sekunden auf Landlock
 ABI 10. Beide Läufe luden den Skill erfolgreich über das native Werkzeug.
 Der erste Lauf las die bestätigte Reisepräferenz und erstellte die Korrektur
-„Bus → Zug“ für genau ihre bestehende ID. Bis zur Vorschauübernahme blieb die
-Erinnerung unverändert. Ein neuer Engine-Prozess und eine neue Sitzung lasen
-anschließend „Zug“; es blieb genau eine Erinnerung. Zugang und private
+„Bus → Zug“ für genau ihre bestehende ID. Bis zur Vorschauübernahme blieb der
+Gedächtnis-Eintrag unverändert. Ein neuer Engine-Prozess und eine neue Sitzung lasen
+anschließend „Zug“; es blieb genau ein Gedächtnis-Eintrag. Zugang und private
 Engine-Profile wurden am Laufende entfernt. Ausschließlich synthetische Daten
 wurden verwendet; die produktive Anbieterkonfiguration wurde nur gelesen.
 
@@ -207,7 +191,7 @@ eigener KV-Cache und keine automatische Ausweitung auf andere Apps oder Rechte.
 ## Verwendung der serverseitigen Bedeutungssuche
 
 `memory_retrieval.documents()` führt KI-Suchen nach freigegebenen Notizen und
-bestätigten Erinnerungen zusammen. `assistant_tools.lumen_notes_search` und
+bestätigten Gedächtnis-Einträgen zusammen. `assistant_tools.lumen_notes_search` und
 `lumen_memory_list` verwenden sie über native Werkzeuge, MCP-Serverkatalog und
 mobile Aufträge. Der strukturierte Worker-Recall verwendet denselben Adapter,
 wie auch `/bridge/knowledge-context` für gekoppelte Desktops. Leere Anfragen

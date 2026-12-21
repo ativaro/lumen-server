@@ -102,7 +102,7 @@ async (page, screenshot) => {
     const task = /^\/tasks\/([^/]+)(\/tools|\/proposals|\/cancel)?$/.exec(path);
     if (task && tasks.has(task[1])) {
       const row = tasks.get(task[1]), done = row.state === "completed";
-      if (task[2] === "/tools") return send([{id: "s1", name: "lumen_notes_read", state: "completed", error: null}, {id: "s2", name: "lumen_notes_propose_edit", state: done ? "completed" : "started", error: null}]);
+      if (task[2] === "/tools") return send([{id: "s1", name: "lumen_notes_read", label: "Notiz lesen", state: "completed", error: null}, {id: "s2", name: "lumen_notes_propose_edit", label: "Notizänderung vorbereiten", state: done ? "completed" : "started", error: null}]);
       if (task[2] === "/proposals") return send(done ? [proposals.get(row.id)] : []);
       if (++row.polls >= 2) Object.assign(row, {state: "completed", result: "Ich habe eine kurze Zusammenfassung vorangestellt. Bitte prüfe den Vorschlag.", revision: 2});
       return send(row);
@@ -250,10 +250,10 @@ async (page, screenshot) => {
   assert(source.body.startsWith("## Heute wichtig") && await sheet.getByText("Wartet auf deine Erlaubnis").isVisible(), "Nothing changes before the user agrees");
   if (screenshot) await screenshot("lumen-vorschlag");
   await sheet.getByRole("button", {name: "Einmal erlauben"}).click();
-  await sheet.getByRole("button", {name: "Änderung rückgängig machen"}).waitFor();
+  await sheet.getByRole("button", {name: "Änderung zurücknehmen"}).waitFor();
   await page.locator(".note-rich-text").getByText("Kurz gesagt").waitFor();
-  await sheet.getByRole("button", {name: "Änderung rückgängig machen"}).click();
-  await sheet.getByText("Rückgängig gemacht").waitFor();
+  await sheet.getByRole("button", {name: "Änderung zurücknehmen"}).click();
+  await sheet.getByText("Zurückgenommen").waitFor();
   await page.locator(".note-rich-text").getByText("Kurz gesagt").waitFor({state: "detached"});
   await page.keyboard.press("Escape");
   await sheet.waitFor({state: "detached"});

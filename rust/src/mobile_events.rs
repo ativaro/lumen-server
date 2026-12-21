@@ -1,4 +1,4 @@
-//! Opaque invalidations for the currently granted mobile areas, never event payloads.
+//! Opaque invalidations for the areas a device currently holds, never event payloads.
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -41,8 +41,10 @@ const AREAS: &[&str] = &[
     "household",
     "backup",
     "device_control",
+    "chat",
 ];
 const KINDS: &[&str] = &[
+    "chat.changed",
     "document.changed",
     "document.deleted",
     "collection.renamed",
@@ -90,14 +92,29 @@ fn file_area(row: &Value) -> &'static str {
     }
 }
 
+/// Who follows: the app on the phone and an app window of Lumen Desktop with their session, or the paired computer
+/// itself with its device token.
+#[derive(Clone, Copy)]
+enum Door {
+    Mobile,
+    Desktop,
+    Bridge,
+}
+
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
-    desktop: bool,
+    door: Door,
 ) -> Result<(RequestTransaction, i32), ApiError> {
-    let mut tx = db.begin(headers, &Method::GET, Scope::Profile).await?;
-    let id = match (&tx.session.device, desktop) {
-        (Device::Mobile(id), false) | (Device::Desktop { id, .. }, true) => *id,
+    let mut tx = match door {
+        // The right that also reads what such an event announces (`/bridge/notifications`).
+        Door::Bridge => db.begin_device(headers, "notifications").await?,
+        _ => db.begin(headers, &Method::GET, Scope::Profile).await?,
+    };
+    let id = match (&tx.session.device, door) {
+        (Device::Mobile(id), Door::Mobile)
+        | (Device::Desktop { id, .. }, Door::Desktop)
+        | (Device::Paired(id), Door::Bridge) => *id,
         _ => {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -261,6 +278,14 @@ async fn resource(tx: &mut RequestTransaction, row: &Value) -> Result<Option<Val
             visible.then_some("notifications")
         }
         ("notification.settings", _) => Some("notifications"),
+        // Row security answers only members: who left or was removed hears nothing of the chat any more.
+        ("chat.changed", Some(id)) => {
+            let member: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chats WHERE id=$1)")
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await?;
+            member.then_some("chat")
+        }
         ("inbox.changed", Some(id)) => {
             let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_accounts WHERE id=$1 AND user_id=lumen_uid() AND NOT revoked)")
                 .bind(id).fetch_one(tx.connection()).await?;
@@ -357,9 +382,9 @@ async fn batch(
     (from, known): (i64, Vec<i64>),
     revision: Option<i32>,
     previous: Option<&Vec<String>>,
-    desktop: bool,
+    door: Door,
 ) -> Result<Batch, ApiError> {
-    let (mut tx, current) = begin(db, headers, desktop).await?;
+    let (mut tx, current) = begin(db, headers, door).await?;
     if revision.is_some_and(|r| r != current) {
         return Ok(Batch {
             revision: current,
@@ -489,15 +514,19 @@ struct Stream {
     spoke: Instant,
     follow: Follow,
     unsent: Vec<i64>,
-    desktop: bool,
+    door: Door,
 }
 pub(crate) async fn stream(
     State(db): State<Database>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let desktop = uri.path() == "/api/desktop/events/stream";
-    let tx = begin(&db, &headers, desktop).await?.0;
+    let door = match uri.path() {
+        "/api/desktop/events/stream" => Door::Desktop,
+        "/bridge/events/stream" => Door::Bridge,
+        _ => Door::Mobile,
+    };
+    let tx = begin(&db, &headers, door).await?.0;
     let account = tx.session.id;
     tx.commit().await?;
     let Query(params) =
@@ -537,7 +566,7 @@ pub(crate) async fn stream(
         spoke: Instant::now(),
         follow,
         unsent: Vec::new(),
-        desktop,
+        door,
     };
     let stream = futures_util::stream::unfold(state, |mut s| async move {
         if s.done {
@@ -587,7 +616,7 @@ pub(crate) async fn stream(
                 look,
                 s.revision,
                 s.scope.as_ref(),
-                s.desktop,
+                s.door,
             )
             .await
             {

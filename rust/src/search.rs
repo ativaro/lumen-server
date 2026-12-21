@@ -5,7 +5,7 @@
 //! This HTTP route accepts browser sessions only; it never contacts a mail or calendar provider.
 
 use crate::{
-    access::{Database, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
     chat, chat_links,
 };
@@ -69,7 +69,14 @@ pub(crate) async fn search(
 ) -> Result<Json<Value>, ApiError> {
     // The session is judged before the question: a paired device learns nothing about it.
     let mut tx = db.begin(&headers, &Method::GET, Scope::Profile).await?;
-    crate::code_content_preferences::browser(&tx)?;
+    // A phone or a chat window with the right "chat" searches chats, and nothing else.
+    let device = matches!(
+        tx.session.device,
+        Device::Mobile(_) | Device::Desktop { .. }
+    ) && tx.session.capabilities.iter().any(|v| v == "chat");
+    if !device {
+        crate::code_content_preferences::browser(&tx)?;
+    }
     let Query(mut asked) = Query::<Asked>::try_from_uri(&uri).map_err(|_| invalid())?;
     asked.q = asked.q.trim().to_owned();
     for at in [&mut asked.from, &mut asked.to].into_iter().flatten() {
@@ -94,7 +101,7 @@ pub(crate) async fn search(
     }
     let apps: Vec<&str> = APPS
         .into_iter()
-        .filter(|app| named.contains(app) && (!only_chats || *app == "chat"))
+        .filter(|app| named.contains(app) && (!(only_chats || device) || *app == "chat"))
         .collect();
     if asked.before.is_some_and(|at| at < 0 || apps.len() != 1) {
         return Err(invalid());

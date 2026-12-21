@@ -21,6 +21,10 @@ Mitteilungen, die Ruhezeit und das persönliche Push-Opt-in bleiben maßgeblich.
 Geänderte/gelöschte Termine und entzogene Rechte lösen keine alten Hinweise aus.
 Historische Meldungen werden dafür nicht umgeschrieben.
 
+Eine für eine Zeit angesetzte Chat-Besprechung legt für jedes Chat-Mitglied einen Termin in den eigenen Kalender
+(`_meeting` in der Nutzlast, ausgegeben als `meeting`, Erinnerung eine Minute vorher; siehe Besprechungen in `apps.md`).
+Er ist ein gewöhnlicher Termin und lässt sich ändern und löschen; die Absage der Besprechung nimmt ihn in den Papierkorb.
+
 Teilnehmende allein versenden nichts. ICS-Vorschau und Einladungsentwürfe nutzen
 vorhandene Kontakte/Inbox und erhalten Original-UID, Organisator und Sequenz.
 Gesendet wird ausschließlich nach eigener Freigabe der konkreten Nachricht;

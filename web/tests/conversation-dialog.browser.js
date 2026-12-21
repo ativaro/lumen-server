@@ -10,7 +10,10 @@ async page => {
   let task = { id, conversation_id: id, title: 'Ein klarer Überblick', conversation_title: 'Ein klarer Überblick',
     prompt: 'Welche Aufgaben sind heute wichtig?', result: 'Ich prüfe deine Aufgaben.', kind: 'assistant', state: 'running',
     error: null, can_write: true, revision: 1, created: '2026-10-22T10:24:00Z', attachments: [] };
-  let tools = [{ id: 'step-1', name: 'lumen_tasks_list', state: 'started', error: null }];
+  let tools = [{ id: 'step-1', name: 'lumen_tasks_list', label: 'Aufträge prüfen', state: 'started', error: null }];
+  const memory = { id: '60000000-0000-4000-8000-000000000001', title: 'Reisevorlieben', revision: 1 };
+  const correction = { ...memory, title: 'Korrektur', revision: 3, id: '60000000-0000-4000-8000-000000000002', undo: '70000000-0000-4000-8000-000000000002' };
+  let forgotten = false, restored = false;
   let holdCancel = false, releaseCancel;
   page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.dismiss(); });
@@ -18,6 +21,18 @@ async page => {
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const send = json => route.fulfill({ json });
+    if (path === '/api/tasks/' + id + '/sources') {
+      return send({ items: [], unavailable: 0, remembered: task.state === 'completed' ? [ ...(!forgotten ? [memory] : []), ...(!restored ? [correction] : []) ] : [] });
+    }
+    if (path === '/api/proposals/' + correction.undo + '/undo' && request.method() === 'POST') {
+      restored = true;
+      return send({ ok: true });
+    }
+    if (path === '/api/documents/' + memory.id && request.method() === 'DELETE') {
+      assert(new URL(request.url()).search === '?revision=1', 'Undo must forget only the displayed version');
+      forgotten = true;
+      return send({ok: true});
+    }
     if (!['GET', 'HEAD'].includes(request.method())) writes.push({ path, body: request.postDataJSON() });
     if (path === '/api/me') return send({ user: { id: '30000000-0000-4000-8000-000000000001', name: 'Lumen QA', email: 'fixture@example.test', csrf: 'synthetic', admin: false }, can_create: true });
     if(path==='/api/files/'+file)return send({id:file,name:'Prüfquelle.md',mime:'text/markdown',version:1,size:30});
@@ -31,6 +46,7 @@ async page => {
       assert(['completed', 'failed', 'cancelled', 'interrupted'].includes(task.state), 'Follow-up requires a terminal parent');
       task = { ...task, prompt: request.postDataJSON().prompt, result: '', state: 'running', revision: task.revision + 1 }; return send(task);
     }
+    if (path === '/api/acts') return send([]);
     if (path === '/api/tasks') return send([task]);
     if (path === '/api/tasks/' + id) return send(task);
     if (path.endsWith('/tools')) return send(tools);
@@ -61,6 +77,18 @@ async page => {
   assert(await input.inputValue() === 'Mein Entwurf', 'Streaming refresh must preserve the draft');
   await page.locator('.conversation-message--assistant table').waitFor();
   assert(await page.locator('.conversation-message--assistant input[type=checkbox]').count() === 2, 'Rich answer rendering lost');
+  const remembered = page.getByRole('link', { name: 'Gemerkt: Reisevorlieben' });
+  await remembered.waitFor();
+  assert(await remembered.getAttribute('href') === '?app=memory&document=' + memory.id, 'Open the saved memory');
+  assert(!await page.getByText('Einmal erlauben', { exact: true }).count(), 'No approval for a saved memory');
+  const change = page.getByRole('link', { name: 'Gemerkt: Korrektur' });
+  await change.waitFor();
+  await page.locator('.conversation-memory').filter({has: change}).getByRole('button', {name:'Zurücknehmen'}).click();
+  await page.locator('.conversation-memory').filter({has: remembered}).getByRole('button', {name:'Zurücknehmen'}).waitFor();
+  assert(restored && !forgotten, 'Undo a correction must not delete a memory');
+  await page.locator('.conversation-memory').filter({has: remembered}).getByRole('button', { name: 'Zurücknehmen' }).click();
+  await remembered.waitFor({state:'detached'});
+  assert(forgotten, 'Undo used the existing forget route');
   await page.getByRole('button', { name: 'Antwort kopieren', exact: true }).click();
   await page.getByRole('button', { name: 'Kopiert', exact: true }).waitFor();
   const more = page.locator('.conversation-more');

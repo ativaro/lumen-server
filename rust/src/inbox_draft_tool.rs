@@ -166,6 +166,10 @@ pub(crate) async fn create(
     let mut value = crate::inbox_drafts::public(row, true)?;
     value["created"] = json!(created);
     value["url"] = json!(format!("/?app=inbox&area=mail&draft={id}"));
+    // A new draft of a run about a message leads back to it, like what a step made.
+    if let (true, Some(task)) = (created, call.task_id()) {
+        crate::chat_links::made_in_run(&mut call.request, task, "mail_draft", id).await?;
+    }
     call.finish().await?;
     Ok(value)
 }

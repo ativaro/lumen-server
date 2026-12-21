@@ -12,11 +12,19 @@ import pytest
 from psycopg.types.json import Jsonb
 
 import native_worker
+import tool_dispatch
 from database import connection
 from test_auth import account
 from test_inbox import setup
+from test_projects import collection
+from test_tool_rights import notes, routine_task
 
-AREAS = ["household", "mail", "calendar", "tasks", "notes", "files"]
+AREAS = ["mail", "calendar", "tasks", "notes", "files", "household"]
+
+
+def call(title, body="x"):
+    """The step of a held `lumen_notes_create`, as `acts::tool_step` stores it."""
+    return dict(kind="tool", tool="lumen_notes_create", arguments=dict(title=title, body=body), back="note")
 
 
 def stored_step(user, kind, area, step, title="Schritt", state="proposed", asked=True):
@@ -47,6 +55,7 @@ def test_levels_start_at_confirm_and_only_the_person_sets_them():
     # A stale revision, the calendar without asking, an unknown area or level change nothing.
     for body in (dict(revision=0, levels=dict(tasks="read")), dict(revision=1, levels=dict(calendar="unasked")),
                  dict(revision=1, levels=dict(payments="unasked")), dict(revision=1, levels=dict(tasks="always")),
+                 dict(revision=1, levels=dict(household="unasked")),  # nothing in the house can be taken back: at most „mit Erlaubnis ändern“
                  dict(revision=1, levels=dict(tasks="read"), extra=True)):
         assert client.put("/api/acts/levels", json=body).status_code in (409, 422), body
     assert client.put("/api/acts/levels", json=dict(revision=1, house_service=str(uuid4()))).status_code == 404
@@ -63,18 +72,99 @@ def test_levels_start_at_confirm_and_only_the_person_sets_them():
     assert client.put("/api/acts/levels", json=dict(revision=3, autonomous=False)).json()["autonomous"] is False
 
 
-def test_a_yes_takes_exactly_the_stored_step_and_zuruecknehmen_restores_the_old_state():
+def test_the_steps_come_in_pages_with_no_ceiling_and_an_old_step_that_waits_is_always_there():
     client, user = account()
-    note = stored_step(user, "note", "notes", dict(kind="note", title="Zählertausch", body="Donnerstag 10 Uhr"), "Notiz „Zählertausch“ anlegen")
-    assert notice(user, note) is None
+    waiting = stored_step(user, "tool", "notes", call("Alt"), "Alt")
+    with connection() as db:
+        db.execute("UPDATE acts SET created=now()-interval '3 days' WHERE id=%s", (waiting,))
+    made = [stored_step(user, "tool", "notes", call(f"N{index}"), f"Notiz {index}", state="declined") for index in range(75)]
+    with connection() as db:
+        for index, identity in enumerate(made):
+            db.execute("UPDATE acts SET created=now()-interval '1 day'+%s*interval '1 minute' WHERE id=%s", (index, identity))
+
+    def listed(query=""):
+        answer = client.get("/api/acts" + query)
+        assert answer.status_code == 200, answer.text
+        return [row["id"] for row in answer.json()]
+
+    # The first page as it was: the newest fifty, and what waits for her yes besides, however old.
+    first = listed()
+    assert first[:50] == [str(identity) for identity in reversed(made[25:])] and first[50:] == [str(waiting)]
+    # More on request, up to everything there is: nothing cuts the history.
+    assert len(listed("?limit=60")) == 61 and listed("?limit=60")[:60] == [str(identity) for identity in reversed(made[15:])]
+    assert listed("?limit=75") == [str(identity) for identity in reversed(made)] + [str(waiting)]
+    assert listed("?limit=5000") == listed("?limit=76")
+    assert len(listed("?limit=1")) == 2
+    assert client.get("/api/acts?limit=many").status_code == 400
+
+
+def test_the_app_reads_the_title_and_the_reasons_of_a_step_in_the_language_of_the_device():
+    client, user = account()
+    identity = uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO acts(id,user_id,kind,area,title,why,step,asked,state) VALUES(%s,%s,'tool','notes','Änderung von Lumen',%s,%s,true,'declined')",
+                   (identity, user["id"], Jsonb(["Alle Mitteilungen warten bis dahin.", "Mail von 11:31"]), Jsonb(call("Haus", "Alle Mitteilungen warten bis dahin."))))
+    phone = {"User-Agent": "LumenMobile/53 CFNetwork/1600 Darwin/25.0", "Accept-Language": "en-GB,en;q=0.9"}
+    german, english = client.get("/api/acts").json(), client.get("/api/acts", headers=phone).json()
+    assert (german[0]["title"], german[0]["why"][0]) == ("Änderung von Lumen", "Alle Mitteilungen warten bis dahin.")
+    assert (english[0]["title"], english[0]["why"]) == ("Change by Lumen", ["All notices wait until then.", "Mail von 11:31"])
+    # The words inside the step are hers or the model's: they stay.
+    assert english[0]["step"] == german[0]["step"]
+    assert client.get("/api/acts", headers=phone | {"Accept-Language": "de-CH"}).json() == german
+
+
+def test_the_history_names_what_a_step_pointed_at_as_it_was_called_then():
+    client, user = account()
+    project = collection(client, "Haus")
+    where = dict(project_id=project["id"], title="Dach prüfen")
+    waiting = held(client, user, "lumen_project_task_create", where)
+    before = stored_step(user, "tool", "tasks", dict(kind="tool", tool="lumen_project_task_create", arguments=where, back="project_task"), "Änderung von Lumen", state="done")
+
+    def names(step):
+        return next(row for row in client.get("/api/acts").json() if row["id"] == str(step))["names"]
+
+    def rename(title):
+        # A task laid into the project moved its revision too: rename from what the list says.
+        now = next(row for row in client.get("/api/project-collections").json()["items"] if row["id"] == project["id"])
+        renamed = client.put(f"/api/project-collections/{project['id']}", json=dict(revision=now["revision"], title=title, notes="", archived=False))
+        assert renamed.status_code == 200, renamed.text
+
+    assert names(waiting) == names(before) == {project["id"]: "Haus"}
+    # While the step waits the card says what the project is called now.
+    rename("Haus am See")
+    assert names(waiting) == {project["id"]: "Haus am See"}
+    decided = client.post(f"/api/acts/{waiting}/decision", json=dict(allow=True))
+    assert decided.status_code == 200 and decided.json()["state"] == "done" and "names" not in decided.json(), decided.text
+    # After her yes the history keeps the name of then; a step of before this has none stored and shows today's.
+    rename("Neubau")
+    assert names(waiting) == {project["id"]: "Haus am See"}
+    assert names(before) == {project["id"]: "Neubau"}
+
+
+def held(client, user, name, arguments):
+    """A change of a run nobody watches at the level „mit Erlaubnis ändern“ (the start): its call waits as it was made, and the
+    receipt is the row the person decides on."""
+    told = tool_dispatch.invoke(routine_task(client, user), name, arguments)
+    assert told["done"] is False and told["act"], told
+    return told["act"]
+
+
+def test_a_yes_takes_exactly_the_stored_call_and_zuruecknehmen_restores_the_old_state():
+    client, user = account()
+    note = held(client, user, "lumen_notes_create", dict(title="Zählertausch", body="Donnerstag 10 Uhr"))
+    with connection() as db:
+        row = db.execute("SELECT kind,area,title,step,asked FROM acts WHERE id=%s", (note,)).fetchone()
+    assert (row["kind"], row["area"], row["asked"]) == ("tool", "notes", True)
+    assert row["step"] == dict(kind="tool", tool="lumen_notes_create", arguments=dict(title="Zählertausch", body="Donnerstag 10 Uhr"), back="note")
+    assert notice(user, note)["resolved"] is False
+    assert notes(user, "Zählertausch") == 0
     taken = client.post(f"/api/acts/{note}/decision", json=dict(allow=True))
     assert taken.status_code == 200, taken.text
     assert taken.json()["state"] == "done" and "undo" not in taken.json()
-    document = taken.json()["result"]["note"]
+    document = taken.json()["result"]["id"]
     with connection() as db:
-        row = db.execute("SELECT title,body,note_path,deleted FROM documents WHERE id=%s", (document,)).fetchone()
+        row = db.execute("SELECT title,body,deleted FROM documents WHERE id=%s", (document,)).fetchone()
     assert row["title"] == "Zählertausch" and row["body"] == "Donnerstag 10 Uhr" and not row["deleted"]
-    assert "Von Lumen" in (row["note_path"] or "")
     told = notice(user, note)
     assert told["kind"] == "result" and told["body"] == "Mit deiner Erlaubnis erledigt." and told["origin"]["kind"] == "act"
     assert told["read"] and told["resolved"]
@@ -84,18 +174,19 @@ def test_a_yes_takes_exactly_the_stored_step_and_zuruecknehmen_restores_the_old_
     assert back.json()["state"] == "undone"
     with connection() as db:
         assert db.execute("SELECT deleted FROM documents WHERE id=%s", (document,)).fetchone()["deleted"]
-    assert notice(user, note)["title"] == "Zurückgenommen: Notiz „Zählertausch“ anlegen"
+    assert notice(user, note)["title"] == "Zurückgenommen: Notiz anlegen"
     assert client.post(f"/api/acts/{note}/undo").status_code == 409
 
     due = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
-    reminder = stored_step(user, "reminder", "tasks", dict(kind="reminder", title="Unterlagen ans Steuerbüro", due=due), "Erinnerung anlegen")
+    reminder = held(client, user, "lumen_notification_remind", dict(title="Unterlagen ans Steuerbüro", due=due))
     done = client.post(f"/api/acts/{reminder}/decision", json=dict(allow=True)).json()
+    assert done["state"] == "done", done
     with connection() as db:
-        kept = db.execute("SELECT kind,archived FROM notifications WHERE id=%s", (done["result"]["reminder"],)).fetchone()
+        kept = db.execute("SELECT kind,archived FROM notifications WHERE title=%s AND user_id=%s AND kind='reminder'", ("Unterlagen ans Steuerbüro", user["id"])).fetchone()
     assert kept == dict(kind="reminder", archived=False)
     assert client.post(f"/api/acts/{reminder}/undo").json()["state"] == "undone"
     with connection() as db:
-        assert db.execute("SELECT archived FROM notifications WHERE id=%s", (done["result"]["reminder"],)).fetchone()["archived"]
+        assert db.execute("SELECT archived FROM notifications WHERE title=%s AND user_id=%s AND kind='reminder'", ("Unterlagen ans Steuerbüro", user["id"])).fetchone()["archived"]
 
     # Someone else's step is not there; a foreign session finds nothing.
     stranger, _ = account()
@@ -106,12 +197,11 @@ def test_a_yes_takes_exactly_the_stored_step_and_zuruecknehmen_restores_the_old_
 
 def test_no_changes_nothing_and_a_changed_target_keeps_the_newer_state(monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
-    declined = stored_step(user, "note", "notes", dict(kind="note", title="Nie", body="x"))
+    declined = held(owner, user, "lumen_notes_create", dict(title="Nie", body="x"))
     assert owner.post(f"/api/acts/{declined}/decision", json=dict(allow=False)).json()["state"] == "declined"
-    with connection() as db:
-        assert db.execute("SELECT count(*) n FROM documents WHERE title='Nie' AND author_id=%s", (user["id"],)).fetchone()["n"] == 0
+    assert notes(user, "Nie") == 0
     assert notice(user, declined)["body"] == "Abgelehnt. Lumen hat nichts geändert."
-    expired = stored_step(user, "note", "notes", dict(kind="note", title="Abgelaufen", body="x"))
+    expired = held(owner, user, "lumen_notes_create", dict(title="Abgelaufen", body="x"))
     with connection() as db:
         db.execute("UPDATE acts SET expires=now()-interval '1 minute' WHERE id=%s", (expired,))
     assert owner.post(f"/api/acts/{expired}/decision", json=dict(allow=True)).status_code == 409
@@ -121,15 +211,20 @@ def test_no_changes_nothing_and_a_changed_target_keeps_the_newer_state(monkeypat
         message = uuid5(row["id"], "INBOX:1:7")
         db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,7,%s,false)",
                    (message, user["id"], row["id"], Jsonb({"subject": "Zählertausch", "sender": "verwaltung@example.test", "labels": ["Haus"]})))
-    sort = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Haus", "Hausverwaltung"], wait_for_reply=True)))
-    assert owner.post(f"/api/acts/{sort}/decision", json=dict(allow=True)).json()["state"] == "done"
+
+    def sort(**changes):
+        revision = owner.get(f"/api/inbox/messages/{message}/reference").json()["reference_revision"]
+        return held(owner, user, "lumen_inbox_organize", dict(message_id=str(message), changes=dict(revision=revision, **changes)))
+
+    one = sort(labels=["Haus", "Hausverwaltung"], wait_for_reply=True)
+    assert owner.post(f"/api/acts/{one}/decision", json=dict(allow=True)).json()["state"] == "done"
     sorted_mail = owner.get(f"/api/inbox/messages/{message}/reference").json()
     assert sorted_mail["labels"] == ["Haus", "Hausverwaltung"] and sorted_mail["wait_for_reply"] is True
-    assert owner.post(f"/api/acts/{sort}/undo").json()["state"] == "undone"
+    assert owner.post(f"/api/acts/{one}/undo").json()["state"] == "undone"
     restored = owner.get(f"/api/inbox/messages/{message}/reference").json()
     assert restored["labels"] == ["Haus"] and restored["wait_for_reply"] is False
 
-    again = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Haus", "Später"])))
+    again = sort(labels=["Haus", "Später"])
     assert owner.post(f"/api/acts/{again}/decision", json=dict(allow=True)).json()["state"] == "done"
     current = owner.get(f"/api/inbox/messages/{message}/reference").json()
     # The person changes the mail afterwards: taking the step back would overwrite that.
@@ -140,20 +235,6 @@ def test_no_changes_nothing_and_a_changed_target_keeps_the_newer_state(monkeypat
     assert kept["labels"] == ["Haus", "Später"] and kept["wait_for_reply"] is True
     with connection() as db:
         assert db.execute("SELECT state FROM acts WHERE id=%s", (again,)).fetchone()["state"] == "done"
-
-    # A step stored before the star left Lumen's own order still carries a favorite the organization no longer
-    # knows: a yes fails it and nothing of the mail changes; a done one cannot be taken back and stays as it is.
-    old_step = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Alt"], favorite=True)))
-    failed = owner.post(f"/api/acts/{old_step}/decision", json=dict(allow=True))
-    assert failed.json()["state"] == "failed", failed.text
-    assert owner.get(f"/api/inbox/messages/{message}/reference").json()["labels"] == ["Haus", "Später"]
-    old_done = stored_step(user, "mail_sort", "mail", dict(kind="mail_sort", message_id=str(message), changes=dict(labels=["Alt"])), state="done", asked=False)
-    revision = owner.get(f"/api/inbox/messages/{message}/reference").json()["reference_revision"]
-    with connection() as db:
-        db.execute("UPDATE acts SET undo=%s WHERE id=%s", (Jsonb(dict(message=str(message), revision=revision, before=dict(favorite=False))), old_done))
-    assert owner.post(f"/api/acts/{old_done}/undo").status_code == 409
-    with connection() as db:
-        assert db.execute("SELECT state FROM acts WHERE id=%s", (old_done,)).fetchone()["state"] == "done"
 
 
 # The house: a synthetic remote MCP service on a non-loopback address, with the tools a Home
@@ -251,60 +332,28 @@ def connected_house(house):
     return client, user, service.json()
 
 
-def house_step(user, service, tool, arguments, undo, title="Heizung im Bad auf Frostschutz stellen"):
-    return stored_step(user, "household", "household", dict(kind="household", tool=tool, arguments=arguments, undo=undo,
-                                                            undo_title="Heizung im Bad wieder auf 21 °C", service=service["id"], revision=service["revision"]), title)
-
-
-def test_a_house_step_runs_with_yes_and_its_own_call_takes_it_back(house):
+def test_the_house_has_a_level_like_every_area_and_asks_for_her_yes_at_most(house):
     client, user, service = connected_house(house)
-    step = house_step(user, service, "HassClimateSetTemperature", dict(name="Bad", temperature=7),
-                      dict(tool="HassClimateSetTemperature", arguments=dict(name="Bad", temperature=21)))
-    taken = client.post(f"/api/acts/{step}/decision", json=dict(allow=True))
-    assert taken.status_code == 200, taken.text
-    assert taken.json()["state"] == "done" and house["temperature"] == 7
-    back = client.post(f"/api/acts/{step}/undo")
-    assert back.status_code == 200, back.text
-    assert back.json()["state"] == "undone" and house["temperature"] == 21
-    assert [name for name, _ in house["calls"]] == ["HassClimateSetTemperature", "HassClimateSetTemperature"]
-    assert "synthetic-house" not in json.dumps(client.get("/api/acts").json())
-
-    # A tool its service marks as destructive is never a step, not even with a yes.
-    destructive = house_step(user, service, "HassRemoveAll", {}, dict(tool="HassTurnOn", arguments=dict(name="Bad")), "Alles entfernen")
-    refused = client.post(f"/api/acts/{destructive}/decision", json=dict(allow=True))
-    assert refused.json()["state"] == "failed" and "zerstörend" in refused.json()["error"]
-    assert [name for name, _ in house["calls"]].count("HassRemoveAll") == 0
-
-    # An answer that breaks off after the call left: unclear, and never sent again.
-    house["fail"] = True
-    unclear = house_step(user, service, "HassTurnOn", dict(name="Flur"), dict(tool="HassTurnOff", arguments=dict(name="Flur")), "Licht im Flur an")
-    assert client.post(f"/api/acts/{unclear}/decision", json=dict(allow=True)).json()["state"] == "uncertain"
-    assert client.post(f"/api/acts/{unclear}/undo").status_code == 409
-    assert [name for name, _ in house["calls"]].count("HassTurnOn") == 1
+    current = client.get("/api/acts/levels").json()
+    assert [row["area"] for row in current["levels"]] == AREAS and current["house_service"] == service["id"]
+    assert {row["area"]: (row["level"], row["highest"]) for row in current["levels"]}["household"] == ("confirm", "confirm")
+    read = client.put("/api/acts/levels", json=dict(revision=current["revision"], levels=dict(household="read")))
+    assert read.status_code == 200 and {row["area"]: row["level"] for row in read.json()["levels"]}["household"] == "read", read.text
+    assert client.put("/api/acts/levels", json=dict(revision=read.json()["revision"], levels=dict(household="unasked"))).status_code == 422
+    # Nothing of the house is stored as a step of its own, and the choice is still the person's.
     with connection() as db:
-        assert db.execute("SELECT kind FROM notifications WHERE source_key=%s", (f"act:{unclear}",)).fetchone()["kind"] == "problem"
-
-    # Another house chosen meanwhile: the stored step reaches nothing.
-    house["fail"] = False
-    stale = house_step(user, dict(service, revision=service["revision"] + 1), "HassTurnOn", dict(name="Bad"), dict(tool="HassTurnOff", arguments=dict(name="Bad")))
-    assert client.post(f"/api/acts/{stale}/decision", json=dict(allow=True)).json()["state"] == "failed"
-    assert [name for name, _ in house["calls"]].count("HassTurnOn") == 1
-
+        assert db.execute("SELECT count(*) n FROM acts WHERE user_id=%s", (user["id"],)).fetchone()["n"] == 0
+    assert client.get("/api/acts/levels").json()["house_service"] == service["id"]
 
 
 def test_a_removed_house_is_no_house_while_its_choice_stays(monkeypatch, house):
     client, user, service = connected_house(house)
-    levels(client, household="unasked")
-    waiting = house_step(user, service, "HassTurnOn", dict(name="Flur"), dict(tool="HassTurnOff", arguments=dict(name="Flur")), "Licht im Flur an")
     assert client.delete(f"/api/services/{service['id']}").status_code == 200
 
     # The page shows no house; the stored choice is not rewritten.
     assert client.get("/api/acts/levels").json()["house_service"] is None
     with connection() as db:
         assert str(db.execute("SELECT house_service FROM action_levels WHERE user_id=%s", (user["id"],)).fetchone()["house_service"]) == service["id"]
-    # A step that waited reaches nothing, and a run is offered no house and takes no house step.
-    refused = client.post(f"/api/acts/{waiting}/decision", json=dict(allow=True)).json()
-    assert refused["state"] == "failed" and "keine Verbindung als Haus" in refused["error"], refused
 
 
 def levels(client, **values):
@@ -397,3 +446,63 @@ def test_the_quiet_times_are_taken_over_once_and_the_old_fields_are_gone(before_
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM schema_migrations").fetchone()["n"] == applied
         assert db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (people["B"]["id"],)).fetchone()["delivery"] == dict(quiet_from=0, quiet_until=0, timezone="Europe/Berlin")
+
+
+def test_a_step_still_waiting_stays_in_the_list_however_many_newer_ones_there_are():
+    """The list holds the fifty newest steps; a step that still waits for her yes is in it besides, so that it can be seen and decided."""
+    client, user = account()
+    call = lambda title: dict(kind="tool", tool="lumen_notes_create", arguments=dict(title=title, body="x"), back="note")
+    waiting = stored_step(user, "tool", "notes", call("Alt"), "Änderung von Lumen")
+    expired = stored_step(user, "tool", "notes", call("Lange her"), "Änderung von Lumen")
+    with connection() as db:
+        db.execute("UPDATE acts SET created=now()-interval '3 days' WHERE id=%s", (waiting,))
+        db.execute("UPDATE acts SET created=now()-interval '9 days',expires=now()-interval '2 days' WHERE id=%s", (expired,))
+        with db.cursor() as cursor:
+            cursor.executemany("INSERT INTO acts(id,user_id,kind,area,title,why,step,asked,state,created) VALUES(%s,%s,'tool','notes','Neu','[]',%s,true,'done',now()-make_interval(mins=>%s))",
+                               [(uuid4(), user["id"], Jsonb(call("Neu")), n) for n in range(60)])
+    listed = client.get("/api/acts").json()
+    ids = [row["id"] for row in listed]
+    assert len(ids) == 51 and ids[-1] == str(waiting) and str(expired) not in ids, (len(ids), ids[-1])
+    assert listed[-1]["can_decide"] is True and all(not row["can_decide"] for row in listed[:-1])
+    assert client.post(f"/api/acts/{waiting}/decision", json=dict(allow=False)).json()["state"] == "declined"
+    assert str(waiting) not in [row["id"] for row in client.get("/api/acts").json()]
+
+
+# The kinds of step the former collective tool made. Rows of them may still stand in `acts` (a step waits seven days at most);
+# they are not made any more and run no more.
+GONE = (("note", "notes"), ("reminder", "tasks"), ("task", "tasks"), ("mail_sort", "mail"), ("mail_change", "mail"), ("project_link", "tasks"),
+        ("project_task", "tasks"), ("project_update", "tasks"), ("file", "files"), ("household", "household"))
+
+
+def test_a_stored_step_of_a_kind_that_is_gone_breaks_nothing_and_no_other_step():
+    client, user = account()
+    run = routine_task(client, user)
+    waiting = {kind: stored_step(user, kind, area, dict(kind=kind, title="Alt", body="x", revision=1)) for kind, area in GONE}
+    done = stored_step(user, "note", "notes", dict(kind="note", title="Fertig", body="x"), "Alt fertig", state="done", asked=False)
+    with connection() as db:
+        db.execute("UPDATE acts SET task_id=%s WHERE id=ANY(%s)", (run["id"], list(waiting.values())))
+        db.execute("UPDATE acts SET undo=%s,result=%s WHERE id=%s", (Jsonb(dict(note=str(uuid4()))), Jsonb(dict(note=str(uuid4()))), done))
+    # A step of today waits beside them.
+    today = held(client, user, "lumen_notes_create", dict(title="Heute", body="x"))
+    # The list answers, shows every one and offers a decision only where one can be taken.
+    listed = client.get("/api/acts")
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()}
+    assert set(rows) == {str(identity) for identity in [*waiting.values(), done, today]}
+    assert [row["can_decide"] for row in rows.values() if row["id"] != str(today)] == [False] * (len(GONE) + 1)
+    assert rows[str(today)]["can_decide"] is True and all(row["can_undo"] is False for row in rows.values())
+    # The run answers too, and what waits for her is counted.
+    assert client.get(f"/api/tasks/{run['id']}").status_code == 200
+    # Her yes to one of them is turned away without a change; the other steps stay as they are.
+    for kind, identity in waiting.items():
+        turned = client.post(f"/api/acts/{identity}/decision", json=dict(allow=True))
+        assert turned.status_code == 409 and "nicht mehr ausführen" in turned.json()["detail"], (kind, turned.text)
+    assert client.post(f"/api/acts/{done}/undo").status_code == 409
+    with connection() as db:
+        assert {row["state"] for row in db.execute("SELECT state FROM acts WHERE id=ANY(%s)", (list(waiting.values()),)).fetchall()} == {"proposed"}
+    assert notes(user, "Alt") == 0
+    # The step of today is decided as before, and a declined old one goes.
+    taken = client.post(f"/api/acts/{today}/decision", json=dict(allow=True))
+    assert taken.status_code == 200 and taken.json()["state"] == "done" and notes(user, "Heute") == 1
+    declined = client.post(f"/api/acts/{waiting['note']}/decision", json=dict(allow=False))
+    assert declined.status_code == 200 and declined.json()["state"] == "declined"

@@ -93,6 +93,9 @@ def test_new_upload_without_scope_preserves_intent_on_retry(isolated_database, t
     assert 'workspace_id' not in client.post('/bridge/drive/uploads/' + key + '/finish').json()
     assert client.post('/bridge/drive/uploads/' + key + '/finish').json()['id'] == result.json()['id']
     assert client.get('/bridge/drive/files/' + key + '/content').content == payload
+    # What a sender relies on after a lost answer to finish: the same request finds the finished upload again.
+    again = client.post(path, json=body).json()
+    assert (again['id'], again['offset'], again['completed']) == (key, len(payload), True)
 
 
 def test_no_legacy_selector_and_immutable_upload_target(isolated_database, tmp_path, monkeypatch):

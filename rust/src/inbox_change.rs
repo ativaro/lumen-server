@@ -9,6 +9,7 @@ use crate::{
     mail_actions::{Action, Selection},
     mail_folders::Principal,
 };
+use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -114,21 +115,69 @@ fn told(receipt: &Value) -> Value {
     value
 }
 
-/// `lumen_inbox_change` in a conversation the person watches. In a run nobody watches the contract
-/// refuses it (`acts::offered`): there the same change is the step `mail_change` of `lumen_act`.
+/// What the Inbox says of a mail that changed since the call was made.
+const STALE: &str = "Nachricht inzwischen geändert. Bitte neu laden.";
+
+/// `lumen_inbox_change` in a conversation the person watches, and in a run nobody watches at the level of the area mail
+/// (`acts::offered`, `acts::hold`). Held, after foreign content or by her level, it waits as a step and runs here on her
+/// yes, as the same tool: then it brings the change that takes it back (`acts::way_back`), and what the mailbox did not
+/// do is no step done.
 pub(crate) async fn tool(
     db: &Database,
-    call: ToolCall,
+    mut call: ToolCall,
     operation: Option<Uuid>,
     proof: &[u8],
 ) -> Result<Value, ApiError> {
-    let change: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-    let action = change.action(operation.ok_or_else(invalid)?)?;
+    let mut change: Change =
+        serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let operation = operation.ok_or_else(invalid)?;
+    change.action(operation)?;
+    // On her yes: the mail as the steps before it on the card left it, and as it stands before this change.
+    let allowed = call.allowed();
+    let mut before = Value::Null;
+    if allowed {
+        change.revision = crate::acts::chain(&mut call, change.message_id, change.revision)
+            .await?
+            .0;
+        let old =
+            crate::inbox_messages::reference(&mut call.request, change.message_id, false).await?;
+        before = json!({"unread":old["metadata"]["unread"].as_bool().unwrap_or(false),
+            "favorite":old["favorite"].as_bool().unwrap_or(false),"folder":old["folder"]});
+    }
+    let action = change.action(operation)?;
     // The mailbox answers while no lock is held on the task; every transaction of the change proves the call again.
     call.finish().await?;
-    crate::mail_actions::perform(db, Principal::Call(proof), action)
-        .await
-        .map(|receipt| told(&receipt))
+    let receipt = crate::mail_actions::perform(db, Principal::Call(proof), action).await?;
+    if !allowed {
+        return Ok(told(&receipt));
+    }
+    match receipt["state"].as_str() {
+        Some("accepted") => {
+            let revision = mail(&receipt)["reference_revision"]
+                .as_i64()
+                .ok_or_else(invalid)?;
+            let mut value = told(&receipt);
+            crate::acts::way_back(true, &mut value, |_| {
+                json!({"op":"mail_change","change":change.inverse(&before, revision),
+                    "target":change.message_id,"from":change.revision,"to":revision})
+            });
+            Ok(value)
+        }
+        // Refused before the mailbox changed anything: the step failed.
+        Some("rejected") => Err(ApiError(
+            StatusCode::CONFLICT,
+            if receipt["detail"] == STALE {
+                STALE
+            } else {
+                "Nichts wurde geändert."
+            },
+        )),
+        // Unclear whether the mailbox changed anything: never repeated.
+        _ => Err(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Das Postfach hat nicht eindeutig geantwortet. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.",
+        )),
+    }
 }
 
 #[cfg(test)]

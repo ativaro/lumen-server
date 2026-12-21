@@ -35,15 +35,32 @@ pub(crate) enum Readers {
     Project,
     /// A question that stands in this chat, asked of Lumen there (`chat_runs`).
     Chat(Uuid),
+    /// The same in a chat where a guest from outside reads along: nothing of a project may go there.
+    Guests(Uuid),
 }
 impl Readers {
+    /// Whether anyone besides the person reads it.
+    pub(crate) fn others(self) -> bool {
+        match self {
+            Self::Nobody => false,
+            Self::Project | Self::Chat(_) | Self::Guests(_) => true,
+        }
+    }
+
     /// Where others read, only tools that carry nothing of the person's own (`shared` in the contract) are
     /// offered and answer; the chat tools (`chat`) serve a question in a chat as well, for that chat alone.
+    /// A guest is in no project: of the `shared` tools those that read one (capability `projects`) are shut.
     pub(crate) fn allows(self, tool: &str) -> bool {
         match self {
             Self::Nobody => true,
             Self::Project => crate::tool_contract::shared(tool),
             Self::Chat(_) => crate::tool_contract::shared(tool) || crate::tool_contract::chat(tool),
+            Self::Guests(_) => {
+                crate::tool_contract::chat(tool)
+                    || crate::tool_contract::get(tool).is_ok_and(|spec| {
+                        spec["shared"] == true && spec["capability"] != "projects"
+                    })
+            }
         }
     }
 }
@@ -57,14 +74,21 @@ pub(crate) async fn readers(tx: &mut RequestTransaction, task: Uuid) -> Result<R
     .await?;
     Ok(match chat {
         _ if project => Readers::Project,
-        Some(chat) => Readers::Chat(chat),
+        Some(chat)
+            if crate::chat_guests::reading_along(tx, chat)
+                .await?
+                .is_empty() =>
+        {
+            Readers::Chat(chat)
+        }
+        Some(chat) => Readers::Guests(chat),
         None => Readers::Nobody,
     })
 }
 
 /// Whether others read what this task's conversation produces.
 pub(crate) async fn shared(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
-    Ok(readers(tx, task).await? != Readers::Nobody)
+    Ok(readers(tx, task).await?.others())
 }
 
 pub(crate) async fn lookup(
@@ -444,4 +468,39 @@ pub(crate) async fn inherit(
             .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Readers;
+
+    #[test]
+    fn a_guest_narrows_what_a_chat_question_reaches_and_no_other_rights_change() {
+        let chat = uuid::Uuid::nil();
+        let mut guest = Vec::new();
+        for name in crate::tool_contract::names() {
+            // Every `shared` tool answers everyone else, so asking the rule for them changes nothing there.
+            if crate::tool_contract::shared(name) {
+                for readers in [Readers::Nobody, Readers::Project, Readers::Chat(chat)] {
+                    assert!(readers.allows(name), "{name}");
+                }
+            }
+            if Readers::Guests(chat).allows(name) {
+                guest.push(name);
+            }
+        }
+        guest.sort_unstable();
+        // Written out so that a new tool a guest would read along with is looked at here.
+        assert_eq!(
+            guest,
+            [
+                "lumen_chat_read",
+                "lumen_chat_write",
+                "lumen_conversation_read",
+                "lumen_wait",
+                "lumen_web_read",
+                "lumen_web_search",
+            ]
+        );
+    }
 }

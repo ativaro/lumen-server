@@ -112,7 +112,7 @@ export function Services({
       {submitted && (
         <p role="status">
           {tr(
-            "Auftrag erstellt. Den Fortschritt findest du unter Aufträge; Freigaben erscheinen hier unter Anfragen und Freigaben.",
+            "Auftrag erstellt. Den Fortschritt siehst du unter „Aufträge“. Unter „Dienstanfragen“ kannst du einzelne Änderungen erlauben oder ablehnen.",
           )}
         </p>
       )}
@@ -145,7 +145,7 @@ export function Services({
                       );
                   }}
                 >
-                  {tr("Sperren")}
+                  {tr("Ziel sperren")}
                 </button>
               )}
             </div>
@@ -510,7 +510,7 @@ export function Services({
       )}
       {!!calls.length && (
         <details id="service-requests" open={location.hash === "#service-requests" || undefined}>
-          <summary>{tr("Anfragen und Freigaben")}</summary>
+          <summary>{tr("Dienstanfragen")}</summary>
           <p>
             {tr(
               "Ein unklarer Ausgang wird nicht automatisch wiederholt. Prüfe in diesem Fall den Dienst.",

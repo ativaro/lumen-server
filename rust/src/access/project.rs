@@ -171,13 +171,13 @@ impl RequestTransaction {
             return Ok(Some(self.session.capabilities.clone()));
         };
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        let capabilities = sqlx::query_scalar(
-            "SELECT capabilities FROM devices WHERE id=$1 AND user_id=$2 AND NOT revoked",
-        )
-        .bind(id)
-        .bind(self.session.id)
-        .fetch_one(self.connection())
-        .await?;
+        // By the device alone: the session proved it for its person, while `session.id` changes where a request
+        // looks as another member (`act_as`).
+        let capabilities =
+            sqlx::query_scalar("SELECT capabilities FROM devices WHERE id=$1 AND NOT revoked")
+                .bind(id)
+                .fetch_one(self.connection())
+                .await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
             .await?;

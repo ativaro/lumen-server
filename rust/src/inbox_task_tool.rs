@@ -16,11 +16,26 @@ pub(crate) async fn list(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         .ok_or_else(invalid)?
         .entry("status")
         .or_insert(json!("open"));
-    crate::inbox_metadata::task_values(
+    let mut result = crate::inbox_metadata::task_values(
         &mut call.request,
         serde_json::from_value(args).map_err(|_| invalid())?,
     )
-    .await
+    .await?;
+    linked(&mut result);
+    Ok(result)
+}
+
+/// The address that opens a task in the app, for the sources of an answer.
+fn address(id: impl std::fmt::Display) -> String {
+    format!("/?app=inbox&inbox_task={id}")
+}
+
+fn linked(result: &mut Value) {
+    for item in result["items"].as_array_mut().into_iter().flatten() {
+        if let Some(link) = item["id"].as_str().map(address) {
+            item["link"] = link.into();
+        }
+    }
 }
 
 pub(crate) async fn create(
@@ -30,6 +45,7 @@ pub(crate) async fn create(
     proof: &[u8],
 ) -> Result<Value, ApiError> {
     call.workflow(db).await?;
+    let allowed = call.allowed();
     let body = inbox_tasks::tool_body(call.arguments.clone(), operation)?;
     let mut current = inbox_tasks::prepare(&mut call.request, &body).await?;
     call.finish().await?;
@@ -47,6 +63,11 @@ pub(crate) async fn create(
     }
     let mut value = inbox_tasks::metadata(current);
     value["url"] = json!("/?app=inbox&area=tasks");
+    crate::acts::way_back(
+        allowed,
+        &mut value,
+        |task| json!({"op":"task","task":task["id"],"revision":task["revision"],"made":{"kind":"inbox_task","id":task["id"]}}),
+    );
     Ok(value)
 }
 
@@ -101,15 +122,16 @@ pub(crate) async fn source(
             value,
         )
     } else {
-        let value =
+        let mut value =
             crate::inbox_metadata::task_values(&mut call.request, Default::default()).await?;
         call.finish().await?;
+        linked(&mut value);
         ("Aufgaben".into(), value)
     };
     let text = crate::file_upload::python_json(&value);
     let length = text.chars().count();
     let next = args.offset + 24000;
     Ok(
-        json!({"title":title,"text":text.chars().skip(args.offset).take(24000).collect::<String>(),"next_offset":(length>next).then_some(next)}),
+        json!({"title":title,"link":args.resource.map(address),"text":text.chars().skip(args.offset).take(24000).collect::<String>(),"next_offset":(length>next).then_some(next)}),
     )
 }

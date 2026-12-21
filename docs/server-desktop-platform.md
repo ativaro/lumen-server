@@ -6,7 +6,7 @@ Lumen Server kann eigenständig im Browser und mit Lumen Mobile verwendet werden
 Lumen Desktop ergänzt lokale Gespräche, Dateien und Rechnerfunktionen. Die
 Desktop-Starter für Notes, Projekte, Code, Inbox, Audio Studio und Vault öffnen
 inzwischen gemeinsame Server-Apps; sie sind keine zweiten lokalen Fachprogramme.
-Bestätigte Erinnerungen und lokale Rechnerfähigkeiten bleiben davon getrennt.
+Bestätigte Gedächtnis-Einträge und lokale Rechnerfähigkeiten bleiben davon getrennt.
 
 Projekte verbinden ausgewählte Quellen, Gespräche und Aufgaben. Eine globale
 Bereichswahl gibt es nicht; Besitz und Rechte laufen über `data_owner`, siehe
@@ -44,7 +44,7 @@ API genutzt werden kann. Keine vorsorgliche Neuaufteilung aller Repositories.
 Persönliche Notizen, freigegebene Team-Notizen und bestätigtes Lumen-Gedächtnis
 bleiben getrennte Bereiche. Jeder synchronisierte Inhalt hat eine stabile ID,
 Herkunft, Revision, Bereichsrechte und einen Löschmarker. Das ist mehr als die
-bereits vorhandene einseitige Spiegelung bestätigter Erinnerungen.
+bereits vorhandene einseitige Spiegelung bestätigter Gedächtnis-Einträge.
 
 Offline-Änderungen sammeln sich lokal. Beim Wiederverbinden werden sie mit der
 zuletzt gesehenen Revision abgeglichen. Zwei unabhängig veränderte Fassungen
@@ -173,7 +173,7 @@ zweite Agenten-Implementierung auf dem Client.
   Auswahl werden in diesem Schritt abgewiesen; der Entwurf bleibt bei der
   Anhangprüfung erhalten. Lokales Gedächtnis, Tresor und Arbeitsverzeichnisse
   werden nicht automatisch mitgesendet. Bereits auf dem Server bestätigte
-  Erinnerungen gelten weiterhin nach dessen vorhandenen Regeln.
+  Gedächtnis-Einträge gelten weiterhin nach dessen vorhandenen Regeln.
 - Verlauf der letzten fünf Servergespräche, Folgeaufträge über `parent_id`,
   Anzeige der letzten zehn Nachrichtenpaare gemäß bestehendem Serververtrag.
   Verfügbare Zwischenstände werden alle 1,2 Sekunden abgefragt; kein neuer

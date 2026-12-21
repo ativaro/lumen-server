@@ -577,7 +577,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('GET','/api/code-library/content/catalog'),('POST','/api/code-library/content/preview'),
                 ('GET','/api/files/{id}/marks'),('POST','/api/files/{id}/marks'),('DELETE','/api/files/{id}/marks/{m}'),
                 ('GET','/api/notes/trash'),('GET','/api/notes/{id}/versions'),('GET','/api/notes/{id}/versions/{r}'),
-                ('POST','/api/notes/{id}/restore'),('POST','/api/notes/{id}/checklist'),('POST','/bridge/memory-learning'),('GET','/bridge/memory-learning/{id}'),
+                ('POST','/api/notes/{id}/restore'),('POST','/api/notes/{id}/checklist'),
                 # code-content: retired Python note, document index/export and Compose PDF handlers (R10/R11 release paths).
                 ('GET','/api/documents'),('POST','/api/documents'),('GET','/api/documents/{id}'),('PATCH','/api/documents/{id}'),
                 ('DELETE','/api/documents/{id}'),('GET','/api/documents/{id}/export'),('GET','/api/documents/{id}/connections'),
@@ -591,7 +591,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 ('POST','/api/translate/pdf/{id}/cancel'),('POST','/api/translate'),
                 # code-content: retired Python memory preference, sync, search and source handlers.
                 ('GET','/api/memory/preferences'),('PUT','/api/memory/preferences'),('GET','/api/memory/review'),
-                ('GET','/api/memory/learning-status'),('POST','/api/memory/permissions'),('GET','/api/memory/search'),
+                ('POST','/api/memory/permissions'),('GET','/api/memory/search'),
                 ('GET','/api/memory/search-status'),('GET','/bridge/memories'),
                 ('GET','/bridge/memories/context'),('POST','/bridge/memories/context/validate'),('GET','/bridge/memories/{id}'),
                 ('POST','/bridge/memories/{id}'),('GET','/api/tasks/{id}/sources'),

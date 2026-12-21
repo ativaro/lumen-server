@@ -1,23 +1,25 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, stateLabel, takesWords, waitsForPart, type Said, type Task } from "./api";
-import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
+import { api, isWoken, stateLabel, takesWords, waitsForPart, type Said, type Task } from "./api";
+import { isDesktopPresentation, isMobilePresentation, replaceRoute } from "./app-routes";
 import { tr, order } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle, Empty } from "./ui";
-import { ConversationMessages, ConversationHistory } from "./conversations";
+import { ConversationMessages, ConversationHistory, WakeStatus } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
 import { ToolApprovals } from "./tool-approval";
+import { DECIDED, TaskSteps } from "./task-steps";
 import { TaskChanges } from "./proposals";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
 import { ProjectFileUpdates } from "./project-file-updates";
 import { LearnSolution } from "./learn-solution";
 
+/** A turn of a conversation: a wake of Lumen's own continues one (it has a row of `routines`, but is no routine of hers). */
 export function isConversation(task: Task) {
-  return task.kind === "assistant" && !task.routine_id;
+  return task.kind === "assistant" && (!task.routine_id || isWoken(task));
 }
 
 export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false, fileUpdatesVisible=true, draft='', fileAnswer, result, resultView=false }: {
@@ -54,6 +56,18 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   const selectedId = useRef(selected?.id);
   selectedId.current = selected?.id;
   const [newerBelow, setNewerBelow] = useState(false);
+  // Her yes to what this run held wakes the conversation (`wake::allowed`): the turn that tells how it went follows the one she reads.
+  // She may have said it before she opened this turn (the address she kept, a link, the phone): a finished turn asks as it is shown.
+  useEffect(() => {
+    const turn = selected?.id, conversation = selected?.conversation_id;
+    if (!turn || !conversation || resultView) return;
+    const follow = () => void api<Task>("/conversations/" + conversation).then(latest => {
+      if (isWoken(latest) && latest.parent_id === turn && selectedId.current === turn) { replaceRoute(); (fileAnswer ?? select)(latest, ""); }
+    }, () => undefined);
+    if (["completed", "failed", "cancelled", "interrupted"].includes(selected?.state ?? "")) follow();
+    window.addEventListener(DECIDED, follow);
+    return () => window.removeEventListener(DECIDED, follow);
+  }, [selected?.id, selected?.conversation_id, resultView]);
   function measure() {
     const view = transcript.current, end = latest.current;
     setNewerBelow(!!view && !!end && end.getBoundingClientRect().bottom > view.getBoundingClientRect().bottom - 8);
@@ -133,6 +147,13 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
     } catch (e) { if (selectedId.current === id) setError((e as Error).message); }
   } : undefined;
   const changes = selected && !projectOnly && <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>;
+  const materials = selected && <>
+    <summary><FileText size={15}/>{tr("Quellen")}</summary>
+    {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
+    {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
+      {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
+    </section>}
+  </>;
   return <>
     {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
       <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
@@ -151,19 +172,14 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {selected ? <>
           {!resultView&&<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
-          {needsDecision && <>
-            <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>
-            <ToolApprovals key={selected.id} task={selected.id} writable={writable}/>
-            {changes}
-          </>}
+          {needsDecision && <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>}
+          <TaskSteps key={"acts-" + selected.id} task={selected.id} from={isWoken(selected) ? selected.parent_id ?? undefined : undefined} state={selected.waits_for_part ? "running" : selected.state}>
+            {needsDecision && <ToolApprovals key={selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
+          </TaskSteps>
+          {needsDecision && changes}
           {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result} resend={resend}>
-          <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
-            {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
-            {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
-              {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
-            </section>}
-            {!projectOnly&&<MemorySources key={"sources-" + selected.id} task={selected}/>}
-          </details>
+          {projectOnly ? <details className="conversation-materials">{materials}</details>
+            : <MemorySources key={"sources-" + selected.id} task={selected} writable={writable}>{materials}</MemorySources>}
           {!projectOnly && <details className="conversation-more" onKeyDown={e => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}>
             <summary aria-label={tr("Weitere Antwortaktionen")} title={tr("Weitere Antwortaktionen")}><Ellipsis size={18}/></summary>
             <div>
@@ -179,7 +195,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           </details>}
           </ConversationMessages>}
           {!resultView&&!projectOnly&&selected.conversation_id&&<InChat closed kind="conversation" id={selected.conversation_id} title={selected.conversation_title??selected.title}/>}
-          {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/><p>{order(selected.prompt)}</p></details>}
+          {resultView&&<details><summary>{tr("Gesprächsverlauf und Auftrag")}</summary><ConversationHistory key={"history-" + selected.id} task={selected} dialog/>{isWoken(selected) ? <WakeStatus created={selected.created}/> : <p>{order(selected.prompt)}</p>}</details>}
           {!needsDecision && changes}
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>

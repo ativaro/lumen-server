@@ -56,6 +56,9 @@ pub struct Scope {
     #[serde(default)]
     network: bool,
     tool_port: Option<u16>,
+    /// The port of the model provider the helper reaches itself, when it is not 443: the administration approved
+    /// an address of the person's own, such as `http://10.0.0.5:11434`.
+    provider_port: Option<u16>,
     #[serde(default)]
     remote_ports: Vec<u16>,
     /// Further TCP ports the helper may listen on and connect to: the other ports of its project.
@@ -249,7 +252,8 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
     for path in &scope.project_paths {
         allow(path, writable)?;
     }
-    // HTTPS providers + DNS only. Other Engine/API/DB TCP ports are unreachable.
+    // HTTPS providers, the one port of an approved own provider address, and DNS only. Other Engine/API/DB TCP ports
+    // are unreachable.
     let mut ports = Vec::new();
     if scope.network {
         ports.extend([
@@ -259,6 +263,9 @@ pub fn restrict(root: &Path, binary: &Path, scope: &Scope) -> Result<()> {
         ]);
         if abi >= 10 {
             ports.extend([(4, 0), (8, 53)]);
+        }
+        if let Some(provider) = scope.provider_port.filter(|port| *port > 0) {
+            ports.push((CONNECT_TCP, provider));
         }
         if let Some(tool) = scope.tool_port {
             ports.push((CONNECT_TCP, tool));
@@ -548,6 +555,14 @@ mod tests {
             assert_eq!(freed, METADATA.iter().copied().collect());
             assert!(computer.is_subset(&usual) && computer.contains(&libc::SYS_ptrace));
         }
+    }
+
+    #[test]
+    fn a_scope_names_the_one_port_of_an_approved_own_provider() {
+        let scope: Scope =
+            serde_json::from_str(r#"{"network":true,"port":4000,"provider_port":11434}"#).unwrap();
+        assert_eq!(scope.provider_port, Some(11434));
+        assert_eq!(Scope::default().provider_port, None);
     }
 
     #[test]

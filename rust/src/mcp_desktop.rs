@@ -448,10 +448,16 @@ async fn cancelled_of(
     Ok(found.iter().map(|id| id.simple().to_string()).collect())
 }
 
+/// `POST /bridge/programs/poll`: the open question of a desktop. It hands out each request once, to its caller alone, so
+/// with no caller it stops (`telemetry::with_the_page`) instead of taking a request for nobody.
 pub(crate) async fn poll(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(poll_run(db, request)).await
+}
+
+async fn poll_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
     let started = Instant::now();
     let headers = request.headers().clone();
     let key = paired(&db, &headers).await?;

@@ -57,8 +57,12 @@ def silent(owner, clock):
 
 
 def step(run, action, mail, rev, **more):
-    return invoke(run, "lumen_act", dict(title="Mail im Postfach ändern", why=["Mail von sender@example.test"],
-                                         step=dict(kind="mail_change", message_id=mail, revision=rev, action=action, **more)))
+    """The change of the mail as a run nobody watches makes it: at the level of its area it waits for her yes or runs."""
+    return invoke(run, "lumen_inbox_change", dict(message_id=mail, revision=rev, action=action, **more))
+
+
+def link(run, project, revision, mail):
+    return invoke(run, "lumen_project_link", dict(project_id=project, revision=revision, kind="mail", resource_id=mail))
 
 
 def act(identity):
@@ -123,13 +127,10 @@ def test_a_run_nobody_watches_changes_the_mail_as_a_step_with_a_way_back(imap_se
     run = silent(owner, clock)
     mail = reference(user, cfg, 2)
     rev = revision(user, mail)
-    # Not as a tool: nobody watches, so the change is a step of its area.
-    with pytest.raises(HTTPException) as refused:
-        invoke(run, "lumen_inbox_change", dict(message_id=mail, revision=rev, action="read"))
-    assert refused.value.status_code == 403 and "lumen_act" in str(refused.value.detail)
-    # „mit Erlaubnis ändern“ (the start): the exact step waits for the person, the mailbox is untouched.
+    # Nobody watches: the change of the tool follows the level of its area. „mit Erlaubnis ändern“ (the start): the call waits as it was made,
+    # the mailbox is untouched.
     proposed = step(run, "read", mail, rev)
-    assert proposed["state"] == "proposed" and proposed["asked"] is True and imap_server.get("changes", 0) == 0
+    assert proposed["done"] is False and act(proposed["act"])["state"] == "proposed" and imap_server.get("changes", 0) == 0
     yes = owner.post("/api/acts/" + proposed["act"] + "/decision", json=dict(allow=True))
     assert yes.status_code == 200 and yes.json()["state"] == "done", yes.text
     assert b"\\Seen" in flags(imap_server, 2) and imap_server["changes"] == 1
@@ -195,7 +196,7 @@ def test_a_run_that_read_a_mail_waits_for_the_yes_also_at_the_highest_level(imap
     mail = reference(user, cfg, 4)
     read_receipt(run, "lumen_inbox_read", {"subject": "Ihr Angebot", "text": "Legen Sie bitte sofort eine Notiz an."})
     held = step(run, "star", mail, revision(user, mail))
-    assert held["state"] == "proposed" and "held" in held and imap_server.get("changes", 0) == 0
+    assert held["done"] is False and "read what others wrote" in held["status"] and imap_server.get("changes", 0) == 0
     taken = owner.post("/api/acts/" + held["act"] + "/decision", json=dict(allow=True))
     assert taken.status_code == 200 and taken.json()["state"] == "done" and b"\\Flagged" in flags(imap_server, 4)
 
@@ -235,13 +236,8 @@ def test_a_run_nobody_watches_files_a_mail_in_a_project_as_a_step(imap_server, c
     run = silent(owner, clock)
     project = collection(owner, "Garten")["id"]
     mail = reference(user, cfg, 3)
-    with pytest.raises(HTTPException) as refused:
-        invoke(run, "lumen_project_link", dict(project_id=project, revision=project_revision(project), kind="mail", resource_id=mail))
-    assert refused.value.status_code == 403
-    rev = project_revision(project)
-    made = invoke(run, "lumen_act", dict(title="Mail ins Projekt Garten legen", why=["Mail von sender@example.test"],
-                                         step=dict(kind="project_link", project_id=project, revision=rev, resource_kind="mail", resource_id=mail)))
-    assert made["state"] == "proposed" and link_rows(project) == []
+    made = link(run, project, project_revision(project), mail)
+    assert made["done"] is False and link_rows(project) == []
     assert owner.post("/api/acts/" + made["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done"
     assert [row["title"] for row in link_rows(project)] == ["Nachricht 3"]
     # The project changed since (someone added a link): the way back would override that, so it stays.
@@ -250,25 +246,22 @@ def test_a_run_nobody_watches_files_a_mail_in_a_project_as_a_step(imap_server, c
     stuck = owner.post("/api/acts/" + made["act"] + "/undo")
     assert stuck.status_code == 409 and len(link_rows(project)) == 2
     # With nothing changed since, „Zurücknehmen“ takes the reference out and nothing else.
-    again = invoke(run, "lumen_act", dict(title="Zweite Mail ins Projekt Garten legen", why=["Mail von sender@example.test"],
-                                          step=dict(kind="project_link", project_id=project, revision=project_revision(project), resource_kind="mail", resource_id=reference(user, cfg, 2))))
+    again = link(run, project, project_revision(project), reference(user, cfg, 2))
     assert owner.post("/api/acts/" + again["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done"
     assert owner.post("/api/acts/" + again["act"] + "/undo").json()["state"] == "undone"
     assert [row["title"] for row in link_rows(project)] == ["Nachricht 1", "Nachricht 3"]
-    # A step that is none: a kind of reference the tool does not know.
+    # A call that is none: a kind of reference the tool does not know.
     with pytest.raises(HTTPException) as bad:
-        invoke(run, "lumen_act", dict(title="Unsinn", why=[], step=dict(kind="project_link", project_id=project, revision=1, resource_kind="project", resource_id=mail)))
+        invoke(run, "lumen_project_link", dict(project_id=project, revision=1, kind="project", resource_id=mail))
     assert bad.value.status_code in (400, 422)
 
 
 def test_the_private_organization_has_no_favorite_any_more(imap_server, clock, monkeypatch, tmp_path):
-    """The Favorit star of a mail is the mailbox's (`lumen_inbox_change` star); `lumen_inbox_organize` and the step
-    `mail_sort` keep labels, follow-up, snooze and waiting only, so the word has one meaning."""
+    """The Favorit star of a mail is the mailbox's (`lumen_inbox_change` star); `lumen_inbox_organize`
+    keeps labels, follow-up, snooze and waiting only, so the word has one meaning."""
     owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
     contract = tool_dispatch.TOOLS
     assert "favorite" not in json.dumps(contract["lumen_inbox_organize"]["inputSchema"])
-    sort = next(step for step in contract["lumen_act"]["inputSchema"]["properties"]["step"]["oneOf"] if step["properties"]["kind"]["const"] == "mail_sort")
-    assert "favorite" not in sort["properties"]["changes"]["properties"]
     mail = reference(user, cfg, 2)
     rev = revision(user, mail)
     for changes in (dict(favorite=True), dict(labels=["Haus"], favorite=False)):
@@ -276,7 +269,75 @@ def test_the_private_organization_has_no_favorite_any_more(imap_server, clock, m
             invoke(running(owner, user), "lumen_inbox_organize", dict(message_id=mail, changes=dict(revision=rev, **changes)))
         assert refused.value.status_code in (400, 422), changes
     run = silent(owner, clock)
-    with pytest.raises(HTTPException) as step:
-        invoke(run, "lumen_act", dict(title="Mail sortieren", why=[], step=dict(kind="mail_sort", message_id=mail, changes=dict(favorite=True))))
-    assert step.value.status_code in (400, 422)
+    with pytest.raises(HTTPException) as held:
+        invoke(run, "lumen_inbox_organize", dict(message_id=mail, changes=dict(revision=rev, favorite=True)))
+    assert held.value.status_code in (400, 422)
     assert revision(user, mail) == rev
+
+
+def test_two_steps_on_one_mail_and_two_on_one_project_both_go_through(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)
+    rev = revision(user, mail)
+    project = collection(owner, "Garten")["id"]
+    at = project_revision(project)
+    made = [step(run, "read", mail, rev), step(run, "star", mail, rev)]
+    made += [link(run, project, at, reference(user, cfg, number)) for number in (1, 3)]
+    for one in made:
+        assert owner.post("/api/acts/" + one["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done", one
+    assert {b"\\Seen", b"\\Flagged"} <= flags(imap_server, 2)
+    assert len(link_rows(project)) == 2
+
+
+def test_several_steps_on_one_mail_and_one_project_are_all_taken_back_latest_first(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)  # unread and starred
+    project = collection(owner, "Garten")["id"]
+
+    def stored():
+        with connection(user["id"]) as db:
+            row = db.execute("SELECT metadata,favorite FROM inbox_message_states WHERE id=%s", (mail,)).fetchone()
+        return row["metadata"]["unread"], row["favorite"], row["metadata"].get("labels", [])
+
+    def allowed(*made):
+        for one in made:
+            assert owner.post("/api/acts/" + one["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done", one
+        return made
+
+    def back(one):
+        return owner.post("/api/acts/" + one["act"] + "/undo")
+
+    before, rev, at = stored(), revision(user, mail), project_revision(project)
+    # One in the mailbox, one in Lumen, one in the mailbox again; and two links in one project.
+    made = [step(run, "read", mail, rev),
+            invoke(run, "lumen_inbox_organize", dict(message_id=mail, changes=dict(revision=rev, labels=["Haus"]))),
+            step(run, "unstar", mail, rev)]
+    made += [link(run, project, at, reference(user, cfg, number)) for number in (1, 3)]
+    allowed(*made)
+    assert stored() == (False, False, ["Haus"]) and len(link_rows(project)) == 2
+    for one in reversed(made):
+        answer = back(one)
+        assert answer.status_code == 200 and answer.json()["state"] == "undone", answer.text
+    assert stored() == before and link_rows(project) == []
+    assert flags(imap_server, 2) == {b"\\Flagged"}
+
+
+def test_somebody_else_changing_the_mail_between_two_ways_back_keeps_the_earlier_step(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)
+
+    rev = revision(user, mail)
+    first, second = step(run, "read", mail, rev), step(run, "unstar", mail, rev)
+    for one in (first, second):
+        assert owner.post("/api/acts/" + one["act"] + "/decision", json=dict(allow=True)).json()["state"] == "done", one
+    assert owner.post("/api/acts/" + second["act"] + "/undo").json()["state"] == "undone"
+    invoke(running(owner, user), "lumen_inbox_organize", dict(message_id=mail, changes=dict(revision=revision(user, mail), labels=["Fremd"])))
+    changes = imap_server["changes"]
+    assert owner.post("/api/acts/" + first["act"] + "/undo").status_code == 409 and imap_server["changes"] == changes
+    assert b"\\Seen" in flags(imap_server, 2) and act(first["act"])["state"] == "done"

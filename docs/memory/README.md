@@ -6,7 +6,7 @@ lädt es nach dem Start einmal in seinem Speicherbudget; API und Werkzeugprozess
 denselben privaten Unix-Socket. Eine Python-Suchumgebung gibt es nicht mehr. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
 geteilte Serverkapazität, nicht pro Konto zu rechnen.
 
-Bestätigte Erinnerungen und für KI freigegebene Notizen werden vor dem Ranking
+Bestätigte Gedächtnis-Einträge und für KI freigegebene Notizen werden vor dem Ranking
 nach aktuellen Konto-, Ressourcen- und Empfängerrechten gefiltert. Indizes bleiben
 pro Konto und Inhaltsart getrennt. Das Suchmodell ersetzt weder das generative
 Antwortmodell noch Einwilligungen. Bei fehlendem oder ausgelastetem Dienst bleibt

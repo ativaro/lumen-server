@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
-const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',result->'uncertain','remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
+/// `step` says what became of the change a call held for her yes: of a held change (`acts`) its state, of a plan that
+/// asked (`assistant_tool_calls.decision_state`, a message, a mark or an invitation in a chat) the same words. Her yes
+/// (`queued`) and a call that asked for nothing say none: those the page counts as executed.
+const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',result->'uncertain','step',coalesce((SELECT a.state FROM acts a WHERE a.id=assistant_tool_calls.id),CASE decision_state WHEN 'pending' THEN 'proposed' WHEN 'declined' THEN 'declined' WHEN 'expired' THEN 'declined' WHEN 'changed' THEN 'failed' WHEN 'unreachable' THEN 'failed' END),'remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
 
 pub(crate) async fn tools(
     State(db): State<Database>,
@@ -93,8 +96,9 @@ fn lower_hex(value: &str, len: usize) -> bool {
 fn receipt(row: Value) -> Value {
     let uncertain = truthy(&row["uncertain"]);
     let Some(meta) = row.get("remote").filter(|m| !m.is_null()) else {
-        return json!({"id":row["id"],"name":row["name"],"state":row["state"],"created":row["created"],
-            "finished":row["finished"],"error":row["error"],"source":"receipt","uncertain":uncertain});
+        let label = crate::tool_contract::label(row["name"].as_str().unwrap_or_default());
+        return json!({"id":row["id"],"name":row["name"],"label":label,"state":row["state"],"created":row["created"],
+            "finished":row["finished"],"error":row["error"],"source":"receipt","uncertain":uncertain,"step":row["step"]});
     };
     let tool = meta["tool"]
         .as_str()
@@ -105,8 +109,9 @@ fn receipt(row: Value) -> Value {
         .and_then(|id| Uuid::parse_str(id).ok())
         .map(|id| format!("m_{}", &id.simple().to_string()[..12]))
         .unwrap_or_else(|| "remote_mcp".into());
+    let name = format!("{alias}_{tool}");
     json!({"id":row["id"],"state":row["state"],"created":row["created"],"finished":row["finished"],
-    "name":format!("{alias}_{tool}"),"source":"receipt","uncertain":uncertain,
+    "label":crate::tool_contract::label(&name),"name":name,"source":"receipt","uncertain":uncertain,"step":row["step"],
     "error":match row["error"].as_str() {
         Some(crate::mcp_receipts::REFUSED) => Some(crate::mcp_receipts::REFUSED),
         _ => truthy(&row["error"]).then_some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar."),
@@ -118,14 +123,7 @@ fn engine_rows(value: Option<Value>) -> Vec<Value> {
     let Some(Value::Array(rows)) = value else {
         return vec![];
     };
-    let name = |n: &str| {
-        n == "skill"
-            || n.strip_prefix("m_").is_some_and(|rest| {
-                rest.get(..12).is_some_and(|h| lower_hex(h, 12))
-                    && rest.as_bytes().get(12) == Some(&b'_')
-                    && word(&rest[13..], 160)
-            })
-    };
+    let name = |n: &str| n == "skill" || crate::tool_contract::remote(n).is_some();
     rows[rows.len().saturating_sub(128)..]
         .iter()
         .filter(|row| {
@@ -140,7 +138,8 @@ fn engine_rows(value: Option<Value>) -> Vec<Value> {
                     .is_some_and(|h| lower_hex(h, 24))
         })
         .map(|row| {
-            json!({"id":row["id"],"name":row["name"],"state":row["state"],"error":null,
+            let label = crate::tool_contract::label(row["name"].as_str().unwrap_or_default());
+            json!({"id":row["id"],"name":row["name"],"label":label,"state":row["state"],"error":null,
                 "source":"engine","created":null,"finished":null})
         })
         .collect()
@@ -168,8 +167,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows[0],
-            json!({"id":id,"name":"m_0123456789ab_search.v2","state":"completed","error":null,"source":"engine","created":null,"finished":null})
+            json!({"id":id,"name":"m_0123456789ab_search.v2","label":"Dienstwerkzeug: search.v2","state":"completed","error":null,"source":"engine","created":null,"finished":null})
         );
+        // The engine's own `skill` is called what the person reads.
+        assert_eq!(rows[1]["label"], "Anleitung verwenden");
         assert!(super::engine_rows(Some(json!({"activity":[]}))).is_empty());
         let many = (0..130)
             .map(|_| json!({"id":id,"name":"skill","state":"started"}))
@@ -195,10 +196,17 @@ mod tests {
         );
         assert_eq!(row["name"], "remote_mcp_tool");
         assert_eq!(row["error"], serde_json::Value::Null);
+        assert_eq!(row["label"], "Serverwerkzeug");
         let local = super::receipt(
             json!({"id":"r","name":"lumen_wait","state":"completed","error":null,"uncertain":false,"remote":null}),
         );
         assert_eq!(local["source"], "receipt");
         assert_eq!(local["uncertain"], false);
+        // A step says what the person calls the tool, never its name: also one the program no longer has.
+        assert_eq!(local["label"], "Wartezeit ausführen");
+        let gone = super::receipt(
+            json!({"id":"r","name":"lumen_gone_since","state":"completed","error":null,"uncertain":false,"remote":null}),
+        );
+        assert_eq!(gone["label"], "Serverwerkzeug");
     }
 }

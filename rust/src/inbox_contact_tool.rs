@@ -72,6 +72,14 @@ pub(crate) async fn execute(
             inbox_contacts::write_lock(&mut call.request).await?;
             let mut value =
                 inbox_contacts::save_in(&mut call.request, args.contact, target).await?;
+            // A new contact of a run about a message leads back to it; one that is only changed was not made from it.
+            if let (None, Some(task), Some(id)) = (
+                target,
+                call.task_id(),
+                value["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()),
+            ) {
+                crate::chat_links::made_in_run(&mut call.request, task, "contact", id).await?;
+            }
             value["url"] = Value::String(format!(
                 "/?app=inbox&contact={}",
                 value["id"].as_str().ok_or_else(invalid)?

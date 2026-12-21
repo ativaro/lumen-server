@@ -66,4 +66,6 @@ authenticated Range/If-Range endpoint; this change adds no public file URLs,
 dependencies or database migration. Account ownership (`data_owner`) and
 resource permissions remain unchanged.
 
-Desktop app sessions use `/api/desktop/events/stream` with the same opaque, current-resource filter. Each endpoint rejects the other device class and browser sessions. Desktop capabilities are restricted to the bound app by authentication. Inbox sync and notification mutations publish account-owned invalidations. Native desktop session verification remains on its two-second security budget.
+Desktop app sessions use `/api/desktop/events/stream` with the same opaque, current-resource filter. The paired computer itself
+follows the same stream at `/bridge/events/stream?after=N` with its device token and the right `notifications`; after an
+event it reads `/bridge/notifications` once. Each endpoint rejects the other device classes and browser sessions. Desktop capabilities are restricted to the bound app by authentication. Inbox sync and notification mutations publish account-owned invalidations. Native desktop session verification remains on its two-second security budget.

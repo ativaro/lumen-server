@@ -45,10 +45,11 @@ def test_one_limit_rule_and_no_time_per_kind_of_run():
     code = production("taskexec/code.rs")
     assert code.count("Progress::default()") == 1 and "Progress::new" not in code, HINT
     assert not re.search(r"deadline|Instant::now\(\)\s*\+|const \w+: Duration", code), HINT
-    # Der Lernlauf hat keine Lease: Die Uhr des Workers gibt ihn nach fünf Minuten als fehlgeschlagen auf.
-    # Das ist die letzte Wanduhr eines Laufs; sie geht, wenn das Lernen im Lauf aufgeht (Zielbild, Punkt 7).
     clocks = re.findall(r"memory_learning='failed' WHERE memory_learning='running'[^\"]*interval '([^']+)'", production("worker/clock.rs"))
-    assert clocks == ["5 minutes"], HINT
+    assert not clocks, HINT
+    for path in ("memory_learner.rs", "memory_learning.rs", "learning_session.rs", "taskexec_learning.rs"):
+        assert not (RUST / path).exists(), HINT
+    assert "lumen.memory.learn" not in production("worker/jobs.rs") + production("worker/clock.rs"), HINT
 
 
 def test_kinds_of_run_in_the_engine_exchange():
@@ -67,7 +68,7 @@ def test_no_loop_of_decisions_returns():
     for word in ("taskexec_service", "decision_schema", "lumen-tools", "service_protocol", "service_schema",
                  "LUMEN_NATIVE_MEMORY_TOOLS", "opted_out"):
         assert word not in everything, (word, HINT)
-    assert "decision_schema" not in (ROOT / "server/engine_contract.json").read_text(), HINT
+    assert not (ROOT / "server/engine_contract.json").exists(), HINT
     assert "lumen-tools" not in (RUST / "engine_process.rs").read_text(), HINT
     # Die beiden Werkzeuge der Dienste hängen am Auftrag (`needs`), nicht an einer Art von Lauf.
     tools = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
@@ -92,7 +93,7 @@ def test_a_routine_run_has_no_format_of_findings_and_the_server_compares_no_answ
     everything = "".join(production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs")))
     for word in ("findings_schema", "routine_findings", "proactive check", "proaktive Prüfung", "fn findings", "findings_value"):
         assert word not in everything, (word, HINT)
-    assert "findings_schema" not in (ROOT / "server/engine_contract.json").read_text(), HINT
+    assert not (ROOT / "server/engine_contract.json").exists(), HINT
     assert "/findings" not in production("api.rs"), HINT
     routine = production("taskexec_routine.rs")
     assert not [word for word in ("Evaluation", "fn parse", "fn record", "Deserialize") if word in routine], HINT
@@ -154,6 +155,16 @@ def test_a_plan_has_no_time_of_its_own():
     assert "expires_in_minutes" not in changes and '"expires_in_days":RUN_WAITS_DAYS' in changes, HINT
 
 
+def test_a_schedule_has_no_least_distance_of_its_own():
+    """Eine Routine, ein Wecken, ein Takt der Code-App und ein Zeitplan der Geräte starten so oft wie jede Minute. Was sie begrenzt, sind die Leitplanken
+    der jeweiligen Art (Tagesbudget; für ein Wecken auch Ruhezeit, Leerlauf und ein Zug je Gespräch); ein Mindestabstand
+    je Art von Zeitplan wäre ein Sonderweg."""
+    for name in ("routines.rs", "wake.rs", "routine_clock.rs", "code_source.rs", "code_library.rs", "device_management.rs"):
+        text = production(name)
+        assert not re.search(r"\b15\s*\.\.=?\s*525_?600", text), HINT
+        assert not [word for word in ("from_secs(900)", "Abstand wählen", "unter 15 Minuten") if word in text], HINT
+
+
 def test_infrastructure_knows_no_rounds():
     """Eine Arbeit über mehrere Systeme ist ein Auftrag, dessen Text die Systeme nennt; der Server zerlegt und kettet nichts."""
     text = production("infrastructure.rs")
@@ -189,13 +200,7 @@ def test_tool_rules_by_kind_of_run():
     assert "TOOLS" not in production("infrastructure.rs") and "RECORDING" not in production("infrastructure.rs"), HINT
 
 
-# Zwei Zwischeneinträge bis B3 des Code-Zugs (Entscheidung des Nutzers vom 09.12.2026): Wecken und Teilaufträge setzen den Lauf nach
-# einem Warten in seiner eigenen Sitzung fort; der Code-Zug tut das noch nicht und hat sie darum noch nicht (`needs: resumable`).
-# Nur B3 darf diese Menge leeren. Länger darf sie nicht werden.
-UNTIL_B3 = {"lumen_wake", "lumen_subtask"}
-
-
-def test_the_code_turn_has_the_one_catalogue_and_two_named_interim_entries():
+def test_the_code_turn_has_the_one_catalogue_without_interim_exceptions():
     """Code-Zug B1: Der Code-Zug hat keine feste Werkzeugliste, kein Feld in `Tools`, keinen Sonderfall im Abfluss und keine Zeile
     „alles erlaubt“ für die Engine. Die vier Projektwerkzeuge hängen mit `needs: code` am Lauf eines Code-Projekts, wie die der Dienste am
     Auftrag; das Planen ist die vorhandene Regel „nur lesen“; die Engine bekommt nur, was ein Lauf braucht, und kein eigenes Web."""
@@ -207,9 +212,8 @@ def test_the_code_turn_has_the_one_catalogue_and_two_named_interim_entries():
     contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
     assert {name for name, spec in contract.items() if spec.get("needs") == "code"} == {
         "lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_result"}, HINT
-    # Zwei benannte Zwischeneinträge bis B3, nicht mehr.
-    assert {name for name, spec in contract.items() if spec.get("needs") == "resumable"} == UNTIL_B3, HINT
-    assert "B3" in dispatch, HINT  # der Verweis steht im Quelltext an der Stelle
+    assert not any(spec.get("needs") == "resumable" for spec in contract.values()), HINT
+    assert '"resumable"' not in dispatch, HINT
     # Die Engine des Zugs: nichts ist erlaubt außer dem Aufgezählten, und OpenCodes eigenes Web (`webfetch`, `websearch`, `codesearch`) steht nicht darunter.
     code = production("taskexec/code.rs")
     permission = block(code, "fn permission(", "\n}\n")
@@ -326,3 +330,80 @@ def test_a_summary_or_a_listening_script_is_no_kind_of_run():
     assert [name for name, text in sources.items() if "audio_orders" in text] == ["audio.rs"], HINT
     # Kein Werkzeug legt ein Skript an: Im Lauf schreibt das Modell den Text selbst.
     assert "media_script" not in "".join(sources.values()) + (ROOT / "server/tool_contract.json").read_text(), HINT
+
+
+def test_what_a_run_holds_has_no_list_of_tools_that_are_taken_back():
+    """Rückgängig kommt aus dem Werkzeug (Stufe „schritte“): Jede gehaltene Änderung ist der Aufruf selbst auf das Ja, und das Werkzeug
+    bringt seine Umkehr mit (`_undo`). Es gibt keine Namensliste der Werkzeuge, die der Server zu eigenen Arten von Schritten macht."""
+    acts = production("acts.rs")
+    assert "fn step_of" not in acts, HINT
+    for name in ("lumen_notes_create", "lumen_notification_remind", "lumen_inbox_task_create", "lumen_inbox_organize",
+                 "lumen_inbox_change", "lumen_project_link", "lumen_project_task_create", "lumen_project_update"):
+        assert f'"{name}"' not in acts, HINT
+
+
+def test_what_asks_for_her_yes_is_one_card_and_no_kind_of_chat_write():
+    """Eine Karte statt einer je Chat-Schreibart (Stufe „karte“): Jeder Plan sagt Frage, Wortlaut, Zeilen und Hinweis gleich
+    (`title`, `body`, `lines`, `note`); `tool_approval.rs` kennt weder Nachricht noch Marke noch Gast noch Mitleser, und die
+    Seite zeigt nur die eine `ApprovalCard`. Was beim Ja geschieht, tut das Werkzeug selbst (nächste Prüfung)."""
+    approval = production("tool_approval.rs")
+    assert not re.search(r"mark_chat|guest_chat|READERS_CHANGED|chat_marks|chat_guests|name_guests|'quote'|'readers'|'guest'|'mark'", approval), HINT
+    for name in ("tool-approval.tsx", "task-steps.tsx"):
+        page = (ROOT / "web/src" / name).read_text()
+        assert not re.search(r"\b(?:row|ask|message)\.(?:chat|mark|quote|file|guest|readers|device_name)\b", page), HINT
+    assert len(re.findall(r'className="panel approval-card"', (ROOT / "web/src/tool-approval.tsx").read_text())) == 1, HINT
+
+
+def test_waiting_answering_and_the_page_of_a_run_ask_no_kind_of_plan():
+    """Stufe „planfelder“: Was nach dem Ja oder Nein zu zeigen oder zu melden ist, steht im Plan selbst: `notice` (die Mitteilung,
+    solange der Lauf wartet), `outcome` (was der Lauf von der Antwort hört) und, vom Ausführenden geschrieben, `effect` (was das Ja
+    bewirkte). Das Warten (`taskexec.rs`), die Wiederaufnahme (`taskexec_resume.rs`) und die Lauf-Liste des Chats (`chat.rs`)
+    lesen nur diese allgemeinen Felder und verzweigen weder nach einem Planschlüssel noch nach einem Werkzeug."""
+    general = {"title", "notice", "outcome", "effect"}
+    for name, read in (("taskexec.rs", "notice"), ("taskexec_resume.rs", "outcome"), ("chat.rs", "effect")):
+        text = re.sub(r"(?m)^\s*//.*$", "", production(name))  # Kommentare zählen nicht
+        keys = set(re.findall(r"confirmation\s*(?:->>?|,|-)\s*'(\w+)'", text))
+        assert keys <= general, (name, keys - general, HINT)
+        assert read in keys, (name, HINT)
+        # Auch unter `effect` liest die Lauf-Liste nur die Markierungen, die das Ja setzte; die Nachricht kennt sie aus dem Chat selbst.
+        assert set(re.findall(r"confirmation->'effect'->>?'(\w+)'", text)) <= {"marked", "label"}, (name, HINT)
+        assert not re.search(r"jsonb_exists\(\s*(?:\w+\.)?confirmation|guest_chat|mark_chat|['\"]chat_message['\"]|guest_invite|['\"]chat_mark['\"]|"
+                             r"tool_approval|lumen_chat_write|lumen_computer|tool_contract::chat|kind == \"", text), (name, HINT)
+    # Wer einen Plan stellt, sagt alles davon: `request` nimmt keinen Plan ohne Mitteilung und Antworten.
+    approval = production("tool_approval.rs")
+    assert "if !complete(plan)" in approval and '"allowed", "declined", "expired"' in approval, HINT
+
+
+def test_her_yes_runs_the_call_itself_as_its_tool_and_the_approval_names_no_kind_of_chat_step():
+    """Stufe „planfeld8“: Wie bei `acts_tool` ist das Ja zu einem Plan der Aufruf selbst, noch einmal, vom Werkzeug ausgeführt
+    (`tool::carry`, im Vorgang ihrer Antwort, mit ihrer Sitzung und dem Plan, den sie sah). Ob ihr Ja den Aufruf ausführt, steht als
+    Eigenschaft `runs_on_yes` am Werkzeug im Vertrag und wird an einer Stelle gelesen; welches Fenster einer Karte antworten darf, sagt
+    der Plan selbst (`window`). `tool_approval.rs` kennt keine Chat-Werkzeuge, keine Funktion je Art des Ja und keine Namensliste."""
+    contract = json.loads((ROOT / "server/tool_contract.json").read_text())["tools"]
+    code = lambda path: path.read_text().split("#[cfg(test)]")[0]  # noqa: E731
+    assert all(isinstance(spec.get("runs_on_yes", False), bool) for spec in contract.values()), HINT
+    reading = {path.name: len(re.findall(r'\["runs_on_yes"\]', code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in reading.items() if count} == {"tool_contract.rs": 1}, HINT
+    calls = {path.name: len(re.findall(r"tool_contract::runs_on_yes\(", code(path))) for path in RUST.rglob("*.rs")}
+    assert {name: count for name, count in calls.items() if count} == {"tool_approval.rs": 1}, HINT
+    text = re.sub(r"(?m)^\s*//.*$", "", production("tool_approval.rs"))  # Kommentare zählen nicht
+    assert len(re.findall(r"tool::carry\(", text)) == 1, HINT
+    assert not re.search(r"chat_tool|chat_marks|chat_guests|tool_contract::chat\(|window\(|settle\(|fn \w*(?:chat|guest|mark)\w*\(", text), HINT
+    # Die Schlüssel des Plans, die die Antwort liest: allgemeine Felder und die beiden Schlüssel, die das Rechner-Ja und die Wiederholung
+    # schon vor dieser Stufe gespeichert haben (`device`, `repeat`: von mehr als einem Werkzeug gesetzt, nicht je Art). `chat` bleibt nur
+    # in `pending()`, weil die installierte Desktop-Anwendung es liest (`desktop_backend.tool_card`). Die Menge darf nur kleiner werden.
+    keys = {key for found in re.findall(
+        r"confirmation\s*(?:->>?|,|-)\s*'(\w+)'|plan(?:\.0)?\[\"(\w+)\"\]|plan\.0\.get\(\"(\w+)\"\)", text) for key in found if key}
+    assert keys <= {"title", "body", "lines", "note", "together", "code", "notice", "outcome", "effect", "window", "renewed",
+                    "device", "name", "chat", "repeat", "used"}, (keys, HINT)
+    assert text.count("'chat'") == block(text, "pub(crate) async fn pending(", "\n}\n").count("'chat'"), HINT
+    # Das Werkzeug trägt sein Ja selbst; die Fenster-Frage und die Ausführung stehen nicht mehr als Funktionen im Chat-Werkzeug.
+    chat_tool = production("chat_tool.rs")
+    assert not re.search(r"fn (?:window|settle)\b", chat_tool), HINT
+    assert len(re.findall(r"fn carry\(", production("tool.rs"))) == 1, HINT
+
+
+def test_the_collective_tool_for_steps_does_not_return():
+    """Stufe C („act“): Jede Änderung ist ihr eigenes Werkzeug und folgt der Stufe ihres Bereichs (`acts::hold`); es gibt kein Sammelwerkzeug
+    mit eigenen Arten von Schritten mehr. Den Namen trägt weder der Server noch der Quelltext."""
+    assert not [str(path) for path in [*(ROOT / "server").rglob("*"), *RUST.rglob("*.rs")] if path.is_file() and b"lumen_act" in path.read_bytes()], HINT

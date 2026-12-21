@@ -8,11 +8,10 @@ type Settings = {
   solutions: boolean;
   revision: number;
 };
-type Learning = { state: string; saved?: number; pending?: number; task_id?: string };
 const fields = [
   ["enabled", "Gedächtnis verwenden"],
   ["learn", "Aus Gesprächen lernen"],
-  ["solutions", "Anleitungen vorschlagen und wiederverwenden"],
+  ["solutions", "Anleitungen speichern und wiederverwenden"],
 ] as const;
 
 export function MemoryPreferences({
@@ -25,7 +24,6 @@ export function MemoryPreferences({
   const [value, setValue] = useState<Settings | null>(null);
   const [saved, setSaved] = useState<Settings | null>(null);
   const [notice, setNotice] = useState("");
-  const [learning, setLearning] = useState<Learning>({ state: "idle" });
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   useEffect(() => {
@@ -42,23 +40,6 @@ export function MemoryPreferences({
       });
     return () => {
       active = false;
-    };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    const refresh = () =>
-      api<Learning>("/memory/learning-status")
-        .then((data) => {
-          if (active) setLearning(data);
-        })
-        .catch(() => {
-          if (active) setLearning({ state: "unavailable" });
-        });
-    refresh();
-    const timer = setInterval(refresh, 10000);
-    return () => {
-      active = false;
-      clearInterval(timer);
     };
   }, []);
   const dirty = JSON.stringify(saved) !== JSON.stringify(value);
@@ -95,28 +76,8 @@ export function MemoryPreferences({
       open={expanded || undefined}
     >
       <summary>{tr("Lernen & Freigaben")}</summary>
-      <p>{tr("Lumen speichert neue Erinnerungen, Korrekturen und Anleitungen erst, wenn du den jeweiligen Vorschlag erlaubst.")}</p>
-      <p role="status">
-        {tr(
-          (
-            {
-              idle: "Noch kein Lernlauf",
-              queued: "Lernprüfung wartet auf dem Server",
-              running: "Lumen prüft deine Aussage …",
-              skipped: "Lernprüfung übersprungen · nichts übernommen",
-              completed: "Geprüft · keine neue Erinnerung übernommen",
-              done: "Letzter Lernlauf abgeschlossen",
-              failed:
-                "Lernen zuletzt nicht möglich · nichts automatisch wiederholt",
-              unavailable: "Lernstatus derzeit nicht erreichbar",
-            } as Record<string, string>
-          )[learning.state === "completed" && ((learning.saved ?? 0) + (learning.pending ?? 0)) > 0 ? "done" : learning.state] ?? "Lernstatus derzeit nicht erreichbar",
-        )}
-        {!!learning.saved && <> · {learning.saved} {tr("Erinnerungen übernommen")}</>}
-        {!!learning.pending && <> · {learning.pending} {tr("Vorschläge warten auf Prüfung")}</>}
-      </p>
-      {learning.task_id && <a href={"/?task=" + learning.task_id}>{tr("Gespräch und Lernvorschläge öffnen")}</a>}
-      {expanded && <p><a href="/?app=memory">{tr("Erinnerungen prüfen")}</a></p>}
+      <p>{tr("Wenn Lernen aktiviert ist, kann Lumen neue Gedächtnis-Einträge direkt speichern. Unter der Antwort kannst du die Änderung zurücknehmen.")}</p>
+      {expanded && <p><a href="/?app=memory">{tr("Gedächtnis-Einträge prüfen")}</a></p>}
       {error && <p role="alert">{error}</p>}
       {value && (
         <fieldset disabled={busy} style={{ border: 0, padding: 0 }}>
@@ -145,10 +106,10 @@ export function MemoryPreferences({
             <summary>{tr("Details zu Lernen und Freigaben")}</summary>
             <p>
               {tr(
-                "Lernen gilt für deine persönlichen Gespräche. Das Modell prüft deine Nachricht und die vorherige Antwort auf dauerhafte Aussagen. Synchronisieren ändert diese Freigaben nicht.",
+                "Lumen kann sich merken, was du über dich sagst und was dir auf Dauer wichtig ist. Ist nur das Lernen aus, kannst du Lumen weiterhin ausdrücklich bitten, sich etwas zu merken.",
               )}
             </p>
-            <p>{tr("Unter „Erinnerungen prüfen“ kannst du jeden Vorschlag erlauben oder ablehnen. Eine Anleitung erlaubt Lumen nicht, die Schritte automatisch auszuführen.")}</p>
+            <p>{tr("Unter „Gedächtnis-Einträge prüfen“ kannst du offene Vorschläge erlauben oder ablehnen. Eine gespeicherte Anleitung gibt Lumen keine Erlaubnis, ihre Schritte auszuführen.")}</p>
           </details>
           <div className="memory-save-actions">
             {notice && <span role="status">{notice}</span>}

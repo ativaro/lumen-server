@@ -30,6 +30,9 @@ assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify(
 assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:['f'.repeat(32)]}],otherwise:[]})}]}),'unknown child');
 assert.throws(()=>tree({version:3,nodes:[start,{...loop,config:JSON.stringify({nodes:[],end:start.id})}]}),'wrong loop end');
 assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:[]}],otherwise:[],extra:true})}]}),'unknown path config fields rejected');
+const everyMinutes=(minutes:number)=>({...start,config:JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'interval',time:'08:30',date:'2030-01-01',days:[0],month_day:1,minutes}}})});
+assert.equal(sentenceError(flatten([everyMinutes(1),makeNode('notify')])),'','a start every minute is a plan');
+assert.ok(sentenceError(flatten([everyMinutes(0),makeNode('notify')])),'a start in no minutes is none');
 const emptyAction=makeNode('ai'),unbound={...start,config:JSON.stringify({kind:'file',ref:null})};
 assert.equal(sentenceError(flatten([unbound,emptyAction])),'','unbound sources and instructions remain editable drafts');
 const invalidRef={...start,config:JSON.stringify({kind:'file',ref:{id:'not-a-uuid',kind:'file',revision:1,mode:'reference'}})};

@@ -48,6 +48,14 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     assert len({entry["stage"] for entry in ABOUT["news"]}) == len(ABOUT["news"])  # the page keys its list by stage
 
 
+def test_the_chat_entry_claims_only_what_already_holds():
+    """The apps on the devices show the chat after their own update; the server gives their devices the right."""
+    entry, = [entry for entry in ABOUT["news"] if entry["stage"] == "chat-meet-20261217"]
+    assert all(said in entry["text"] for said in ("pinned chats", "New from here", "reactions", "right “Chat & Meet”",
+                                                    "only after their own update"))
+    assert "now sent" not in entry["text"] and "promptly" not in entry["text"]
+
+
 def test_every_tile_of_all_apps_has_one_short_sentence_in_both_languages():
     """A long description belongs in `detail`: in `text` it pulls the grid of „Alle Apps“ apart, and without
     an English entry the English interface shows it in German."""

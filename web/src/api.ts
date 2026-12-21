@@ -121,7 +121,9 @@ export type Task = {
     /** A script the Audio Studio asked for. */
     audio?: "meeting" | "radio";
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
-    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null } } | null;
+    provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null };
+    /** Lumen started this turn itself (a wake); the server says it here for a conversation, and as `woken` on a Code turn. */
+    woken?: boolean } | null;
   inbox_context?: {title:string;url:string};
   project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research";format?:string|null;length?:"short"|"standard"|"detailed"}|null;
   actor_id?: string;
@@ -135,11 +137,14 @@ export type Task = {
   delegated_by?: string | null;
   /** Lumen wrote the text of this task (a woken turn or a subtask): it is not repeated, and a subtask is not continued. */
   lumens_text?: boolean;
+  woken?: boolean;
   /** The subtasks this run handed work to, in order (the full row only). */
   parts?: { id: string; title: string; state: string; quellen?: TaskSources }[];
   quellen?: TaskSources;
   /** The run waits for a subtask it handed work to, not for the person's Yes (every row). */
   waits_for_service?: boolean;
+  infrastructure_plans?: string[];
+  outcomes?: { id: number; title: string; body: string; final: boolean }[];
   waits_for_part?: boolean;
   routine_id?: string | null;
   routine_name?: string | null;
@@ -166,6 +171,8 @@ export type Task = {
   error: string | null;
   created: string;
 };
+/** A turn Lumen started itself: its text is Lumen's, never shown as the person's words. */
+export const isWoken = (task: Pick<Task, "woken" | "engine_trace">) => !!(task.woken || task.engine_trace?.woken);
 export const states: Record<string, string> = {
   paused: "Angehalten",
   pause_requested: "Wird angehalten",

@@ -1,5 +1,5 @@
 """Zielbild, Punkt 4 und 7: Die offenen Merkvorschläge der Person stehen an einer Stelle (`GET /api/memory/review`, der
-Dialog „Erinnerungen prüfen“), gleich aus welchem Lauf sie kommen, und jeder Vorschlag wartet sieben Tage auf ihr Ja
+Dialog „Gedächtnis-Einträge prüfen“), gleich aus welchem Lauf sie kommen, und jeder Vorschlag wartet sieben Tage auf ihr Ja
 (Entscheidung 8; `server/migrations/276_proposals_wait_a_week.sql`).
 
 Das Modell ist über die Debug-Naht der Engine geskriptet; Routine-Uhr, Rechte, Belege und Fristen sind die echten."""
@@ -14,25 +14,23 @@ from test_auth import account
 from test_proposals import proposal
 from test_rust_api import auth, rust_server as rust_server  # noqa: F401  (fixture)
 from test_taskexec import note, submit
-from test_taskexec_tools import call, value
 
 # `STALE` in rust/src/proposal_decision.rs: what the person reads where the memory is no longer the proposed one.
-STALE = ("Die Erinnerung wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr "
+STALE = ("Der Gedächtnis-Eintrag wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr "
          "erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.")
 
 
 @pytest.fixture
 def model(monkeypatch, tmp_path, isolated_database, rust_server):
-    """The next run of the worker calls the one tool its test puts here."""
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    calls = []
+    monkeypatch.setattr(native_worker, "run", lambda *_: "Fertig.")
 
-    def script(task, context, check, *args):
-        value(call(task["_native"], *calls.pop(), 2))
-        return "Zur Prüfung vorgelegt."
 
-    monkeypatch.setattr(native_worker, "run", script)
-    return calls
+def legacy(client, task, **body):
+    """Reproduce a pre-existing card through the general proposal API."""
+    response = client.post(f"/api/tasks/{task['id']}/proposals", json=body)
+    response.raise_for_status()
+    return task
 
 
 def person():
@@ -51,14 +49,12 @@ def finished(identity):
     return task
 
 
-def conversation_run(client, model, tool, **arguments):
-    model.append((tool, arguments))
-    return finished(submit(client, "Merk dir das.", tools=True))
+def conversation_run(client, **arguments):
+    return legacy(client, finished(submit(client, "Merk dir das.", tools=True)), **arguments)
 
 
-def routine_run(client, model, tool, **arguments):
+def routine_run(client, **arguments):
     """A run nobody watches, started by the routine clock."""
-    model.append((tool, arguments))
     routine = client.post("/api/routines", json=dict(name="Wache", kind="assistant", prompt="Sieh nach.")).json()
     client.patch("/api/routines/" + routine["id"], json=dict(enabled=True, revision=routine["revision"])).raise_for_status()
     with connection() as db:
@@ -68,7 +64,7 @@ def routine_run(client, model, tool, **arguments):
         identity = db.execute("SELECT id FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["id"]
     task = finished(identity)
     assert task["watched"] is False
-    return task
+    return legacy(client, task, **arguments)
 
 
 def review(server, client, **params):
@@ -102,7 +98,7 @@ def at_task(client, task):
 
 def test_every_proposal_waits_seven_days(model, rust_server):
     client, user = person()
-    talk = conversation_run(client, model, "lumen_memory_propose", title="Zahnarzt", body="Mein Zahnarzt ist Dr. Quellmann.")
+    talk = conversation_run(client, title="Zahnarzt", body="Mein Zahnarzt ist Dr. Quellmann.")
     changed = proposal(client, user, note(client, "Plan", "Erste Fassung", ai_allowed=True))
     row, = at_task(client, talk)
     with connection() as db:
@@ -118,8 +114,8 @@ def test_every_proposal_waits_seven_days(model, rust_server):
 
 def test_proposals_of_a_conversation_and_of_a_routine_stand_in_one_list(model, rust_server):
     client, user = person()
-    talk = conversation_run(client, model, "lumen_memory_propose", title="Zahnarzt", body="Mein Zahnarzt ist Dr. Quellmann.")
-    wake = routine_run(client, model, "lumen_memory_propose", title="Router", body="Der Router steht im Flur.")
+    talk = conversation_run(client, title="Zahnarzt", body="Mein Zahnarzt ist Dr. Quellmann.")
+    wake = routine_run(client, title="Router", body="Der Router steht im Flur.")
     # A proposal for a note stays at its task: it is no memory proposal.
     proposal(client, user, note(client, "Plan", "Erste Fassung", ai_allowed=True))
 
@@ -151,14 +147,12 @@ def test_proposals_of_a_conversation_and_of_a_routine_stand_in_one_list(model, r
     assert memories(client) == ["Zahnarzt"]
 
 
-@pytest.mark.parametrize("tool", ["lumen_memory_propose", "lumen_memory_forget"])
-def test_a_proposal_for_an_older_memory_is_refused_in_words_the_person_understands(model, rust_server, tool):
+@pytest.mark.parametrize("operation", ["remember", "forget"])
+def test_a_proposal_for_an_older_memory_is_refused_in_words_the_person_understands(model, rust_server, operation):
     client, _ = person()
     held = client.post("/api/documents", json=dict(kind="memory", title="Zahnarzt", body="Dr. Alt", confirmed=True)).json()
-    arguments = dict(id=held["id"], revision=held["revision"])
-    if tool == "lumen_memory_propose":
-        arguments.update(title="Zahnarzt", body="Dr. Neu")
-    talk = conversation_run(client, model, tool, **arguments)
+    talk = conversation_run(client, operation=operation, document_id=held["id"], document_revision=held["revision"],
+                            title="Zahnarzt", body="Dr. Neu" if operation == "remember" else "")
     row, = at_task(client, talk)
     client.patch("/api/documents/" + held["id"], json=dict(revision=held["revision"], title="Zahnarzt", body="Dr. Selbst",
                                                            confirmed=True)).raise_for_status()
@@ -169,3 +163,45 @@ def test_a_proposal_for_an_older_memory_is_refused_in_words_the_person_understan
     assert [item["id"] for item in review(rust_server, client)["proposals"]] == [row["id"]]
     assert decide(rust_server, client, row, allow=False).status_code == 200
     assert review(rust_server, client)["proposals"] == []
+
+
+@pytest.mark.parametrize("allow, removed", [(True, False), (False, False), (True, True)])
+def test_inbox_memory_decision_from_review(model, rust_server, monkeypatch, tmp_path, allow, removed):
+    """A proposal created by the Inbox run can be decided in the owner's memory review."""
+    from uuid import uuid4
+    from test_inbox import setup
+
+    owner, _, _ = setup(monkeypatch, tmp_path)
+    prefs = owner.get("/api/memory/preferences").json()
+    owner.put("/api/memory/preferences", json={**prefs, "enabled": True, "learn": True, "solutions": True}).raise_for_status()
+    scope = {"area": "preferences"}
+    if removed:
+        identity = str(uuid4())
+        owner.post("/api/inbox/contacts", json={"id": identity, "name": "Test", "email": "test@example.invalid"}).raise_for_status()
+        scope = {"area": "contacts", "resource": identity}
+    started = owner.post("/api/inbox/chat", json={
+        **scope, "operation_id": str(uuid4()), "prompt": "Merk dir die Anleitung zur Farbauswahl."
+    })
+    assert started.status_code == 200, started.text
+    task = finished(started.json()["id"])
+    # Fixture for a pending guide written by an earlier release, before direct saves.
+    with connection() as db:
+        db.execute("""INSERT INTO proposals(id,task_id,data_owner,author_id,document_revision,title,body,before,memory_meta,operation)
+            SELECT %s,id,data_owner,actor_id,0,'Farbe','Bei der Farbauswahl zuerst Blau prüfen.','{}',
+            '{"kind":"solution"}','remember' FROM tasks WHERE id=%s""", (uuid4(), task["id"]))
+    [row] = review(rust_server, owner)["proposals"]
+    assert row["task_id"] == str(task["id"])
+    stranger, _ = person()
+    assert decide(rust_server, stranger, row, allow).status_code == 404
+    assert memories(owner) == []
+    if removed:
+        with connection() as db:
+            db.execute("DELETE FROM inbox_contacts WHERE id=%s", (identity,))
+        assert decide(rust_server, owner, row, allow).status_code == 404
+        assert memories(owner) == []
+        return
+    response = decide(rust_server, owner, row, allow)
+    assert response.status_code == 200, response.text
+    assert memories(owner) == (["Farbe"] if allow else [])
+    assert review(rust_server, owner)["waiting"] == 0
+    assert decide(rust_server, owner, row, allow).status_code == 409

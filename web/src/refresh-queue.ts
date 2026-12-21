@@ -35,3 +35,10 @@ export function refreshQueue(refresh: () => Promise<void>, pause = 250) {
     },
   };
 }
+
+/** Work one after another: each starts when the one before is done, whatever came of that. The answer of a call
+ *  with no work settles when all handed in so far is done. */
+export function inTurn() {
+  let last: Promise<unknown> = Promise.resolve();
+  return (work?: () => Promise<unknown>) => work ? last = last.then(work).catch(() => undefined) : last;
+}

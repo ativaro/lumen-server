@@ -58,12 +58,13 @@ async fn actor(
     }
     let mut tx = database.begin(headers, &method, Scope::Profile).await?;
     if let Device::Desktop { ref app, .. } = tx.session.device {
-        if app != "code" {
+        if app != "code" && app != "chat" {
             return Err(crate::access::Error::Scope.into());
         }
         authority::lock_area(&mut tx, false).await?;
     } else if matches!(tx.session.device, Device::Mobile(_))
         && !tx.session.capabilities.iter().any(|v| v == "drive")
+        && !authority::attaching(&tx.session)
     {
         return Err(crate::access::Error::Scope.into());
     }
@@ -451,9 +452,7 @@ pub(crate) async fn cancel(
     let mut tx = if uri.path().starts_with("/bridge/") {
         database.begin_device(&headers, "drive").await?
     } else {
-        database
-            .begin(&headers, &Method::DELETE, Scope::Area("drive"))
-            .await?
+        actor(&database, &headers, Method::DELETE, &uri).await?
     };
     // A disconnected HTTP request must not release its transfer lock halfway through unlink/fsync.
     crate::telemetry::owned_request(async move {

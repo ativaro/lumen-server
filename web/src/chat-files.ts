@@ -3,7 +3,7 @@
 import type { Waiting } from "./chat";
 
 /** The time of day as part of a file name, so that two sendings never collide in the Drive. */
-export const moment = () => new Date().toLocaleString("sv-SE").replaceAll(":", ".");
+export const moment = (at = new Date()) => at.toLocaleString("sv-SE").replaceAll(":", ".");
 
 /** What waits, one by one. */
 export const each = (waiting: Waiting): Waiting[] => [{ ...waiting, more: undefined }, ...(waiting.more ?? []).map(file => ({ file }))];

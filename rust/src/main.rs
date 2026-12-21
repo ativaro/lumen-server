@@ -10,7 +10,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | learning-session | memory-learning | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
     // chromium: the browser of Lumen's computer is this program under that name.
@@ -57,12 +57,6 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     if arguments == ["inbox-draft"] {
         return lumen_backend::inbox_draft_tool::run().await;
-    }
-    if arguments == ["memory-learning"] {
-        return lumen_backend::memory_learner::run().await;
-    }
-    if arguments == ["learning-session"] {
-        return lumen_backend::learning_session::run();
     }
     if arguments == ["paired-tasks"] {
         return lumen_backend::paired_tasks::run().await;

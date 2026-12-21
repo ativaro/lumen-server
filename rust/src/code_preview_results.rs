@@ -253,6 +253,8 @@ async fn store(tx: &mut RequestTransaction, id: Uuid, body: Input) -> Result<Val
     if body.body.chars().count() > 12000 || body.body.contains('\0') {
         return Err(LENGTH);
     }
+    // A Code file's or an app's text, copied into the project: her confirming does not make it hers (354).
+    crate::outflow::stamp_foreign(tx.connection()).await?;
     let create = crate::project_items::Create {
         id: operation,
         parent_id: project,

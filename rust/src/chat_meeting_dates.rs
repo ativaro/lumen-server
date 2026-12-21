@@ -1,0 +1,284 @@
+//! A meeting set for a time is a Termin in the calendar of everyone in the chat: an ordinary event of the person's own
+//! calendar (`calendar_events.rs`), with the calendar's own reminder (`reminder_minutes`, made by the reminder worker for
+//! whoever has calendar reminders on) and the payload key `_meeting`, which the calendar shows as the way back. No
+//! table and no timer. The id of the event is derived from meeting and person: the same request again finds it, and
+//! calling the meeting off or leaving the chat finds it again. A Termin that is taken back goes to the calendar's
+//! Papierkorb like any other one taken out, and the person may restore it there. A meeting that has begun leaves its
+//! Termin where it is: it happened. A meeting that begins at once is no Termin.
+//! A calendar that fails for one person never fails the meeting.
+
+use crate::{
+    access::RequestTransaction,
+    api::{ApiError, invalid},
+    calendar_events::Event,
+    chat,
+    infrastructure_shares::act_as,
+    notification_delivery as delivery,
+};
+use jiff::{SignedDuration, Timestamp, tz::TimeZone};
+use serde_json::{Value, json};
+use sqlx::types::Json as SqlJson;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// A meeting has no end of its own: its Termin lasts as long as the calendar's own default for a new Termin.
+const MINUTES: i64 = 30;
+/// The reminder, in minutes before: the least the calendar knows (0 is "off"), so it comes as the meeting begins.
+const REMIND: i64 = 1;
+/// The calendar of a person who has none yet, and what a meeting without a title is called in the calendar: German,
+/// the key of the dictionary, said in the language the person chose (`english.rs`).
+const CALENDAR: &str = "Kalender";
+const UNTITLED: &str = "Besprechung";
+
+/// The Termin of a person for a meeting.
+fn id(meeting: Uuid, person: Uuid) -> Uuid {
+    Uuid::new_v5(&meeting, person.as_bytes())
+}
+
+/// The event as the calendar takes it, with the way back: its id, payload and the two times it is stored by.
+fn termin(
+    (chat, meeting, person): (Uuid, Uuid, Uuid),
+    (title, text, zone): (&str, &str, &str),
+    starts: Timestamp,
+) -> Result<(Uuid, Value, String, String), ApiError> {
+    let end = starts
+        .checked_add(SignedDuration::from_mins(MINUTES))
+        .map_err(|_| invalid())?;
+    let zone = TimeZone::get(zone).map_or("UTC", |_| zone);
+    let event = json!({"title": title, "start": starts.to_string(), "end": end.to_string(),
+        "description": text, "timezone": zone, "reminder_minutes": REMIND});
+    let (id, _, mut payload, from, to) =
+        Event::from_payload(&event, id(meeting, person), 1)?.payload()?;
+    payload["_meeting"] = json!({"chat": chat, "id": meeting});
+    Ok((id, payload, from, to))
+}
+
+/// A Termin for each member of the chat who has an account, the one who set the meeting too. Not for a guest, who has
+/// no calendar, nor for anyone outside the chat.
+pub(crate) async fn set(
+    tx: &mut RequestTransaction,
+    (chat, meeting): (Uuid, Uuid),
+    (title, group): (&str, Option<&str>),
+    starts: Timestamp,
+) -> Result<(), ApiError> {
+    let known = chat::names(tx).await?;
+    let me = tx.session.id;
+    let sender = known.get(&me).cloned().unwrap_or_default();
+    let text = match group {
+        Some(name) => format!("Besprechung in „{name}“. Angesetzt von {sender}."),
+        None => format!("Angesetzt von {sender}."),
+    };
+    let people: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM chat_members WHERE chat_id=$1 ORDER BY user_id")
+            .bind(chat)
+            .fetch_all(tx.connection())
+            .await?;
+    // one round per member inside the request, like the Mitteilungen of the same request.
+    for person in people.into_iter().filter(|id| known.contains_key(id)) {
+        act_as(tx, person).await?;
+        sqlx::query("SAVEPOINT meeting_date")
+            .execute(tx.connection())
+            .await?;
+        if let Err(error) = write(tx, (chat, meeting, person), (title, &text), starts).await {
+            sqlx::query("ROLLBACK TO SAVEPOINT meeting_date")
+                .execute(tx.connection())
+                .await?;
+            eprintln!(
+                "lumen-backend warning: a Termin of a meeting could not be made ({}): {}",
+                error.0, error.1
+            );
+        }
+        sqlx::query("RELEASE SAVEPOINT meeting_date")
+            .execute(tx.connection())
+            .await?;
+    }
+    act_as(tx, me).await
+}
+
+/// One person's Termin, in the first calendar they made that is still shown, or in one made now.
+async fn write(
+    tx: &mut RequestTransaction,
+    who: (Uuid, Uuid, Uuid),
+    (title, text): (&str, &str),
+    starts: Timestamp,
+) -> Result<(), ApiError> {
+    let person = who.2;
+    let prefs = delivery::settings(tx).await?;
+    let english = crate::english::chosen(tx).await?;
+    let said = |german: &str| crate::english::say(english, german);
+    let title = if title.is_empty() {
+        said(UNTITLED)
+    } else {
+        title.to_owned()
+    };
+    let (id, payload, from, to) = termin(who, (&title, &said(text), prefs.quiet().2), starts)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('lumen-meeting-date:'||$1,0))")
+        .bind(person.to_string())
+        .execute(tx.connection())
+        .await?;
+    let calendar: Option<Uuid> = sqlx::query_scalar("SELECT id FROM inbox_calendars WHERE owner_id=lumen_uid() AND NOT archived ORDER BY created,id LIMIT 1")
+        .fetch_optional(tx.connection())
+        .await?;
+    let calendar = match calendar {
+        Some(calendar) => calendar,
+        None => {
+            let calendar = Uuid::new_v4();
+            sqlx::query("INSERT INTO inbox_calendars(id,owner_id,title) VALUES($1,lumen_uid(),$2)")
+                .bind(calendar)
+                .bind(said(CALENDAR))
+                .execute(tx.connection())
+                .await?;
+            calendar
+        }
+    };
+    let made = sqlx::query("INSERT INTO inbox_calendar_events(id,calendar_id,creator_id,payload,starts_at,ends_at) VALUES($1,$2,lumen_uid(),$3,$4::text::timestamptz,$5::text::timestamptz) ON CONFLICT DO NOTHING")
+        .bind(id)
+        .bind(calendar)
+        .bind(SqlJson(&payload))
+        .bind(from)
+        .bind(to)
+        .execute(tx.connection())
+        .await?
+        .rows_affected();
+    if made > 0 {
+        crate::events::account(tx, "calendar.changed", json!({"id": calendar})).await?;
+    }
+    Ok(())
+}
+
+/// Takes the Termine of these meetings out of the calendar of the person the transaction acts for.
+async fn take_back(
+    tx: &mut RequestTransaction,
+    person: Uuid,
+    meetings: &[Uuid],
+) -> Result<(), ApiError> {
+    let ids: Vec<Uuid> = meetings
+        .iter()
+        .map(|meeting| id(*meeting, person))
+        .collect();
+    let mut calendars: Vec<Uuid> = sqlx::query_scalar("UPDATE inbox_calendar_events SET payload=payload||jsonb_build_object('_trashed',true,'_trashed_from',revision),revision=revision+1,updated=now() WHERE id=ANY($1) AND NOT coalesce((payload->>'_trashed')::boolean,false) RETURNING calendar_id")
+        .bind(ids)
+        .fetch_all(tx.connection())
+        .await?;
+    calendars.sort_unstable();
+    calendars.dedup();
+    for calendar in calendars {
+        crate::events::account(tx, "calendar.changed", json!({"id": calendar})).await?;
+    }
+    Ok(())
+}
+
+/// The meeting is called off before it begins: its Termin leaves every member's calendar.
+pub(crate) async fn called_off(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    meeting: Uuid,
+) -> Result<(), ApiError> {
+    let me = tx.session.id;
+    let people: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM chat_members WHERE chat_id=$1 ORDER BY user_id")
+            .bind(chat)
+            .fetch_all(tx.connection())
+            .await?;
+    for person in people {
+        act_as(tx, person).await?;
+        take_back(tx, person, &[meeting]).await?;
+    }
+    act_as(tx, me).await
+}
+
+/// A member leaves the chat or is taken out of it, and the caller is still in it: the Termine of the meetings
+/// of the chat that are yet to begin leave that person's calendar.
+pub(crate) async fn left(
+    tx: &mut RequestTransaction,
+    chat: Uuid,
+    person: Uuid,
+) -> Result<(), ApiError> {
+    let ahead: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_meetings WHERE chat_id=$1 AND ended IS NULL AND starts>clock_timestamp()",
+    )
+    .bind(chat)
+    .fetch_all(tx.connection())
+    .await?;
+    if ahead.is_empty() {
+        return Ok(());
+    }
+    let me = tx.session.id;
+    act_as(tx, person).await?;
+    take_back(tx, person, &ahead).await?;
+    act_as(tx, me).await
+}
+
+/// Says in each meeting row of the list, for the caller, where their Termin stands (`date`), or `null`.
+pub(crate) async fn mark(
+    tx: &mut RequestTransaction,
+    meetings: &mut [Value],
+) -> Result<(), ApiError> {
+    let me = tx.session.id;
+    let by_event: HashMap<Uuid, usize> = meetings
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row["starts"].is_null())
+        .filter_map(|(at, row)| Some((id(row["id"].as_str()?.parse().ok()?, me), at)))
+        .collect();
+    let standing: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id,calendar_id FROM inbox_calendar_events WHERE id=ANY($1) AND NOT coalesce((payload->>'_trashed')::boolean,false)")
+        .bind(by_event.keys().copied().collect::<Vec<_>>())
+        .fetch_all(tx.connection())
+        .await?;
+    let standing: HashMap<usize, (Uuid, Uuid)> = standing
+        .into_iter()
+        .filter_map(|(event, calendar)| Some((*by_event.get(&event)?, (calendar, event))))
+        .collect();
+    for (at, row) in meetings.iter_mut().enumerate() {
+        row["date"] = standing.get(&at).map_or(
+            Value::Null,
+            |(calendar, event)| json!({"calendar": calendar, "event": event}),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_termin_of_a_person_is_the_same_each_time_and_theirs_alone() {
+        let (meeting, anna, ben) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(id(meeting, anna), id(meeting, anna));
+        assert_ne!(id(meeting, anna), id(meeting, ben));
+        assert_ne!(id(meeting, anna), id(Uuid::new_v4(), anna));
+    }
+
+    #[test]
+    fn a_termin_has_a_length_a_reminder_and_the_way_back() {
+        let (chat, meeting, person) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let starts: Timestamp = "2026-12-24T10:00:00Z".parse().unwrap();
+        let (event, payload, from, to) = termin(
+            (chat, meeting, person),
+            ("Besprechung", "Angesetzt von Anna.", "Europe/Zurich"),
+            starts,
+        )
+        .map_err(|refused| refused.1)
+        .unwrap();
+        assert_eq!(event, id(meeting, person));
+        assert_eq!(payload["title"], "Besprechung");
+        assert_eq!(payload["reminder_minutes"], REMIND);
+        assert_eq!(payload["timezone"], "Europe/Zurich");
+        assert_eq!(payload["_meeting"], json!({"chat": chat, "id": meeting}));
+        assert_eq!(from, "2026-12-24T10:00:00Z");
+        assert_eq!(to, "2026-12-24T10:30:00Z");
+        // A zone the calendar does not know does not stop it.
+        let (_, payload, _, _) = termin(
+            (chat, meeting, person),
+            ("Plan", "", "Nirgendwo/Nie"),
+            starts,
+        )
+        .map_err(|refused| refused.1)
+        .unwrap();
+        assert_eq!(
+            (payload["title"].as_str(), payload["timezone"].as_str()),
+            (Some("Plan"), Some("UTC"))
+        );
+    }
+}

@@ -50,7 +50,7 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
     setBusy(true); setError("");
     try {
       await api("/memory/permissions", { confirmed: true, items: data.items.filter(r => selected.includes(r.id)).map(({ id, revision }) => ({ id, revision })) });
-      setNotice(tr("Ausgewählte Erinnerungen für Lumen freigegeben."));
+      setNotice(tr("Ausgewählte Gedächtnis-Einträge für Lumen freigegeben."));
       setSelected([]); changed();
       setData(await api<Review>("/memory/review"));
     } catch (e) { setSelected([]); setError((e as Error).message); }
@@ -65,13 +65,13 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
         {data && !data.enabled && <p>{tr("Gedächtnis verwenden ist ausgeschaltet.")}</p>}
       </div>
       <button ref={trigger} disabled={disabled || busy} onClick={() => { setNotice(""); setOpen(true); void refresh(); }}>
-        <ShieldCheck size={16} />{tr("Erinnerungen prüfen")}
+        <ShieldCheck size={16} />{tr("Gedächtnis-Einträge prüfen")}
       </button>
     </section>
     {!open && error && <p role="alert">{error}</p>}
     <dialog ref={dialog} className="memory-review-dialog" aria-labelledby="memory-review-title"
       onCancel={e => { e.preventDefault(); close(); }} onClose={() => setOpen(false)}>
-      <header><h2 id="memory-review-title">{tr("Erinnerungen prüfen")}</h2>
+      <header><h2 id="memory-review-title">{tr("Gedächtnis-Einträge prüfen")}</h2>
         <button aria-label={tr("Schließen")} disabled={busy} onClick={close}><X size={18} /></button></header>
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
@@ -82,8 +82,8 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
         {!data.waiting && <p>{tr("Keine Vorschläge warten auf deine Erlaubnis.")}</p>}
         <ChangeCards rows={data.proposals} writable navigation decided={decided} />
       </section>}
-      <h3>{tr("Gespeicherte Erinnerungen")}</h3>
-      <p>{tr("Diese Erinnerungen sind gespeichert, werden aber noch nicht für Antworten verwendet. Wähle die Inhalte, die Lumen auf dem Server nutzen darf.")}</p>
+      <h3>{tr("Gespeicherte Gedächtnis-Einträge")}</h3>
+      <p>{tr("Diese Gedächtnis-Einträge sind gespeichert, werden aber noch nicht für Antworten verwendet. Wähle die Inhalte, die Lumen auf dem Server nutzen darf.")}</p>
       <p className="muted">{tr("Die Auswahl gilt für die angezeigten Fassungen. Änderungen von einem anderen Gerät müssen erneut geprüft werden. Lokale Freigaben bleiben unabhängig.")}</p>
       {data && <fieldset disabled={busy}>
         <legend>{tr("Noch nicht für Lumen freigegeben")}</legend>
@@ -97,8 +97,8 @@ export function MemoryReview({ disabled, changed }: { disabled: boolean; changed
             <strong>{entry.title}</strong></label>
           <details><summary>{tr("Inhalt prüfen")}</summary><p>{entry.body}</p></details>
         </article>)}</div>
-        {!data.pending && <p>{tr("Keine Erinnerungen warten auf deine Freigabe.")}</p>}
-        {data.pending > data.items.length && <p>{tr("Nach dieser Auswahl werden die nächsten Erinnerungen angezeigt.")}</p>}
+        {!data.pending && <p>{tr("Keine Gedächtnis-Einträge warten auf deine Freigabe.")}</p>}
+        {data.pending > data.items.length && <p>{tr("Nach dieser Auswahl werden die nächsten Gedächtnis-Einträge angezeigt.")}</p>}
       </fieldset>}
       <footer><button disabled={busy} onClick={() => void refresh()}>{tr("Neu laden")}</button>
         <button className="primary" disabled={busy || !selected.length || !!error} onClick={() => void approve()}>

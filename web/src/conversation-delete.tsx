@@ -33,7 +33,7 @@ export function ConversationDelete({ task, cancel, deleted }: {
     }}>
       <h2>{tr("Gespräch löschen?")}</h2>
       <p>{task.title}</p>
-      <p>{tr("Das ganze Gespräch verschwindet aus Liste und Suche. Gespeicherte Erinnerungen und Dateien bleiben erhalten.")}</p>
+      <p>{tr("Das ganze Gespräch verschwindet aus Liste und Suche. Gespeicherte Gedächtnis-Einträge und Dateien bleiben erhalten.")}</p>
       {error && <p role="alert" className="error">{error}</p>}
       <footer>
         <button type="button" autoFocus disabled={busy} onClick={cancel}>{tr("Abbrechen")}</button>

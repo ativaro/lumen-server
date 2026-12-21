@@ -17,6 +17,7 @@ export type Routine = {
   enabled: boolean; revision: number; next_run: string | null; project_error: string; can_write: boolean; schedule_invalid?: boolean; only_new?: boolean;
   /** Pieces of the sender line: of a start on new mail, only mail from one of them starts the run. */
   senders?: string[];
+  mail_account?: string | null; mail_folder?: "INBOX";
   /** For a start on a chat message: the one chat it watches, and words of the message it is narrowed to. */
   chat_id?: string | null; words?: string[];
   code_entry_id?: string | null; event_key: boolean;
@@ -49,19 +50,24 @@ export const eventOutcomes: Record<string, string> = {
 export const daytime = "0 8-21 * * *";
 export const isEvent = (routine: Routine) => routine.trigger === "external";
 /** A start on something new (a note, a file, a mail): it has no time of its own, its next_run only paces the look. */
-export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received", "chat.message"].includes(routine.trigger);
+export const onNews = (routine: Routine) => ["document.changed", "file.created", "mail.received", "chat.message", "meeting.ended"].includes(routine.trigger);
 
 export function startLabel(routine: Routine): [string, string] {
   const [kind, text] = begins(routine);
+  if (routine.once) return [kind, text + " · " + tr("nur beim nächsten Mal")];
   return [kind, routine.only_new && ["schedule", "interval"].includes(routine.trigger) ? text + " · " + tr("nur wenn es Neues gibt") : text];
 }
 function begins(routine: Routine): [string, string] {
   if (routine.trigger === "external") return [tr("Externes Ereignis"), tr(routine.event_key ? "Schlüssel eingerichtet" : "Noch kein Schlüssel")];
   if (routine.trigger === "document.changed") return [tr("Änderung"), tr("Bei einer geänderten Notiz")];
   if (routine.trigger === "file.created") return [tr("Änderung"), tr("Bei einer neuen Datei")];
-  if (routine.trigger === "mail.received") return [tr("Änderung"), routine.senders?.length ? tr("Bei neuer Mail von {0}").replace("{0}", routine.senders.join(", ")) : tr("Bei neuer Mail")];
+  if (routine.trigger === "mail.received") {
+    const text = routine.senders?.length ? tr("Bei neuer Mail von {0}").replace("{0}", routine.senders.join(", ")) : tr("Bei neuer Mail");
+    return [tr("Änderung"), routine.mail_account ? text + " · " + tr("Gewählter Posteingang") : text];
+  }
   if (routine.trigger === "chat.message") return [tr("Änderung"), watchText(routine)];
-  if (routine.trigger !== "schedule") return [tr("Regelmäßig"), tr("Alle ") + routine.interval_minutes + tr(" Minuten")];
+  if (routine.trigger === "meeting.ended") return [tr("Änderung"), tr("Nach einer mitgeschriebenen Besprechung")];
+  if (routine.trigger !== "schedule") return [tr("Regelmäßig"), routine.interval_minutes === 1 ? tr("Jede Minute") : tr("Alle {0} Minuten").replace("{0}", String(routine.interval_minutes))];
   if (routine.cron === daytime) return [tr("Zeitplan"), tr("Stündlich · 8 bis 21 Uhr")];
   const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
   const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };

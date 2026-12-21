@@ -286,8 +286,9 @@ async fn owner(
     }
     if intent.kind == "transcription" {
         let id = intent.media_file.ok_or_else(invalid)?;
-        // audio: an Audio Studio recording is held by its device file-area grant (`audio_sources`).
-        if audio_app(tx).is_none() {
+        // audio: an Audio Studio recording is held by its device file-area grant (`audio_sources`). A run's worker
+        // session is no app session: `recording_owner` rereads the recording as its actor, as `task_sources` does.
+        if audio_app(tx).is_none() && !matches!(tx.session.device, Device::Worker) {
             crate::file_read::authorize(tx, id, false).await?;
         }
         return recording_owner(tx, id, origin).await;
@@ -680,11 +681,16 @@ pub(crate) async fn part(
     wanted: Option<Vec<crate::task_sources::selection::Key>>,
 ) -> Result<Uuid, ApiError> {
     let (parent, generation) = main;
-    let row: sqlx::types::Json<Value> =
-        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
-            .bind(parent)
-            .fetch_one(tx.connection())
-            .await?;
+    let (row,bound):(sqlx::types::Json<Value>,bool)=sqlx::query_as(
+        "SELECT to_jsonb(t),EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id) FROM tasks t WHERE t.id=$1")
+        .bind(parent).fetch_one(tx.connection()).await?;
+    // A delegated answer can enter the sealed history. Only material bound to
+    // this turn is checked on every later import. Never inherit an open scope.
+    let wanted = if bound {
+        Some(crate::task_sources::selection::bound(&row.0, wanted)?)
+    } else {
+        wanted
+    };
     let mut value = json!({"prompt":prompt,"kind":"assistant","idempotency_key":key});
     if let Some(model) = row.0["model"].as_str() {
         value["model"] = json!(model);

@@ -27,7 +27,7 @@ async fn stamp(tx: &mut RequestTransaction) -> Result<String, ApiError> {
     if rows.len() > 5000 {
         return Err(ApiError(
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
-            "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.",
+            "Gedächtnissuche ist auf 5000 aktive Gedächtnis-Einträge begrenzt.",
         ));
     }
     let revision = tx.paired_revision().await?;

@@ -493,6 +493,13 @@ pub(crate) async fn adopt(
             None,
         )
         .await?;
+        // The words are the run's: taking them over makes nothing hers, as with her yes to a proposal.
+        if crate::outflow::foreign(&mut tx, turn).await? {
+            sqlx::query("UPDATE project_collections SET holds_foreign=true WHERE id=$1")
+                .bind(project)
+                .execute(tx.connection())
+                .await?;
+        }
         let provenance = json!({"item_id":id,"source_task":turn,"source_revision":task["context_revision"],"finding":body.index+1,"proposal_kind":f.kind});
         sqlx::query(
             "INSERT INTO events(project_id,kind,payload) VALUES($1,'project.suggestion-task',$2)",

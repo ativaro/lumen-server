@@ -83,9 +83,9 @@ async (page, screenshot) => {
   const log = [
     {id: id("5", 1), at: earlier, name: "remote_mcp." + id("2", 1) + ".list_hosts", state: "completed", refused: false, tool: "list_hosts", connection_id: id("2", 1)},
     {id: id("5", 2), at: earlier, name: "remote_mcp." + id("2", 3) + ".delete_snapshot", state: "failed", refused: true, tool: "delete_snapshot", connection_id: id("2", 3)},
-    {id: id("5", 3), at: earlier, name: "lumen_infrastructure_record", state: "completed", refused: false, tool: null, connection_id: null},
-    {id: id("5", 4), at: earlier, name: "lumen_infrastructure_run", state: "completed", refused: false, tool: null, connection_id: null, system_id: id("1", 1), command: "pveversion --verbose", error: null},
-    {id: id("5", 5), at: earlier, name: "lumen_infrastructure_run", state: "failed", refused: true, tool: null, connection_id: null, system_id: id("1", 1), command: "reboot",
+    {id: id("5", 3), at: earlier, name: "lumen_infrastructure_record", label: "Ergebnis festhalten", state: "completed", refused: false, tool: null, connection_id: null},
+    {id: id("5", 4), at: earlier, name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "completed", refused: false, tool: null, connection_id: null, system_id: id("1", 1), command: "pveversion --verbose", error: null},
+    {id: id("5", 5), at: earlier, name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "failed", refused: true, tool: null, connection_id: null, system_id: id("1", 1), command: "reboot",
       error: "Leitplanke Infrastruktur: Die Aufgabe kennzeichnet diesen Befehl als ändernd. Lumen führt hier nur lesende Befehle aus."},
   ];
   systems[0].level = "confirm";
@@ -281,8 +281,8 @@ async (page, screenshot) => {
     const task = /^\/tasks\/([^/]+)(\/tools|\/cancel)?$/.exec(path);
     if (task && tasks.has(task[1])) {
       const row = tasks.get(task[1]), done = row.state === "completed";
-      if (task[2] === "/tools") return send([{id: "s1", name: "m_" + id("2", 1).replaceAll("-", "").slice(0, 12) + "_list_hosts", state: "completed", error: null},
-        {id: "s2", name: "lumen_web_read", state: "completed", error: null}, {id: "s3", name: "lumen_infrastructure_record", state: done ? "completed" : "started", error: null}]);
+      if (task[2] === "/tools") return send([{id: "s1", name: "m_" + id("2", 1).replaceAll("-", "").slice(0, 12) + "_list_hosts", label: "Dienstwerkzeug: list hosts", state: "completed", error: null},
+        {id: "s2", name: "lumen_web_read", label: "Webseite lesen", state: "completed", error: null}, {id: "s3", name: "lumen_infrastructure_record", label: "Ergebnis festhalten", state: done ? "completed" : "started", error: null}]);
       if (++row.polls >= 2) {
         Object.assign(row, {state: "completed", revision: 2, result: row.check ? "Fertig. 9 Systeme gelesen, 4 Befunde, davon 1 wichtig. Geändert habe ich nichts." : "Zwei Dinge: „daten-02“ ist zu 86 % voll, und das Zurückspielen wurde seit 47 Tagen nicht getestet."});
         if (row.check) state.last_check = {task_id: row.id, state: "completed", started: now, checked: new Date().toISOString()};
@@ -671,7 +671,7 @@ async (page, screenshot) => {
   await shot("hinzufuegen-anderes-system");
   await sheet.locator("summary").filter({hasText: "Anderes System?"}).click();
   // The system refuses the key because it is not entered there yet: the dialog says exactly that, shows the line again and offers to connect again.
-  log.unshift({id: id("5", 30), at: now, name: "lumen_infrastructure_run", state: "failed", refused: false, tool: null, connection_id: null, system_id: id("1", 30), command: "uname -a",
+  log.unshift({id: id("5", 30), at: now, name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "failed", refused: false, tool: null, connection_id: null, system_id: id("1", 30), command: "uname -a",
     error: "Das System hat den Schlüssel von Lumen abgelehnt. Der öffentliche Schlüssel muss beim SSH-Benutzer des Systems eingetragen sein. Nichts wurde ausgeführt."});
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
   await step("Lumen lernt das System kennen");
@@ -862,7 +862,7 @@ async (page, screenshot) => {
   await step("Lumen lernt das System kennen");
   await until(() => calls.at(-1).path === "/infrastructure/tasks" && calls.at(-1).input.kind === "learn", "Getting to know the new system started");
   const added = calls.at(-1).input.system_id;
-  log.unshift({id: id("5", 31), at: now, name: "lumen_infrastructure_run", state: "completed", refused: false, tool: null, connection_id: null, system_id: added, command: "GET /proxy/api/v1/info", error: null, http: 401});
+  log.unshift({id: id("5", 31), at: now, name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "completed", refused: false, tool: null, connection_id: null, system_id: added, command: "GET /proxy/api/v1/info", error: null, http: 401});
   await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).waitFor();
   assert((await sheet.innerText()).includes("Das System hat den Schlüssel nicht angenommen (HTTP 401). Prüfe den Schlüssel und wie er gesendet wird")
     && await sheet.getByRole("link", {name: "Dienstzugang korrigieren"}).getAttribute("href") === "/?app=settings&section=connections" && !(await sheet.innerText()).includes("Produkt nennen") && await box() === addBox,

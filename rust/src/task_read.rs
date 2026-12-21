@@ -22,6 +22,7 @@ pub(crate) fn hide_sources(row: &mut Value) {
             .and_then(Value::as_object_mut)
         {
             trace.remove("source_start");
+            trace.remove("code_wait");
         }
         if personal {
             for key in ["attachments", "context_ids", "context_sources"] {
@@ -137,6 +138,16 @@ macro_rules! waits_for_part {
 }
 pub(crate) use waits_for_part;
 
+// One projection for task details and the authenticated conversation history.
+// Archived notices stay with their turn. Receipt IDs are never part of the display.
+macro_rules! outcomes {
+    () => {
+        "(SELECT coalesce(jsonb_agg(jsonb_build_object('id',n.id,'title',n.title,'body',n.body,'final',n.origin->'final') ORDER BY n.id),'[]'::jsonb)
+                     FROM notifications n WHERE n.user_id=lumen_uid() AND n.task_id=t.id AND t.actor_id=lumen_uid() AND jsonb_exists(n.origin,'evidence'))"
+    };
+}
+pub(crate) use outcomes;
+
 pub(crate) const DENIED: &str = "Die App-Sitzung oder Auftragsfreigabe wurde entzogen.";
 pub(crate) const BUSY: &str = "Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.";
 pub(crate) fn policy(error: sqlx::Error, detail: &'static str) -> ApiError {
@@ -235,19 +246,43 @@ pub(crate) async fn selected_rows(
     };
     // The subtasks a run handed work to (title, state, id), on its full row: the person sees them as steps of the run.
     let parts = if columns == Columns::Full {
-        ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id)"
+        concat!(
+            ",'parts',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',x.id,'title',x.title,'state',x.state) ORDER BY x.created,x.id),'[]'::jsonb) FROM tasks x WHERE x.delegated_by=t.id),
+         'outcomes',",
+            outcomes!(),
+            ",
+         'infrastructure_plans',(SELECT coalesce(jsonb_agg(p.id ORDER BY p.created,p.id),'[]'::jsonb)
+                                 FROM infrastructure_proposals p WHERE t.state='waiting_approval' AND p.task_id=t.id AND p.user_id=lumen_uid()
+                                 AND p.state='pending' AND p.expires>clock_timestamp() AND p.task_generation=t.generation),
+         'waiting',(SELECT count(*) FROM acts a WHERE a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp())"
+        )
     } else {
         ""
     };
     let waits = waits_for_part!("t");
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc WHERE sc.task_id=t.id AND sc.state='pending' AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
+        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc JOIN service_access sa ON sa.id=sc.service_id AND NOT sa.revoked WHERE sc.task_id=t.id AND sc.state='pending' AND sc.expires>clock_timestamp() AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
     );
-    let rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
+    let mut rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)
         .bind(bound)
         .fetch_all(tx.connection())
         .await?;
+    if columns == Columns::Full {
+        let mut turns = Vec::new();
+        for (_, Json(row)) in &mut rows {
+            if !row["parent_id"].is_null() {
+                turns.push(&mut *row);
+            }
+        }
+        crate::code_runtime::history::present_turns(tx, turns).await?;
+        let snapshots = rows
+            .iter_mut()
+            .filter_map(|(_, Json(row))| row.get_mut("history_snapshot")?.as_array_mut())
+            .flatten()
+            .collect();
+        crate::code_runtime::history::present_turns(tx, snapshots).await?;
+    }
     Ok(rows
         .into_iter()
         .map(|(id, row)| {

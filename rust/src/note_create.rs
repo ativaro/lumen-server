@@ -65,7 +65,10 @@ async fn execute(input: &[u8]) -> Result<Value, ApiError> {
     if call.name != "lumen_notes_create" {
         return Err(invalid());
     }
-    let result = create(&mut call, proof.call).await?;
+    let result = match crate::acts::hold(&db, &mut call, Some(proof.call)).await? {
+        Some(held) => held,
+        None => create(&mut call, proof.call).await?,
+    };
     call.finish().await?;
     db.close().await;
     Ok(result)

@@ -13,6 +13,7 @@ const events: Record<string, string> = {
   "file.created": "bei einer neuen Datei",
   "mail.received": "bei neuer Mail",
   "chat.message": "bei einer Nachricht in einem Chat",
+  "meeting.ended": "nach einer mitgeschriebenen Besprechung",
   external: "bei einem externen Ereignis",
 };
 

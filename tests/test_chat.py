@@ -787,3 +787,68 @@ def test_chat_means_people_and_nothing_else():
     sources = [*(root / "web/src").glob("*.ts*"), root / "web/src/en.json", *(root / "rust/src").rglob("*.rs")]
     old = ("Code-Chat", "Code chat", "code chat", "offenen Chat", "Im Chat entwickeln")
     assert [(path.name, word) for path in sources for word in old if word in path.read_text()] == []
+
+
+def test_without_a_choice_a_message_to_the_person_goes_to_the_phone_and_other_chatter_does_not(people):
+    anna, ben, cleo = people
+    direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    room = group(anna, ben, cleo)
+
+    def settings(**change):
+        value = ok(ben.client.get("/api/notifications/delivery"))
+        value.update(change)
+        return ok(ben.client.put("/api/notifications/delivery", json=value))
+
+    def pushed():
+        """Of Ben's chat notices: by (chat, was he named) whether the phone gets it, and its mode."""
+        with connection() as db:
+            return {(str(row["origin"]["id"]), row["source_key"].endswith(":mention")): (row["push_pending"], row["push_mode"])
+                    for row in db.execute("SELECT origin,source_key,push_pending,push_mode FROM notifications "
+                                          "WHERE user_id=%s AND origin->>'kind'='chat'", (ben.id,)).fetchall()}
+
+    assert "message" not in settings()["modes"], "asking fills nothing in"
+    ok(send(anna, direct, "Hallo"))
+    ok(send(anna, room, "An alle"))
+    ok(send(anna, room, "@Ben bitte"))
+    at_once, quiet = (True, "immediate"), (False, "inbox")
+    assert pushed() == {(direct, False): at_once, (room, False): quiet, (room, True): at_once}
+    # Every notice names its message, also one that names nobody.
+    with connection() as db:
+        for row in db.execute("SELECT origin FROM notifications WHERE user_id=%s AND origin->>'kind'='chat'", (ben.id,)):
+            assert row["origin"]["item_id"] in {message["id"] for message in show(ben, row["origin"]["id"])["messages"]}
+
+    # Saving something else reschedules what waits: the default holds for it, and no choice is written down.
+    settings(modes=dict(reminder="immediate"))
+    assert pushed() == {(direct, False): at_once, (room, False): quiet, (room, True): at_once}
+    with connection() as db:
+        stored = db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (ben.id,)).fetchone()
+    assert stored["delivery"]["modes"] == {"reminder": "immediate"}
+
+    # Her own choice wins, also over what waits already.
+    settings(modes=dict(message="inbox"))
+    assert set(pushed().values()) == {quiet}
+    ok(ben.client.post(f"{CHATS}/{direct}/read", json=dict(seq=10**12)))
+    ok(send(anna, direct, "Noch einmal"))
+    assert pushed()[(direct, False)] == quiet
+
+
+def test_a_pinned_chat_stands_on_top_of_her_list_alone_and_more_signs_react(people):
+    anna, ben, cleo = people
+    older = group(anna, ben, cleo, name="Älter")
+    newer = group(anna, ben, cleo, name="Neuer")
+    ok(send(anna, older, "eins"))
+    ok(send(anna, newer, "zwei"))
+    order = lambda who: [(row["id"], row["pinned"]) for row in ok(who.client.get(CHATS))["chats"]]
+    assert order(anna) == [(newer, False), (older, False)]
+    ok(anna.client.post(f"{CHATS}/{older}/pin", json=dict(pinned=True)))
+    assert order(anna) == [(older, True), (newer, False)] and order(ben) == [(newer, False), (older, False)]
+    assert show(anna, older)["pinned"] is True and show(ben, older)["pinned"] is False
+    ok(anna.client.post(f"{CHATS}/{older}/pin", json=dict(pinned=False)))
+    assert order(anna) == [(newer, False), (older, False)]
+
+    message = show(anna, newer)["messages"][-1]["id"]
+    for sign in ("😂", "🎉", "💪", "😄"):
+        ok(anna.client.post(f"{CHATS}/{newer}/messages/{message}/reactions", json=dict(sign=sign, on=True)))
+    assert {row["sign"] for row in show(ben, newer)["reactions"]} == {"😂", "🎉", "💪", "😄"}
+    assert anna.client.post(f"{CHATS}/{newer}/messages/{message}/reactions",
+                            json=dict(sign="💩", on=True)).status_code == 422

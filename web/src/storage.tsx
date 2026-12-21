@@ -291,7 +291,7 @@ export function StorageUsage() {
           <div>
             <dt>{tr("Anwendungsdaten")}</dt>
             <dd>{size(usage.application + usage.knowledge)}</dd>
-            <small>{tr("App-Dateien, Notizen und Erinnerungen")}</small>
+            <small>{tr("App-Dateien, Notizen und Gedächtnis-Einträge")}</small>
           </div>
           <div>
             <dt>{tr("Cache")}</dt>

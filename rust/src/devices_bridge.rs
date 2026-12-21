@@ -21,7 +21,6 @@ const SYNC_FEATURES: &[&str] = &[
     "notifications_v1",
     "memory_sync_v1",
     "memory_context_v1",
-    "memory_learning_v1",
     "memory_categories_v1",
     "knowledge_context_v1",
     "preferences_sync_v1",

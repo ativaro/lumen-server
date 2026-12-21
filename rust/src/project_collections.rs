@@ -389,6 +389,7 @@ pub(crate) async fn insert(
     let result: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1 AND owner_id=lumen_uid() AND title=$2 AND notes=$3")
         .bind(id).bind(title).bind(notes).fetch_optional(tx.connection()).await?;
     let result = crate::drive::public_row(result.ok_or(CONFLICT)?);
+    crate::chat_links::noted(tx, id, "", notes).await?;
     Ok(result)
 }
 

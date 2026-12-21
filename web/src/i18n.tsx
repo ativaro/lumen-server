@@ -47,7 +47,8 @@ export const order = (text: string) => (text?.length > 60 ? tr(text) : text);
 export const storageName = (name: string) => (name === "Lokaler Dateispeicher" || name === "Lokaler Sicherungsspeicher" ? tr(name) : name);
 // A text with changing parts, as the server writes it: the key „Ordner „{0}“ fehlt.“ matches any name. In the English
 // text {0} is what stood there, {t0} the same translated (for a part that is itself a text of the program), {l0} a
-// list of such texts and {o0} the person's own words joined by „oder“. The server reads them the same way (english.rs).
+// list of such texts, {o0} the person's own words joined by „oder“ and {d0} a date as the program writes it
+// (TT.MM.JJJJ, with „um HH:MM“ after it or not) in the way of this language. The server reads them the same way (english.rs).
 let patterns: { match: RegExp; parts: string[]; value: string; weak: boolean; weight: number }[] | undefined;
 function filled(key: string) {
   if (!english) return;
@@ -73,13 +74,22 @@ function filled(key: string) {
     // the English text asks for {t…}, a text the program is known to write.
     const program = [...value.matchAll(/\{t(\d+)\}/g)].map(m => m[1]);
     if (weak && !parts.every(number => /^\d[\d.,’' ]*$/.test(part(number)) || (program.length > 0 && (!program.includes(number) || tr(part(number)) !== part(number))))) continue;
-    return value.replace(/\{([tlo]?)(\d+)\}/g, (all, how, number) =>
+    return value.replace(/\{([tlod]?)(\d+)\}/g, (all, how, number) =>
       !parts.includes(number) ? all
       : how === "t" ? tr(part(number))
       : how === "l" ? part(number).split(", ").map(tr).join(", ")
       : how === "o" ? part(number).replaceAll(" oder ", " or ")
+      : how === "d" ? dated(part(number))
       : part(number));
   }
+}
+/** A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or „, HH:MM“ (the time a request lapses), as this
+ *  language writes dates; anything else as it is. */
+export function dated(text: string) {
+  const [, day, month, year, time] = /^(\d{2})\.(\d{2})\.(\d{4})(?:(?: um |, )(\d{2}:\d{2}))?$/.exec(text) ?? [];
+  const at = new Date(Date.UTC(+year, +month - 1, +day));
+  if (!year || at.getUTCDate() !== +day) return text;
+  return at.toLocaleDateString(locale(), { dateStyle: "medium", timeZone: "UTC" }) + (time ? " at " + time : "");
 }
 // Pages the server writes itself (the return from a sign-in elsewhere) read the choice from this cookie.
 function remember(value: Language) {

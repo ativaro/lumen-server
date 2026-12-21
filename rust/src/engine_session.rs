@@ -12,7 +12,6 @@ use tokio::time::Instant;
 pub(crate) struct Setup {
     pub title: String,
     pub native: bool,
-    pub learning: bool,
     pub ephemeral: bool,
     pub remote: Vec<String>,
     /// The session of an earlier exchange of this run: it continues there, no new one is made.
@@ -50,12 +49,10 @@ async fn within(
     }
 }
 
-pub(crate) fn selected_skills(learning: bool) -> Result<Vec<Value>, ApiError> {
+pub(crate) fn selected_skills() -> Result<Vec<Value>, ApiError> {
     let known: Value = serde_json::from_str(include_str!("../../server/native_skills.json"))
         .map_err(|_| invalid())?;
-    let selected = known[if learning { "learning" } else { "normal" }]
-        .as_array()
-        .ok_or_else(invalid)?;
+    let selected = known["normal"].as_array().ok_or_else(invalid)?;
     Ok(selected.clone())
 }
 
@@ -82,9 +79,8 @@ pub(crate) async fn create(
 ) -> Result<String, ApiError> {
     if setup.title.chars().count() > 200
         || setup.remote.len() > 32
-        || setup.learning && !setup.native
-        || (!setup.native || setup.learning || setup.ephemeral) && setup.resume.is_some()
-        || (!setup.native || setup.learning) && !setup.remote.is_empty()
+        || (!setup.native || setup.ephemeral) && setup.resume.is_some()
+        || !setup.native && !setup.remote.is_empty()
         || setup.remote.iter().any(|s| {
             s.is_empty()
                 || s == "lumen"
@@ -125,7 +121,7 @@ pub(crate) async fn create(
                 "Die Engine unterstützt die native Werkzeugverbindung nicht oder konnte sie nicht öffnen.",
             ));
         }
-        let selected = selected_skills(setup.learning)?;
+        let selected = selected_skills()?;
         if selected.iter().any(|name| {
             skills.as_array().is_none_or(|rows| {
                 !rows
@@ -230,7 +226,7 @@ pub(crate) async fn finish(
         let _ = observer.usage(session, value).await;
     }
     let _ = tokio::time::timeout(Duration::from_millis(250), engine.abort_session(session)).await;
-    if setup.ephemeral || setup.learning {
+    if setup.ephemeral {
         let _ =
             tokio::time::timeout(Duration::from_millis(250), engine.delete_session(session)).await;
     }

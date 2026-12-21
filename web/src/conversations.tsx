@@ -2,11 +2,19 @@ import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, stateLabel, waitsForPart, type Said, Task } from "./api";
+import { api, isWoken, stateLabel, waitsForPart, type Said, Task } from "./api";
 import { gone, lastRead } from "./read-requests";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
+
+export function WakeStatus({ created }: { created?: string | number }) {
+  const date = created == null ? null : new Date(created);
+  return <p className="muted" role="status">
+    <span>{tr("Automatisch fortgesetzt")}</span>
+    {date && !Number.isNaN(date.getTime()) && <> <time dateTime={date.toISOString()} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time></>}
+  </p>;
+}
 
 export function ConversationMessages({ task, children, result, resend }: { task: Task; children?: ReactNode; result?:ReactNode; resend?: (said: Said) => Promise<void> }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
@@ -15,14 +23,19 @@ export function ConversationMessages({ task, children, result, resend }: { task:
   const date = task.created && new Date(task.created);
   const time = date && !Number.isNaN(date.getTime()) ? <time dateTime={task.created} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time> : null;
   return <>
-    <div className="conversation-message-row conversation-message-row--user">
+    {isWoken(task) ? <WakeStatus created={task.created}/> : <div className="conversation-message-row conversation-message-row--user">
       <div className="conversation-message conversation-message--user user-message">{order(task.prompt)}</div>
       {time}
-    </div>
+    </div>}
     <SaidMessages task={task} resend={resend}/>
     <div className="conversation-message-row conversation-message-row--assistant">
       <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval"}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
+        {!!task.outcomes?.length && <ol className="conversation-outcomes">
+          {task.outcomes.map(row => <li key={row.id}>
+            <strong>{row.title}</strong><p className="words">{row.body}</p>
+          </li>)}
+        </ol>}
         {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
         <ProviderNote task={task}/>
@@ -105,7 +118,7 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{order(row.prompt)}</div><SaidMessages task={row}/><Answer text={row.result || ""}/></>}
+          {dialog ? <ConversationMessages task={row}/> : <>{isWoken(row) ? <WakeStatus created={row.created}/> : <div className="user-message">{order(row.prompt)}</div>}<SaidMessages task={row}/><Answer text={row.result || ""}/></>}
         </div>
       ))}
     </>

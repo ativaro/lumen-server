@@ -1,7 +1,7 @@
 """Review 01.12.2026, Fund 3: a run that is not watched because her desktop is not connected once more says so.
 
 Without the person's own key of the desktop a session bound to it is not hers for the Server: its tasks are not
-watched, a changing tool is refused, and the model needs the reason and the way out to tell her.
+watched, a change waits for her yes, and the model needs the reason and the way out to tell her (the rules of its run).
 """
 from fastapi.testclient import TestClient
 
@@ -13,7 +13,8 @@ from test_desktop_seat import bearer, pair, send, task
 from test_project_chat import start
 from test_project_collections import create
 from test_desktop_seat import app_session
-from test_tool_rights import refused, routine_task
+from test_tool_rights import notes, routine_task
+import tool_dispatch
 
 REASON = "Dieses Gespräch läuft ohne den Schlüssel der Person"
 WAY = "Verbindung wiederherstellen"
@@ -79,17 +80,24 @@ def test_a_program_on_the_desktop_is_no_reason_to_reconnect(isolated_database, r
     assert flag(send(key).json()["id"]) is False
 
 
-def test_a_refused_changing_tool_names_the_reason_and_the_way_only_when_the_key_is_why(isolated_database):
+def test_a_change_without_the_key_waits_for_her_yes_like_that_of_a_routine_and_the_reason_is_in_the_rules(isolated_database):
     client, user = account()
     keyless = native_worker.running_task(user, watched=False, device_key_missing=True)
-    status, text = refused(keyless, "lumen_notes_create", dict(title="Direkt", body="x"))
-    assert status == 403 and REASON in text and WAY in text and "Desktop-Anwendung" in text and "lumen_act" in text, text
-    # Another run nobody watches gets the old text: a routine has no desktop to reconnect.
+    held = tool_dispatch.invoke(keyless, "lumen_notes_create", dict(title="Direkt", body="x"))
+    assert held["done"] is False and "setting for this area" in held["status"], held
+    # Another run nobody watches gets the same: a routine has no desktop to reconnect.
     routine = routine_task(client, user)
-    status, text = refused(routine, "lumen_notes_create", dict(title="Direkt", body="x"))
-    assert status == 403 and REASON not in text and WAY not in text and "niemand zuschaut" in text, text
-    # A conversation she watches is offered the tool itself, as before.
-    assert refused(native_worker.running_task(user), "lumen_act", {}) is not None
+    other = tool_dispatch.invoke(routine, "lumen_notes_create", dict(title="Zweite", body="x"))
+    assert other["done"] is False and other["act"] != held["act"], other
+    # What the model is told about the reason, and the way out, is in the rules of the run (`acts::KEY_MISSING`).
+    from pathlib import Path
+
+    text = (Path(__file__).parents[1] / "rust/src/acts.rs").read_text()
+    rule = next(line for line in text.splitlines() if line.startswith("pub(crate) const KEY_MISSING"))
+    assert REASON in rule and WAY in rule and "Desktop-Anwendung" in rule
+    # A conversation she watches has the tool itself: it runs now.
+    tool_dispatch.invoke(native_worker.running_task(user), "lumen_notes_create", dict(title="Sofort", body="x"))
+    assert notes(user, "Sofort") == 1 and notes(user, "Direkt") == 0
 
 
 def test_what_a_code_turn_without_the_key_loses_and_what_it_keeps():

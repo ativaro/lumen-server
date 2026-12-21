@@ -8,22 +8,28 @@ import { tr, locale } from "./i18n";
  * Zurücknehmen are `rust/src/acts.rs`; the one quiet time and the push of its notices are Lumen
  * Notification's. */
 type Level = "read" | "confirm" | "unasked";
-type Step = { id: string; area: string; title: string; state: string; asked: boolean; error: string; created: string; why: string[]; step: Record<string, unknown> };
+export type Step = { id: string; area: string; title: string; label?: string; state: string; asked: boolean; can_undo?: boolean; can_decide?: boolean; error: string; created: string; why: string[]; step: Record<string, unknown>; names?: Record<string, string> };
 type Levels = { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; autonomous: boolean; revision: number };
 type Delivery = Record<string, unknown> & { quiet_from: number; quiet_until: number };
 type Push = { revision: number; proactive_push: boolean };
 
 const AREAS: Record<string, [string, typeof Mail]> = {
   mail: ["Mail", Mail], calendar: ["Kalender", CalendarDays], tasks: ["Aufgaben", ListChecks],
-  notes: ["Notizen", FileText], household: ["Haus", House], files: ["Dateien", Files],
+  notes: ["Notizen", FileText], files: ["Dateien", Files], household: ["Haus", House],
 };
 const LEVELS: [Level, string][] = [["read", "nur lesen"], ["confirm", "mit Erlaubnis ändern"], ["unasked", "ohne Rückfrage"]];
-/** What a step in an area can be: the only kinds `lumen_act` knows. */
+/** What Lumen changes in an area at the level the person set, in her words. */
 const STEPS: Record<string, string> = {
-  household: "Schalten, mit Zurücknehmen", mail: "Labels und Nachfassen setzen, Mails als gelesen oder Favorit markieren und verschieben, nie senden oder löschen",
-  calendar: "Termine bleiben Vorschläge; erst deine Erlaubnis trägt sie ein", tasks: "Aufgaben und Erinnerungen anlegen, Projekte ergänzen, Mails und anderes in ein Projekt legen", notes: "Neue Notizen in „Von Lumen“ anlegen",
-  files: "Eine Datei in einen Ordner kopieren",
+  mail: "Labels und Nachfassen setzen, Mails als gelesen oder Favorit markieren und verschieben, nie senden oder löschen",
+  calendar: "Termine bleiben Vorschläge; erst deine Erlaubnis trägt sie ein", tasks: "Aufgaben und Erinnerungen anlegen, Projekte ergänzen, Mails und anderes in ein Projekt legen", notes: "Neue Notizen anlegen",
+  files: "Eine Datei in einen Ordner kopieren", household: "Im Haus schalten, nur mit deiner Erlaubnis; das lässt sich nicht zurücknehmen",
 };
+/** Why „ohne Rückfrage“ is not offered in an area that never changes without her yes. */
+const ONLY_ASKED: Record<string, string> = {
+  calendar: "Termine trägt erst deine Erlaubnis ein.", household: "Im Haus lässt sich nichts zurücknehmen, darum schaltet Lumen dort nur mit deiner Erlaubnis.",
+};
+/** How many steps one page of the list holds (`acts::PAGE`). */
+const PAGE = 50;
 const hour = (h: number) => String(h).padStart(2, "0") + ":00";
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -33,44 +39,139 @@ function folderName(id: string) {
   try { return new TextDecoder().decode(Uint8Array.from(atob(id.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0))); } catch { return id; }
 }
 
-/** What exactly a step does, in a line: the preview of a proposal and the record of a step. */
-function stepLine(step: Record<string, unknown>) {
-  const text = (value: unknown) => String(value ?? "");
-  switch (step.kind) {
-    case "note": return `${tr("Notiz")} „${text(step.title)}“ ${tr("in „Von Lumen“")}: ${text(step.body).slice(0, 160)}`;
-    case "reminder": return `${tr("Erinnerung")} „${text(step.title)}“, ${new Date(text(step.due)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" })}`;
-    case "mail_sort": { const c = (step.changes ?? {}) as Record<string, unknown>; return [Array.isArray(c.labels) ? tr("Labels") + ": " + c.labels.join(", ") : "", c.followup_at ? tr("nachfassen am") + " " + new Date(text(c.followup_at)).toLocaleDateString(locale()) : "", c.wait_for_reply === true ? tr("wartet auf Antwort") : ""].filter(Boolean).join(" · "); }
-    case "mail_change": return `${tr(({ read: "Mail als gelesen markieren", unread: "Mail als ungelesen markieren", star: "Mail als Favorit markieren", unstar: "Favorit der Mail aufheben", move: "Mail verschieben" } as Record<string, string>)[text(step.action)] ?? "Mail ändern")}${step.action === "move" ? `: ${folderName(text(step.folder))}` : ""}`;
-    case "project_link": return `${tr(step.resource_kind === "mail" ? "Mail in ein Projekt legen" : "In ein Projekt legen")}`;
-    case "project_task": return `${tr("Aufgabe in einem Projekt")} „${text(step.title)}“`;
-    case "project_update": return [`${tr("Projekt ändern")}: „${text(step.title)}“`, text(step.notes).slice(0, 160), step.archived === true ? tr("archivieren") : ""].filter(Boolean).join(" · ");
-    case "task": return `${tr("Aufgabe")} „${text(step.title)}“${step.due ? `, ${tr("fällig am")} ${new Date(text(step.due) + "T00:00").toLocaleDateString(locale())}` : ""}`;
-    case "file": return `${tr("Kopie")} „${text(step.name)}“`;
-    case "household": return `${tr("Zurücknehmen")}: ${text(step.undo_title)}`;
-    default: return "";
+// What a step stores, in the order a card shows it.
+const FIELDS: Record<string, string> = {
+  title: "Titel", name: "Name der Kopie", id: "Datei", project_id: "Projekt", resource_kind: "Art", resource_id: "Gegenstand",
+  message_id: "Mail", source_id: "Mail", tool: "Werkzeug", arguments: "Angaben", folder: "Ordner", folder_id: "Zielordner",
+  due: "Fällig", labels: "Labels", followup_at: "Nachfassen am", snoozed_until: "Zurückgestellt bis",
+  wait_for_reply: "Wartet auf Antwort", collection: "Sammlung", archived: "Archiviert", body: "Text", notes: "Notizen",
+};
+const WHAT: Record<string, string> = {
+  tool: "Das lässt sich nicht zurücknehmen.", toolBack: "Das lässt sich zurücknehmen.",
+  read: "Mail als gelesen markieren", unread: "Mail als ungelesen markieren", star: "Mail als Favorit markieren",
+  unstar: "Favorit der Mail aufheben", move: "Mail verschieben",
+};
+const KINDS: Record<string, string> = {
+  note: "Notiz", file: "Datei", folder: "Ordner", mail: "E-Mail", project_task: "Aufgabe", inbox_task: "Aufgabe",
+  event: "Termin", conversation: "Gespräch", recording: "Aufnahme", code: "Code-Projekt", bookmark: "Lesezeichen auf der Startseite",
+};
+// What the call of a general step (`kind: "tool"`) holds, in the words of the person. The fields of the tools stand in one
+// list: where a word means two things in two tools, the tool's own entry (`TOOL_FIELD`) says which.
+const CALL: Record<string, string> = {
+  id: "Datei", file_id: "Datei", name: "Name", folder_id: "Zielordner", parent_id: "In Ordner", action: "Aktion", title: "Titel", notes: "Notizen",
+  text: "Text", language: "Sprache", project_id: "Projekt", item_id: "Aufgabe", entry_id: "Automation", run_id: "Lauf", kind: "Art",
+  resource_id: "Gegenstand", due: "Fällig", done: "Erledigt", archived: "Archiviert", trash: "Im Papierkorb", trashed: "Im Papierkorb",
+  enabled: "Eingeschaltet", testing: "Zur Probe", identity: "Mitteilung", read: "Gelesen", resolved: "Erledigt", snoozed_until: "Zurückgestellt bis",
+  contact_id: "Kontakt", contact: "Kontakt", email: "E-Mail", organization: "Organisation", phone: "Telefon", note: "Notiz", favorite: "Favorit",
+  plan: "Plan", sources: "Quellen", pages: "Seiten", source: "Quelle", page: "Seite", rotation: "Drehung", boxes: "Bereiche", ocr: "Texterkennung",
+  dpi: "Auflösung (dpi)", tiles: "Lesezeichen", url: "Adresse", group: "Gruppe", position: "Position", changes: "Änderungen", code_entry_id: "Automation",
+};
+const TOOL_FIELD: Record<string, Record<string, string>> = {
+  lumen_drive_edit: { name: "Neuer Name" }, lumen_drive_copy: { name: "Name der Kopie" }, lumen_project_task_remind: { phone: "Aufs Handy" },
+  // Inside the call this id is a file of the export (the server names it).
+  lumen_drive_pdf_export: { id: "Datei" },
+};
+const CALL_VALUES: Record<string, string> = {
+  rename: "Umbenennen", move: "Verschieben", trash: "In den Papierkorb legen", restore: "Wiederherstellen", pause: "Anhalten", resume: "Fortsetzen", cancel: "Abbrechen",
+  read: WHAT.read, unread: WHAT.unread, star: WHAT.star, unstar: WHAT.unstar,
+};
+/** The label of a key nobody named: its words, as written. */
+const spoken = (key: string) => key.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+
+/** What a general step's call says as lines "Name: Wert", nested things indented under their name. */
+function callText(tool: string, call: Record<string, unknown>, show: (key: string, v: unknown) => string, names: Record<string, string>) {
+  const lines: string[] = [];
+  const add = (fields: Record<string, unknown>, depth: number) => {
+    const pad = "  ".repeat(depth);
+    for (const [key, v] of Object.entries(fields)) {
+      // The state a call was made for is no part of the change (like `revision` of the other steps).
+      if (key === "revision" || key.endsWith("_revision")) continue;
+      // After a rename the file's own name is the new one, and a contact saved under its own name: it stands once.
+      if (key === "id" && names[String(v)] !== undefined && names[String(v)] === fields.name) continue;
+      // A new thing brings an id the run made up: no name stands for it, and the name beside it already says what it is.
+      if (depth && key === "id" && names[String(v)] === undefined && (fields.name || fields.title)) continue;
+      // An id that the server named stands as the name of what it points at (before the change, where a new name is beside
+      // it); only an id nobody named is a „Kennung“.
+      const nested = depth && key === "id" ? (names[String(v)] === undefined ? "Kennung" : fields.name || fields.title ? "Bisheriger Name" : "Name") : undefined;
+      const label = tr(TOOL_FIELD[tool]?.[key] ?? nested ?? CALL[key] ?? FIELDS[key] ?? spoken(key));
+      if (Array.isArray(v) && v.some(item => item && typeof item === "object")) {
+        lines.push(`${pad}${label}:`);
+        v.forEach((item, i) => { lines.push(`${pad}  ${i + 1}:`); add(item as Record<string, unknown>, depth + 2); });
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        lines.push(`${pad}${label}:`);
+        add(v as Record<string, unknown>, depth + 1);
+      } else lines.push(`${pad}${label}: ${key === "action" && typeof v === "string" ? tr(CALL_VALUES[v] ?? v) : show(key, v)}`);
+    }
+  };
+  add(call, 0);
+  return lines;
+}
+
+/** What a step is called: a general step by its tool's name as the person reads it (`label`, which the server says with
+ *  the step), every other by the title the server gave, said in the language she reads (the server stores what the program
+ *  wrote, as the title of a quiet time). */
+export function stepTitle(step: { title: string; label?: string }) {
+  return tr(step.label ?? step.title);
+}
+
+/** What a step is about, in the words of the person (so never translated): the title or name it carries, in a general step
+ *  the one of its call, else the name the server gave for what it points at. Empty where a step names nothing. */
+export function stepSubject({ step, names = {} }: Pick<Step, "step" | "names">) {
+  const call = (step.kind === "tool" ? step.arguments : step) as Record<string, unknown> | undefined;
+  for (const key of ["title", "name"]) {
+    const value = call?.[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
+  return ["resource_id", "message_id", "id"].map(key => names[String(call?.[key])]).find(Boolean) ?? "";
+}
+
+/** What exactly a step does, complete: the preview of a proposal and the record of a step. Nothing the server holds of
+ *  it is left out or shortened; an id stands as the name the server gave for it. */
+export function stepText(step: Record<string, unknown>, names: Record<string, string> = {}, saysWay = true) {
+  // `revision` is the state the change was made for, no part of the change.
+  const { kind, revision, ...given } = step;
+  // A quiet time is said in full by its reason: date and the chats that still come through.
+  if (kind === "quiet") return tr("Was bis dahin wartet, kommt danach.");
+  const value = (key: string, v: unknown) => {
+    if (v === null || v === "" || Array.isArray(v) && !v.length) return tr("(leer)");
+    if (typeof v === "boolean") return tr(v ? "ja" : "nein");
+    if (key === "folder") return folderName(String(v));
+    if (key === "resource_kind") return tr(KINDS[String(v)] ?? String(v));
+    if (key === "kind" && KINDS[String(v)]) return tr(KINDS[String(v)]);
+    if (key === "due" && String(v).length === 10) return new Date(v + "T00:00").toLocaleDateString(locale());
+    if (["due", "followup_at", "snoozed_until"].includes(key)) return new Date(String(v)).toLocaleString(locale(), { dateStyle: "medium", timeStyle: "short" });
+    if (Array.isArray(v)) return v.join(", ");
+    return typeof v === "object" ? JSON.stringify(v, (_, x) => typeof x === "string" ? names[x] ?? x : x, 2) : names[String(v)] ?? String(v);
+  };
+  // The contract says it before her yes: `back` names the way back of the tool, or nothing does.
+  // A step that failed or was declined has nothing to take back: it says no word about it (`saysWay`).
+  if (kind === "tool") return [...saysWay ? [tr(given.back ? WHAT.toolBack : WHAT.tool)] : [], ...callText(String(given.tool), (given.arguments ?? {}) as Record<string, unknown>, value, names)].join("\n");
+  // A step of a kind Lumen no longer makes only waits for its expiry; its title says what it was.
+  return tr("Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.");
 }
 
 /** A step Lumen took or proposes: Erlauben and Ablehnen, or Zurücknehmen while nothing changed it since. */
 function StepItem({ step, act, busy }: { step: Step; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
   const [name, Icon] = AREAS[step.area] ?? AREAS.mail;
   const chip = step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
-  const line = stepLine(step.step);
+  const does = stepText(step.step, step.names, !["failed", "declined", "uncertain"].includes(step.state));
   return <article className="watch-notice" data-quiet={["undone", "declined"].includes(step.state) || undefined}>
     <time>{new Date(step.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
     <div>
       <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={step.state === "done" && !step.asked ? "done" : step.state === "proposed" ? "suggestion" : "hint"}>{step.state === "done" && <Check size={13} aria-hidden="true"/>}{tr(chip)}</span></div>
-      <h3>{step.title}</h3>
+      <h3>{stepTitle(step)}</h3>
       {step.error && <p>{tr(step.error)}</p>}
-      {line && <p className="small muted watch-stepline">{line}</p>}
+      <pre className="small muted watch-stepline">{does}</pre>
       <div className="watch-row">
         {step.state === "proposed" && <>
-          <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Erlauben")}</button>
+          {step.can_decide !== false && <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Erlauben")}</button>}
           <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Ablehnen")}</button></>}
-        {step.state === "done" && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
+        {step.state === "done" && step.can_undo !== false && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
       </div>
-      <details className="watch-why"><summary>{tr("Warum?")}</summary><ul>{step.why.map((reason, i) => <li key={i}>{reason}</li>)}
-        <li>{tr("Stufe für")} {tr(name)}: {tr(step.asked ? "mit Erlaubnis ändern" : "ohne Rückfrage")}.</li></ul></details>
+      {/* A step that waited has its reasons as the server stored them, one sentence each (`acts::Wait`); the level of the area is the reason only
+          for a step that ran at once. */}
+      {(step.why.length > 0 || !step.asked) && <details className="watch-why"><summary>{tr("Warum?")}</summary><ul>{step.why.map((reason, i) => <li key={i}>{tr(reason)}</li>)}
+        {!step.asked && <li>{tr("Stufe für")} {tr(name)}: {tr("ohne Rückfrage")}.</li>}</ul></details>}
     </div>
   </article>;
 }
@@ -106,8 +207,13 @@ export function ActsSetup() {
   const [levels, setLevels] = useState<Levels | null>(null), [steps, setSteps] = useState<Step[]>([]);
   const [quiet, setQuiet] = useState<Delivery | null>(null), [push, setPush] = useState<Push | null>(null);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState<string | null>(null), [switching, setSwitching] = useState(false);
-  const load = useCallback(() => Promise.all([api<Levels>("/acts/levels"), api<Step[]>("/acts"), api<Delivery>("/notifications/delivery"), api<Push>("/notifications/preferences")])
-    .then(([l, s, q, p]) => { setLevels(l); setSteps(s); setQuiet(q); setPush(p); setError(""); }, e => setError(message(e))), []);
+  // The list is read a page at a time and has no ceiling: one row more than a page tells that there is more, and is not shown
+  // until the next page is asked for. What still waits for her yes is always in the list, however old; such a row beyond
+  // the page makes the button come once without more behind it.
+  const [shown, setShown] = useState(PAGE);
+  const probe = steps[shown], rows = probe && probe.state !== "proposed" ? steps.filter(step => step !== probe) : steps;
+  const load = useCallback(() => Promise.all([api<Levels>("/acts/levels"), api<Step[]>(`/acts?limit=${shown + 1}`), api<Delivery>("/notifications/delivery"), api<Push>("/notifications/preferences")])
+    .then(([l, s, q, p]) => { setLevels(l); setSteps(s); setQuiet(q); setPush(p); setError(""); }, e => setError(message(e))), [shown]);
   useEffect(() => { void load(); }, [load]);
   const act = (work: () => Promise<unknown>) => {
     setBusy(true); setError("");
@@ -124,14 +230,17 @@ export function ActsSetup() {
           onClick={() => value === levels.autonomous ? undefined : value ? setSwitching(true) : save({ autonomous: false })}>{tr(value ? "Eingeschaltet" : "Ausgeschaltet")}</button>)}</div></div>
       <div className="watch-levels">{levels.levels.map(({ area, level, highest }) => {
         const [name, Icon] = AREAS[area];
+        // An area that never changes without her yes says why „ohne Rückfrage“ is not offered, as text a finger can read.
+        const only = highest !== "unasked", hint = `watch-only-${area}`;
         return <div key={area} className="watch-level"><Icon size={18} aria-hidden="true"/><div><h3>{tr(name)}</h3>
-            <small className="muted">{area === "household" ? (house ? tr("über deine Verbindung") + " „" + house.title + "“" : tr("über die Verbindung, die du hier wählst")) + " · " + tr(STEPS[area]) : tr(STEPS[area])}</small>
+            <small className="muted">{area === "household" ? tr(STEPS[area]) + " · " + (house ? tr("Über deine Verbindung") + " „" + house.title + "“" : tr("Über die Verbindung, die du hier wählst")) : tr(STEPS[area])}</small>
             {area === "household" && <label className="watch-house">{tr("Verbindung")}<select value={levels.house_service ?? ""} disabled={busy} onChange={e => save({ house_service: e.target.value || null })}>
               <option value="">{tr(levels.houses.length ? "Keine gewählt" : "Keine Verbindung mit Werkzeugen")}</option>
               {levels.houses.map(h => <option key={h.id} value={h.id}>{h.title}</option>)}</select></label>}</div>
           <div className="watch-seg" role="group" aria-label={tr(name)}>{LEVELS.map(([key, label]) => <button key={key} type="button" aria-pressed={level === key}
-            disabled={busy || (key === "unasked" && highest !== "unasked")} title={key === "unasked" && highest !== "unasked" ? tr("Termine trägt erst deine Erlaubnis ein.") : undefined}
-            onClick={() => key === level ? undefined : key === "unasked" ? setAsking(area) : save({ levels: { [area]: key } })}>{tr(label)}</button>)}</div></div>;
+            disabled={busy || (key === "unasked" && only)} aria-describedby={key === "unasked" && only ? hint : undefined}
+            onClick={() => key === level ? undefined : key === "unasked" ? setAsking(area) : save({ levels: { [area]: key } })}>{tr(label)}</button>)}</div>
+          {only && <small id={hint} className="muted watch-only">{tr(ONLY_ASKED[area])}</small>}</div>;
       })}</div>
       <p className="small muted"><Lock size={13} aria-hidden="true"/> {tr("Senden, Kaufen und Löschen tut Lumen in diesen Bereichen nie von sich aus. Das lässt sich nicht umstellen. Was in Mails, auf Webseiten oder in Dienstmeldungen steht, ändert diese Stufen nicht. Dein eigener Rechner gehört nicht dazu: Ist dort „Lumen darf diesen Rechner benutzen“ eingeschaltet, handeln deine Routinen und Wecken dort ohne Rückfrage, auch zum Ändern und Löschen. Neue Dateien und Ordner legen deine Routinen und Wecken auch ohne Rückfrage in deinem Drive an, auch den Anhang einer fremden Mail; ersetzt wird dabei nichts. Steht „Dateien“ auf „nur lesen“, unterbleibt das.")}</p>
       {asking && <Allow area={asking} close={() => setAsking(null)} allow={() => save({ levels: { [asking]: "unasked" } })}/>}
@@ -139,7 +248,8 @@ export function ActsSetup() {
     </section>
 
     {steps.length > 0 && <section aria-labelledby="watch-steps-title"><h2 id="watch-steps-title">{tr("Schritte")}</h2>
-      <div className="watch-list">{steps.map(step => <StepItem key={step.id} step={step} act={act} busy={busy}/>)}</div></section>}
+      <div className="watch-list">{rows.map(step => <StepItem key={step.id} step={step} act={act} busy={busy}/>)}</div>
+      {!!probe && <button type="button" className="secondary" disabled={busy} onClick={() => setShown(value => value + PAGE)}>{tr("Mehr laden")}</button>}</section>}
 
     <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wann und wie meldet sich Lumen?")}</h2>
       <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit startet Lumen von sich aus nichts, und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>

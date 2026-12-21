@@ -1,11 +1,11 @@
-// „Erinnerungen prüfen“: the open proposals for the memory stand in the dialog on the card of the task view, with
+// „Gedächtnis-Einträge prüfen“: the open proposals for the memory stand in the dialog on the card of the task view, with
 // „Einmal erlauben“ and „Ablehnen“, at 1440 and 390 pixels. A proposal for an older state says so on its own card.
 // A guide says that it is one, new or changed.
 async page => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Loopback fixture required');
   const assert = (ok, reason) => { if (!ok) throw Error(reason); };
-  const stale = 'Die Erinnerung wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.';
+  const stale = 'Der Gedächtnis-Eintrag wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.';
   const row = (id, task, title, body, extra = {}) => ({id, task_id: task, operation: 'remember', document_id: null, title, body, before: {},
     created: '2026-12-04T07:15:00Z', state: 'pending', expired: false, applied_automatically: false, ...extra});
   const dentist = row('p-zahnarzt', 't-gespraech', 'Zahnarzt', 'Mein Zahnarzt ist Dr. Quellmann in Winterthur. Termine mache ich am liebsten am frühen Morgen, weil die Praxis dann pünktlich ist.');
@@ -50,7 +50,6 @@ async page => {
     if (pathname === '/api/health') json = {worker: true};
     if (pathname === '/api/me') json = {user: {id: '30000000-0000-4000-8000-000000000001', name: 'Lumen QA', email: 'fixture@example.test', csrf: 'synthetic'}, can_create: true};
     if (pathname === '/api/memory/preferences') json = {enabled: true, learn: true, solutions: true, automatic: false, revision: 1};
-    if (pathname === '/api/memory/learning-status') json = {state: 'idle', saved: 0, pending: 0};
     if (pathname === '/api/memory/search-status') json = {mode: 'ready'};
     if (pathname === '/api/memory/review') {
       const full = url.searchParams.get('include_items') !== 'false';
@@ -83,12 +82,12 @@ async page => {
     assert(await narrow(preferences), 'Memory settings overflow at ' + width);
     await shot('lernen-' + width);
     await preferences.getByText('Lernen & Freigaben', {exact: true}).click();
-    await page.getByRole('button', {name: 'Erinnerungen prüfen', exact: true}).click();
-    const dialog = page.getByRole('dialog', {name: 'Erinnerungen prüfen', exact: true});
+    await page.getByRole('button', {name: 'Gedächtnis-Einträge prüfen', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: 'Gedächtnis-Einträge prüfen', exact: true});
     const cards = dialog.locator('.proposals article');
     await cards.nth(4).waitFor();
     assert(await cards.count() === 5, 'Not every open proposal stands in the dialog');
-    for (const [index, heading] of ['Für Lumen merken', 'Erinnerung aktualisieren', 'Erinnerung vergessen', 'Anleitung speichern', 'Anleitung ändern'].entries()) {
+    for (const [index, heading] of ['Für Lumen merken', 'Gedächtnis-Eintrag aktualisieren', 'Gedächtnis-Eintrag vergessen', 'Anleitung speichern', 'Anleitung ändern'].entries()) {
       const card = cards.nth(index);
       await card.getByRole('heading', {name: heading}).waitFor();
       await card.getByText('Wartet auf deine Erlaubnis', {exact: true}).waitFor();
@@ -119,11 +118,11 @@ async page => {
     await shot('veraltet-' + width);
     await cards.nth(1).getByRole('button', {name: 'Ablehnen', exact: true}).click();
     await dialog.getByText('Abgelehnt.', {exact: true}).waitFor();
-    await cards.nth(1).getByRole('heading', {name: 'Erinnerung vergessen'}).waitFor();
+    await cards.nth(1).getByRole('heading', {name: 'Gedächtnis-Eintrag vergessen'}).waitFor();
     assert(await dialog.getByRole('alert').count() === 0, 'The reason of the declined card stayed');
     await cards.nth(0).getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
     await dialog.getByText('Erlaubt.', {exact: true}).waitFor();
-    for (const heading of ['Erinnerung vergessen', 'Anleitung speichern', 'Anleitung ändern']) {
+    for (const heading of ['Gedächtnis-Eintrag vergessen', 'Anleitung speichern', 'Anleitung ändern']) {
       await cards.nth(0).getByRole('heading', {name: heading}).waitFor();
       await cards.nth(0).getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
     }
@@ -147,8 +146,8 @@ async page => {
     await card.scrollIntoViewIfNeeded();
     await shot('auftrag-' + width);
     await card.getByRole('button', {name: 'Einmal erlauben', exact: true}).click();
-    await card.getByRole('button', {name: 'Änderung rückgängig machen', exact: true}).click();
-    await card.getByText('Rückgängig gemacht', {exact: true}).waitFor();
+    await card.getByRole('button', {name: 'Änderung zurücknehmen', exact: true}).click();
+    await card.getByText('Zurückgenommen', {exact: true}).waitFor();
     assert(JSON.stringify(posted) === JSON.stringify([['p-notiz', 'approve'], ['p-notiz', 'undo']]), 'Wrong decisions at the task ' + JSON.stringify(posted));
   }
   // English.

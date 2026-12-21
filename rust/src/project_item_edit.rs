@@ -276,6 +276,8 @@ pub(crate) async fn edit(
         if original["kind"]=="project" {
             crate::project_items::root(&mut tx,project).await?;
             sqlx::query("UPDATE project_collections SET title=$2,notes=$3,revision=revision+1,updated=now() WHERE id=$1").bind(project).bind(&body.title).bind(&body.notes).execute(tx.connection()).await?;
+            // The root's notes are the project's notes: links in them are recorded like from every other save.
+            crate::chat_links::noted(&mut tx,project,original["notes"].as_str().unwrap_or_default(),&body.notes).await?;
         }
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE project_items SET title=$2,notes=$3,goal=$4,attachments=$5,depends=$6,done=$7,due=CASE WHEN $8 THEN $9::text::date ELSE due END,revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(project_items)")
             .bind(id).bind(body.title).bind(body.notes).bind(body.goal).bind(SqlJson(attachments)).bind(body.depends).bind(body.done).bind(due_set).bind(due).fetch_one(tx.connection()).await?;

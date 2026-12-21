@@ -153,7 +153,7 @@ pub(crate) fn valid_clock(clock: &Value) -> bool {
                 && !(clock["kind"] == "weekly" && days.is_empty())
         })
         && int("month_day", 1..=31)
-        && int("minutes", 15..=525600)
+        && int("minutes", 1..=525600)
 }
 
 /// A time as Python's `isoformat` writes it; stored keys and digests are built from this form.
@@ -196,8 +196,11 @@ pub(crate) fn next(row: &Value, now: Timestamp) -> Result<Option<Timestamp>, Api
                 .map_err(|_| invalid())?,
         ));
     }
-    // A once-only wake has its one start and no next one.
-    if row["trigger"] == "external" || row["once"] == true {
+    // A once-only wake has its one start and no next one; one that waits for news keeps looking until it came.
+    let waits = row["trigger"]
+        .as_str()
+        .is_some_and(|trigger| crate::routine_jobs::ARRIVALS.contains(&trigger));
+    if row["trigger"] == "external" || row["once"] == true && !waits {
         return Ok(None);
     }
     if row["trigger"] == "schedule" {
@@ -294,5 +297,13 @@ mod tests {
                 "{clock}"
             );
         }
+    }
+    #[test]
+    fn a_saved_clock_may_start_every_minute_and_not_in_none() {
+        let clock = |minutes: i64| json!({"kind":"interval","time":"08:00","date":"2030-01-01","days":[0],"month_day":1,"minutes":minutes});
+        assert!(valid_clock(&clock(1)) && valid_clock(&clock(525600)));
+        assert!(
+            !valid_clock(&clock(0)) && !valid_clock(&clock(-1)) && !valid_clock(&clock(525601))
+        );
     }
 }

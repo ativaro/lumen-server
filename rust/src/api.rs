@@ -738,6 +738,14 @@ pub fn router(database: Database) -> Router {
             get(crate::acts::levels_read).put(crate::acts::levels_save),
         )
         .route(
+            "/api/acts/decision",
+            axum::routing::post(crate::acts::decide_card),
+        )
+        .route(
+            "/api/acts/undo",
+            axum::routing::post(crate::acts::undo_card),
+        )
+        .route(
             "/api/acts/{id}/decision",
             axum::routing::post(crate::acts::decide),
         )
@@ -953,6 +961,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat::read),
         )
         .route(
+            "/api/chats/{chat}/pin",
+            axum::routing::post(crate::chat::keep_on_top),
+        )
+        .route(
             "/api/chats/{chat}/mute",
             axum::routing::post(crate::chat::mute),
         )
@@ -969,6 +981,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/chats/{chat}/messages/{message}/pin",
             axum::routing::post(crate::chat::pin),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/mark",
+            axum::routing::delete(crate::chat_marks::remove),
         )
         .route(
             "/api/chats/{chat}/messages/{message}/forward",
@@ -996,6 +1012,22 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat_meetings::join),
         )
         .route(
+            "/api/meetings/{meeting}/script",
+            axum::routing::post(crate::meeting_script::switch),
+        )
+        .route(
+            "/api/meetings/{meeting}/speech",
+            axum::routing::post(crate::meeting_script::speech),
+        )
+        .route(
+            "/api/meetings/{meeting}/lines",
+            get(crate::meeting_script::lines).head(not_allowed),
+        )
+        .route(
+            "/api/meetings/{meeting}/later",
+            axum::routing::post(crate::chat_meetings::later),
+        )
+        .route(
             "/api/meetings/{meeting}/end",
             axum::routing::post(crate::chat_meetings::end),
         )
@@ -1020,6 +1052,43 @@ pub fn router(database: Database) -> Router {
             "/api/meetings/guest/join",
             axum::routing::post(crate::chat_meetings::enter)
                 .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        // chat_guests: a guest carries the link in the body; members invite, look and end.
+        .route(
+            "/api/guest/chat",
+            axum::routing::post(crate::chat_guests::look)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/guest/chat/send",
+            axum::routing::post(crate::chat_guests::write)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/guest/chat/file",
+            axum::routing::post(crate::chat_guests::file)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/guest/chat/meeting",
+            axum::routing::post(crate::chat_guests::meet)
+                .layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/chats/{chat}/guests/preview",
+            axum::routing::post(crate::chat_guests::look_ahead),
+        )
+        .route(
+            "/api/chats/{chat}/guests",
+            axum::routing::post(crate::chat_guests::invite),
+        )
+        .route(
+            "/api/chats/{chat}/guests/{guest}/view",
+            get(crate::chat_guests::view).head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}/guests/{guest}/end",
+            axum::routing::post(crate::chat_guests::end),
         )
         .route(
             "/api/meetings/webhook",
@@ -1051,14 +1120,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/bridge/notifications/reminders",
             axum::routing::post(crate::notifications::remind),
-        )
-        .route(
-            "/bridge/memory-learning",
-            axum::routing::post(crate::memory_learning::submit),
-        )
-        .route(
-            "/bridge/memory-learning/{id}",
-            get(crate::memory_learning::read).head(not_allowed),
         )
         .route(
             "/bridge/memories/context",
@@ -1142,10 +1203,6 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/memory/review",
             get(crate::memory_preferences::review).head(not_allowed),
-        )
-        .route(
-            "/api/memory/learning-status",
-            get(crate::memory_preferences::learning_status).head(not_allowed),
         )
         .route(
             "/api/memory/permissions",
@@ -1347,6 +1404,10 @@ pub fn router(database: Database) -> Router {
             "/api/desktop/events/stream",
             get(crate::mobile_events::stream).head(not_allowed),
         )
+        .route(
+            "/bridge/events/stream",
+            get(crate::mobile_events::stream).head(not_allowed),
+        )
         .route("/api/events", get(crate::events::list).head(not_allowed))
         .route(
             "/api/events/stream",
@@ -1387,6 +1448,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/services/mcp",
             get(crate::mcp_connections::list).head(not_allowed),
+        )
+        .route(
+            "/api/internal/meeting-gate",
+            axum::routing::get(crate::chat_meetings::gate),
         )
         .route(
             "/api/internal/remote-mcp/{id}",
@@ -3128,6 +3193,9 @@ pub fn router(database: Database) -> Router {
             get(crate::file_content::download).head(not_allowed),
         )
         // devices2: end
+        // A write is its person's, not the connection's: it ends when the page has gone (`telemetry::owned_writes`). The
+        // few ways that must go with their caller say so themselves (`telemetry::with_the_page`); no route is named here.
+        .layer(middleware::from_fn(crate::telemetry::owned_writes))
         .layer(middleware::from_fn(crate::english::for_the_app))
         .layer(middleware::from_fn(boundaries))
         // code-preview: preview windows and the bridge preview keep their own CSP/frame rules.
@@ -3157,7 +3225,7 @@ async fn program_boundary(request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-async fn boundaries(request: Request, next: Next) -> Response {
+async fn boundaries(mut request: Request, next: Next) -> Response {
     let started = std::time::Instant::now();
     let id = uuid::Uuid::new_v4().simple().to_string();
     let route = request
@@ -3177,6 +3245,17 @@ async fn boundaries(request: Request, next: Next) -> Response {
     // An update or a recovery holds every write; the update controls themselves stay reachable.
     if let Some(response) = crate::server_updates::held(request.method(), request.uri().path()) {
         return response;
+    }
+    // The line of the log is written where the work ends: a write ends in its own task, which outlives a page that has gone.
+    let line = (route != "/readyz").then(|| {
+        std::sync::Arc::new(crate::telemetry::RequestLine::new(
+            id.clone(),
+            route,
+            method,
+        ))
+    });
+    if let Some(line) = &line {
+        request.extensions_mut().insert(line.clone());
     }
     let (mut response, pool_ms, statements) = crate::telemetry::POOL_MS
         .scope(
@@ -3225,11 +3304,8 @@ async fn boundaries(request: Request, next: Next) -> Response {
     headers
         .entry("cache-control")
         .or_insert(axum::http::HeaderValue::from_static("no-store"));
-    if route != "/readyz" {
-        eprintln!(
-            "{}",
-            json!({"event":"request.completed","request_id":id,"route":route,"method":method,"status":status,"duration_ms":duration_ms,"db_pool_ms":pool_ms})
-        );
+    if let Some(line) = line {
+        line.finish(status, pool_ms);
     }
     response
 }

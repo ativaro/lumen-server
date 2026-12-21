@@ -38,7 +38,10 @@ mod calendar_tool;
 mod calendar_view;
 mod chat;
 mod chat_forward;
+mod chat_guests;
 mod chat_links;
+mod chat_marks;
+mod chat_meeting_dates;
 mod chat_meetings;
 mod chat_tool;
 mod chat_typing;
@@ -151,7 +154,6 @@ mod inbox_task_tool;
 mod inbox_tasks;
 mod inbox_templates;
 mod knowledge_permissions;
-pub mod learning_session;
 mod livekit;
 mod mail_actions;
 mod mail_body;
@@ -186,12 +188,11 @@ mod mcp_tasks;
 mod mcp_transport;
 mod mcp_vault;
 mod media_catalog;
+mod meeting_script;
 mod memory_cache;
 mod memory_context;
 mod memory_encoder; // encoder
 pub mod memory_install; // encoder
-pub mod memory_learner;
-mod memory_learning;
 mod memory_lifecycle;
 mod memory_model;
 mod memory_preferences;
@@ -288,6 +289,7 @@ mod project_item_edit;
 mod acts;
 mod acts_house;
 mod acts_mail;
+mod acts_tool;
 mod mounted_sources;
 mod news;
 
@@ -353,7 +355,6 @@ pub use taskexec::dispatch_seam as tool_dispatch_seam;
 mod taskexec_context; // taskexec: model context of a running task
 mod taskexec_engine; // taskexec: engine orchestration of one model run
 mod taskexec_inbox; // taskexec: native lumen.inbox.process body
-mod taskexec_learning; // taskexec: native lumen.memory.learn body
 mod taskexec_resume; // taskexec: a run continues in its engine session
 mod taskexec_said; // taskexec: what the person writes while a run works
 pub mod worker; // worker: native job owner

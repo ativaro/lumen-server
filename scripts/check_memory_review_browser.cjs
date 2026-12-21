@@ -6,7 +6,7 @@ const code=String.raw`async page => {
   if(!page.url().startsWith('http://127.0.0.1:18770/')) throw Error('Disposable loopback fixture required');
   const assert=(x,m)=>{if(!x)throw Error(m)};
   const dialog=page.getByRole('dialog');
-  if(!await dialog.isVisible())await page.getByRole('button',{name:'Erinnerungen prüfen',exact:true}).click();
+  if(!await dialog.isVisible())await page.getByRole('button',{name:'Gedächtnis-Einträge prüfen',exact:true}).click();
   await page.getByRole('checkbox',{name:'Alle angezeigten auswählen'}).waitFor();
   await dialog.getByText('Inhalt prüfen',{exact:true}).first().click();
   assert(await dialog.getByText('Bitte kurze Absätze und Tabellen für Vergleiche.',{exact:true}).isVisible(),'Full content unavailable');
@@ -31,10 +31,10 @@ const code=String.raw`async page => {
   await dialog.getByRole('alert').waitFor({state:'detached'});
   await page.getByRole('checkbox',{name:'Alle angezeigten auswählen'}).check();
   await page.getByRole('button',{name:'Auswahl für Lumen freigeben (2)',exact:true}).click();
-  await dialog.getByText('Keine Erinnerungen warten auf deine Freigabe.',{exact:true}).waitFor();
+  await dialog.getByText('Keine Gedächtnis-Einträge warten auf deine Freigabe.',{exact:true}).waitFor();
   await page.keyboard.press('Escape');
   assert(!await dialog.isVisible(),'Escape failed');
-  assert(await page.getByRole('button',{name:'Erinnerungen prüfen',exact:true}).evaluate(e=>e===document.activeElement),'Focus not restored');
+  assert(await page.getByRole('button',{name:'Gedächtnis-Einträge prüfen',exact:true}).evaluate(e=>e===document.activeElement),'Focus not restored');
   await page.getByText('2 freigegeben · 0 noch nicht freigegeben',{exact:true}).waitFor();
   await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
   await page.getByRole('button',{name:'Review memories',exact:true}).click();
@@ -42,7 +42,7 @@ const code=String.raw`async page => {
   await page.screenshot({path:'.runtime/memory-review-en.png'});
   await page.keyboard.press('Escape');
   await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
-  await page.getByRole('button',{name:'Erinnerungen prüfen',exact:true}).click();
+  await page.getByRole('button',{name:'Gedächtnis-Einträge prüfen',exact:true}).click();
   await page.screenshot({path:'.runtime/memory-review-de.png'});
   return 'PASS: explicit review, atomic stale rejection, approval, keyboard/Escape/focus, DE/EN, 320/768/1024/1440';
 }`;

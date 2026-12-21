@@ -114,6 +114,26 @@ pub(crate) async fn account(tx: &mut RequestTransaction, id: Uuid) -> Result<(),
     exists.ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?;
     Ok(())
 }
+/// What a mail stood as before an organizing change set `keys` (`organize_in`): the old values, which the way back puts back.
+pub(crate) fn organized_before<'a>(
+    old: &Value,
+    keys: impl Iterator<Item = &'a String>,
+) -> serde_json::Map<String, Value> {
+    keys.filter(|key| key.as_str() != "revision")
+        .map(|key| {
+            let old = if key == "labels" {
+                old["metadata"]
+                    .get("labels")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]))
+            } else {
+                old[key.as_str()].clone()
+            };
+            (key.clone(), old)
+        })
+        .collect()
+}
+
 pub(crate) async fn reference(
     tx: &mut RequestTransaction,
     id: Uuid,

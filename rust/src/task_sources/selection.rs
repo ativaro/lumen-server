@@ -76,6 +76,26 @@ fn stored(value: &Value) -> Result<Option<Vec<Entry>>, ApiError> {
     Ok(Some(entries))
 }
 
+/// A bounded parent can delegate a narrower selection but never a wider one.
+/// With no explicit selection it delegates the same inputs, including an empty set.
+pub(crate) fn bound(task: &Value, wanted: Option<Vec<Key>>) -> Result<Vec<Key>, ApiError> {
+    let mut allowed = BTreeSet::new();
+    for a in task["attachments"].as_array().ok_or(BAD)? {
+        let key: Key = serde_json::from_value(
+            serde_json::json!({"kind":a["kind"],"id":a["id"],"revision":a["revision"]}),
+        )
+        .map_err(|_| BAD)?;
+        if !allowed.insert(key) {
+            return Err(BAD);
+        }
+    }
+    match wanted {
+        Some(keys) if keys.iter().all(|key| allowed.contains(key)) => Ok(keys),
+        Some(_) => Err(DENIED),
+        None => Ok(allowed.into_iter().collect()),
+    }
+}
+
 /// Resolve against the caller's actual material, never against an account-wide search.
 pub(crate) fn resolve(
     task: &Value,

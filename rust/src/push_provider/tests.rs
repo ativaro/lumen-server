@@ -241,3 +241,41 @@ fn response_classification_never_hot_loops() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_call_takes_the_voip_topic_rings_once_and_holds_no_hint_back() {
+    let once = (7, uuid::Uuid::from_u128(1));
+    let payload = json!({"meeting":"synthetic"});
+    let (mut transport, mut captured, server) = testing_transport(200, "", None).await;
+    for _ in 0..2 {
+        assert_eq!(
+            transport.ring(TOKEN, &payload, once).await,
+            Delivery::Accepted
+        );
+    }
+    let (headers, path, _) = captured.recv().await.unwrap();
+    assert_eq!(path, format!("/3/device/{TOKEN}"));
+    assert_eq!(headers["apns-topic"], "li.example.Lumen.voip");
+    assert_eq!(headers["apns-push-type"], "voip");
+    assert_eq!(headers["apns-priority"], "10");
+    assert_eq!(headers["apns-expiration"], "0");
+    assert!(!headers.contains_key("apns-collapse-id"));
+    assert!(captured.try_recv().is_err(), "One phone rings once");
+    server.abort();
+
+    let (mut refused, mut captured, server) =
+        testing_transport(400, r#"{"reason":"DeviceTokenNotForTopic"}"#, None).await;
+    assert_eq!(
+        refused.ring(TOKEN, &payload, once).await,
+        Delivery::Deferred
+    );
+    assert!(captured.recv().await.is_some());
+    assert_eq!(
+        refused
+            .send(TOKEN, &payload, 1, "lumen-notification-7")
+            .await,
+        Delivery::Deferred
+    );
+    assert!(captured.recv().await.is_some(), "The hint still goes out");
+    server.abort();
+}

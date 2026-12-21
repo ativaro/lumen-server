@@ -5,8 +5,8 @@
 //! und kein Feld in `Run` oder `Tools`. Dass ein Auftrag ein Teil ist, steht nur an der Zeile
 //! (`tasks.delegated_by`) und wird dort gelesen, wo Eigenschaften eines Auftrags ohnehin gelesen werden.
 //! Ein Teil liest und denkt, der Hauptlauf handelt: Der Teil wird nie beobachtet, darum nimmt ihm der Server die
-//! direkt ändernden Werkzeuge (`acts::offered`), und was sonst noch etwas bewirkt, die Person erreicht oder Arbeit
-//! anstößt, ist eine Eigenschaft des Werkzeugs (`parent_only`), keine Liste je Lauf-Art.
+//! ändernden Werkzeuge (`allowed`: `effect` ist `changes`), und was sonst noch etwas bewirkt, die Person erreicht oder
+//! Arbeit anstößt, ist eine Eigenschaft des Werkzeugs (`parent_only`), keine Liste je Lauf-Art.
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -33,7 +33,9 @@ pub(crate) struct ToolScope {
 }
 
 /// Whether this task may use the tool: a subtask may not use a tool that only the run with the person's request
-/// has (`tool_contract::parent_only`). The one place where the property meets the task's row.
+/// has (`tool_contract::parent_only`), and none that changes something of hers (`tool_contract::changes`): it is never
+/// watched, and a change of an unwatched run waits for her yes or follows the level of its area (`acts::hold`), which
+/// only the run with her request has. The one place where the property meets the task's row.
 pub(crate) async fn allowed(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -60,7 +62,7 @@ pub(crate) async fn allowed(
         }
     };
     crate::task_sources::selection::tools(scope.open)?;
-    if scope.part && tool_contract::parent_only(name) {
+    if scope.part && (tool_contract::parent_only(name) || tool_contract::changes(name)) {
         return Err(PARENT_ONLY);
     }
     Ok(())
@@ -117,6 +119,21 @@ fn prompt(title: &str, order: &str, selected: bool) -> Result<String, ApiError> 
 /// How much of a subtask's answer comes back to its run: the one limit of what a tool answers.
 pub(crate) const RESULT: usize = crate::tool_dispatch::RESULT_LIMIT;
 
+/// Stable membership of this wait, independent of completion order or repeated titles.
+pub(crate) async fn members(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    generation: i32,
+) -> Result<Vec<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM tasks WHERE delegated_by=$1 AND delegated_generation=$2 ORDER BY id",
+    )
+    .bind(task)
+    .bind(generation)
+    .fetch_all(tx.connection())
+    .await?)
+}
+
 /// A subtask was handed work in this run's generation: the run starts nothing new but further subtasks, ends its exchange
 /// at the next step boundary and waits for them like for a Yes (`tool_dispatch::Tools::asking`). Whatever state a subtask
 /// is in already: the answers reach the run only in its next generation (`tick`, `taskexec_resume::notice`), so a subtask
@@ -162,27 +179,46 @@ pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
     let stopped: Vec<(Uuid, String)> = sqlx::query_as("UPDATE tasks p SET state='cancelled',revision=p.revision+1,updated=now() FROM tasks m WHERE m.id=p.delegated_by AND m.state IN ('completed','failed','cancelled','interrupted') AND p.state NOT IN ('completed','failed','cancelled','interrupted') RETURNING p.id,p.data_owner::text")
         .fetch_all(&mut *tx)
         .await?;
-    let resumed: Vec<(Uuid, String)> = sqlx::query_as(
+    let ready: Vec<(Uuid, String, bool)> = sqlx::query_as(
         "UPDATE tasks m SET state='queued',generation=m.generation+1,revision=m.revision+1,lease_until=NULL,updated=now()
          WHERE m.state='waiting_approval'
            AND (EXISTS(SELECT 1 FROM tasks p WHERE p.delegated_by=m.id AND p.delegated_generation=m.generation)
              OR EXISTS(SELECT 1 FROM infrastructure_proposals p WHERE p.task_id=m.id AND p.task_generation=m.generation))
            AND NOT lumen_run_blocked(m.id)
-         RETURNING m.id,m.data_owner::text",
+         RETURNING m.id,m.data_owner::text,EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=m.id)",
     )
         .fetch_all(&mut *tx)
         .await?;
-    for (id, _) in &resumed {
+    let mut resumed = 0;
+    for (id, owner, project) in &ready {
+        if *project
+            && !sqlx::query_scalar::<_, bool>("SELECT lumen_record_code_resume($1)")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?
+        {
+            sqlx::query(
+                "UPDATE tasks SET state='failed',generation=generation-1,error=$2 WHERE id=$1",
+            )
+            .bind(id)
+            .bind("Die Projektbindung konnte nicht erneut bestätigt werden.")
+            .execute(&mut *tx)
+            .await?;
+            crate::worker::clock::task_changed(&mut tx, owner, *id).await?;
+            continue;
+        }
+        resumed += 1;
+        crate::worker::clock::task_changed(&mut tx, owner, *id).await?;
         sqlx::query("UPDATE outbox SET queued=false WHERE task_id=$1")
             .bind(id)
             .execute(&mut *tx)
             .await?;
     }
-    for (id, owner) in stopped.iter().chain(&resumed) {
+    for (id, owner) in &stopped {
         crate::worker::clock::task_changed(&mut tx, owner, *id).await?;
     }
     tx.commit().await?;
-    Ok((stopped.len(), resumed.len()))
+    Ok((stopped.len(), resumed))
 }
 
 /// `lumen_subtask`: hand a bounded piece of work to a subtask. The call only creates it; its run waits for it like for

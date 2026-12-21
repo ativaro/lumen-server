@@ -1,6 +1,8 @@
 """Native mobile push registration, without real APNs keys, accounts or devices."""
 
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -22,6 +24,7 @@ from test_rust_access import rust_test_database_url
 
 PATH = "/api/mobile/push"
 TOKEN = "abcdef01" * 8
+VOIP = "fedcba98" * 8
 
 
 @pytest.fixture(autouse=True)
@@ -92,6 +95,7 @@ def test_absent_provider_and_web_session_cannot_enable_push(rust_server):
         "available": False,
         "enabled": False,
         "revision": 0,
+        "voip": True,
     }
     assert rust_server.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 409
     assert rust_server.get(PATH, headers=auth(owner)).status_code == 403
@@ -127,6 +131,70 @@ def test_registration_keeps_existing_cipher_and_session_contract(push_api):
     assert api.delete(PATH, headers=auth(phone)).json()["revision"] == 3
 
 
+def test_a_phone_registers_its_voip_token_beside_the_push_token(push_api):
+    api, _ = push_api
+    _, user = account()
+    phone = mobile(user)
+
+    def stored():
+        with connection() as db:
+            return db.execute(
+                "SELECT token_cipher,voip_cipher FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
+            ).fetchone()
+
+    def put(revision, **more):
+        response = api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": revision, **more})
+        assert response.status_code == 200, response.text
+        assert VOIP not in response.text
+
+    put(0, voip_token=VOIP.upper())
+    value = stored()["voip_cipher"]
+    assert VOIP not in value and cipher().decrypt(value.encode()).decode() == VOIP
+    # The app as it was sends none: the phone gets hints as before.
+    put(1)
+    assert stored()["voip_cipher"] is None
+    put(2, voip_token=VOIP)
+    assert api.delete(PATH, headers=auth(phone)).status_code == 200
+    assert stored() == {"token_cipher": None, "voip_cipher": None}
+
+
+@pytest.mark.parametrize("case", ["call", "call_without_chat"])
+def test_a_ringing_meeting_reaches_a_phone_as_a_call(push_api, case):
+    api, _ = push_api
+    _, user = account()
+    _, caller = account()
+    phone = mobile(user)
+    chat, meeting = uuid4(), uuid4()
+    with connection() as db:
+        db.execute("UPDATE users SET name='Mira' WHERE id=%s", (caller["id"],))
+        right = "array_append(array_remove(capabilities,'chat'),'chat')" if case == "call" else "array_remove(capabilities,'chat')"
+        db.execute("UPDATE devices SET capabilities=" + right + " WHERE user_id=%s", (user["id"],))
+    body = {"token": TOKEN, "revision": 0, "voip_token": VOIP}
+    assert api.put(PATH, headers=auth(phone), json=body).status_code == 200
+    with connection() as db:
+        device = db.execute(
+            "SELECT device_id FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)
+        ).fetchone()["device_id"]
+        db.execute(
+            "INSERT INTO chats(id,kind,name,icon,created_by) VALUES(%s,'group','Umzug Büro','house',%s)",
+            (chat, caller["id"]),
+        )
+        for member in (caller["id"], user["id"]):
+            db.execute("INSERT INTO chat_members(chat_id,user_id) VALUES(%s,%s)", (chat, member))
+        db.execute(
+            "INSERT INTO chat_meetings(id,chat_id,created_by) VALUES(%s,%s,%s)", (meeting, chat, caller["id"])
+        )
+        # A meeting rings for 45 s; minutes here, because run_native may have to compile first.
+        notice = db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode,proactive,origin) VALUES(%s,%s,'Private subject','Private message','message',true,now()-interval '1 second','immediate',false,jsonb_build_object('kind','chat','id',%s::text,'meeting',%s::text,'ring',to_char(now() AT TIME ZONE 'UTC'+interval '10 minutes','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) RETURNING id",
+            (user["id"], user["data_owner"], str(chat), str(meeting)),
+        ).fetchone()["id"]
+    run_native(
+        "database_delivery_contract",
+        user=user["id"], device=device, notice=notice, case=case, meeting=meeting, voip=VOIP, badge=1,
+    )
+
+
 @pytest.mark.parametrize(
     "body",
     [
@@ -141,6 +209,8 @@ def test_registration_keeps_existing_cipher_and_session_contract(push_api):
         {"token": TOKEN, "revision": None},
         {"token": TOKEN, "revision": 2**64},
         {"token": TOKEN, "revision": 0, "environment": "production"},
+        {"token": TOKEN, "revision": 0, "voip_token": "x"},
+        {"token": TOKEN, "revision": 0, "voip_token": "g" * 64},
     ],
 )
 def test_invalid_registration_never_writes_a_token(push_api, body):
@@ -302,7 +372,7 @@ def test_another_phone_cannot_change_existing_registration(push_api):
     first, second = mobile(user), mobile(user)
     assert api.put(PATH, headers=auth(first), json={"token": TOKEN, "revision": 0}).status_code == 200
     assert api.delete(PATH, headers=auth(second)).status_code == 200
-    assert api.get(PATH, headers=auth(first)).json() == {"available": True, "enabled": True, "revision": 1}
+    assert api.get(PATH, headers=auth(first)).json() == {"available": True, "enabled": True, "revision": 1, "voip": True}
     _, outsider = account()
     assert api.get(PATH, headers=auth(mobile(outsider))).json()["revision"] == 0
 
@@ -344,7 +414,7 @@ def test_push_writes_require_same_origin_and_csrf(push_api, header):
 )
 def test_native_sender_with_real_database_and_local_http2(push_api, case):
     api, _ = push_api
-    _, user = account()
+    owner, user = account()
     phone = mobile(user)
     assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
     with connection() as db:
@@ -388,7 +458,134 @@ def test_native_sender_with_real_database_and_local_http2(push_api, case):
                 "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode) SELECT user_id,data_owner,'Private second subject','Private second message',kind,true,push_after,push_mode FROM notifications WHERE id=%s",
                 (notice,),
             )
-    run_native("database_delivery_contract", user=user["id"], device=device, notice=notice, case=case)
+    # The number on the icon is the one the app counts for the same person; only the sent cases look at it.
+    badge = api.get("/api/notifications/count", headers=auth(owner)).json()["unread"]
+    run_native("database_delivery_contract", user=user["id"], device=device, notice=notice, case=case, badge=badge)
+
+
+def test_native_hint_number_is_the_count_of_the_app_for_every_phone(push_api):
+    api, _ = push_api
+    owner, user = account()
+    phones = [mobile(user), mobile(user)]
+    for phone, token in zip(phones, (TOKEN, "12345678" * 8)):
+        assert api.put(PATH, headers=auth(phone), json={"token": token, "revision": 0}).status_code == 200
+    ids = []
+    with connection() as db:
+        device = db.execute("SELECT device_id FROM mobile_push_tokens WHERE user_id=%s LIMIT 1", (user["id"],)).fetchone()["device_id"]
+        for pending in (True, False, False, False, False, False, False):
+            ids.append(db.execute(
+                "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,push_mode) VALUES(%s,%s,'Private subject','Private message','result',%s,now()-interval '1 second','immediate') RETURNING id",
+                (user["id"], user["data_owner"], pending),
+            ).fetchone()["id"])
+        # The last one is not yet shown: it does not count.
+        db.execute("UPDATE notifications SET visible_after=now()+interval '1 hour' WHERE id=%s", (ids[6],))
+
+    def unread():
+        return api.get("/api/notifications/count", headers=auth(owner)).json()["unread"]
+
+    def change(notice, revision, **fields):
+        reply = api.post(f"/api/notifications/{notice}", headers=auth(owner), json={"revision": revision, **fields})
+        assert reply.status_code == 200, reply.text
+        return reply.json()["state_revision"]
+
+    assert unread() == 6  # the pushed one and five more
+    # What a person does with them in the app: reads one, closes one, settles one, puts one off, closes one and brings it back.
+    revision = 1
+    change(ids[1], revision, read=True)
+    change(ids[2], revision, archived=True)
+    change(ids[3], revision, resolved=True)
+    change(ids[4], revision, snoozed_until=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    change(ids[5], change(ids[5], revision, archived=True), archived=False)
+    assert unread() == 2  # the pushed one and the one that came back
+    run_native("database_delivery_contract", user=user["id"], device=device, notice=ids[0], case="badge", badge=unread())
+
+
+GROUP = "Umzug Büro"
+FIXED = "Lumen: Neue Mitteilungen warten auf dich."
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "group", "mention", "direct", "meeting_group", "meeting_direct", "meeting_set", "meeting_english", "english",
+        "renamed", "left", "deleted", "digest", "long_name", "odd_name",
+    ],
+)
+def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_api, case):
+    """Apple is given who wrote (a direct chat) or where (a group), who calls (a meeting): never what was written."""
+    api, _ = push_api
+    owner, user = account()
+    _, other = account()
+    phone = mobile(user)
+    assert api.put(PATH, headers=auth(phone), json={"token": TOKEN, "revision": 0}).status_code == 200
+    chat, meeting, message, word = uuid4(), uuid4(), uuid4(), "Quokka-4711"
+    direct = case in ("direct", "meeting_direct", "long_name", "odd_name")
+    person = {"long_name": "Mira " + "Langname " * 12, "odd_name": 'Mira „Ö“ 🙂\n"\\<b>'}.get(case, "Mira")
+    short = " ".join(person.split())
+    if len(short) > 60:
+        short = short[:59].rstrip() + "…"
+    where = {"renamed": "Neuer Name"}.get(case, GROUP)
+    expected = {
+        "direct": f"Lumen: Neue Nachricht von {short}",
+        "long_name": f"Lumen: Neue Nachricht von {short}",
+        "odd_name": f"Lumen: Neue Nachricht von {short}",
+        # A meeting names who calls, in a group as in a direct chat.
+        "meeting_group": "Lumen: Mira hat eine Besprechung gestartet",
+        "meeting_direct": "Lumen: Mira hat eine Besprechung gestartet",
+        "meeting_set": "Lumen: Mira hat eine Besprechung angesetzt",
+        "meeting_english": "Lumen: Mira has started a meeting",
+        "english": f"Lumen: New message in “{GROUP}”",
+        "left": FIXED,
+        "deleted": FIXED,
+        "digest": FIXED,
+    }.get(case, f"Lumen: Neue Nachricht in „{where}“")
+    meant = case.startswith("meeting")
+    origin = {"kind": "chat", "id": str(chat)}
+    if meant:
+        origin["meeting"] = str(meeting)
+        if case != "meeting_set":
+            origin["ring"] = "2999-01-01T00:00:00Z"
+    else:
+        origin.update(item_ref="1", item_id=str(message))
+    with connection() as db:
+        device = db.execute("SELECT device_id FROM mobile_push_tokens WHERE user_id=%s", (user["id"],)).fetchone()["device_id"]
+        db.execute("UPDATE users SET name=%s WHERE id=%s", (person, other["id"]))
+        if case in ("english", "meeting_english"):
+            db.execute("INSERT INTO sync_preferences(user_id,profile) VALUES(%s,'{\"language\":\"en\"}')", (user["id"],))
+        pair = "-".join(sorted([str(user["id"]), str(other["id"])]))
+        db.execute(
+            "INSERT INTO chats(id,kind,name,icon,created_by,pair) VALUES(%s,%s,%s,%s,%s,%s)",
+            (chat, "direct" if direct else "group", "" if direct else GROUP, "" if direct else "house", other["id"], pair if direct else None),
+        )
+        for member in (other["id"], user["id"]):
+            db.execute("INSERT INTO chat_members(chat_id,user_id) VALUES(%s,%s)", (chat, member))
+        db.execute(
+            "INSERT INTO chat_messages(id,chat_id,sender_id,body) VALUES(%s,%s,%s,%s)",
+            (message, chat, other["id"], f"Private words {word} about the move"),
+        )
+        if meant:
+            # One set for a time (`starts`) is "angesetzt", one that began at once "gestartet".
+            db.execute(
+                "INSERT INTO chat_meetings(id,chat_id,created_by,starts) VALUES(%s,%s,%s,CASE WHEN %s THEN now()+interval '1 day' END)",
+                (meeting, chat, other["id"], case == "meeting_set"),
+            )
+        key = f"meeting:{meeting}" if meant else f"chat:{chat}" + (":mention" if case == "mention" else "")
+        notice = db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,push_pending,push_after,push_mode) VALUES(%s,%s,'Private subject','Private message','message',%s,%s::jsonb,true,now()-interval '1 second',%s) RETURNING id",
+            (user["id"], user["data_owner"], key, json.dumps(origin), "digest" if case == "digest" else "immediate"),
+        ).fetchone()["id"]
+        if case == "renamed":
+            db.execute("UPDATE chats SET name=%s WHERE id=%s", (where, chat))
+        if case == "left":
+            db.execute("DELETE FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"]))
+        if case == "deleted":
+            db.execute("DELETE FROM chats WHERE id=%s", (chat,))
+    badge = api.get("/api/notifications/count", headers=auth(owner)).json()["unread"]
+    run_native(
+        "database_delivery_contract",
+        user=user["id"], device=device, notice=notice, case="digest" if case == "digest" else "accepted",
+        badge=badge, alert=expected, absent=word,
+    )
 
 
 def run_native(name, **values):
@@ -424,6 +621,37 @@ def test_native_pending_cursor_reaches_later_notifications_without_success(push_
             (user["id"], user["data_owner"]),
         )
     run_native("pending_cursor_contract")
+
+
+def quiet_until(db, user, ends):
+    """An allowed quiet time of this person that lets no chat through and ends so far from now."""
+    db.execute("INSERT INTO acts(id,user_id,kind,area,title,step,asked,state,decided) VALUES(gen_random_uuid(),%s,'quiet','tasks','Ruhe',"
+               "jsonb_build_object('kind','quiet','until',now()+%s::interval,'except','[]'::jsonb),true,'done',now())", (user["id"], ends))
+
+
+@pytest.mark.parametrize("ends", ["1 day", "-1 second"])
+def test_native_a_quiet_time_drops_no_waiting_notice(push_api, ends):
+    _, user = account()
+    with connection() as db:
+        db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after) SELECT %s,%s,'Held','Held','result',true,now()-interval '3 days' FROM generate_series(1,21)",
+            (user["id"], user["data_owner"]),
+        )
+        quiet_until(db, user, ends)
+    run_native("pending_cursor_contract")
+
+
+@pytest.mark.parametrize("ends,sent", [(None, 0), ("1 day", 0), ("-1 second", 1), ("-25 hours", 0)])
+def test_native_the_day_of_a_held_notice_starts_where_its_quiet_time_ends(push_api, ends, sent):
+    _, user = account()
+    with connection() as db:
+        notice = db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,push_pending,push_after,visible_after) VALUES(%s,%s,'Held','Held','result',true,now()-interval '3 days',now()-interval '3 days') RETURNING id",
+            (user["id"], user["data_owner"]),
+        ).fetchone()["id"]
+        if ends:
+            quiet_until(db, user, ends)
+    assert f"LUMEN_TEST_PUSH_PENDING={sent}" in run_native("pending_notification_contract", user=user["id"], notice=notice)
 
 
 @pytest.mark.parametrize(

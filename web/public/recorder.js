@@ -7,10 +7,10 @@ class Capture extends AudioWorkletProcessor {
     this.heard = this.closed = false;
     this.autoStop = options.processorOptions.autoStop;
     this.threshold = options.processorOptions.threshold;
-    this.maxSeconds = Math.max(
-      1,
-      Math.min(900, options.processorOptions.maxSeconds || 900),
-    );
+    const most = options.processorOptions.maxSeconds;
+    // Infinity: a capture the page cuts into pieces itself (the transcript of a meeting).
+    this.maxSeconds =
+      most === Infinity ? most : Math.max(1, Math.min(900, most || 900));
     this.port.onmessage = () => this.flush(true);
   }
   flush(done) {

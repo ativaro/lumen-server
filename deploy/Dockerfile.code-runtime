@@ -13,7 +13,7 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld CARGO_TARGET_AARCH64_
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/engine_contract.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json
@@ -54,7 +54,9 @@ RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-
 
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS runtime-base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 chromium-headless-shell && \
+RUN apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && \
+    for package in login passwd; do dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:4.13.1+dfsg1-0+deb12u1' || exit 1; done && \
+    apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 chromium-headless-shell && \
     dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium-headless-shell)" ge '156.0.8078.149-1~deb12u1' && \
     mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 # pip itself bundles pkg_resources only for Python <= 3.13. On this 3.14

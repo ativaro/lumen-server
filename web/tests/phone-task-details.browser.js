@@ -7,7 +7,7 @@ async page => {
   const uid = n => '40000000-0000-4000-8000-' + String(n).padStart(12, '0');
   const user = '30000000-0000-4000-8000-000000000001';
   const areas = ['device_control', 'notifications', 'tasks'];
-  const request = {id: uid(500), device: uid(600), device_name: 'Prüfrechner', body: 'systemctl --user restart lumen-watch'};
+  const request = {id: uid(500), title: 'Befehl auf deinem Rechner erlauben?', code: true, lines: [{label: 'Rechner', text: 'Prüfrechner'}], note: 'Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.', device: uid(600), device_name: 'Prüfrechner', body: 'systemctl --user restart lumen-watch'};
   const full = (n, title, extra) => ({id: uid(n), conversation_id: uid(n), title, kind: 'assistant', revision: 3, state: 'completed',
     prompt: 'Frage ' + n + ': ' + 'Bitte prüfe die Datei. '.repeat(n === 2 ? 60 : 1), result: 'Antwort ' + n, error: null,
     created: '2026-12-02T12:00:00Z', updated: '2026-12-02T12:01:00Z', actor_id: user, target: 'server', attachments: [],
@@ -81,9 +81,9 @@ async page => {
 
   await page.goto(origin + '/?presentation=mobile&app=tasks');
   await tap('Wartende Handlung');
-  await detail.getByRole('button', {name: 'Für diesen Auftrag erlauben'}).waitFor();
+  await detail.getByRole('button', {name: 'Erlauben', exact: true}).waitFor();
   await detail.getByRole('button', {name: 'Zum Gespräch'}).click();
-  const yes = conversation.getByRole('button', {name: 'Für diesen Auftrag erlauben'});
+  const yes = conversation.getByRole('button', {name: 'Erlauben', exact: true});
   await yes.waitFor();
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
@@ -98,9 +98,9 @@ async page => {
 
   await page.goto(origin + '/?presentation=mobile&app=tasks');
   await tap('Dienstanfrage');
-  await detail.getByRole('link', {name: 'Anfragen und Freigaben'}).first().waitFor();
+  await detail.getByRole('link', {name: 'Dienstanfrage prüfen'}).first().waitFor();
   await detail.getByRole('button', {name: 'Zum Gespräch'}).click();
-  await conversation.getByRole('link', {name: 'Anfragen und Freigaben'}).first().waitFor();
+  await conversation.getByRole('link', {name: 'Dienstanfrage prüfen'}).first().waitFor();
 
   await page.goto(origin + '/?presentation=mobile&app=tasks');
   await tap('Folgebeitrag');
@@ -123,9 +123,9 @@ async page => {
   assert(await page.evaluate(() => window.scrollY) === 0, 'The wide view scrolled');
   await shot('breit-erledigt');
   await list.getByRole('button', {name: /^Wartende Handlung/}).click();
-  await detail.getByRole('button', {name: 'Für diesen Auftrag erlauben'}).waitFor();
+  await detail.getByRole('button', {name: 'Erlauben', exact: true}).waitFor();
   await detail.getByRole('button', {name: 'Zum Gespräch'}).click();
-  await conversation.getByRole('button', {name: 'Für diesen Auftrag erlauben'}).waitFor();
+  await conversation.getByRole('button', {name: 'Erlauben', exact: true}).waitFor();
   await shot('breit-gespraech-wartend');
   return {passed: true, mocked: true, widths: [390, 1440]};
 }

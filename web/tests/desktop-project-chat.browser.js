@@ -30,7 +30,7 @@ async page=>{
   }
   if(path==='/api/conversations/'+first)return send(latest);
   if(path==='/api/tasks/'+latest?.id){if(latest.state==='queued')latest={...latest,state:'running',revision:2};return send(latest);}
-  if(path.endsWith('/tools'))return send([{id:'tool',name:'lumen_project_read',state:'completed',error:null}]);
+  if(path.endsWith('/tools'))return send([{id:'tool',name:'lumen_project_read',label:'Projekt lesen',state:'completed',error:null}]);
   if(path.endsWith('/history'))return send([{...base,state:'completed',result:'Gartenangebot.pdf gehört zu diesem Projekt.'},latest]);
   blocked.push({path,method});return route.fulfill({status:403,json:{detail:'Nicht für diese App-Sitzung freigegeben.'}});
  });

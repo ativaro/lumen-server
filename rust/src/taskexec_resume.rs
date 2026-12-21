@@ -754,6 +754,18 @@ pub(crate) async fn prepare(
     Ok(history)
 }
 
+/// What the plan says the run is told of her answer: `allowed` for her yes (`restarted`, where the plan has it, when the
+/// run is told only after a restart), `expired` when no answer came, `declined` otherwise.
+fn heard<'a>(outcome: &'a Value, state: &str, restarted: bool) -> &'a str {
+    let text = |answer: &str| outcome[answer].as_str().unwrap_or_default();
+    match state {
+        "queued" if restarted && outcome["restarted"].is_string() => text("restarted"),
+        "queued" => text("allowed"),
+        "expired" => text("expired"),
+        _ => text("declined"),
+    }
+}
+
 fn append_missing(body: &mut Value, missing: &str) -> Result<(), Failure> {
     // The task is the last text part; source context, when present, stays separate before it.
     let part = body["parts"]
@@ -783,7 +795,7 @@ pub(crate) async fn notice(
         .bind(restarted)
         .fetch_all(tx.connection())
         .await?;
-    let decisions:Vec<(Uuid,String,String,bool,bool)>=sqlx::query_as("SELECT id,confirmation->>'title',decision_state,jsonb_exists(confirmation,'chat'),jsonb_exists(confirmation,'repeat') FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state <> 'pending' AND CASE WHEN $3 THEN decision_generation<=$2 ELSE decision_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7")
+    let decisions:Vec<(Uuid,String,String,Option<SqlJson<Value>>)>=sqlx::query_as("SELECT id,confirmation->>'title',decision_state,confirmation->'outcome' FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state <> 'pending' AND CASE WHEN $3 THEN decision_generation<=$2 ELSE decision_generation=$2 END ORDER BY created DESC,id DESC LIMIT 7")
         .bind(task).bind(earlier).bind(restarted).fetch_all(tx.connection()).await?;
     let plans: Vec<(Uuid, String, bool)> = sqlx::query_as("SELECT id,state,state='expired' AND detail IS NOT DISTINCT FROM $4 FROM infrastructure_proposals WHERE task_id=$1 AND user_id=lumen_uid() AND CASE WHEN $3 THEN task_generation<=$2 ELSE task_generation=$2 END ORDER BY created,id")
         .bind(task).bind(earlier).bind(restarted).bind(crate::infrastructure_changes::REPLACED).fetch_all(tx.connection()).await?;
@@ -814,28 +826,12 @@ pub(crate) async fn notice(
             }
         }
     }
-    // Her yes to a message for a chat, or the one yes of a run for her computer (`tool_approval`).
-    for (id, title, state, chat, repeat) in decisions {
-        let outcome = match state.as_str() {
-            "queued" if repeat && !restarted => {
-                "the person allowed one additional attempt with the exact requested arguments. The decision ran nothing. Retry that call unchanged once"
-            }
-            _ if repeat => "no new permission to repeat this operation. Do not retry it",
-            "queued" if chat => {
-                "she allowed it and the message has been sent as it was. Do not send it again"
-            }
-            "expired" if chat => "no answer arrived within seven days; nothing was sent",
-            _ if chat => "she declined; nothing was sent. Do not ask again unless she wants it",
-            "queued" => {
-                "she allowed commands and file transfers on her computer for this run. Her yes started nothing: if a call of lumen_computer_run or lumen_files_transfer asked and has not run since, make that same call again now; no command or file transfer of this run asks again"
-            }
-            "expired" => {
-                "no answer arrived within seven days; nothing was started. Do not start a command on her computer and do not transfer a file to or from it in this run, and say that it was not done"
-            }
-            _ => {
-                "she declined; nothing was started. Do not start a command on her computer and do not transfer a file to or from it in this run, and say that it was not done"
-            }
+    // What each plan says the run is told of her answer (`outcome`); a plan that says none tells nothing.
+    for (id, title, state, outcome) in decisions {
+        let Some(SqlJson(outcome)) = outcome else {
+            continue;
         };
+        let outcome = heard(&outcome, &state, restarted);
         text.push_str(&format!("\n- {title} (request {id}): {outcome}."));
     }
     if !calls.is_empty() {
@@ -1075,7 +1071,7 @@ mod tests {
         let setup = |session: &str| Setup {
             title: "Lauf".into(),
             native: true,
-            learning: false,
+
             ephemeral: false,
             remote: vec![],
             resume: Some(session.into()),
@@ -1885,5 +1881,26 @@ mod tests {
             names,
             [json!("lumen_b"), json!("lumen_c"), json!("lumen_d")]
         );
+    }
+
+    #[test]
+    fn the_run_hears_what_the_plan_says_of_each_answer() {
+        let plan = json!({"allowed":"yes","declined":"no","expired":"late"});
+        for (state, restarted, said) in [
+            ("queued", false, "yes"),
+            ("queued", true, "yes"),
+            ("declined", false, "no"),
+            ("unreachable", false, "no"),
+            ("changed", true, "no"),
+            ("expired", true, "late"),
+        ] {
+            assert_eq!(heard(&plan, state, restarted), said, "{state} {restarted}");
+        }
+        // A plan that has its own words for her yes heard after a restart (a repeated change used up by then).
+        let once =
+            json!({"allowed":"again","restarted":"not again","declined":"no","expired":"late"});
+        assert_eq!(heard(&once, "queued", false), "again");
+        assert_eq!(heard(&once, "queued", true), "not again");
+        assert_eq!(heard(&once, "declined", true), "no");
     }
 }

@@ -1,9 +1,11 @@
 // Meetings inside a chat: start, set a time, the bar of what is on, the guest link. The meeting itself (and with it
 // LiveKit's library) is loaded only when somebody opens one. Where the server has no meetings, none of this shows.
-import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from "react";
-import { CalendarClock, Link2, Video } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { CalendarCheck, CalendarClock, Link2, Video } from "lucide-react";
 import { api } from "./api";
+import { isDesktopPresentation } from "./app-routes";
 import { calendarInput } from "./calendar-layout";
+import { openPage } from "./chat-links";
 import { Modal } from "./chat-make";
 import { locale, tr } from "./i18n";
 import { liveRefresh } from "./live-refresh";
@@ -11,22 +13,32 @@ import { Loading } from "./loading";
 import { refreshQueue } from "./refresh-queue";
 import "./chat-meetings.css";
 
-type Meeting = { id: string; chat: string; title: string; starts: string | null; by: string; host: boolean; key: string };
+type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; script: boolean; date: { calendar: string; event: string } | null };
 const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 const guestLink = (key: string) => `${location.origin}/gast#${key}`;
 const when = (value: string) => new Date(value).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });
 const tomorrow = () => { const at = new Date(); at.setDate(at.getDate() + 1); at.setHours(18, 0, 0, 0); return calendarInput(at.toISOString()); };
 
+/** The Termin of a set meeting in the person's calendar. A window of Lumen Desktop shows its own app only: there it is a link. */
+function TermLink({ date }: { date: NonNullable<Meeting["date"]> }) {
+  const label = <><CalendarCheck size={14} aria-hidden="true" />{tr("Termin im Kalender")}</>;
+  return isDesktopPresentation()
+    ? <a className="ch-quiet ch-meeting-date" href={`/?app=inbox&calendar=${date.calendar}&event=${date.event}`} target="_blank" rel="noopener noreferrer">{label}</a>
+    : <button type="button" className="ch-quiet ch-meeting-date" onClick={() => openPage("inbox", { kind: "calendar_event", id: date.calendar, task: date.event })}>{label}</button>;
+}
+
 /** What the chat page shows of meetings: header buttons, bars above the messages and the open meeting. */
-export function useMeetings(chat: string, title: string, me: string, nameOf: (id: string) => string, entering: () => void) {
+export function useMeetings(chat: string, title: string, me: string, nameOf: (id: string) => string, entering: () => void, missed: (chat: string, began: string) => void, asking: boolean, reading: (meeting: string) => void) {
   const [on, setOn] = useState(false);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
-  const [joined, setJoined] = useState<{ chat: string; meeting?: string; title: string } | null>(null);
+  // `visit` tells one entrance from the next, so a second call replaces the meeting on screen.
+  const [joined, setJoined] = useState<{ visit: number; chat: string; meeting?: string; title: string } | null>(null);
   const [talk, setTalk] = useState(false);
   const [dialog, setDialog] = useState<"plan" | Meeting | null>(null);
   const [error, setError] = useState(""), [said, setSaid] = useState(""), [busy, setBusy] = useState(false);
 
+  // Who may not use this chat (no right "chat") is refused here and so sees no meeting controls.
   const load = useCallback(() => api<{ on: boolean; meetings: Meeting[] }>("/meetings").then(page => { setOn(page.on); setMeetings(page.meetings); }, () => undefined), []);
   useEffect(() => { void load(); }, [load]);
   // Meetings travel with the events of their chat; those that come together are read once.
@@ -56,20 +68,38 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
+  // The same meeting sent again (a lost answer, a second click) is one: the Server knows it by its key.
+  const asked = useRef<{ what: string; key: string }>(undefined);
   function plan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    void act(() => api(`/chats/${chat}/meetings`, { title: String(data.get("title")), starts: new Date(String(data.get("starts"))).toISOString() }));
+    const meeting = { title: String(data.get("title")), starts: new Date(String(data.get("starts"))).toISOString() };
+    const what = JSON.stringify([chat, meeting]);
+    if (asked.current?.what !== what) asked.current = { what, key: crypto.randomUUID() };
+    const { key } = asked.current;
+    void act(async () => {
+      await api(`/chats/${chat}/meetings`, { ...meeting, key });
+      asked.current = undefined;
+    });
   }
   async function copy(meeting: Meeting) {
     setError("");
     try { await navigator.clipboard.writeText(guestLink(meeting.key)); setSaid(meeting.id); }
     catch { setError(say("Kopieren ging nicht. Der Gastlink: {0}", guestLink(meeting.key))); }
   }
-  const open = (meeting?: Meeting) => { entering(); setTalk(false); setJoined({ chat, meeting: meeting?.id, title: meeting?.title || title }); };
+  /** The entrance of a meeting of `of`; without one, of a meeting that is yet to be started. */
+  const enter = (of: string, meeting?: string, title = "") => { entering(); setTalk(false); setJoined({ visit: Date.now(), chat: of, meeting, title }); };
+  const open = (meeting?: Meeting) => enter(chat, meeting?.id, meeting?.title);
+  /** From a Mitteilung: the entrance while that meeting is still on or to come. After it (a missed call) the chat
+   *  alone, where its note stands, and no entrance nobody can pass. */
+  const arrive = (of: string, meeting: string) => void api<{ meetings: Meeting[] }>("/meetings")
+    .then(page => { if (page.meetings.some(row => row.id === meeting)) enter(of, meeting); }, () => undefined);
 
+  const scheduling = () => { setError(""); setDialog("plan"); };
+  // A narrow header keeps only the call; planning is in the chat's info too.
+  const schedule = on && <button type="button" className="secondary ch-meet-head" onClick={scheduling}><CalendarClock size={18} aria-hidden="true" />{tr("Besprechung ansetzen")}</button>;
   const head = on && <>
-    <button className="secondary ch-panel ch-meet-head" aria-label={tr("Besprechung ansetzen")} onClick={() => { setError(""); setDialog("plan"); }}><CalendarClock size={18} aria-hidden="true" /><span>{tr("Ansetzen")}</span></button>
+    <button className="secondary ch-panel ch-meet-head ch-wide" aria-label={tr("Besprechung ansetzen")} onClick={scheduling}><CalendarClock size={18} aria-hidden="true" /><span>{tr("Ansetzen")}</span></button>
     {!running && <button className="primary ch-panel ch-meet-head" aria-label={tr("Besprechung starten")} onClick={() => open()}><Video size={18} aria-hidden="true" /><span>{tr("Besprechung starten")}</span></button>}
   </>;
 
@@ -79,8 +109,10 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       <span>
         <b>{meeting.starts ? meeting.title || tr("Besprechung") : tr("Besprechung läuft")}</b>
         {" · "}{meeting.starts ? when(meeting.starts) : meeting.by === me ? tr("von dir gestartet") : say("von {0} gestartet", nameOf(meeting.by))}
+        {meeting.date && <TermLink date={meeting.date} />}
         {said === meeting.id && <small role="status">{tr("Gastlink kopiert. Wer ihn hat, kommt ohne Konto in diese Besprechung.")}</small>}
       </span>
+      {meeting.script && <button className="secondary" onClick={() => reading(meeting.id)}>{tr("Mitschrift lesen")}</button>}
       <button className="secondary" onClick={() => void copy(meeting)}><Link2 size={18} aria-hidden="true" />{tr("Gastlink kopieren")}</button>
       {meeting.starts && meeting.host && <button className="ch-quiet" onClick={() => { setError(""); setDialog(meeting); }}>{tr("Absagen")}</button>}
       <button className={meeting.starts ? "secondary" : "primary"} onClick={() => open(meeting)}>{tr("Beitreten")}</button>
@@ -95,22 +127,23 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
       <form id="ch-plan" onSubmit={plan}>
         <label className="ch-field">{tr("Titel (wenn du magst)")}<input name="title" maxLength={120} /></label>
         <label className="ch-field">{tr("Beginn")}<input name="starts" type="datetime-local" required defaultValue={tomorrow()} /></label>
-        <p className="muted">{tr("Alle im Chat bekommen eine Mitteilung. Den Gastlink kannst du kopieren, sobald die Besprechung angesetzt ist.")}</p>
+        <p className="muted">{tr("Alle im Chat bekommen eine Mitteilung und einen Termin im Kalender. Den Gastlink kannst du kopieren, sobald die Besprechung angesetzt ist.")}</p>
         {error && <p className="error" role="alert">{error}</p>}
       </form>
     </Modal>}
     {dialog && dialog !== "plan" && <Modal title={tr("Besprechung absagen?")} close={() => setDialog(null)}
       action={<button className="secondary ch-leave" disabled={busy} onClick={() => void act(() => api(`/meetings/${dialog.id}/end`, {}))}>{tr("Absagen")}</button>}>
-      <p>{tr("Sie verschwindet für alle, und ihr Gastlink gilt nicht mehr.")}</p>
+      <p>{tr("Sie verschwindet für alle, auch der Termin im Kalender, und ihr Gastlink gilt nicht mehr.")}</p>
       {error && <p className="error" role="alert">{error}</p>}
     </Modal>}
     {joined && <Suspense fallback={<div className="ch-meet-loading"><Loading /></div>}>
-      <MeetingRoom title={joined.title} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk} setTalk={setTalk}
-        link={current && guestLink(current.key)} changed={() => void load()}
+      <MeetingRoom key={joined.visit} title={current?.title || joined.title || (joined.chat === chat ? title : "")} back={() => { setJoined(null); setTalk(false); void load(); }} talk={talk && !asking}
+        setTalk={next => { entering(); setTalk(next); }} missed={() => { setTalk(true); missed(joined.chat, current?.starts ?? current?.created ?? ""); }}
+        link={current && guestLink(current.key)} changed={() => void load()} scripted={current?.script}
         enter={async () => {
           // Starting now creates the meeting only here: leaving the entrance leaves nothing behind.
           const id = joined.meeting ?? (await api<{ id: string }>(`/chats/${joined.chat}/meetings`, {})).id;
-          const entry = await api<{ url: string; token: string; host: boolean }>(`/meetings/${id}/join`, {});
+          const entry = await api<{ url: string; token: string; meeting: string; ticket: string; script: boolean; host: boolean }>(`/meetings/${id}/join`, {});
           setJoined({ ...joined, meeting: id });
           void load();
           return { ...entry, id };
@@ -118,5 +151,5 @@ export function useMeetings(chat: string, title: string, me: string, nameOf: (id
     </Suspense>}
   </>;
 
-  return { head, bars, room, mode: joined ? talk ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && !row.starts) };
+  return { head, schedule, bars, room, arrive, mode: joined ? talk ? "talk" : "on" : undefined, running: (id: string) => meetings.some(row => row.chat === id && !row.starts) };
 }

@@ -151,10 +151,16 @@ fn has_session_cookie(headers: &HeaderMap) -> bool {
         .any(|(key, value)| key.trim() == "lumen_session" && !matches!(value.trim(), "" | "\"\""))
 }
 
+/// A one-time ticket becomes a session that only its caller receives: with no caller it stays unused
+/// (`telemetry::with_the_page`).
 pub(crate) async fn exchange(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(exchange_run(db, request)).await
+}
+
+async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiError> {
     anonymous(&db, &request)?;
     let signed_in = has_session_cookie(request.headers());
     let body = object(request, false).await?;

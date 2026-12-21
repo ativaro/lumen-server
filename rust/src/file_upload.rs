@@ -354,6 +354,18 @@ pub(crate) async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Re
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "photos") && !photos {
         return Err(crate::access::Error::FileScope.into());
     }
+    // The chat window of a desktop is the session of the chat app alone; what it takes back of her own changes (`acts`)
+    // reaches Drive and Photos only if its device holds the right, as her phone does.
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "chat") {
+        let area = if photos { "photos" } else { "drive" };
+        if !tx
+            .project_resource_grants()
+            .await?
+            .is_some_and(|held| held.iter().any(|v| v == area))
+        {
+            return Err(crate::access::Error::Device.into());
+        }
+    }
     if let Device::Mobile(id) = tx.session.device {
         let area = if photos { "photos" } else { "drive" };
         if !tx.session.capabilities.iter().any(|v| v == area) {
@@ -552,7 +564,11 @@ async fn publish_in_tx(
         body.photos = true;
         body.mime = mime.into();
     }
-    mobile_lock(&mut tx, photo_area).await?;
+    // The attachment of a chat message is judged by its transfer (`drive_upload::authority::check`).
+    let attaching = staged.is_some() && crate::drive_upload::authority::attaching(&tx.session);
+    if !attaching {
+        mobile_lock(&mut tx, photo_area).await?;
+    }
     let principal = match tx.session.device {
         Device::Paired(id) => id,
         Device::Desktop { id, .. } if body.recording => id,
@@ -618,7 +634,9 @@ async fn publish_in_tx(
             false,
         )
         .await?;
-    mobile_lock(&mut tx, photo_area).await?;
+    if !attaching {
+        mobile_lock(&mut tx, photo_area).await?;
+    }
     if body.recording {
         crate::audio_media::upload_reader(&mut tx, database.origin()).await?;
     }

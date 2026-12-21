@@ -280,7 +280,7 @@ every run (`taskexec_engine::LIMITS`; its own steps, tokens and writes). It is n
 field for it, and the run path does not branch on it. That a task is a subtask is the one fact `tasks.delegated_by`
 (with `delegated_generation`, migration 269; every older row reads NULL), read where properties of a task are read:
 `tool_contract::parent_only` with `subtask::allowed` in `Tools::permitted`, the family of the outflow guard
-(`lumen_family`), `task_read::listed!` and the `parts` of a full row, `taskexec_resume::notice` and the learning pass.
+(`lumen_family`), `task_read::listed!` and the `parts` of a full row, and `taskexec_resume::notice`.
 
 - **Rights.** A subtask reads and thinks, its run acts. It has the owner, the device (`tool_device_id`), the model and
   the chain of automatic runs of its run, and it is never watched, whether the person watches its run or not: the rule of
@@ -302,8 +302,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   checks and checks the task, root, device, routine and live revisions again before sending it. It skips
   previous turns, checkpoints and automatic recall. A restart requires the same bound session and selection.
   House discovery and actual reads both follow the root's service and routine permissions.
-- **What it may not do** is a property of the tool, not a list: `parent_only` (52 tools). The learning pass at the end of
-  a run learns nothing from a subtask.
+- **What it may not do** is a property of the tool, not a list: `parent_only` (52 tools). Subtasks cannot write memories.
 - **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
   handed it work, for any other task the task itself), so that a subtask has nothing wider than its run: the consent
   of a routine for remote connections and the background approval (`mcp_tasks::scope`, hence the relay and
@@ -323,7 +322,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   `acts::read_private` and `infrastructure_changes`.
 - **Lumen's text.** `lumen_wrote_text` (migration 269) is the one property "the text of this task is Lumen's, not the
   person's": a woken turn and a subtask. Whoever must know asks it: the outflow guard (an address "named by the
-  person"), repeating a task (`task_rerun`), the learning pass at the end of a run (`taskexec`, `memory_learner`), and the
+  person"), repeating a task (`task_rerun`), and the
   web through the task row (`lumens_text`). Such a task is not repeated („Erneut versuchen“): 409,
   `task_read::LUMENS_TEXT`, the same answer for a wake and for a subtask. The conversation of a subtask is not continued
   either (`lumen_awaited`: another run waits for its result), since what the person wrote there would stand outside the

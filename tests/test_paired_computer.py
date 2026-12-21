@@ -538,7 +538,7 @@ def test_one_yes_holds_for_the_whole_run_and_the_next_run_asks_again(rust_server
         parked(task)
         row, = asking(rust_server, owner, task)
         assert (row["body"], row["device"], row["device_name"]) == ("rm alte.log", desk["id"], "Rechner")
-        assert "alle weiteren Befehle dieses Auftrags" in row["title"]
+        assert "alle weiteren Befehle und Dateiübertragungen dieses Auftrags" in row["note"] and row["code"] is True
         assert decide(rust_server, auth(other), task, row["id"], True).status_code in (403, 404, 409)
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: decide(rust_server, auth(owner), task, row["id"], True), range(2)))
@@ -610,7 +610,8 @@ def test_another_desktop_needs_device_control_for_the_yes_and_a_cancelled_run_ta
         assert host.requests == []
 
 
-def test_a_restart_keeps_the_run_waiting_and_the_model_hears_her_answer(rust_server, monkeypatch, tmp_path):
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_restart_keeps_the_run_waiting_and_the_model_hears_her_answer(rust_server, monkeypatch, tmp_path, stop):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user, desk = person()
     routine = routine_of(owner)
@@ -636,9 +637,21 @@ def test_a_restart_keeps_the_run_waiting_and_the_model_hears_her_answer(rust_ser
                              (row["id"],)).fetchone()["ttl"]
             notice = db.execute("SELECT body FROM notifications WHERE task_id=%s", (identity,)).fetchone()["body"]
         assert row["decision_generation"] == generation and timedelta(days=7) - timedelta(minutes=2) < ttl
+        # The plan says what the person is told and what the run hears of each answer; the server asks no kind of plan.
+        assert row["confirmation"]["notice"]["title"] == "Der Auftrag wartet auf deine Erlaubnis"
+        assert sorted(row["confirmation"]["outcome"]) == ["allowed", "declined", "expired"]
         assert "Befehle auf „Rechner“" in notice and "oder Dateien dorthin oder von dort übertragen" in notice
         assert "am iPhone unter Einstellungen → Technische Aufträge" in notice
-        assert decide(rust_server, auth(owner), task, row["id"], True).status_code == 200
+        if stop:
+            assert rust_server.post(f"/api/tasks/{identity}/cancel", headers=auth(owner)).status_code == 200
+        else:
+            assert decide(rust_server, auth(owner), task, row["id"], True).status_code == 200
+        with connection() as db:
+            settled = db.execute("SELECT resolved,attention,push_pending FROM notifications WHERE task_id=%s AND kind='decision'", (identity,)).fetchone()
+        assert settled == dict(resolved=True, attention=False, push_pending=False)
+        if stop:
+            assert settle(identity)["state"] == "cancelled" and host.requests == []
+            return
         heard = []
         monkeypatch.setattr(native_worker, "respond", lambda turn, *_: heard.append(turn["prompt"]) or "Fertig.")
         execute(identity, generation=settle(identity)["generation"])

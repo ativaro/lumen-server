@@ -105,6 +105,38 @@ async fn coding(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiErro
     )
 }
 
+/// What the rights of a run rest on and no tool changes: the project of its conversation, who reads along, the person's
+/// role in the data, the grants of its device. A list of tools reads each of them once for all of its tools, not once for
+/// each tool; a call asks with an empty one (`Standing::default`), so its own check is what it always was. Only what
+/// held is kept: a refusal is asked again by the next tool, as it was.
+#[derive(Default)]
+struct Standing {
+    project: Option<Option<Uuid>>,
+    held: bool,
+    web: Option<&'static str>,
+    readers: Option<crate::project_chat::Readers>,
+    role: Option<Option<String>>,
+    memory: bool,
+    private: Option<bool>,
+    devices: Vec<Vec<String>>,
+}
+impl Standing {
+    /// The device holds these grants (`code_content::device`), asked once for each set of them.
+    async fn device(
+        &mut self,
+        tx: &mut RequestTransaction,
+        device: Uuid,
+        areas: &[&str],
+    ) -> Result<(), ApiError> {
+        let key: Vec<String> = areas.iter().map(|area| (*area).to_owned()).collect();
+        if !self.devices.contains(&key) {
+            crate::code_content::device(tx, device, areas).await?;
+            self.devices.push(key);
+        }
+        Ok(())
+    }
+}
+
 /// Whether a member started this task in someone's shared Bestand (`Tools::member`).
 pub(crate) fn asked_by_member(task: &Value, actor: Uuid) -> bool {
     task["initiator_id"]
@@ -352,7 +384,13 @@ impl Tools {
 
     /// Whether this run may see and call the tool right now. The tool's own receipt-bound
     /// authorisation repeats the device and audience checks when it runs.
-    async fn permitted(&self, tx: &mut RequestTransaction, name: &str) -> Result<(), ApiError> {
+    async fn permitted(
+        &self,
+        tx: &mut RequestTransaction,
+        standing: &mut Standing,
+        name: &str,
+        result: Option<&Value>,
+    ) -> Result<(), ApiError> {
         let spec = tool_contract::get(name)?;
         // What a subtask may not do is a property of the tool (`parent_only`), not a list of tools.
         crate::subtask::allowed(tx, self.task, name).await?;
@@ -367,11 +405,19 @@ impl Tools {
             ));
         }
         // A tool that works on something only some conversations have exists where that is.
-        let project: Option<Uuid> =
-            sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
+        let project = match standing.project {
+            Some(project) => project,
+            None => {
+                let project: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT project_id FROM project_chat_contexts WHERE task_id=$1",
+                )
                 .bind(self.task)
                 .fetch_optional(tx.connection())
                 .await?;
+                standing.project = Some(project);
+                project
+            }
+        };
         match spec["needs"].as_str() {
             Some("project") if project.is_none() => {
                 return Err(crate::access::Error::Scope.into());
@@ -382,14 +428,6 @@ impl Tools {
             // The tools of a Code project exist in the turn of that project and nowhere else.
             Some("code") if !coding(tx, self.task).await? => {
                 return Err(crate::access::Error::Scope.into());
-            }
-            // Interim, until B3 of the Code turn: waking and subtasks continue a run in its own session after a
-            // wait, which a Code turn does not do yet. Only B3 may take this away (`tests/test_one_run_path.py`).
-            Some("resumable") if coding(tx, self.task).await? => {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Ein Code-Auftrag setzt sich nach einem Warten nicht in einer eigenen Sitzung fort: Wecken und Teilaufträge gibt es hier noch nicht.",
-                ));
             }
             Some("services") if !crate::service_jobs::delegated_to(tx, self.task).await? => {
                 return Err(ApiError(
@@ -412,23 +450,33 @@ impl Tools {
         if let Some(project) = project {
             // The rights of a project conversation: the person is still a member and the turn is
             // still bound to it. What others read of it carries nothing of the person's own.
-            sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
-                .bind(self.task)
-                .bind(self.db.origin())
-                .execute(tx.connection())
-                .await
-                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-            crate::project_collections::current(tx, project).await?;
+            if !standing.held {
+                sqlx::query("SELECT lumen_lock_project_chat_task($1,$2)")
+                    .bind(self.task)
+                    .bind(self.db.origin())
+                    .execute(tx.connection())
+                    .await
+                    .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
+                crate::project_collections::current(tx, project).await?;
+                standing.held = true;
+            }
             // The web reaches as far as the project's saved context says.
             if name.starts_with("lumen_web_") {
-                let metadata: SqlJson<Value> = sqlx::query_scalar(
-                    "SELECT metadata FROM project_chat_contexts WHERE task_id=$1",
-                )
-                .bind(self.task)
-                .fetch_one(tx.connection())
-                .await?;
-                if !tool_contract::project_allows_web(name, tool_contract::project_web(&metadata.0))
-                {
+                let web = match standing.web {
+                    Some(web) => web,
+                    None => {
+                        let metadata: SqlJson<Value> = sqlx::query_scalar(
+                            "SELECT metadata FROM project_chat_contexts WHERE task_id=$1",
+                        )
+                        .bind(self.task)
+                        .fetch_one(tx.connection())
+                        .await?;
+                        let web = tool_contract::project_web(&metadata.0);
+                        standing.web = Some(web);
+                        web
+                    }
+                };
+                if !tool_contract::project_allows_web(name, web) {
                     return Err(ApiError(
                         StatusCode::FORBIDDEN,
                         "Dieses Projekt erlaubt hier keinen Webzugriff: gesucht wird nur in einem Rechercheauftrag, gelesen nur in einem Rechercheauftrag und von den Weblinks des Projekts.",
@@ -438,21 +486,34 @@ impl Tools {
         }
         // Others read the result of a project conversation and what is asked of Lumen in a chat: no
         // tool that carries anything of the person's own.
-        if !tool_contract::shared(name)
-            && !crate::project_chat::readers(tx, self.task)
-                .await?
-                .allows(name)
-        {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Hier lesen andere mit (Projekt oder Chat). Was Persönliches der Person liest oder ändert, gibt es hier nicht; sie kann dich mit „Nur ich“ fragen.",
-            ));
+        if !tool_contract::shared(name) {
+            let readers = match standing.readers {
+                Some(readers) => readers,
+                None => {
+                    let readers = crate::project_chat::readers(tx, self.task).await?;
+                    standing.readers = Some(readers);
+                    readers
+                }
+            };
+            if !readers.allows(name) {
+                return Err(ApiError(
+                    StatusCode::FORBIDDEN,
+                    "Hier lesen andere mit (Projekt oder Chat). Was Persönliches der Person liest oder ändert, gibt es hier nicht; sie kann dich mit „Nur ich“ fragen.",
+                ));
+            }
         }
-        let role: Option<String> =
-            sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
-                .bind(self.owner.sql())
-                .fetch_one(tx.connection())
-                .await?;
+        let role = match &standing.role {
+            Some(role) => role.clone(),
+            None => {
+                let role: Option<String> =
+                    sqlx::query_scalar("SELECT lumen_data_role($1::text::lumen_data_owner)")
+                        .bind(self.owner.sql())
+                        .fetch_one(tx.connection())
+                        .await?;
+                standing.role = Some(role.clone());
+                role
+            }
+        };
         if !matches!(role.as_deref(), Some("manager" | "editor")) {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
@@ -471,21 +532,21 @@ impl Tools {
                 }
             };
             if !self.mobile {
-                crate::code_content::device(tx, device, &["tasks", capability]).await?;
+                standing.device(tx, device, &["tasks", capability]).await?;
             } else if areas.is_empty() {
                 return Err(ApiError(
                     StatusCode::FORBIDDEN,
                     "Dieses Werkzeug ist für mobile Geräte nicht freigegeben.",
                 ));
             } else {
-                crate::code_content::device(tx, device, &[&["tasks"], areas].concat()).await?;
+                standing
+                    .device(tx, device, &[&["tasks"], areas].concat())
+                    .await?;
                 if matches!(name, "lumen_files_read" | "lumen_files_describe") {
                     // A phone reads files through at least one of its own file areas.
                     let mut any = false;
                     for area in ["drive", "photos", "artifacts"] {
-                        any |= crate::code_content::device(tx, device, &[area])
-                            .await
-                            .is_ok();
+                        any |= standing.device(tx, device, &[area]).await.is_ok();
                     }
                     if !any {
                         return Err(ApiError(
@@ -500,11 +561,30 @@ impl Tools {
             crate::mcp_tasks::authority(&self.db, tx, self.task, self.generation, false).await?;
         }
         if name.starts_with("lumen_memory_") {
-            crate::proposal_sources::memory_enabled(tx).await?;
+            use crate::proposal_sources::MemoryCheck;
+            let check = if name == "lumen_memory_forget"
+                && result.is_some_and(|r| r["status"] == "vergessen")
+            {
+                MemoryCheck::AfterForget
+            } else {
+                MemoryCheck::Call
+            };
+            let call = matches!(check, MemoryCheck::Call);
+            if !(call && standing.memory) {
+                crate::proposal_sources::memory_access(tx, check).await?;
+                standing.memory |= call;
+            }
         }
         if spec["private"] == true {
-            let private: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) WHERE user_id<>lumen_uid())")
-                .bind(self.owner.sql()).fetch_one(tx.connection()).await?;
+            let private = match standing.private {
+                Some(private) => private,
+                None => {
+                    let private: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM lumen_data_members($1::text::lumen_data_owner) WHERE user_id<>lumen_uid())")
+                        .bind(self.owner.sql()).fetch_one(tx.connection()).await?;
+                    standing.private = Some(private);
+                    private
+                }
+            };
             if !private {
                 return Err(crate::access::Error::Scope.into());
             }
@@ -519,7 +599,12 @@ impl Tools {
         if settings["enabled"] != true
             || settings["learn"] != true
             || self
-                .permitted(&mut tx, "lumen_memory_propose")
+                .permitted(
+                    &mut tx,
+                    &mut Standing::default(),
+                    "lumen_memory_propose",
+                    None,
+                )
                 .await
                 .is_err()
         {
@@ -537,6 +622,7 @@ impl Tools {
     async fn definition(
         &self,
         tx: &mut RequestTransaction,
+        standing: &mut Standing,
         name: &str,
     ) -> Result<Option<Value>, ApiError> {
         let Ok(spec) = tool_contract::get(name) else {
@@ -545,7 +631,7 @@ impl Tools {
         sqlx::query("SAVEPOINT tool")
             .execute(tx.connection())
             .await?;
-        let allowed = self.permitted(tx, name).await.is_ok();
+        let allowed = self.permitted(tx, standing, name, None).await.is_ok();
         sqlx::query(if allowed {
             "RELEASE SAVEPOINT tool"
         } else {
@@ -608,9 +694,10 @@ impl Tools {
     pub(crate) async fn offered(&self) -> Result<Vec<(bool, Value)>, ApiError> {
         self.validate().await?;
         let mut tx = self.actor().await?;
+        let mut standing = Standing::default();
         let mut tools = Vec::new();
         for (name, spec) in tool_contract::all() {
-            if let Some(tool) = self.definition(&mut tx, name).await? {
+            if let Some(tool) = self.definition(&mut tx, &mut standing, name).await? {
                 tools.push((tool_contract::direct(spec), tool));
             }
         }
@@ -635,8 +722,9 @@ impl Tools {
         let mut tx = self.actor().await?;
         let (mut tools, mut unavailable, mut more) = (Vec::<Value>::new(), vec![], vec![]);
         let mut size = 0;
+        let mut standing = Standing::default();
         for name in names {
-            match self.definition(&mut tx, &name).await? {
+            match self.definition(&mut tx, &mut standing, &name).await? {
                 None => unavailable.push(name),
                 Some(tool) if tool_lazy::fits(size, tool.to_string().len()) => {
                     size += tool.to_string().len();
@@ -751,7 +839,8 @@ impl Tools {
     async fn run(&self, name: &str, arguments: &Value, call: Uuid) -> Result<Value, Fault> {
         let spec = tool_contract::get(name)?;
         let mut tx = self.actor().await?;
-        self.permitted(&mut tx, name).await?;
+        self.permitted(&mut tx, &mut Standing::default(), name, None)
+            .await?;
         // Every run alike: after foreign content only seen addresses and short searches go out.
         crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
         tx.commit().await?;
@@ -797,7 +886,7 @@ impl Tools {
         let result = match mode {
             // Vault session grants live in the API process; it runs the steps of „Lumen handelt“
             // (the house is a remote connection) itself.
-            "tool" if matches!(name, "lumen_act" | "lumen_house_read") => {
+            "tool" if matches!(name, "lumen_house_read" | "lumen_house_call") => {
                 crate::worker::clock::internal(proof.clone(), 38, SOURCES_DOWN).await?
             }
             // The mailbox of the person's computer lives there too. The API waits as long as the call may.
@@ -904,7 +993,8 @@ impl Tools {
             result
         };
         let mut tx = self.actor().await?;
-        self.permitted(&mut tx, name).await?;
+        self.permitted(&mut tx, &mut Standing::default(), name, Some(&result))
+            .await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -955,12 +1045,12 @@ impl Tools {
             | "lumen_notes_propose_connections"
             | "lumen_memory_propose"
             | "lumen_memory_forget" => {
-                let id = text(&arguments["id"]);
+                // A write returns its new revision. A forgotten entry is no longer a readable source.
+                let id = text(&arguments["id"]).filter(|_| result["status"] != "vergessen");
+                let revision = result.get("revision").unwrap_or(&arguments["revision"]);
                 (
                     id.clone().into_iter().collect(),
-                    id.map(|id| (id, arguments["revision"].clone()))
-                        .into_iter()
-                        .collect(),
+                    id.map(|id| (id, revision.clone())).into_iter().collect(),
                 )
             }
             _ => (vec![], vec![]),
@@ -1238,7 +1328,10 @@ impl Tools {
             Err(_) => return Err(ENDED),
         };
         let mut tx = self.actor().await?;
-        if let Err(refused) = self.permitted(&mut tx, name).await {
+        if let Err(refused) = self
+            .permitted(&mut tx, &mut Standing::default(), name, None)
+            .await
+        {
             return if loaded {
                 Ok(json!({"error":refused.1,"error_code":"not_available"}))
             } else {

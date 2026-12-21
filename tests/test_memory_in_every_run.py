@@ -1,7 +1,7 @@
-"""Zielbild, Punkt 7: Jeder Lauf bekommt beim Start die Erinnerungen, die zu seinem Auftrag passen, nach den Rechten der
-Person (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Mitgegebene Erinnerungen zählen nicht als gelesenes
+"""Zielbild, Punkt 7: Jeder Lauf bekommt beim Start die Gedächtnis-Einträge, die zu seinem Auftrag passen, nach den Rechten der
+Person (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Mitgegebene Gedächtnis-Einträge zählen nicht als gelesenes
 Privates (Entscheidung der Person vom 12.12.2026; `acts::read_private`): Ein Lauf ohne Zuschauer, der nur sie und
-Fremdes las, behält Dienste und Netz. Eine nur geänderte Erinnerung beendet den Lauf nicht; eine gelöschte oder entzogene wird nicht weiter
+Fremdes las, behält Dienste und Netz. Ein nur geänderter Gedächtnis-Eintrag beendet den Lauf nicht; eine gelöschte oder entzogene wird nicht weiter
 mitgegeben, auch nicht über eine Engine-Sitzung, in der ein Lauf fortsetzt.
 
 Das Modell ist über die Debug-Naht der Engine geskriptet; Suche, Rechte und Belege sind die echten."""
@@ -20,7 +20,7 @@ from test_taskexec import note, submit
 QUESTION = "Wie heißt mein Zahnarzt?"
 FACT = "Mein Zahnarzt ist Dr. Quellmann."
 # `MEMORY_GONE` in rust/src/taskexec.rs: what the person reads where a memory the conversation was given is gone.
-GONE = ("Eine Erinnerung, die Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. "
+GONE = ("Ein Gedächtnis-Eintrag, den Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. "
         "Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.")
 
 

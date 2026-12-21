@@ -8,7 +8,7 @@ import { locale, tr } from "./i18n";
 import { InChat } from "./chat-links";
 import { connectionPlace } from "./remote-mcp";
 import { LumenHalo } from "./lumen-halo";
-import { ToolActivity, toolLabel } from "./tool-activity";
+import { ToolActivity } from "./tool-activity";
 import "./infrastructure.css";
 
 // The Bestand the page shows: the person's own, or one shared with them (`?owner=` in the address). Every request of the app
@@ -160,7 +160,7 @@ type Advisory = { id: string; title: string; text: string; severity: "notice" | 
   dismissed: string | null; systems: { system_id: string; version: string; at: string }[] };
 type Plan = { id: string; area: Area; title: string; summary: string; duration: string; risk: "low" | "medium" | "high"; rollback: string;
   steps: { kind: "reads" | "changes"; title: string; text: string }[]; system_id: string | null; sources: Source[]; created: string };
-type Entry = { id: string; at: string; name: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
+type Entry = { id: string; at: string; name: string; label: string; state: string; refused: boolean; tool: string | null; connection_id: string | null;
   system_id: string | null; command: string | null; error: string | null;
   // How a web interface answered the call: its HTTP status.
   http?: number | null };
@@ -723,6 +723,16 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
     if (jump.kind === "system") openSystem(jump.id);
     else if (jump.kind === "incident") openIncident(jump.id);
   }, [jump, state]);
+  useEffect(() => {
+    if (!state) return;
+    const url = new URL(location.href);
+    const plan = url.searchParams.get("plan");
+    if (!plan) return;
+    url.searchParams.delete("plan");
+    history.replaceState(history.state, "", url);
+    if (state.proposals.some(row => row.id === plan && row.state === "pending")) setDeciding(plan);
+    else setSaid(tr("Dieser Plan ist nicht mehr offen."));
+  }, [state]);
   // A short word on what was just saved goes away by itself.
   useEffect(() => { if (!said) return; const timer = setTimeout(() => setSaid(""), 5000); return () => clearTimeout(timer); }, [said]);
   // What a finished run recorded becomes visible.
@@ -1164,7 +1174,7 @@ export function Infrastructure({ canCreate, openNote, jump }: { canCreate: boole
       <h2>{tr("Protokoll")}</h2>
       {state.log.length ? <ul className="infra-rows">{state.log.map(row => <li key={row.id} className="infra-row"><div>
         <strong>{row.command ? `${system(row.system_id)?.name ?? tr("System")}: ${row.command}`
-          : row.tool ? `${systems.find(item => item.connection_id === row.connection_id)?.name ?? tr("System")}: ${row.tool}` : toolLabel(row.name)}</strong>
+          : row.tool ? `${systems.find(item => item.connection_id === row.connection_id)?.name ?? tr("System")}: ${row.tool}` : tr(row.label || "Serverwerkzeug")}</strong>
         <small>{when(row.at)} · Lumen · {tr(row.refused ? "abgelehnt, nichts gesendet" : row.state === "completed" ? row.tool || row.command ? "gelesen" : "ausgeführt" : row.state === "failed" ? "fehlgeschlagen" : "läuft")}</small>
         {row.command && row.error && <small>{tr(row.error)}</small>}</div></li>)}</ul>
         : <p className="muted">{tr("Noch nichts geschehen.")}</p>}
@@ -1328,7 +1338,7 @@ function Outposts({ rows, systems, busy, run, reload, enter }: { rows: Outpost[]
   const [name, setName] = useState(""), [made, setMade] = useState<Made | null>(null);
   const copy = (text: string) => void navigator.clipboard?.writeText(text);
   return <>
-    <p className="muted">{tr("Ein Außenposten ist ein kleines Lumen-Programm an einem anderen Standort. Es baut die Verbindung von innen auf; dort muss kein Port geöffnet werden. Lumen erreicht darüber die Systeme dort mit denselben Zeilen und Grenzen: lesen mit freigegebener Aufgabe, ändern nur mit Erlaubnis. Der Außenposten prüft selbst, dass eine ändernde Zeile zu dem Plan gehört, den jemand erlaubt hat.")}</p>
+    <p className="muted">{tr("Ein Außenposten verbindet Lumen mit den Systemen an einem anderen Standort. Er baut die Verbindung von innen auf. Dort muss kein Port geöffnet werden. Lumen liest im Rahmen der freigegebenen Aufgabe. Vor jeder Änderung prüft der Außenposten, ob sie zu einem erlaubten Plan gehört.")}</p>
     {rows.length ? <ul className="infra-rows">{rows.map(row => <li key={row.id} className="infra-row infra-person infra-outpost"><div>
       <strong>{row.name}</strong>
       <small>{row.revoked ? `${tr("widerrufen von")} ${row.revoked_name} ${when(row.revoked)}` : row.connected ? `${tr("verbunden")} · ${tr("zuletzt gemeldet")} ${when(row.seen!)}`

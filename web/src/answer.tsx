@@ -3,6 +3,8 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Root, RootContent } from "mdast";
 import { tr } from "./i18n";
+import { isDesktopPresentation, readAppRoute } from "./app-routes";
+import { openPage } from "./chat-links";
 import "./answer.css";
 
 function plain(node: RootContent): string {
@@ -49,7 +51,24 @@ function List({ children, className }: ComponentProps<"ul">) {
     <small>{tr("Abhaken führt keine Aktion aus.")}</small>
   </section>;
 }
+// A link to a message of a chat, a mail, an inbox task or an appointment (the read tools give Lumen these as its
+// sources) opens there, in the app. A window of Lumen Desktop holds one app: another one's thing opens in the browser,
+// like the cards in Chat (`chat-links`).
+function Link({ href, title, children }: ComponentProps<"a">) {
+  const route = /^\/\?app=(chat|inbox)&/.test(href ?? "") ? readAppRoute(new URL(href!, location.origin)) : null;
+  if (!route?.jump) return <a href={href} title={title}>{children}</a>;
+  if (route.page !== "chat" && isDesktopPresentation()) return <a href={href} title={title} target="_blank" rel="noopener noreferrer">{children}</a>;
+  const number = String(children), numbered = /^\d+$/.test(number);
+  return <a href={href} title={title} className={numbered ? "answer-source" : undefined}
+    aria-label={numbered ? tr("Beleg {0} zeigen").replace("{0}", number) : undefined}
+    onClick={event => {
+      if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+      openPage(route.page, route.jump);
+    }}>{children}</a>;
+}
 const components: Components = {
+  a: ({ href, title, children }) => <Link href={href} title={title}>{children}</Link>,
   ul: List,
   input: Check,
   table: ({ children }) => <section className="answer-card answer-table" aria-label={tr("Ergebnistabelle")}>

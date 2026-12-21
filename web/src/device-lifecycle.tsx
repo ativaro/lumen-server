@@ -68,7 +68,7 @@ export function DeviceLifecycle({ device, revoked, onChanged }: {
           </div>
           <details>
             <summary>{tr("Sicherungen endgültig löschen")}</summary>
-            <p>{tr("Alle Sicherungsstände dieses Geräts werden zur Löschung bestimmt. Das kann nicht rückgängig gemacht werden. Kontodaten und Sicherungen anderer Geräte bleiben erhalten.")}</p>
+            <p>{tr("Alle Sicherungsstände dieses Geräts werden zur Löschung bestimmt. Das kann nicht zurückgenommen werden. Kontodaten und Sicherungen anderer Geräte bleiben erhalten.")}</p>
             {data.backup.kind === "rest" && <p>{tr("Für dieses REST-Ziel wird ein Auftrag zur Betreiberbereinigung erfasst. Die Daten werden dadurch noch nicht gelöscht.")}</p>}
             {!!data.backup.active_recoveries && <p role="status">{tr("Zuerst aktive Wiederherstellungsfreigaben unter Sicherungen beenden.")}</p>}
             <label>{tr("Gerätenamen zur Bestätigung eingeben")}: <strong>{data.name}</strong>

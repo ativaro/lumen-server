@@ -39,14 +39,14 @@ retain their upstream licenses. The updater image also carries these texts under
 `/usr/share/doc/lumen-updater`.
 
 Its operational tools are security rebuilds of Docker CLI 29.9.3 and Compose
-5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.4. The final
+5.7.0 (Apache-2.0), and restic 0.19.1 (BSD-2-Clause), using Go 1.27.5. The final
 image uses `scratch` and carries no Debian userspace, only the root certificate list of
 Mozilla's CA programme (MPL-2.0, as packaged by Alpine; notice and text in `licenses/updater/ca-certificates/`). Exact amended locks and
 build reports are in [deploy/updater-tools](deploy/updater-tools/README.md);
 transitive module notices are in
 [licenses/updater-tools/manifest.json](licenses/updater-tools/manifest.json).
 License texts, amended locks, build information and the build recipe, which names
-each upstream source archive with its checksum, also accompany the image. These builds carry the suffix `lumen.1` (Docker) or `lumen.2` (Compose and restic) and are
+each upstream source archive with its checksum, also accompany the image. These builds carry the suffix `lumen.3` (Docker) or `lumen.4` (Compose and restic) and are
 not unmodified upstream binaries. Sources: https://github.com/docker/cli,
 https://github.com/docker/compose and https://github.com/restic/restic.
 
@@ -317,7 +317,7 @@ No GPL/AGPL dependency was added for this feature.
 
 The offline `lumen-media` command makes JPEG/PNG thumbnails and reads EXIF data.
 
-Linked dependencies: Go 1.27.4 standard library (BSD-3-Clause),
+Linked dependencies: Go 1.27.5 standard library (BSD-3-Clause),
 `github.com/disintegration/imaging` v1.6.2 (MIT),
 `github.com/rwcarlsen/goexif` v0.0.0-20190401172101-9e8deecbddbd (BSD-2-Clause),
 and `golang.org/x/image` v0.45.0 (BSD-3-Clause). Exact modules and checksums
@@ -496,7 +496,7 @@ External redistribution remains subject to review of those notices, SDK terms an
   The archives are pinned in `deploy/code-runtime/npm-packages.txt`. Each package includes its license.
 - Caddy 2.11.9 (web image), rebuilt from its upstream main.go with the dependency locks in `deploy/caddy/`: Apache-2.0, Copyright 2015 Matthew Holt and The Caddy
   Authors; license text in `notices/caddy/LICENSE` of that image. The notices of
-  the Go modules inside Caddy's program (build information of the program, Go go1.27.4) are inventoried with their license texts in
+  the Go modules inside Caddy's program (build information of the program, Go 1.27.5) are inventoried with their license texts in
   `licenses/caddy/manifest.json`.
 - rest-server (backup image): its license, Go's and those of the modules compiled
   into the program are in `/usr/share/licenses/rest-server/` of that image.

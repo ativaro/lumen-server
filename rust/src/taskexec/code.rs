@@ -364,6 +364,7 @@ impl Commands {
 struct Turn {
     body: Arc<Body>,
     entry: Uuid,
+    head: String,
     lineage: Vec<String>,
     configuration: Value,
 }
@@ -376,6 +377,13 @@ impl Guard for Turn {
         turn_origin(&mut tx, body.id, self.entry)
             .await
             .map_err(hidden)?;
+        if crate::code_preview::head(&mut tx, self.entry)
+            .await
+            .map_err(hidden)?
+            != self.head
+        {
+            return Err(hidden(history::INVALID));
+        }
         turn_materials(
             &mut tx,
             body.db.origin(),
@@ -393,7 +401,7 @@ impl Guard for Turn {
         }
         engine::origin(&body.db, body.actor, &self.configuration)
             .await
-            .map_err(|_| shown("Die Modelladresse ist nicht mehr freigegeben."))
+            .map_err(|_| shown(crate::provider::NOT_APPROVED))
     }
     async fn progress(&self, text: &str) -> Result<(), Failure> {
         self.check().await?;
@@ -402,12 +410,12 @@ impl Guard for Turn {
 }
 
 impl Body {
-    /// Run the turn to its completed answer; the task is settled here, with no follow-ups.
+    /// Commit the answer or save a private wait for this turn's delegated work.
     pub(super) async fn coding(self: &Arc<Self>) -> Result<(), Failure> {
         let task = self.row();
         let mut tx = self.actor().await?;
-        let (entry, session, mode): (Uuid, String, String) = sqlx::query_as(
-            "SELECT entry_id,session_id,mode FROM code_native_turns WHERE task_id=$1",
+        let (entry, session, mode, wake): (Uuid, String, String, Option<Value>) = sqlx::query_as(
+            "SELECT entry_id,session_id,mode,wake_origin FROM code_native_turns WHERE task_id=$1",
         )
         .bind(self.id)
         .fetch_one(tx.connection())
@@ -417,6 +425,19 @@ impl Body {
         let lineage = turn_materials(&mut tx, self.db.origin(), entry, Some(&session), None)
             .await
             .map_err(hidden)?;
+        let head = crate::code_preview::head(&mut tx, entry)
+            .await
+            .map_err(hidden)?;
+        if wake
+            .as_ref()
+            .is_some_and(|origin| origin["lineage"] != json!(lineage))
+        {
+            return Err(hidden(history::INVALID));
+        }
+        let checkpoint = (self.generation > 1).then(|| task["engine_trace"]["code_wait"].clone());
+        if checkpoint.as_ref().is_some_and(|wait| wait["head"] != head) {
+            return Err(hidden(history::INVALID));
+        }
         let own = Some((self.id, self.generation));
         let prior = history::History::load(&mut tx, entry, &session, own)
             .await
@@ -424,6 +445,13 @@ impl Body {
         tx.commit().await?;
         let (prior, previous, saved) = tokio::task::spawn_blocking(move || {
             let (previous, snapshot) = prior.restore().map_err(hidden)?;
+            if wake.is_some_and(|origin| origin["parent_snapshot"] != json!(previous)) {
+                return Err(hidden(history::INVALID));
+            }
+            let snapshot = match checkpoint {
+                Some(wait) => Some(prior.resume(previous, &wait).map_err(hidden)?),
+                None => snapshot,
+            };
             let saved = snapshot
                 .map(|s| s.encode())
                 .transpose()
@@ -441,6 +469,7 @@ impl Body {
         let turn = Arc::new(Turn {
             body: self.clone(),
             entry,
+            head,
             lineage,
             configuration: engine::config(&self.db, self.actor).await?,
         });
@@ -450,6 +479,9 @@ impl Body {
             .as_str()
             .filter(|model| !model.is_empty())
             .unwrap_or(text("model"));
+        if self.generation > 1 && task["engine_trace"]["code_wait"]["model"] != model {
+            return Err(hidden(history::INVALID));
+        }
         if model.is_empty() {
             return Err(shown("Bitte zuerst ein Modell in Lumen auswählen."));
         }
@@ -474,6 +506,7 @@ impl Body {
                 "Die Anbieteranbindung dieses Auftrags wurde geändert. Bitte den passenden Anbieter wieder verbinden oder einen neuen Auftrag mit dem gewünschten Modell senden.",
             ));
         }
+        let pinned = &turn.head;
         let call = |method: Method,
                     path: &'static str,
                     body: Option<Value>,
@@ -489,6 +522,9 @@ impl Body {
                         .map_err(hidden)?,
                 ),
             };
+            if head.as_ref().is_some_and(|value| value != pinned) {
+                return Err(hidden(history::INVALID));
+            }
             tx.commit().await?;
             turn_call(
                 self.actor,
@@ -506,6 +542,15 @@ impl Body {
         let build = mode == "build";
         // The engine's own SSH shell and target programs cannot isolate a later call from the network.
         // An unattended turn runs commands through the computer tool, which checks each call.
+        let persona = engine::person(
+            &self.db,
+            self.actor,
+            self.id,
+            task["persona_choice"].as_str().unwrap_or(""),
+            true,
+        )
+        .await?;
+        let language = engine::language(&persona, task["prompt"].as_str().unwrap_or(""));
         let watched = Self::watched(&task);
         let stdio = if build {
             Some(call(Method::GET, "stdio", None, None).await?)
@@ -616,9 +661,10 @@ impl Body {
                 "provider":{provider:{"npm":package,"options":{"baseURL":format!("http://127.0.0.1:{port}/model"),"apiKey":token},
                     "models":{name:{"name":name}}}},
                 "mcp":servers,
-                "agent":{"lumen-code":{"mode":"primary","description":"Lumen Code","prompt":format!("{AGENT}{computer}")}}});
+                "agent":{"lumen-code":{"mode":"primary","description":"Lumen Code","prompt":format!("{AGENT}{computer}{language}")}}});
             turn.check().await?;
             turn.progress("OpenCode arbeitet in deiner privaten Projektfassung.").await?;
+            let text = if self.generation>1 {json!(self.resume_notice(false).await?)} else {task["prompt"].clone()};
             // From here the engine is held for this turn, until the abort below: no `?` in between.
             call(
                 Method::POST,
@@ -627,8 +673,8 @@ impl Body {
                 saved,
             )
             .await?;
-            let mut parts = vec![json!({"type":"text","text":task["prompt"]})];
-            if !materials.is_empty() {
+            let mut parts = vec![json!({"type":"text","text":text})];
+            if self.generation==1 && !materials.is_empty() {
                 parts.push(json!({"type":"text","synthetic":true,"text":format!(
                     "Selected Lumen material references. Read the relevant source portions with the material tool:\n{}",
                     python_json(&json!(materials)))}));
@@ -646,7 +692,7 @@ impl Body {
             };
             // The session keeps the turns before this one: what it holds now is not this turn's to count.
             let earlier = session_messages.ids().await;
-            let prompt = format!("msg_{}", self.id.simple());
+            let prompt = history::prompt_id(self.id, self.generation);
             let message = async {
                 let response = client
                     .post(format!("{engine_url}/message"))
@@ -701,22 +747,47 @@ impl Body {
             )
             .await;
             let (reply, snapshot) = answered?;
-            let result = answer(&reply)?;
             turn.check().await?;
-            let (prior, write) = tokio::task::spawn_blocking(move || {
-                prior.stage(previous, &snapshot).map(|w| (prior, w))
+            let mut tx = self.actor().await?;
+            let ids = crate::subtask::members(&mut tx,self.id,self.generation).await.map_err(hidden)?;
+            tx.commit().await?;
+            let wait = (!ids.is_empty()).then(||json!({"generation":self.generation,"head":turn.head,"model":model,"parts":ids}));
+            let (prior, write, wait) = tokio::task::spawn_blocking(move || {
+                prior.stage(previous, &snapshot, wait.as_ref()).map(|w| (prior, w,wait))
             }).await.map_err(|_| Failure::Other)?.map_err(hidden)?;
             let mut tx = self.actor().await?;
+            // Status readers hold the task before checking its project. Take the
+            // write lock in that order for both a private wait and a final answer.
+            let current: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM tasks WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2
+                   AND state='running' AND engine_trace->>'code_snapshot' IS NULL
+                   AND lease_until>clock_timestamp() FOR NO KEY UPDATE")
+                .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
+            if current.is_none() {
+                return Err(shown("Der Code-Auftrag wurde inzwischen beendet."));
+            }
             history::lock(&mut tx, entry).await.map_err(hidden)?;
             turn_origin(&mut tx, self.id, entry).await.map_err(hidden)?;
             turn_materials(&mut tx, self.db.origin(), entry, None, Some(turn.lineage.clone()))
                 .await.map_err(hidden)?;
-            if prior != history::History::load(&mut tx, entry, &session, own).await.map_err(hidden)? {
+            if crate::code_preview::head(&mut tx,entry).await.map_err(hidden)? != turn.head || prior != history::History::load(&mut tx, entry, &session, own).await.map_err(hidden)? {
                 return Err(shown(history::INVALID.1));
             }
+            if let Some(mut binding) = wait {
+                binding["write"] = json!(write);
+                let saved=sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{code_wait}',$3::jsonb)
+                    WHERE id=$1 AND generation=$2 AND state='running'
+                      AND engine_trace->>'code_snapshot' IS NULL AND lease_until>clock_timestamp()")
+                    .bind(self.id).bind(self.generation).bind(binding).execute(tx.connection()).await?;
+                if saved.rows_affected()!=1 {return Err(hidden(history::INVALID));}
+                self.wait_in(tx).await?;
+                self.waiting.store(true,std::sync::atomic::Ordering::Release);
+                return Ok(());
+            }
+            let result = answer(&reply)?;
             let changed: Option<Uuid> = sqlx::query_scalar(
                 "UPDATE tasks SET state='completed',result=$1,
-                 engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{code_snapshot}',to_jsonb($4::uuid)),
+                 engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb)-'code_wait','{code_snapshot}',to_jsonb($4::uuid)),
                  lease_until=NULL,revision=revision+1,updated=now()
                  WHERE id=$2 AND generation=$3 AND state='running'
                    AND engine_trace->>'code_snapshot' IS NULL AND lease_until>clock_timestamp() RETURNING id")
@@ -725,7 +796,7 @@ impl Body {
             if changed.is_none() {
                 return Err(shown("Der Code-Auftrag wurde inzwischen beendet."));
             }
-            self.answered(&mut tx, &task).await.map_err(hidden)?;
+            self.answered(&mut tx, &task, &result).await.map_err(hidden)?;
             crate::drive_edit::event(&mut tx, &self.owner, "task.completed", json!({"id":self.id}))
                 .await
                 .map_err(hidden)?;

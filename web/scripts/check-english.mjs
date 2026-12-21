@@ -157,6 +157,10 @@ const need = (file, text) => { if (!known(text) && !same.has(text.trim()) && !in
   for (const entry of about.news)
     if (/[äöüÄÖÜß„]/.test(entry.text) || new Set(words(entry.text).filter(w => germanWords.has(w))).size > 1) report("the change list is English", file, 0, entry.stage);
 }
+// Every tool says what the person calls it: its `label`, shown with the steps of a run, a held change and a Code conversation.
+for (const [name, spec] of Object.entries(JSON.parse(read("server/tool_contract.json")).tools))
+  if (typeof spec.label === "string" && spec.label.trim()) need("server/tool_contract.json", spec.label);
+  else report("tool without a label", "server/tool_contract.json", 0, name);
 // A button's order is shown as the text of the task, with its names filled in; the server adds lines to an audio order.
 const numbered = text => { const names = []; return text.trim().replace(/\{[a-z_]+\}/g, name => { if (!names.includes(name)) names.push(name); return `{${names.indexOf(name)}}`; }); };
 for (const { text } of Object.values(JSON.parse(read("server/infrastructure_orders.json")))) need("server/infrastructure_orders.json", numbered(text));

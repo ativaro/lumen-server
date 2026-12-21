@@ -167,15 +167,8 @@ impl Probe {
             ));
         }
         let url = provider::text(&self.cfg, "base_url");
-        if !url.is_empty() {
-            let (_, address) = url.split_once("://").ok_or(FAILED)?;
-            let authority = address.split('/').next().ok_or(FAILED)?;
-            if !provider::origin_allowed(&mut tx, &format!("https://{authority}")).await? {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Diese Anbieteradresse ist nicht mehr freigegeben.",
-                ));
-            }
+        if !url.is_empty() && !provider::address_allowed(&mut tx, url).await? {
+            return Err(ApiError(StatusCode::FORBIDDEN, provider::NOT_APPROVED));
         }
         tx.commit().await?;
         Ok(())
@@ -260,7 +253,7 @@ impl Probe {
             let setup = crate::engine_session::Setup {
                 title: "Lumen connection check".into(),
                 native: false,
-                learning: false,
+
                 ephemeral: true,
                 remote: vec![],
                 resume: None,
@@ -378,10 +371,16 @@ pub(crate) async fn preview(
     Ok(Json(json!(probe.models(true).await?.rows)))
 }
 
+/// The check of a connection, then its saving: "Abbrechen" of the page ends the request, and a connection that was
+/// cancelled must not be saved after it (`telemetry::with_the_page`).
 pub(crate) async fn setup(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(setup_run(db, request)).await
+}
+
+async fn setup_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
     let (headers, body) = provider::input(&db, request).await?;
     let probe = Probe::new(db, headers, Some(body), Access::Settings).await?;
     if provider::anonymous(&probe.cfg) {
@@ -559,10 +558,15 @@ impl crate::engine_response::Observer for Probe {
     }
 }
 
+/// The same for the image model: listing it (POST) or checking it and saving it (PUT).
 pub(crate) async fn image(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(image_run(db, request)).await
+}
+
+async fn image_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
     use base64::Engine as _;
     let save = request.method() == Method::PUT;
     let (headers, value, slot) = crate::notes::input(
@@ -622,7 +626,7 @@ pub(crate) async fn image(
         let setup = crate::engine_session::Setup {
             title: "Lumen image analysis".into(),
             native: false,
-            learning: false,
+
             ephemeral: true,
             remote: vec![],
             resume: None,

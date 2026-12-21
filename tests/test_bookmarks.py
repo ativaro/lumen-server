@@ -1,7 +1,7 @@
-"""Lumen Bookmarks (`rust/src/bookmarks.rs`): the person's tiles, whether their addresses answer, and Lumen's two tools.
+"""Lumen Bookmarks (`rust/src/bookmarks.rs`): the person's bookmarks, whether their addresses answer, and Lumen's two tools.
 
 The services are synthetic and listen on this machine's own address, never on loopback: the server asks nothing at itself.
-Only the administration's tiles are asked anywhere; every other account's only at an approved service target.
+Only the administration's bookmarks are asked anywhere; every other account's only at an approved service target.
 """
 import hashlib
 import ssl
@@ -331,11 +331,16 @@ def test_lumen_fills_and_reads_the_page_in_a_conversation(isolated_database, ser
     assert service.asked == []
     saved(owner, dict(id=read[0]["id"], url=service.http))
     assert checked(owner)["Speicher"]["state"] == "answers"
+    # What the page held is read now: this run changes nothing without her yes, so another run takes the tile off.
+    held = tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=read[0]["id"], trashed=True)]))
+    assert held["done"] is False and len(page(owner)["tiles"]) == 2
+    chat = native_worker.running_task(user)
     tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=read[0]["id"], trashed=True)]))
     service.asked.clear()
     trash = tool_dispatch.invoke(chat, "lumen_bookmarks_read", dict(trashed=True))["tiles"]
     assert [tile["name"] for tile in trash] == ["Speicher"] and service.asked == []
     # A refused tile saves none of the call.
+    chat = native_worker.running_task(user)
     assert refused(chat, "lumen_bookmarks_save", dict(tiles=[dict(url="https://gut.example"), dict(url="file:///etc")])) is not None
     assert len(page(owner)["tiles"]) == 1
     _, stranger = account()
@@ -408,6 +413,7 @@ def test_a_tile_names_one_of_the_persons_own_systems(isolated_database):
     chat = native_worker.running_task(user)
     assert tool_dispatch.invoke(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=tile["id"], system=nas)]))["tiles"][0]["system"] == nas
     assert tool_dispatch.invoke(chat, "lumen_bookmarks_read", {})["tiles"][0]["system"] == nas
+    chat = native_worker.running_task(user)
     assert refused(chat, "lumen_bookmarks_save", dict(tiles=[dict(id=tile["id"], system=foreign)])) is not None
     assert page(owner)["tiles"][0]["system"] == nas
     # Removing the system keeps the tile.

@@ -140,8 +140,8 @@ origin='lumen' AND ended IS NULL AND trigger IN ('computer.back','command.done')
 
 **Werkzeug.** `action` ist `set`, `change` oder `end`. Der Start ist genau eines aus `at` (ein
 Zeitpunkt mit Zeitzone, höchstens ein Jahr voraus; danach ist das Wecken beendet), `every`
-(`minutes` ab 15 oder `cron` in der Zeitzone der Person aus Einstellungen → Ich → Meldungen und Ruhezeit; kein Abstand
-im Zeitplan darf unter 15 Minuten liegen) und `on` (`document.changed`, `file.created`, `mail.received`,
+(`minutes` ab 1 oder `cron` in der Zeitzone der Person aus Einstellungen → Ich → Meldungen und Ruhezeit; so oft wie
+jede Minute; für ein Wecken begrenzen Tagesanteil, Ruhezeit und die Regel der zwölf Läufe ohne Meldung die Starts) und `on` (`document.changed`, `file.created`, `mail.received`,
 `chat.message`, `external`, `computer.back`, `command.done`). `auftrag` ist der Text des geweckten Laufs (höchstens 1500 Zeichen einfacher Text; Steuer-
 und unsichtbare Zeichen werden abgelehnt), `bis` ein Enddatum. `change` und `end` betreffen nur Wecken des eigenen
 Gesprächs. Die Antwort nennt in Worten, wann sich Lumen wieder meldet. Das Werkzeug gibt es nur in
@@ -157,7 +157,7 @@ mit eingeschaltetem „Lumen darf diesen Rechner benutzen“; fertig ist der Bef
 in seiner Liste der laufenden steht. Bei Lumens Rechner zählt dessen Auskunft (läuft nicht mehr oder
 unbekannt); ist er nicht erreichbar, wird weiter gewartet. „Nicht mehr läuft“ ist kein Erfolg: Der
 geweckte Lauf liest das Ende mit `lumen_computer_status`. Ist der Rechner schon da, wenn
-`computer.back` gesetzt wird, startet es gleich. Ruhezeit, Mindestabstand, Budget und Enddatum gelten
+`computer.back` gesetzt wird, startet es gleich. Ruhezeit, Budget und Enddatum gelten
 wie bei jedem Wecken; ein gescheiterter geweckter Lauf kommt nicht von selbst wieder. Eine Mitteilung
 schickt nur das Modell.
 
@@ -185,7 +185,7 @@ Liste „zuletzt geändert, von Lumen“; er erzeugt keine weitere Mitteilung.
 | --- | --- |
 | Ruhezeit | Ein Wecken in der Ruhezeit der Person startet nach deren Ende, und die Antwort von `lumen_wake` nennt dann diesen Start; Routinen der Person laufen wie bisher zu ihrer Zeit. Ein externes Ereignis in der Ruhezeit wird angenommen und wartet; mehrere ergeben danach einen Lauf (Entdoppelung über den Ereignisschlüssel; ein Ereignis, das schon einen Lauf gestartet hat, startet keinen zweiten; über 20 wartende gelten die ältesten ehrlich als „nicht übernommen“). |
 | Budget | Die Token jedes geweckten Laufs und seiner Teilaufträge zählen im KI-Budget (`automation_policy::admitted`); ist es aufgebraucht, bleibt das Wecken bestehen und startet, wenn Budget frei wird. Zusammen verbrauchen alle Wecken einer Person höchstens die Hälfte des Tagesbudgets in Token (änderbar); Routinen der Person und die Infrastruktur behalten ihren Teil. Ist die Hälfte kleiner als ein Lauf mindestens kostet (20 000 Token), startet kein Wecken: `lumen_wake set` lehnt es ab. |
-| Abstand | Zwei Starts in einem Gespräch liegen mindestens 15 Minuten auseinander; läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. |
+| Ein Zug je Gespräch | Läuft noch ein Zug im Gespräch, fragt die Uhr nach einer Minute erneut. Einen Mindestabstand zwischen zwei Starts gibt es nicht: Fällige Wecken desselben Gesprächs starten nacheinander, sobald der Zug endet; Gespräche warten nicht aufeinander. |
 | Kette | Die Kette des setzenden Laufs wird mit dem Wecken gespeichert; Länge (32) und Rückkopplung gelten, auch wenn Wecken einander setzen. Zusätzlich Burst-Schutz und kein zweiter Lauf neben einem laufenden. |
 | Obergrenze | Höchstens 20 gleichzeitig bestehende Wecken je Person; mit den beendeten der letzten zwei Tage höchstens 100 Zeilen, damit eine Setzen-und-Beenden-Schleife nicht unbegrenzt Zeilen erzeugt. |
 | Leerlauf | Nur für Wecken nach der Uhr (`at`, `every`): Ein Wecken auf ein Ereignis läuft nur, wenn etwas kam, und bleibt dann meist zu Recht still. Hat ein Wecken nach der Uhr zwölfmal in Folge einen Lauf ausgelöst, der nichts gemeldet und nichts geändert hat (kein abgeschlossener schreibender Werkzeugaufruf außer `lumen_wake`; ein Fehlschlag zählt als leer), startet das nächste nicht: Es wird angehalten und die Person erfährt es einmal. Stilles Beobachten soll möglich sein; der Budgetanteil begrenzt es. |
@@ -206,9 +206,9 @@ für die Person und ihr Wert im Werkzeugvertrag.
 Wie schnell: Die Mail wird im Abrufabstand der Person gesehen (Inbox-Einstellungen, Standard 5 Minuten; bei „Nur
 manuell“ erst beim Abrufen), danach sieht die Uhr alle 15 Sekunden nach. Mehrere Mails bis dahin ergeben einen
 Lauf; solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden. Für ein Wecken gelten
-dazu Ruhezeit, 15 Minuten Abstand je Gespräch und der halbe Tagesanteil; eine Routine der Person kennt davon nur
-das Tagesbudget und den Burst-Schutz. Der Lauf ist ein gewöhnlicher Lauf ohne Zuschauer: Ändern kann er nur über
-`lumen_act`, und nach gelesener Mail wartet jeder Schritt auf die Erlaubnis.
+dazu Ruhezeit, ein Zug je Gespräch und der halbe Tagesanteil; eine Routine der Person kennt davon nur
+das Tagesbudget und den Burst-Schutz. Der Lauf ist ein gewöhnlicher Lauf ohne Zuschauer: Seine ändernden Werkzeuge folgen der
+Stufe ihres Bereichs, und nach gelesener Mail wartet jede Änderung auf die Erlaubnis.
 
 ## Nur Mail von … (09.12.2026)
 
@@ -244,10 +244,10 @@ Nachricht), Migration 312, rein ergänzend; `senders` gilt hier als Stück des N
   Ereignis: Kein Lumen weckt über einen Chat ein anderes oder sich selbst.
 * **Wie oft.** Ab dem Ereignis gelten die Regeln der gemeinsamen Stelle unverändert: Takt von 15 Sekunden, Verschmelzen
   (solange ein Lauf dieser Routine arbeitet, sammelt sich das Nächste für den folgenden; unter dem Auftragstext stehen je
-  Chat die Nummern `ab` und `bis` und die Anzahl), Burst-Schutz, Tagesbudget, für ein Wecken Ruhezeit und 15 Minuten
-  Abstand je Gespräch. Ein Chat mit Dauerverkehr gibt also nie einen Lauf je Nachricht.
-* **Lücken (gemeldet, nicht geschlossen).** Eine Routine der Person hat keinen Mindestabstand: Bei Dauerverkehr folgen ihre
-  Läufe aufeinander (Verschmelzen, Burst-Schutz von 6 in 5 Minuten, Tagesbudget).
+  Chat die Nummern `ab` und `bis` und die Anzahl), Burst-Schutz, Tagesbudget, für ein Wecken Ruhezeit und ein Zug je
+  Gespräch. Bei Dauerverkehr gibt es nicht je Nachricht einen Lauf: Was während eines Laufs kommt, wartet auf den nächsten; endet aber jeder Lauf vor der nächsten Nachricht, gibt es einen je Nachricht, und erst der siebte Start einer Zeile binnen fünf Minuten hält an (Burst-Schutz).
+* **Lücken (gemeldet, nicht geschlossen).** Weder eine Routine der Person noch ein Wecken hat einen Mindestabstand: Bei Dauerverkehr folgen ihre
+  Läufe aufeinander, so schnell wie ein Lauf endet (Verschmelzen, Burst-Schutz von 6 in 5 Minuten, Tagesbudget).
 * **Chat verlassen.** Die Routine (oder das Wecken) bleibt bestehen und bekommt keine Ereignisse mehr. Liste und Detail
   zeigen dann „Chat nicht mehr erreichbar“ (beim Lesen berechnet, `routines::list_value`, nichts gespeichert); der Editor
   zeigt „Ein Chat, in dem du nicht mehr bist“.

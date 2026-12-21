@@ -34,7 +34,7 @@ def app_client(native, user, device, app):
     response = client.post(EXCHANGE, json=app_ticket(native, user, device, app))
     assert response.status_code == 200, response.text
     assert response.json()['app'] == app
-    assert response.json()['access'] == ('read_write' if app in ('notes', 'projects', 'code') else 'read')
+    assert response.json()['access'] == ('read_write' if app in ('notes', 'projects', 'code', 'chat') else 'read')
     client.headers['X-Lumen-CSRF'] = response.json()['csrf']
     return client
 

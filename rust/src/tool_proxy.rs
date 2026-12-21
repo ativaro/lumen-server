@@ -47,7 +47,8 @@ pub(crate) fn validate(
     }
     if let Some(provider) = provider {
         let url = reqwest::Url::parse(&provider.base_url)?;
-        if url.scheme() != "https"
+        // An own provider address may be `http://`; `taskexec_engine::endpoint` decides which one reaches here.
+        if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()

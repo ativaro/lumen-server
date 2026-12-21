@@ -146,7 +146,9 @@ pub(crate) async fn password(
 ) -> Result<Response, ApiError> {
     let (owner, session, csrf) = sign_in(&db, request).await?;
     let mut tx = db.transaction().await?;
-    let bound = bind(&mut tx, owner, &csrf, None, None, None).await;
+    // The device is only in the answer, like the session: a page that has gone leaves neither (the error takes the session back).
+    let bound =
+        crate::telemetry::with_the_page(bind(&mut tx, owner, &csrf, None, None, None)).await;
     let revoke = match bound {
         Ok(revoke) => {
             tx.commit().await?;
@@ -353,10 +355,16 @@ pub(crate) async fn claim(
     ))
 }
 
+/// An approved login becomes a session that only its caller receives: with no caller it stays unused
+/// (`telemetry::with_the_page`).
 pub(crate) async fn exchange(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(exchange_run(db, request)).await
+}
+
+async fn exchange_run(db: Database, request: Request) -> Result<Response, ApiError> {
     anonymous(&db, &request)?;
     let body = claim_body(&object(request, false).await?)?;
     let mut tx = db.transaction().await?;

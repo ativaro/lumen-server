@@ -9,6 +9,7 @@ pub(crate) struct Invitation {
     pub(crate) title: String,
     pub(crate) by: String,
     pub(crate) starts: Option<String>,
+    pub(crate) script: bool,
 }
 
 impl Database {
@@ -16,23 +17,88 @@ impl Database {
         &self,
         meeting: Uuid,
     ) -> Result<Option<Invitation>, Error> {
-        let row: Option<(i32, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.link,m.title,u.name,to_jsonb(m.starts)#>>'{{}}' FROM chat_meetings m JOIN users u ON u.id=m.created_by AND u.active WHERE m.id=$1 AND {}", crate::chat_meetings::OPEN)))
+        let row: Option<(i32, String, String, Option<String>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT m.link,m.title,u.name,to_jsonb(m.starts)#>>'{{}}',m.script FROM chat_meetings m JOIN users u ON u.id=m.created_by AND u.active WHERE m.id=$1 AND {}", crate::chat_meetings::OPEN)))
             .bind(meeting)
             .fetch_optional(&self.pool)
             .await?;
-        Ok(row.map(|(link, title, by, starts)| Invitation {
+        Ok(row.map(|(link, title, by, starts, script)| Invitation {
             link,
             title,
             by,
             starts,
+            script,
         }))
     }
 
-    /// Ends a meeting, settles everyone's Mitteilung about it and tells the open pages. `empty` is LiveKit's report
-    /// that nobody is in its room any more. It ends only a meeting that began at once: one set for a time stays when
-    /// the first to arrive steps out again.
+    /// Switches the transcript of a meeting that is on and tells the open pages. `first`: it went on just now and no
+    /// member's one-time job for the minutes waits, so the page of who switched it on makes one. A job that could not
+    /// be made is made by the next; one that already has a meeting with something said to write up is taken.
+    pub(crate) async fn meeting_script(&self, meeting: Uuid, on: bool) -> Result<bool, Error> {
+        let first: Option<bool> = sqlx::query_scalar("WITH was AS (SELECT id,script AS ran FROM chat_meetings WHERE id=$1 AND ended IS NULL FOR UPDATE), done AS (UPDATE chat_meetings m SET script=$2,script_switched=CASE WHEN m.script<>$2 THEN clock_timestamp() ELSE m.script_switched END FROM was WHERE m.id=was.id RETURNING m.chat_id,$2 AND NOT was.ran AND NOT EXISTS(SELECT 1 FROM routines r JOIN chat_members c ON c.chat_id=r.chat_id AND c.user_id=r.user_id WHERE r.chat_id=m.chat_id AND r.trigger='meeting.ended' AND r.once AND r.enabled AND r.ended IS NULL AND NOT EXISTS(SELECT 1 FROM events e JOIN meeting_lines l ON l.meeting_id=(e.payload->>'meeting')::uuid WHERE e.id>r.last_event AND e.kind='meeting.ended' AND e.payload->>'routine'=r.id::text)) AS first), told AS (INSERT INTO events(data_owner,kind,payload) SELECT ROW(c.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',d.chat_id) FROM done d JOIN chat_members c ON c.chat_id=d.chat_id) SELECT first FROM done")
+            .bind(meeting)
+            .bind(on)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(first.unwrap_or(false))
+    }
+
+    /// The chat of a meeting that takes speech now, and whether it is still on. Speech is taken while the transcript
+    /// is on and for a minute after it went off or the meeting ended: what was said just before is still on its way.
+    /// A meeting that ended takes it from members alone: a guest's ticket has no end of its own.
+    /// A member who has left the chat speaks no more.
+    pub(crate) async fn meeting_hearing(
+        &self,
+        meeting: Uuid,
+        member: Option<Uuid>,
+    ) -> Result<Option<(Uuid, bool)>, Error> {
+        Ok(sqlx::query_as("SELECT chat_id,ended IS NULL FROM chat_meetings m WHERE id=$1 AND (ended IS NULL OR $2::uuid IS NOT NULL AND ended>clock_timestamp()-interval '1 minute') AND (script OR script_switched>clock_timestamp()-interval '1 minute') AND ($2::uuid IS NULL OR EXISTS(SELECT 1 FROM chat_members c JOIN users u ON u.id=c.user_id AND u.active WHERE c.chat_id=m.chat_id AND c.user_id=$2))")
+            .bind(meeting)
+            .bind(member)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// Keeps one thing said as a line of the chat, numbered like a message, and wakes who waits for its words.
+    pub(crate) async fn meeting_line(
+        &self,
+        meeting: Uuid,
+        chat: Uuid,
+        member: Option<Uuid>,
+        speaker: &str,
+        said: &str,
+        words: &str,
+    ) -> Result<i64, Error> {
+        let mut tx = self.pool.begin().await?;
+        let number: i64 = sqlx::query_scalar("INSERT INTO meeting_lines(chat_id,meeting_id,user_id,speaker,said,words) VALUES($1,$2,$3,$4,$5::text::timestamptz,$6) RETURNING seq")
+            .bind(chat)
+            .bind(meeting)
+            .bind(member)
+            .bind(speaker)
+            .bind(said)
+            .bind(words)
+            .fetch_one(&mut *tx)
+            .await?;
+        let payload = serde_json::json!({"id": chat, "seq": number});
+        super::share::watchers(
+            &mut tx,
+            (chat, number, words),
+            (member, Some(speaker)),
+            true,
+            payload,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(number)
+    }
+
+    /// Ends a meeting, settles everyone's Mitteilung about it, leaves a note in the chat and tells the open pages. Where
+    /// a transcript ran, who waits for that (`meeting.ended`: a routine or a wake of a member) gets the number of the
+    /// note; it starts them after the minute for what was still on the way, and only if something was said. A meeting set for a time and called off before it leaves no note. `empty` is LiveKit's report
+    /// that nobody is in its room any more. It ends a meeting that began at once, and one set for a time only once that
+    /// time has come and something was written down: else it stays when the first to arrive steps out again. A call nobody answered for (not joined, no „Später“, not read) is not
+    /// settled: the Mitteilung stays as a missed one, and its ringing is over.
     pub(crate) async fn meeting_end(&self, meeting: Uuid, empty: bool) -> Result<(), Error> {
-        sqlx::query("WITH done AS (UPDATE chat_meetings SET ended=clock_timestamp() WHERE id=$1 AND ended IS NULL AND NOT ($2 AND starts IS NOT NULL) RETURNING id,chat_id), settled AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false FROM done d WHERE n.source_key='meeting:'||d.id AND NOT (n.read AND n.resolved) RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(m.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',d.chat_id) FROM done d JOIN chat_members m ON m.chat_id=d.chat_id UNION ALL SELECT ROW(s.user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',s.id) FROM settled s")
+        sqlx::query("WITH done AS (UPDATE chat_meetings SET ended=clock_timestamp() WHERE id=$1 AND ended IS NULL AND NOT ($2 AND starts IS NOT NULL AND NOT (starts<=clock_timestamp() AND EXISTS(SELECT 1 FROM meeting_lines l WHERE l.meeting_id=chat_meetings.id))) RETURNING id,chat_id,created_by,starts,script_switched), noted AS (INSERT INTO chat_messages(chat_id,sender_id,note,body) SELECT chat_id,created_by,'meeting',CASE WHEN script_switched IS NULL THEN '' ELSE id::text END FROM done WHERE starts IS NULL OR starts<=clock_timestamp() RETURNING chat_id,seq), woken AS (INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'meeting.ended',jsonb_build_object('id',n.chat_id,'seq',n.seq,'routine',r.id,'meeting',d.id) FROM noted n JOIN done d ON d.chat_id=n.chat_id AND d.script_switched IS NOT NULL JOIN routines r ON r.chat_id=n.chat_id AND r.trigger='meeting.ended' AND r.enabled AND r.ended IS NULL JOIN chat_members c ON c.chat_id=r.chat_id AND c.user_id=r.user_id AND c.since<n.seq JOIN users u ON u.id=r.user_id AND u.active), settled AS (UPDATE notifications n SET read=true,resolved=true,push_pending=false FROM done d WHERE n.source_key='meeting:'||d.id AND NOT (n.read AND n.resolved) AND (d.starts IS NOT NULL OR n.read OR n.resolved) RETURNING n.id,n.user_id), missed AS (UPDATE notifications n SET push_pending=false,title=regexp_replace(replace(n.title,'“ gestartet','“ verpasst'),'^(.*) hat eine Besprechung gestartet$','Verpasste Besprechung von \\1'),origin=CASE WHEN n.origin ? 'ring' THEN jsonb_set(n.origin,'{ring}',to_jsonb(to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'))) ELSE n.origin END FROM done d WHERE n.source_key='meeting:'||d.id AND d.starts IS NULL AND NOT n.read AND NOT n.resolved RETURNING n.id,n.user_id) INSERT INTO events(data_owner,kind,payload) SELECT ROW(m.user_id,NULL)::lumen_data_owner,'chat.changed',jsonb_build_object('id',d.chat_id) FROM done d JOIN chat_members m ON m.chat_id=d.chat_id UNION ALL SELECT ROW(s.user_id,NULL)::lumen_data_owner,'notification.changed',jsonb_build_object('id',s.id) FROM (SELECT * FROM settled UNION ALL SELECT * FROM missed) s")
             .bind(meeting)
             .bind(empty)
             .execute(&self.pool)

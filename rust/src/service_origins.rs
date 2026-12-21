@@ -102,6 +102,9 @@ struct Origin {
     #[serde(default)]
     allow_plaintext: bool,
 }
+const PROVIDER_SHAPE: &str = "Bitte eine Adresse wie https://anbieter.example oder, im eigenen Netz, http://10.0.0.5:11434 angeben, ohne Pfad, Zugangsdaten und Anker.";
+const PROVIDER_PLAINTEXT: &str = "Eine http://-Adresse ist unverschlüsselt. Sie wird erst nach ausdrücklicher Erlaubnis freigegeben: allow_plaintext muss gesetzt sein.";
+const PROVIDER_NETWORK: &str = "Diese Anbieteradresse ist nicht erreichbar oder nicht erlaubt: Der Server selbst (localhost, 127.0.0.1), link-lokale und Multicast-Adressen bleiben gesperrt. Nimm die Netzadresse des Rechners, auf dem das Modell läuft, etwa http://10.0.0.5:11434.";
 pub(crate) async fn change(
     State(db): State<Database>,
     request: Request,
@@ -142,12 +145,22 @@ pub(crate) async fn change(
         {
             // A network the Infrastructure app may search: checked as written, nothing to resolve.
         } else {
-            crate::service_config::endpoint(
-                &body.origin,
-                &body.origin,
-                matches!(body.purpose, Purpose::Service) && body.allow_plaintext,
-            )
-            .await?;
+            // `http://` is approved only on the explicit say-so, for a service target and a provider address alike.
+            let plaintext = body.allow_plaintext;
+            if matches!(body.purpose, Purpose::Provider) {
+                // The refusal says what a provider address must be, not what a remote MCP target must be. The shape is
+                // read as if unencrypted were allowed, so that `http://` alone is refused for what it is.
+                let url = crate::service_config::url(&body.origin, &body.origin, true)
+                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, PROVIDER_SHAPE))?;
+                if url.scheme() == "http" && !plaintext {
+                    return Err(ApiError(StatusCode::BAD_REQUEST, PROVIDER_PLAINTEXT));
+                }
+                crate::service_config::endpoint(&body.origin, &body.origin, plaintext)
+                    .await
+                    .map_err(|_| ApiError(StatusCode::BAD_REQUEST, PROVIDER_NETWORK))?;
+            } else {
+                crate::service_config::endpoint(&body.origin, &body.origin, plaintext).await?;
+            }
         }
     }
     // Recheck the administrator after DNS, without holding account locks during resolution.

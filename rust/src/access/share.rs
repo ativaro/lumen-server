@@ -66,11 +66,8 @@ impl RequestTransaction {
             .await?;
         Ok(())
     }
-    /// Chat: message `seq`, which the caller just wrote, is news to those who asked for it: a routine or a wake on
-    /// `chat.message` that watches this chat, whose person is in it and may read it (`since`), is active, is not the
-    /// writer, and whose narrowing (words of the writer's name in `senders`, words of the message in `words`) fits.
-    /// One event for each; a chat nobody watches writes nothing and costs one probe of an index. A message Lumen
-    /// sends (`chat::deliver`) is not announced this way, so no Lumen wakes another through a chat.
+    /// Chat: message `seq`, which the caller just wrote, is news to those who asked for it (`watchers`). A message
+    /// Lumen sends (`chat::deliver`) is not announced this way, so no Lumen wakes another through a chat.
     pub(crate) async fn chat_message(
         &mut self,
         chat: Uuid,
@@ -78,14 +75,9 @@ impl RequestTransaction {
         text: &str,
     ) -> Result<(), ApiError> {
         let payload = self.event_payload(serde_json::json!({"id": chat, "seq": seq}));
+        let writer = (Some(self.session.id), None);
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
-        sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'chat.message',$2||jsonb_build_object('routine',r.id) FROM routines r JOIN chat_members m ON m.chat_id=r.chat_id AND m.user_id=r.user_id AND m.since<$3 JOIN users w ON w.id=r.user_id AND w.active WHERE r.chat_id=$1 AND r.trigger='chat.message' AND r.enabled AND r.ended IS NULL AND r.user_id<>lumen_uid() AND (cardinality(r.senders)=0 OR EXISTS(SELECT 1 FROM users s,unnest(r.senders) piece WHERE s.id=lumen_uid() AND strpos(lower(s.name),lower(piece))>0)) AND (cardinality(r.words)=0 OR EXISTS(SELECT 1 FROM unnest(r.words) piece WHERE strpos(lower($4),lower(piece))>0))")
-            .bind(chat)
-            .bind(Json(payload))
-            .bind(seq)
-            .bind(text)
-            .execute(self.connection())
-            .await?;
+        watchers(self.connection(), (chat, seq, text), writer, false, payload).await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
             .await?;
@@ -124,4 +116,30 @@ impl RequestTransaction {
             .await?;
         Ok(person.map(|v| v.0))
     }
+}
+
+/// What was written or said in a chat is news to those who asked for it: a routine or a wake on `chat.message` that
+/// watches this chat, whose person is in it and may read it (`since`), is active, is not the writer, and whose
+/// narrowing (words of the writer's name in `senders`, words of the text in `words`) fits. A guest of a meeting chooses
+/// their own name, so without a writer no named sender is met; a chat guest is none either (`lumen_guest_send`).
+/// `words_only`: what is said in a meeting reaches only who waits for words. One event for each; a chat nobody watches
+/// writes nothing and costs one probe of an index. A writer without a given name is looked up.
+pub(crate) async fn watchers(
+    connection: &mut sqlx::PgConnection,
+    (chat, seq, text): (Uuid, i64, &str),
+    (writer, name): (Option<Uuid>, Option<&str>),
+    words_only: bool,
+    payload: Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT ROW(r.user_id,NULL)::lumen_data_owner,'chat.message',$2||jsonb_build_object('routine',r.id) FROM routines r JOIN chat_members m ON m.chat_id=r.chat_id AND m.user_id=r.user_id AND m.since<$3 JOIN users w ON w.id=r.user_id AND w.active WHERE r.chat_id=$1 AND r.trigger='chat.message' AND r.enabled AND r.ended IS NULL AND r.user_id IS DISTINCT FROM $5::uuid AND (cardinality(r.senders)=0 OR $5::uuid IS NOT NULL AND EXISTS(SELECT 1 FROM unnest(r.senders) piece WHERE strpos(lower(coalesce($6,(SELECT name FROM users WHERE id=$5))),lower(piece))>0)) AND (cardinality(r.words)=0 AND NOT $7 OR EXISTS(SELECT 1 FROM unnest(r.words) piece WHERE strpos(lower($4),lower(piece))>0))")
+        .bind(chat)
+        .bind(sqlx::types::Json(payload))
+        .bind(seq)
+        .bind(text)
+        .bind(writer)
+        .bind(name)
+        .bind(words_only)
+        .execute(connection)
+        .await?;
+    Ok(())
 }

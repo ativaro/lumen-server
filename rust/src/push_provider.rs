@@ -1,4 +1,5 @@
-//! APNs provider configuration. Keys stay local; only generic signed hints leave the server.
+//! APNs provider configuration. Keys stay local. A hint leaves the server generic and signed; a call (VoIP) also
+//! names who calls and in which group, because the iPhone has to show that the moment it rings.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::SystemRandom,
@@ -8,6 +9,7 @@ use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     env,
     fs::OpenOptions,
     io::Read,
@@ -15,6 +17,7 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use uuid::Uuid;
 use zeroize::Zeroizing;
 
 pub(crate) struct Provider {
@@ -113,6 +116,9 @@ pub(crate) enum Delivery {
     Deferred,
 }
 
+/// How long a delivered call is remembered: longer than a meeting rings.
+const RUNG: Duration = Duration::from_secs(60);
+
 struct Connection {
     provider: Provider,
     client: reqwest::Client,
@@ -169,6 +175,7 @@ impl Connection {
         Some(value)
     }
 
+    /// A hint: shown until `expiry`, a newer one of the same `collapse` replaces it.
     async fn send(
         &mut self,
         token: &str,
@@ -176,6 +183,17 @@ impl Connection {
         expiry: i64,
         collapse: &str,
     ) -> (Delivery, Duration) {
+        self.post(token, payload, Some((expiry, collapse))).await
+    }
+
+    /// Without `hint` it is a call: PushKit's own topic, now or never, and the iPhone must ring for it.
+    async fn post(
+        &mut self,
+        token: &str,
+        payload: &Value,
+        hint: Option<(i64, &str)>,
+    ) -> (Delivery, Duration) {
+        let collapse = hint.map_or("", |(_, collapse)| collapse);
         // No request, token, header or provider error is ever formatted into a log.
         if !(64..=200).contains(&token.len())
             || !token.len().is_multiple_of(2)
@@ -201,12 +219,19 @@ impl Connection {
             .post(format!("https://{}/3/device/{token}", self.provider.host))
             .header(reqwest::header::AUTHORIZATION, authorization)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header("apns-topic", &self.provider.topic)
-            .header("apns-push-type", "alert")
             .header("apns-priority", "10")
-            .header("apns-expiration", expiry.to_string())
-            .header("apns-collapse-id", collapse)
             .body(body);
+        let request = match hint {
+            Some((expiry, collapse)) => request
+                .header("apns-topic", &self.provider.topic)
+                .header("apns-push-type", "alert")
+                .header("apns-expiration", expiry.to_string())
+                .header("apns-collapse-id", collapse),
+            None => request
+                .header("apns-topic", format!("{}.voip", self.provider.topic))
+                .header("apns-push-type", "voip")
+                .header("apns-expiration", "0"),
+        };
         let Ok(mut response) = request.send().await else {
             return (Delivery::Deferred, Duration::from_secs(30));
         };
@@ -251,6 +276,8 @@ pub(crate) struct Transport {
     connection: Option<Connection>,
     retry_at: Option<Instant>,
     failures: u32,
+    /// Calls that arrived, by notice and phone: a retry for another phone does not ring this one again.
+    rung: HashMap<(i64, Uuid), Instant>,
     #[cfg(test)]
     test_connection: bool,
 }
@@ -263,13 +290,45 @@ impl Transport {
         expiry: i64,
         collapse: &str,
     ) -> Delivery {
+        if !self.connect() {
+            return Delivery::Deferred;
+        }
+        self.connected_send(token, payload, expiry, collapse).await
+    }
+
+    /// Rings one phone for one notice. A call that fails does not hold the hints back: the caller sends one instead.
+    pub(crate) async fn ring(
+        &mut self,
+        token: &str,
+        payload: &Value,
+        once: (i64, Uuid),
+    ) -> Delivery {
+        self.rung.retain(|_, at| at.elapsed() < RUNG);
+        if self.rung.contains_key(&once) {
+            return Delivery::Accepted;
+        }
+        if !self.connect() {
+            return Delivery::Deferred;
+        }
+        let Some(connection) = self.connection.as_mut() else {
+            return Delivery::Deferred;
+        };
+        let (outcome, _) = connection.post(token, payload, None).await;
+        if outcome == Delivery::Accepted {
+            self.rung.insert(once, Instant::now());
+        }
+        outcome
+    }
+
+    /// Whether there is a connection for the provider as it is configured now.
+    fn connect(&mut self) -> bool {
         #[cfg(test)]
         if self.test_connection {
-            return self.connected_send(token, payload, expiry, collapse).await;
+            return true;
         }
         let Some(provider) = load() else {
             self.connection = None;
-            return Delivery::Deferred;
+            return false;
         };
         if self
             .connection
@@ -277,7 +336,7 @@ impl Transport {
             .is_none_or(|c| c.provider.identity != provider.identity)
         {
             let Ok(client) = client().build() else {
-                return Delivery::Deferred;
+                return false;
             };
             self.connection = Some(Connection {
                 provider,
@@ -287,7 +346,7 @@ impl Transport {
             self.retry_at = None;
             self.failures = 0;
         }
-        self.connected_send(token, payload, expiry, collapse).await
+        true
     }
 
     async fn connected_send(

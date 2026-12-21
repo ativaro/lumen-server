@@ -30,7 +30,7 @@ broken=true;assert.equal(await prepare(),false);assert.equal(await text('/'),'wo
 broken=false;
 assert.equal(await prepare([origin+'/app-icons/ui/lumen-chat.svg',origin+'/lumen-brand.css?v=1',origin+'/api/me','https://elsewhere.test/lumen-x.png']),true);
 assert.equal(await text('/'),'new page');
-for(const path of ['/assets/main-2.js','/assets/main-2.css','/assets/chat-2.js','/assets/font-2.woff2','/inbox-offline.html','/inbox-message.html','/app-icons/ui/lumen-chat.svg','/lumen-brand.css?v=1'])assert.ok(cache.has(path),path);
+for(const path of ['/assets/main-2.js','/assets/main-2.css','/assets/chat-2.js','/assets/font-2.woff2','/inbox-offline.html','/inbox-message.html','/app-icons/ui/lumen-chat.svg','/lumen-brand.css?v=1','/lumen-start.js'])assert.ok(cache.has(path),path);
 assert.equal(cache.has('/assets/old-1.js'),false);
 assert.deepEqual(dropped,['lumen-inbox-static-v1']);
 // A list that names anything but built files is refused.

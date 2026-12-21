@@ -21,21 +21,40 @@ const GROUP: usize = 20;
 /// The starts on something new in the person's material, named like the kind of the event (`events.kind`), for a
 /// routine of hers and a wake alike. The run is told what came, as ids; what it means is the model's to judge.
 /// Another source is one more entry here, with its words for the person and its value in the tool contract.
-pub(crate) const ARRIVALS: [&str; 4] = [
+pub(crate) const ARRIVALS: [&str; 5] = [
     "document.changed",
     "file.created",
     "mail.received",
     "chat.message",
+    "meeting.ended",
 ];
 
-/// The mail of event `e` (`mail.received`, its subject is the mail's reference) has one of the pieces in parameter `$n`
-/// in the sender line as the mail server showed it, letters of any case.
-// the sender line is what the mail says, not who sent it. Compare the checked sender of the mail
-// server (SPF, DKIM) if this ever has to keep out mail that pretends.
-macro_rules! from_senders {
-    ($n:literal) => {
-        concat!("EXISTS(SELECT 1 FROM inbox_message_states m, unnest($", $n, "::text[]) piece WHERE m.id::text=e.subject AND strpos(lower(coalesce(m.metadata->>'sender','')),lower(piece))>0)")
+// Use exactly the same predicate to decide whether to spend a run and what that run sees.
+// Events alone outlive an account. A scoped trigger also needs a live mailbox and matching message.
+macro_rules! mail_matches {
+    ($pieces:literal, $account:literal) => {
+        concat!("((cardinality($", $pieces, "::text[])=0 AND $", $account, "::uuid IS NULL) OR EXISTS(
+          SELECT 1 FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id
+          WHERE m.id::text=e.subject AND a.user_id=lumen_uid() AND NOT a.revoked
+            AND ($", $account, "::uuid IS NULL OR (m.account_id=$", $account, " AND m.folder='INBOX'))
+            AND (cardinality($", $pieces, "::text[])=0 OR EXISTS (SELECT 1 FROM unnest($", $pieces,
+            "::text[]) piece WHERE strpos(lower(coalesce(m.metadata->>'sender','')),lower(piece))>0))))")
     };
+}
+
+/// A meeting that ended is news once the minute for what was still on the way is over, and only with something said.
+macro_rules! written {
+    () => {
+        "(kind<>'meeting.ended' OR created<clock_timestamp()-interval '1 minute' AND EXISTS(SELECT 1 FROM meeting_lines l WHERE l.meeting_id=(payload->>'meeting')::uuid))"
+    };
+}
+
+fn mail_account(row: &Value) -> Result<Option<Uuid>, ApiError> {
+    if row["mail_account"].is_null() {
+        Ok(None)
+    } else {
+        policy::id(row, "mail_account").map(Some)
+    }
 }
 
 #[derive(Deserialize)]
@@ -248,7 +267,32 @@ async fn due(
     }
     // Seen for what the wake waited for then; a change in between waits for the next look.
     let happened = happened && row["awaits"] == seed["awaits"];
-    let queued = ordinary(&mut tx, &row, now, happened).await?;
+    let queued = match ordinary(&mut tx, &row, now, happened, db.origin()).await {
+        // An unconfirmed wake must leave neither a task nor an outbox entry.
+        // Pause only this occurrence after rollback. A concurrent edit, stop or
+        // successful start takes precedence. Busy and transient errors can retry.
+        Err(ApiError(StatusCode::FORBIDDEN, _)) if row["origin"] == "lumen" => {
+            tx.rollback().await?;
+            let mut retry = db.mcp_actor(actor).await?;
+            let current: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM routines WHERE id=$1 AND user_id=$2 AND enabled AND ended IS NULL
+                 AND revision=$3 AND next_run=$4::text::timestamptz AND origin='lumen' FOR UPDATE",
+            )
+            .bind(id)
+            .bind(actor)
+            .bind(row["revision"].as_i64().ok_or_else(invalid)?)
+            .bind(row["next_run"].as_str().ok_or_else(invalid)?)
+            .fetch_optional(retry.connection())
+            .await?;
+            if current.is_some() {
+                policy::pause(&mut retry, &row,
+                    "Lumen konnte die Berechtigung für dieses Wecken nicht mehr bestätigen. Prüfe den Auftrag und richte das Wecken bei Bedarf neu ein.").await?;
+            }
+            retry.commit().await?;
+            return Ok(0);
+        }
+        result => result?,
+    };
     tx.commit().await?;
     Ok(usize::from(queued))
 }
@@ -265,6 +309,7 @@ async fn ordinary(
     row: &Value,
     now: Timestamp,
     happened: bool,
+    server: &str,
 ) -> Result<bool, ApiError> {
     let id = policy::id(row, "id")?;
     let trigger = row["trigger"].as_str().ok_or_else(invalid)?;
@@ -281,9 +326,9 @@ async fn ordinary(
     }
     let scheduled = !waiting.is_empty() || matches!(trigger, "interval" | "schedule");
     // Only the events after the last one seen: this is asked every few seconds.
-    // An event of a chat belongs to the one routine whose watching it came from (`chat_message`): the narrowing of
-    // another routine of the same person on the same chat is not this one's.
-    let latest: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events WHERE kind=$1 AND id>$2 AND (kind<>'chat.message' OR payload->>'routine'=$3)")
+    // An event of a chat (a message, a meeting that ended) belongs to the one routine whose watching it came from
+    // (`share::watchers`, `meeting_end`): what another routine of the same person watches there is not this one's.
+    let latest: i64 = sqlx::query_scalar(concat!("SELECT coalesce(max(id),0) FROM events WHERE kind=$1 AND id>$2 AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$3) AND ", written!()))
         .bind(trigger)
         .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
         .bind(id.to_string())
@@ -297,11 +342,12 @@ async fn ordinary(
     let narrowed = narrowed(row);
     if latest > 0
         && trigger == "mail.received"
-        && !narrowed.is_empty()
-        && !sqlx::query_scalar::<_, bool>(concat!("SELECT EXISTS(SELECT 1 FROM events e WHERE kind='mail.received' AND id>$1 AND id<=$2 AND ", from_senders!("3"), ")"))
+        && (!narrowed.is_empty() || !row["mail_account"].is_null())
+        && !sqlx::query_scalar::<_, bool>(concat!("SELECT EXISTS(SELECT 1 FROM events e WHERE kind='mail.received' AND id>$1 AND id<=$2 AND ", mail_matches!("3","4"), ")"))
             .bind(row["last_event"].as_i64().ok_or_else(invalid)?)
             .bind(latest)
             .bind(&narrowed)
+            .bind(mail_account(row)?)
             .fetch_one(tx.connection())
             .await?
     {
@@ -312,7 +358,7 @@ async fn ordinary(
             .await?;
         return Ok(false);
     }
-    // A wake of Lumen's own: end date, quiet time, distance between starts and a busy conversation.
+    // A wake of Lumen's own: end date, quiet time, share of the budget, idle stop and a busy conversation.
     if let Some(hold) = crate::wake::gate(tx, row, now).await? {
         crate::wake::hold(tx, id, hold).await?;
         return Ok(false);
@@ -372,7 +418,15 @@ async fn ordinary(
         latest.to_string()
     };
     let key = format!("{id}:{occurrence}");
-    let started = publish(tx, row, &key, &origin, &crate::wake::input(row, &input)).await?;
+    let started = publish(
+        tx,
+        row,
+        &key,
+        &origin,
+        &crate::wake::input(row, &input),
+        server,
+    )
+    .await?;
     if let Some(task) = started {
         crate::wake::started(tx, row, task).await?;
     }
@@ -443,8 +497,8 @@ async fn arrived(
     let own = policy::origin(&[], tx.session.id, policy::id(row, "id")?)
         .map_err(|_| invalid())?
         .concat();
-    let new: Vec<(Json<Value>, i64)> = sqlx::query_as(concat!("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account','ab',min(CASE WHEN kind='chat.message' THEN (payload->>'seq')::bigint END),'bis',max(CASE WHEN kind='chat.message' THEN (payload->>'seq')::bigint END))),count(*) OVER() FROM events e WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) AND (kind<>'chat.message' OR payload->>'routine'=$7) AND (kind<>'mail.received' OR cardinality($6::text[])=0 OR ", from_senders!("6"), ") GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5"))
-        .bind(row["last_event"].as_i64().ok_or_else(invalid)?).bind(until).bind(kinds).bind(own).bind(TOLD).bind(narrowed(row)).bind(policy::id(row, "id")?.to_string())
+    let new: Vec<(Json<Value>, i64)> = sqlx::query_as(concat!("SELECT jsonb_strip_nulls(jsonb_build_object('art',kind,'id',subject,'projekt',project_id,'konto',payload->>'account','ab',min(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END),'bis',max(CASE WHEN kind IN ('chat.message','meeting.ended') THEN (payload->>'seq')::bigint END))),count(*) OVER() FROM events e WHERE id>$1 AND id<=$2 AND kind=ANY($3) AND NOT (kind='document.changed' AND coalesce(payload->>'kind','')='memory') AND NOT jsonb_exists(coalesce(payload->'automation_origin','[]'::jsonb),$4) AND (kind NOT IN ('chat.message','meeting.ended') OR payload->>'routine'=$7) AND (kind<>'mail.received' OR ", mail_matches!("6","8"), ") AND ", written!(), " GROUP BY kind,subject,project_id,payload->>'account' ORDER BY max(id) DESC LIMIT $5"))
+        .bind(row["last_event"].as_i64().ok_or_else(invalid)?).bind(until).bind(kinds).bind(own).bind(TOLD).bind(narrowed(row)).bind(policy::id(row, "id")?.to_string()).bind(mail_account(row)?)
         .fetch_all(tx.connection()).await?;
     let Some(total) = new.first().map(|v| v.1) else {
         return Ok(None);
@@ -467,9 +521,10 @@ pub(crate) async fn publish(
     key: &str,
     origin: &[String],
     input: &str,
+    server: &str,
 ) -> Result<Option<Uuid>, ApiError> {
     if row["origin"] == "lumen" {
-        return crate::wake::publish(tx, row, key, origin, input).await;
+        return crate::wake::publish(tx, row, key, origin, input, server).await;
     }
     let id = policy::id(row, "id")?;
     let task = Uuid::new_v4();
@@ -516,6 +571,7 @@ pub(crate) async fn external(
     key: &str,
     input: &str,
     now: Timestamp,
+    server: &str,
 ) -> Result<External, ApiError> {
     let actor = tx.session.id;
     // Library editors take their row before the routine, as on the clock.
@@ -594,6 +650,7 @@ pub(crate) async fn external(
             &run_key,
             &origin,
             &crate::wake::input(&row, input),
+            server,
         )
         .await?
         {

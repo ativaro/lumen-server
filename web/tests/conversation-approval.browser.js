@@ -1,10 +1,10 @@
-async page => {
+async (page, screenshot) => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Loopback fixture required');
   const assert = (ok, reason) => { if (!ok) throw Error(reason); };
   const id = '40000000-0000-4000-8000-000000000001';
   // A long command stays inside its own box: the buttons are in view before the first interaction.
-  const decision = {id:'request-1', device:'test-device', device_name:'Prüfrechner', body:Array.from({length:60}, (_, i) => 'echo Zeile ' + i).join('\n')};
+  const decision = {id:'request-1', title:'Befehl auf deinem Rechner erlauben?', code:true, lines:[{label:'Rechner', text:'Prüfrechner'}], note:'Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner.', device:'test-device', device_name:'Prüfrechner', body:Array.from({length:60}, (_, i) => 'echo Zeile ' + i).join('\n')};
   let approvals = [decision];
   let posted;
   const repeat = "30000000-0000-4000-8000-000000000004";
@@ -35,48 +35,78 @@ async page => {
     if (pathname === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     return route.fulfill({json});
   });
-  const yes = page.getByRole('button', {name: 'Für diesen Auftrag erlauben', exact: true});
-  const no = page.getByRole('button', {name: 'Ablehnen', exact: true});
+  const yes = page.getByRole('button', {name: 'Erlauben', exact: true});
+  const no = page.getByRole('button', {name: 'Nicht jetzt', exact: true});
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({width, height});
     await page.goto(origin + '/?app=conversations&task=' + id);
     await yes.waitFor();
     await page.getByRole('button', {name: 'Auftrag abbrechen', exact: true}).waitFor();
     await page.evaluate(() => document.fonts.ready);
-    for (const target of [yes, no, page.getByLabel('Befehl', {exact: true})]) {
+    for (const target of [yes, no, page.getByLabel('Befehl auf deinem Rechner erlauben?', {exact: true})]) {
       assert(await target.evaluate(el => {
         const r = el.getBoundingClientRect(), view = el.closest('.conversation-transcript').getBoundingClientRect();
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
       }), 'Decision is obscured before first interaction at ' + width);
     }
   }
-  const once = page.getByRole('button', {name:"Einmal erlauben", exact:true});
   const body = JSON.stringify({title:"Sommerkonzert", body:"Probe im Saal"});
-  approvals = [{id:"request-2", repeat, tool:"lumen_notes_create", body}];
+  approvals = [{id:"request-2", repeat, tool:"lumen_notes_create", body, code:true, title:"Weitere Änderung erlauben?",
+    lines:[{label:"Bereits ausgeführt", text:"Notiz anlegen"}],
+    note:"Nach der Unterbrechung könnte sich die Änderung wiederholen. Deine Erlaubnis gilt nur für die Angaben oben.\nVorheriger Beleg: " + repeat}];
   for (const width of [1440,390]) {
     await page.setViewportSize({width,height:width === 390 ? 844 : 900});
     await page.reload();
-    await once.waitFor();
+    await yes.waitFor();
     await page.evaluate(() => document.fonts.ready);
-    assert(await yes.count() === 0, "Not a computer approval");
-    assert(await page.getByLabel("Neue Angaben").textContent() === body, "Exact arguments");
-    await page.getByText(repeat,{exact:true}).waitFor();
-    for (const target of [once,no]) {
+    assert(await page.getByLabel("Weitere Änderung erlauben?").textContent() === body, "Exact arguments");
+    await page.getByText("Vorheriger Beleg: " + repeat, {exact:true}).waitFor();
+    for (const target of [yes,no]) {
       assert(await target.evaluate(el => {
         const r=el.getBoundingClientRect(), view=el.closest('.conversation-transcript').getBoundingClientRect();
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
       }), "Additional action obscured at " + width);
     }
   }
-  await once.click();
+  await yes.click();
   await page.getByRole("status").filter({hasText:"Erlaubt."}).waitFor();
   assert(posted?.allow === true && posted.repeat === repeat, "Approval must identify the earlier receipt");
   approvals = [{...decision, body: ''}];
   await page.reload(); await no.waitFor();
   assert(await yes.count() === 0, 'A request without its command must not be approvable');
   approvals = [];
+  task = {...task, infrastructure_plans:[repeat], outcomes:[{id:1, title:'Ablage', body:'Zwölf Dateien abgelegt. Bericht erstellen.'}]};
   await page.reload();
-  await page.getByRole('link', {name: 'Anfragen und Freigaben'}).waitFor();
+  await page.locator('.decision-status').waitFor();
+  if (typeof screenshot === 'function') await screenshot('pending');
+  const plan = page.getByRole('link', {name:'Plan ansehen',exact:true});
+  await plan.waitFor();
+  assert(new URL(await plan.getAttribute('href'),origin).searchParams.get('plan')===repeat,'wrong plan');
+  assert(await page.getByRole('link', {name:'Dienstanfrage prüfen'}).count()===0,'false service link');
+  await page.getByText('Zwölf Dateien abgelegt. Bericht erstellen.',{exact:true}).waitFor();
+  const outcomes = page.locator('.conversation-outcomes');
+  await page.getByRole('button', {name:'Zur neuesten Nachricht',exact:true}).click();
+  await page.waitForFunction(() => {
+    const results = document.querySelector('.conversation-outcomes');
+    const rect = results?.getBoundingClientRect();
+    return rect && document.elementFromPoint(rect.left+rect.width/2, rect.top+rect.height/2)?.closest('.conversation-outcomes');
+  });
+  if (typeof screenshot === 'function') await screenshot('outcome-small');
+  task = {...task, outcomes:[...task.outcomes, {id:2,title:'Bericht',body:'Bericht gespeichert.',final:true}]};
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload();
+  await page.getByText('Bericht gespeichert.',{exact:true}).waitFor();
+  assert(await outcomes.locator('li').count()===2,'Reload lost or duplicated outcomes');
+  await page.getByRole('button', {name:'Zur neuesten Nachricht',exact:true}).click();
+  await page.waitForFunction(() => {
+    const results = document.querySelector('.conversation-outcomes');
+    const rect = results?.getBoundingClientRect();
+    return rect && document.elementFromPoint(rect.left+rect.width/2, rect.top+rect.height/2)?.closest('.conversation-outcomes');
+  });
+  if (typeof screenshot === 'function') await screenshot('outcome-wide');
+  task = {...task, infrastructure_plans:[],waits_for_service:true};
+  await page.reload();
+  await page.getByRole('link', {name: 'Dienstanfrage prüfen'}).waitFor();
   task = {...task, waits_for_part: true};
   await page.reload(); await page.getByText('Wartet auf Teilaufträge', {exact:true}).first().waitFor();
   assert(await page.getByText('Lumen wartet auf deine Entscheidung.', {exact:true}).count() === 0, 'Waiting for a child is not a human decision');

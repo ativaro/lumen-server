@@ -16,6 +16,7 @@ pub(crate) async fn exchange(
     mut payload: Value,
     deadline: impl Into<Option<Instant>>,
     observer: &impl Observer<Error = ApiError>,
+    amendments: Option<&tokio::sync::Mutex<crate::taskexec_said::Delivery>>,
 ) -> Result<Value, ApiError> {
     let deadline = deadline.into();
     let mut created = None;
@@ -27,6 +28,9 @@ pub(crate) async fn exchange(
                     .await?;
             created = Some(session.clone());
             observer.session(&session).await?;
+            if let Some(delivery) = amendments {
+                delivery.lock().await.bind(&session, &payload);
+            }
             observer.phase("session_ready").await?;
             submitted = true;
             observer.phase("model_submitted").await?;
@@ -138,6 +142,8 @@ mod tests {
         sent: Mutex<Vec<String>>,
         /// The engine had just left its loop: a further message waits until it is sent again.
         deaf: bool,
+        missing_receipt: bool,
+        rejected: bool,
     }
     impl Listens {
         fn asked(&self, payload: &Value) {
@@ -149,7 +155,7 @@ mod tests {
             let mut rows = self.rows.lock().unwrap();
             if rows.iter().all(|row| row["info"]["id"] != id.as_str()) {
                 let at = rows.len() + 1;
-                rows.push(json!({"info":{"id":id,"role":"user","agent":payload["agent"],"model":payload["model"],
+                rows.push(json!({"info":{"id":id,"role":"user","sessionID":"turn_1",
                     "time":{"created":at}},"parts":payload["parts"]}));
             }
         }
@@ -235,7 +241,16 @@ mod tests {
                 state.prompts.fetch_add(1, Ordering::SeqCst);
                 state.started.store(true, Ordering::SeqCst);
                 if let Some(listens) = &state.listens {
+                    if listens.rejected {
+                        return Response::builder().status(403).body(Body::empty()).unwrap();
+                    }
                     listens.asked(&payload);
+                    if listens.missing_receipt {
+                        return Response::builder()
+                            .status(200)
+                            .body(Body::from("{"))
+                            .unwrap();
+                    }
                 }
                 *state.payload.lock().unwrap() = payload;
                 reply(json!({}))
@@ -424,7 +439,7 @@ mod tests {
             ..Worker::default()
         };
         let started = Instant::now();
-        let result = exchange(&engine, &setup(native), json!({}), None, &worker).await;
+        let result = exchange(&engine, &setup(native), json!({}), None, &worker, None).await;
         server.abort();
         (result, state, started.elapsed())
     }
@@ -574,7 +589,7 @@ mod tests {
         Setup {
             title: "Lumen".into(),
             native,
-            learning: false,
+
             ephemeral: false,
             remote: vec![],
             resume: None,
@@ -594,6 +609,7 @@ mod tests {
             payload,
             Instant::now() + Duration::from_secs_f64(seconds),
             worker,
+            None,
         )
         .await
     }
@@ -609,7 +625,7 @@ mod tests {
             })
             .await;
             let (worker, setup) = (Worker::default(), setup(true));
-            let run = exchange(&engine, &setup, json!({}), None, &worker);
+            let run = exchange(&engine, &setup, json!({}), None, &worker, None);
             let result = tokio::time::timeout(Duration::from_secs(25), run).await;
             assert_eq!(result.expect("the run ends").unwrap_err().1, "gave up");
             let told = worker
@@ -698,7 +714,66 @@ mod tests {
             looked.map_err(|_| ended("delivery"))
         }
         async fn waiting(&self) -> Result<bool, ApiError> {
-            Ok(self.delivery.lock().await.hold(self.engine, "turn_1").await)
+            self.delivery
+                .lock()
+                .await
+                .hold(self.engine, "turn_1")
+                .await
+                .map_err(|_| ended("delivery"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_receipt_only_reads_back_and_an_unconfirmed_amendment_stops() {
+        let asked = "msg_000000000001aaaaaaaaaaaaaa";
+        for rejected in [true, false] {
+            let listens = Listens {
+                missing_receipt: true,
+                rejected,
+                ..Listens::default()
+            };
+            let (engine, peer, server) = peer(Peer {
+                listens: Some(listens),
+                ..Peer::default()
+            })
+            .await;
+            let mut delivery = Delivery::default();
+            let entries = Entries(Mutex::new(vec![Said {
+                key: "k".into(),
+                text: "Change the destination".into(),
+                at: "t".into(),
+                message: None,
+                read: false,
+            }]));
+            let prompt = json!({"agent":"lumen-native","model":{"providerID":"p","modelID":"m"},
+                              "system":"only for this session","messageID":asked});
+            let rows = [json!({"info":{"role":"user","sessionID":"turn_1","id":asked}})];
+            delivery.bind("wrong", &prompt);
+            assert!(
+                delivery
+                    .look(&entries, &engine, "turn_1", &rows)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(peer.prompts.load(Ordering::SeqCst), 0);
+            delivery.bind("turn_1", &prompt);
+            let result = delivery.look(&entries, &engine, "turn_1", &rows).await;
+            if rejected {
+                assert!(matches!(result, Err(Failure::Shown(_))));
+            } else {
+                result.unwrap();
+                assert!(!entries.0.lock().unwrap()[0].read);
+                let mut later = rows.to_vec();
+                later
+                    .extend_from_slice(peer.listens.as_ref().unwrap().polled().as_array().unwrap());
+                delivery
+                    .look(&entries, &engine, "turn_1", &later)
+                    .await
+                    .unwrap();
+                assert!(entries.0.lock().unwrap()[0].read);
+            }
+            assert_eq!(peer.prompts.load(Ordering::SeqCst), 1);
+            server.abort();
         }
     }
 
@@ -727,11 +802,9 @@ mod tests {
             let mut payload = json!({"agent":"lumen-native","model":{"providerID":"p","modelID":"m"},
                 "parts":[{"type":"text","text":"{\"lumen_context\":\"Source material\"}"},
                     {"type":"text","text":"Sort."}]});
-            let mut delivery = Delivery::default();
-            if let Some(turn) = turn {
-                payload["messageID"] = json!(turn);
-                delivery.turn = Some(turn.into());
-            }
+            let delivery = Delivery::default();
+            payload["system"] = json!("Test session instruction");
+            payload["messageID"] = json!(turn.unwrap_or("msg_000000000001aaaaaaaaaaaaaa"));
             let entry = Said {
                 key: "k".into(),
                 text: "The other folder.".into(),
@@ -745,9 +818,16 @@ mod tests {
                 entries: Entries(Mutex::new(vec![entry])),
             };
             let end = Instant::now() + Duration::from_secs(25);
-            let reply = exchange(&engine, &setup(true), payload, end, &listening)
-                .await
-                .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
+            let reply = exchange(
+                &engine,
+                &setup(true),
+                payload,
+                end,
+                &listening,
+                Some(&listening.delivery),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{} {}", e.0, e.1));
             assert_eq!(
                 reply["parts"][0]["text"], "Answer to The other folder.",
                 "{turn:?} {deaf}"
@@ -906,7 +986,7 @@ mod tests {
                 remote_mcp: serde_json::Map::new(),
                 remote_ports: vec![],
                 relay_package: None,
-                learning: false,
+
                 task: Some(uuid::Uuid::new_v4()),
             }),
             vision: false,

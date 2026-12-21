@@ -13,8 +13,7 @@ Staging mit dem synthetischen Simulator-Konto.
 Für einen Werkzeugauftrag legt `rust/src/engine_process.rs` das Profil
 `LUMEN_DATA/engines/<konto>/account/runtime/run-<auftrag>` mit Modus 0700 an.
 Es ist die einzige Schreibwurzel der Engine. Beim Start werden `config/`,
-`engine-plugins/` und `tmp/` neu angelegt. Einrichtungsproben und der separate
-Lernlauf erhalten eigene temporäre Profile. Die Konfiguration lässt nur die
+`engine-plugins/` und `tmp/` neu angelegt. Einrichtungsproben erhalten eigene temporäre Profile. Die Konfiguration lässt nur die
 gewählte Anbindung zu. Lumen liefert den Einstieg für LumenContinuity im
 Profil mit. Der Start benötigt weder eine SDK-Installation noch einen Paketabruf.
 
@@ -53,7 +52,7 @@ Socketpaar-Freigabe, die ABI ≥9 benötigte. Die Zustands- und Gegenstellenprü
 sind in `tests/test_native_pipes.py` dokumentiert; die historische Talos-Abnahme
 steht unter [Server-Lernen](memory/learning.md).
 
-TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53. Andere Engine-,
+TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53, dazu der eine Port einer von der Serververwaltung freigegebenen eigenen Anbieteradresse (`http://10.0.0.5:11434` → 11434; Landlock begrenzt nach Port, nicht nach Adresse), außer die Engine läuft über das Modell-Relais des Auftrags. Andere Engine-,
 API- und Datenbankports sind gesperrt. ABI ≥ 10 begrenzt zusätzlich UDP auf DNS.
 Im nativen Gedächtnispfad ist zusätzlich ausschließlich der diesem Lauf zugewiesene
 MCP-Port erreichbar; der Dienst prüft einen kurzlebigen, auftragsgebundenen Zugang.

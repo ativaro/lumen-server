@@ -127,7 +127,7 @@ Quellenwechsel gesperrt; bestätigte Speicherung überschreibt keine inzwischen
 weitergeschriebenen Zeichen. Wiederholungen nach verlorenen Antworten verwenden
 dieselbe ID und Revision. Konkurrierende Änderungen werden abgewiesen.
 
-Direkter Versand erhält ein echtes Rückgängig-Fenster von acht Sekunden; erst
+Direkter Versand erhält ein echtes Fenster von acht Sekunden zum Zurücknehmen; erst
 danach darf der Worker senden. „Später senden“ bleibt optional. Der Entwurf im
 Papierkorb behält Text und Anhänge und lässt sich wiederherstellen. Bereits
 begonnener oder unklarer Versand wird nicht automatisch erneut ausgelöst.

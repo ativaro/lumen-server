@@ -67,7 +67,7 @@ window.fetch = async (input, options = {}) => {
   if (path.startsWith('/conversations/')) return json(conversations.find(x => x.conversation_id === path.split('/').pop()) || conversations[0]);
   if (path === '/tasks') return json(conversations);
   if (/^\/tasks\/[^/]+$/.test(path)) return json(conversations.find(x => x.id === path.split('/').pop()) || conversations[0]);
-  if (path.endsWith('/tools')) return json([{id: 'step', name: 'lumen_notes_read', state: 'completed', error: null}]);
+  if (path.endsWith('/tools')) return json([{id: 'step', name: 'lumen_notes_read', label: 'Notiz lesen', state: 'completed', error: null}]);
   if (path.endsWith('/sources')) return json({items: [], unavailable: 0});
   if (path === '/documents') {
     const offset = Number(url.searchParams.get('offset') || 0);

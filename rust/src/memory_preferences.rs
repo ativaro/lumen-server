@@ -91,23 +91,6 @@ pub(crate) async fn update(
     Ok(Json(value))
 }
 
-pub(crate) async fn learning_status(
-    State(db): State<Database>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = db
-        .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
-        .await?;
-    let actor = tx.session.id;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('task_id',t.id,'state',coalesce(nullif(t.memory_learning,''),CASE WHEN t.state IN ('queued','completed') THEN 'queued' ELSE 'skipped' END),'updated',t.updated,'saved',(SELECT count(*) FROM proposals WHERE task_id=t.id AND memory_meta->>'automatic'='true' AND state='applied'),'pending',(SELECT count(*) FROM proposals WHERE task_id=t.id AND memory_meta->>'automatic'='true' AND state='pending' AND expires>now())) FROM tasks t WHERE t.actor_id=$1 AND (t.memory_learning!='' OR t.kind='memory_learning') ORDER BY t.updated DESC LIMIT 1")
-        .bind(actor).fetch_optional(tx.connection()).await?;
-    tx.commit().await?;
-    Ok(Json(row.map_or_else(
-        || json!({"state":"idle","saved":0,"pending":0}),
-        crate::drive::public_row,
-    )))
-}
-
 #[derive(Deserialize)]
 struct Review {
     include_items: Option<bool>,
@@ -188,7 +171,7 @@ pub(crate) async fn permissions(
     if rows.len() != body.items.len() {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Erinnerungen geändert oder nicht zum Bearbeiten freigegeben; nichts übernommen.",
+            "Gedächtnis-Einträge geändert oder nicht zum Bearbeiten freigegeben; nichts übernommen.",
         ));
     }
     use sqlx::Row;
@@ -213,7 +196,7 @@ pub(crate) async fn permissions(
             .map_err(|e| {
                 crate::task_read::policy(
                     e,
-                    "Diese Erinnerungen sind nicht mehr zum Bearbeiten freigegeben.",
+                    "Diese Gedächtnis-Einträge sind nicht mehr zum Bearbeiten freigegeben.",
                 )
             })?;
     }
@@ -224,7 +207,7 @@ pub(crate) async fn permissions(
             .bind(body.confirmed).bind(item.id).bind(owner.sql()).bind(item.revision).fetch_optional(tx.connection()).await?;
         let revision = revision.ok_or(ApiError(
             StatusCode::CONFLICT,
-            "Erinnerungen inzwischen geändert. Neu laden und erneut prüfen; nichts übernommen.",
+            "Gedächtnis-Einträge inzwischen geändert. Neu laden und erneut prüfen; nichts übernommen.",
         ))?;
         events.push((item.id, owner.key(), revision));
     }

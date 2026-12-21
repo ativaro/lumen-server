@@ -488,7 +488,7 @@ pub(crate) async fn execute(
                 if row["source_revisions"].get("_remote_mcp").is_some() {
                     crate::mcp_tasks::receipt(db, tx, current, row).await?;
                 }
-                items.push(json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row)}));
+                items.push(json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row),"this_run":row["task_id"]==current["id"]}));
             } else if readable.contains(&uuid(&row["id"])?) {
                 let prompt = excerpt(&row["prompt"], 400) + &added(row, 400);
                 items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":prompt,"result":excerpt(&row["result"],600)}));

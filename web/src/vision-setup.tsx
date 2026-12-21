@@ -3,11 +3,12 @@ import {ChevronDown, LoaderCircle} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 import {providers} from './provider-options';
+import {ApprovalHint} from './provider-approval-hint';
 
 export type ImageConnection = {provider:string; base_url:string; model:string; has_key:boolean; configured:boolean};
 type Connection = {provider:string; base_url:string; vision:ImageConnection};
 
-export function VisionSetup({connection, changed}:{connection:Connection; changed:(value:ImageConnection)=>void}) {
+export function VisionSetup({connection, admin, showApproval, changed}:{connection:Connection; admin:boolean; showApproval:(address:string)=>void; changed:(value:ImageConnection)=>void}) {
  const saved = connection.vision;
  const [choice,setChoice]=useState('__main__'), [custom,setCustom]=useState('custom'), [base,setBase]=useState(''),
   [key,setKey]=useState(''), [model,setModel]=useState(''), [models,setModels]=useState<{id:string;name:string}[]>([]),
@@ -83,6 +84,6 @@ export function VisionSetup({connection, changed}:{connection:Connection; change
    </div>}
   </form>
   <p className="muted">{tr('Die Prüfung sendet nur ein künstliches Testbild an den gewählten Bildanbieter. Deine Dateien werden erst bei einer entsprechenden Bildanalyse übertragen. Die lokale Texterkennung funktioniert auch ohne Bildmodell.')}</p>
-  {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}{cancelled&&<p role="status">{tr('Abgebrochen.')}</p>}
+  {error&&<p className="error" role="alert">{error}</p>}<ApprovalHint error={error} admin={admin} showApproval={()=>showApproval(address)}/>{message&&<p role="status">{message}</p>}{cancelled&&<p role="status">{tr('Abgebrochen.')}</p>}
  </details>;
 }

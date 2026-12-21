@@ -32,7 +32,18 @@ fn id(value: &Value) -> Result<Uuid, ApiError> {
         .and_then(|v| v.parse().ok())
         .ok_or_else(invalid)
 }
-pub(crate) async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), ApiError> {
+pub(crate) enum MemoryCheck {
+    Call,
+    AfterForget,
+    Sources(Uuid),
+}
+
+// Without a stored preference the last confirmed memory enabled the tool. Its own forget
+// receipt still counts for validating that run's past reads, never for offering another call.
+pub(crate) async fn memory_access(
+    tx: &mut RequestTransaction,
+    check: MemoryCheck,
+) -> Result<(), ApiError> {
     let enabled: Option<bool> = sqlx::query_scalar(
         "SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid() FOR SHARE",
     )
@@ -40,8 +51,21 @@ pub(crate) async fn memory_enabled(tx: &mut RequestTransaction) -> Result<(), Ap
     .await?;
     let enabled = if let Some(enabled) = enabled {
         enabled
+    } else if matches!(check, MemoryCheck::AfterForget) {
+        // The write just removed the evidence for the implicit default.
+        true
     } else {
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)").fetch_one(tx.connection()).await?
+        let run = match check {
+            MemoryCheck::Sources(id) => Some(id),
+            _ => None,
+        };
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)
+             OR EXISTS(SELECT 1 FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
+                WHERE t.id=$1 AND t.state='running' AND c.actor_id=lumen_uid()
+                  AND c.name='lumen_memory_forget' AND c.state='completed'
+                  AND c.result->>'status'='vergessen' AND c.result->'generation'=to_jsonb(t.generation))")
+            .bind(run).fetch_one(tx.connection()).await?
     };
     if enabled { Ok(()) } else { Err(denied()) }
 }
@@ -86,18 +110,40 @@ pub(crate) async fn documents(
     ids: &[Uuid],
     destination: &Owner,
 ) -> Result<Vec<Value>, ApiError> {
+    given_documents(tx, ids, destination, None).await
+}
+
+/// A run can finish after forgetting a memory it read. Only revalidate its earlier references
+/// against that exact tombstone. Readers, other runs and later generations still need a live row.
+pub(crate) async fn given_documents(
+    tx: &mut RequestTransaction,
+    ids: &[Uuid],
+    destination: &Owner,
+    run: Option<Uuid>,
+) -> Result<Vec<Value>, ApiError> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
     // No row lock: FOR SHARE needs the write policy, and a project reader's notes would vanish.
-    let rows:Vec<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',d.id,'data_owner',to_jsonb(d.data_owner),'kind',d.kind,'revision',d.revision) FROM documents d WHERE id=ANY($1) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed AND coalesce((SELECT enabled FROM memory_preferences WHERE user_id=lumen_uid()),EXISTS(SELECT 1 FROM documents WHERE kind='memory' AND confirmed AND NOT deleted)) AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true) OR memory_meta->>'kind' IS DISTINCT FROM 'solution')))").bind(ids).fetch_all(tx.connection()).await?;
+    let rows: Vec<Json<Value>> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',d.id,'data_owner',to_jsonb(d.data_owner),'kind',d.kind,'revision',d.revision)
+         FROM documents d WHERE d.id=ANY($1) AND (NOT d.deleted OR (d.kind='memory' AND EXISTS(
+            SELECT 1 FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
+            WHERE t.id=$2 AND t.state='running' AND c.actor_id=lumen_uid()
+              AND c.name='lumen_memory_forget' AND c.state='completed' AND c.result->>'status'='vergessen'
+              AND c.result->'generation'=to_jsonb(t.generation) AND c.result->>'id'=d.id::text
+              AND c.result->'revision'=to_jsonb(d.revision))))
+         AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR (confirmed
+            AND (coalesce((SELECT solutions FROM memory_preferences WHERE user_id=lumen_uid()),true)
+                 OR memory_meta->>'kind' IS DISTINCT FROM 'solution')))")
+        .bind(ids).bind(run).fetch_all(tx.connection()).await?;
     if rows.len() != ids.iter().collect::<BTreeSet<_>>().len() {
         return Err(denied());
     }
     let mut result = Vec::with_capacity(rows.len());
     for Json(row) in rows {
         if row["kind"] == "memory" {
-            memory_enabled(tx).await?;
+            memory_access(tx, run.map_or(MemoryCheck::Call, MemoryCheck::Sources)).await?;
         }
         let owner = crate::photo_publish::owner(&row)?;
         sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner)")
@@ -409,6 +455,25 @@ struct ReadScope {
     readers: crate::project_chat::Readers,
 }
 
+/// What the conversation relies on of the notes a receipt names: not a note that a step of this conversation made and she took
+/// back herself (`acts`, „Zurücknehmen“) and that still lies in the bin. The way back removed it as she asked; it is no source that
+/// went missing. A note she deleted or changed by hand, or took back and then put back, stays one.
+async fn relied_on(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    ids: Vec<Uuid>,
+) -> Result<Vec<Uuid>, ApiError> {
+    if ids.is_empty() {
+        return Ok(ids);
+    }
+    let taken: Vec<Uuid> = sqlx::query_scalar("SELECT d.id FROM documents d WHERE d.id=ANY($2) AND d.deleted AND EXISTS(SELECT 1 FROM acts a JOIN tasks t ON t.id=a.task_id WHERE a.user_id=lumen_uid() AND a.state='undone' AND a.undo->>'note'=d.id::text AND t.conversation_id=(SELECT conversation_id FROM tasks WHERE id=$1))")
+        .bind(task)
+        .bind(&ids)
+        .fetch_all(tx.connection())
+        .await?;
+    Ok(ids.into_iter().filter(|id| !taken.contains(id)).collect())
+}
+
 async fn reads(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -432,14 +497,15 @@ async fn reads(
         // never in what others read, and all it recorded is checked below as ever. Only what hangs on the entry (the
         // policy and the device right of that tool) is gone, so that no removal ends an earlier conversation.
         let spec = crate::tool_contract::get(name).ok();
-        if !scope.readers.allows(name) {
+        // Only a completed call gave the run anything; a refused one is no reading that others could come to see.
+        if row["state"] == "completed" && !scope.readers.allows(name) {
             return Err(denied());
         }
         if spec.is_some() && !crate::tool_contract::permits_policy(&scope.policy, name)? {
             return Err(denied());
         }
         if name.starts_with("lumen_memory_") {
-            memory_enabled(tx).await?;
+            memory_access(tx, MemoryCheck::Sources(id(&current["id"])?)).await?;
         }
         if let Some(spec) = spec {
             if let (true, Some(phone)) = (matches!(tx.session.device, Device::Mobile(_)), device) {
@@ -463,7 +529,8 @@ async fn reads(
         }
         let ids: Vec<Uuid> =
             serde_json::from_value(row["sources"].clone()).map_err(|_| invalid())?;
-        for document in documents(tx, &ids, destination).await? {
+        let ids = relied_on(tx, task_id, ids).await?;
+        for document in given_documents(tx, &ids, destination, Some(id(&current["id"])?)).await? {
             let key = document["id"].as_str().ok_or_else(invalid)?;
             given(
                 tx,
@@ -514,9 +581,7 @@ async fn reads(
                     let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["elsewhere"] == true {
-                        if scope.readers != crate::project_chat::Readers::Nobody
-                            || source["gone"] == true
-                        {
+                        if scope.readers.others() || source["gone"] == true {
                             return Err(denied());
                         }
                         let owner = crate::photo_publish::owner(&source)?;
@@ -632,7 +697,9 @@ async fn context(
                 .iter()
                 .map(|r| id(&r["id"]))
                 .collect::<Result<Vec<_>, _>>()?;
-            for document in documents(tx, &ids, destination).await? {
+            for document in
+                given_documents(tx, &ids, destination, Some(id(&current["id"])?)).await?
+            {
                 let record = records
                     .iter()
                     .find(|r| r["id"] == document["id"])

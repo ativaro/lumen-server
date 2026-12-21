@@ -5,6 +5,7 @@ export const deviceRights: Record<string, string> = {
   drive_sharing: "Eigene Drive-Freigaben verwalten",
   notes: "Notizen synchronisieren",
   code: "Lumen Code",
+  chat: "Chat & Meet",
   translate: "Lumen Compose",
   media: "Lumen Audio Studio",
   vault_sync: "Verschlüsselten Tresor abgleichen",

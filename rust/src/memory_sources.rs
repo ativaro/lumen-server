@@ -175,6 +175,7 @@ pub(crate) async fn record(
         tx,
         &crate::photo_publish::owner(task)?,
         task_id,
+        None,
         &references,
         device.as_ref(),
     )
@@ -212,13 +213,14 @@ async fn check(
     tx: &mut RequestTransaction,
     destination: &crate::file_upload::Owner,
     task: Uuid,
+    run: Option<Uuid>,
     references: &Value,
     device: Option<&Value>,
 ) -> Result<(), ApiError> {
     let refs = references_map(references)?;
     let ids: Vec<_> = refs.keys().copied().collect();
     let mut checked = BTreeSet::new();
-    for row in crate::proposal_sources::documents(tx, &ids, destination).await? {
+    for row in crate::proposal_sources::given_documents(tx, &ids, destination, run).await? {
         let area = if row["kind"] == "memory" {
             "memory"
         } else {
@@ -247,15 +249,12 @@ pub(crate) async fn validate(
         return Err(invalid());
     }
     let destination = crate::photo_publish::owner(task)?;
-    let device = tx
-        .task_device(
-            task["id"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?,
-        )
-        .await?;
+    let run = task["id"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let device = tx.task_device(run).await?;
     let rows: Vec<(Uuid, SqlJson<Value>, SqlJson<Value>)> = sqlx::query_as(
         "SELECT id,to_jsonb(data_owner),context_sources FROM tasks WHERE id=ANY($1) FOR SHARE",
     )
@@ -268,7 +267,15 @@ pub(crate) async fn validate(
     for (id, owner, references) in rows {
         let owner = crate::photo_publish::owner(&json!({"data_owner":owner.0}))?;
         crate::task_read::audience(tx, &owner.sql(), &destination.sql()).await?;
-        check(tx, &destination, id, &references.0, device.as_ref()).await?;
+        check(
+            tx,
+            &destination,
+            id,
+            Some(run),
+            &references.0,
+            device.as_ref(),
+        )
+        .await?;
     }
     Ok(json!({"ok":true}))
 }
@@ -360,9 +367,30 @@ pub(crate) async fn listing(
         }
         items.push(json!({"id":id,"title":row["title"],"kind":row["kind"],"revision":revision,"state":if current{"current"}else{"changed"}}));
     }
+    let mut result = json!({"unavailable":if part {0} else {refs.len()-items.len()},"items":items});
+    // Only show the exact version this run saved. Never re-display a title from a stale receipt.
+    if matches!(tx.session.device, Device::Browser) && preferences["enabled"] == true {
+        let remembered: Vec<SqlJson<Value>> = sqlx::query_scalar(
+            "SELECT jsonb_strip_nulls(jsonb_build_object('id',d.id,'title',d.title,'revision',d.revision,'undo',p.id))
+             FROM assistant_tool_calls c JOIN documents d ON d.source_task=c.task_id
+               AND c.result->>'id'=d.id::text AND c.result->'revision'=to_jsonb(d.revision)
+             LEFT JOIN proposals p ON p.document_id=d.id AND p.task_id=c.task_id AND p.author_id=c.actor_id
+               AND p.state='applied' AND p.document_revision=d.revision-1 AND p.before ? 'direct_memory'
+             WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND c.state='completed'
+               AND c.name='lumen_memory_propose' AND c.result->>'status'='gemerkt'
+               AND d.kind='memory' AND d.confirmed AND NOT d.deleted
+               AND ($2 OR d.memory_meta->>'kind' IS DISTINCT FROM 'solution')
+             ORDER BY c.created,c.id",
+        )
+        .bind(id)
+        .bind(preferences["solutions"] == true)
+        .fetch_all(tx.connection())
+        .await?;
+        if !remembered.is_empty() {
+            result["remembered"] = json!(remembered);
+        }
+    }
     crate::task_api::result(&mut tx, id, db.origin(), crate::task_read::Columns::List).await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"unavailable":if part {0} else {refs.len()-items.len()},"items":items}),
-    ))
+    Ok(Json(result))
 }

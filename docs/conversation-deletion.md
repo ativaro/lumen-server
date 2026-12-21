@@ -2,7 +2,7 @@
 
 In „Letzte Gespräche“ steht bei eigenen persönlichen Assistentengesprächen
 „Löschen“. Eine kurze Rückfrage nennt das Gespräch und erklärt, dass ausdrücklich
-gespeicherte Erinnerungen und Dateien erhalten bleiben. Abbrechen und Escape
+gespeicherte Gedächtnis-Einträge und Dateien erhalten bleiben. Abbrechen und Escape
 schließen die Rückfrage; eine erfolgreiche Löschung entfernt auch ein geöffnetes
 Gespräch. Ein noch nicht gesendeter Entwurf bleibt im Eingabefeld.
 
@@ -43,13 +43,13 @@ Dateileser behalten ihren vorhandenen Zugriff auf gespeicherte Ergebnisdateien.
 
 Das ist eine **logische Löschung**, keine physische Datenvernichtung. Es gibt
 keine Wiederherstellen-Aktion und keinen neuen Papierkorb. Ursprüngliche Zeilen,
-ausdrücklich gespeicherte Erinnerungen und Dateien bleiben in der Datenbank bzw.
+ausdrücklich gespeicherte Gedächtnis-Einträge und Dateien bleiben in der Datenbank bzw.
 im Speicher. Gewöhnliches Ausblenden in der Diagnostik bleibt unverändert.
 
 ## Prüfungen
 
 `tests/test_conversation_delete.py` prüft zwei Personen, Folgezüge und Teilaufträge,
-Listen/Suche/Werkzeuge, direkte Zugriffe, erhaltene Erinnerungen und Dateien,
+Listen/Suche/Werkzeuge, direkte Zugriffe, erhaltene Gedächtnis-Einträge und Dateien,
 aktive Zustände, CSRF, Wiederholung und gleichzeitige Fortsetzung.
 `web/tests/conversation-delete.browser.js` prüft den Browserweg mit lokalen
 API-Fixtures, Deutsch/Englisch, Entwürfe, Tastaturfokus und alle vier Themes bei

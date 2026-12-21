@@ -12,7 +12,7 @@ angehängte Kopien bleiben erhalten. Projektneustarts verwenden die aktuelle
 Projektfassung einschließlich Abhängigkeiten. Automationen können einmalig erneut
 laufen, ohne ihren Zeitplan zu aktivieren oder zu verschieben. Deaktivieren einer
 Automation beendet ihre laufenden Aufträge und verhindert weitere automatische
-Starts. Bereits ausgeführte externe Schritte werden durch Stoppen nicht rückgängig.
+Starts. Bereits ausgeführte externe Schritte werden durch Stoppen nicht zurückgenommen.
 
 Leser können beobachten. Erneute Ausführung persönlicher Aufträge verwendet nur
 das eigene Konto; Projektaufgaben benötigen Projekt- und Originalrechte; eine Projektmitgliedschaft

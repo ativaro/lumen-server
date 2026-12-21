@@ -139,8 +139,7 @@ web and changes in Lumen keep `outflow::foreign`. The contract states this for e
   Inbox (note, project task, link, saved attachment: recognised by the handover receipt
   or by the link back to the Inbox); no copied or transferred files; other runs only if they
   have not read anything foreign themselves. Without this note the call is foreign, also for tools without
-  `reads_foreign` that can show other people's text (project, memory, household, a home step
-  with `lumen_act`).
+  `reads_foreign` that can show other people's text (project, memory, household, the answer of the house).
 
 Foreign without any tool: runs of the Infrastructure app, attachments, a handed-over mail or notification, the
 text of an external event (also after quiet time), an adopted repetition, responses of
@@ -148,7 +147,7 @@ remote services; included notes and memories as soon as one of them is not their
 from before this version carry no note and count as foreign.
 
 Not detectable and therefore counted as theirs: text from the web or mail that they typed or
-pasted themselves, and what Lumen wrote itself (`lumen_notes_create`, `lumen_act` “note”,
+pasted themselves, and what Lumen wrote itself (`lumen_notes_create`,
 memory, project task), even if the writing run had read mail or web; the names of
 a project's linked conversations; and files on their computer.
 

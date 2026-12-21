@@ -309,6 +309,9 @@ pub(crate) fn public(row: &Value, payload: &Value, actor: Uuid) -> Result<Value,
                 .into(),
         );
     }
+    if payload["_meeting"].is_object() {
+        result.insert("meeting".into(), payload["_meeting"].clone());
+    }
     if payload["_series_parent"]
         .as_str()
         .is_some_and(|v| !v.is_empty())

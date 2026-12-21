@@ -20,7 +20,6 @@ BUDGETS = {
     "/api/vault/assistant/requests": 7,
     "/api/devices": 5,
     "/api/desktop-actions": 4,
-    "/api/memory/learning-status": 3,
     "/api/conversations": 5,
     "/api/documents": 8,
     "/api/files": 3,

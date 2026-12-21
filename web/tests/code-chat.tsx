@@ -23,6 +23,23 @@ Object.assign(window,{codeWrites:0,modelReads:0});
 let uploadFixture:any=null,uploadCount=0;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
+if(new URLSearchParams(location.search).has('wake')){
+ const when=Date.UTC(2026,11,16,10);
+ const plan='Ich prüfe das Projekt um 11:00 Uhr.';
+ const answer='Die Prüfung ist abgeschlossen.';
+ messages=[
+  {info:{id:'msg_initial',role:'user',time:{created:when-60001}},parts:[{id:'prt_prompt',type:'text',text:'Prüfe das Projekt bitte in einer Minute.'}]},
+  {info:{id:'msg_plan',role:'assistant',parentID:'msg_initial',time:{created:when-60000}},parts:[{id:'prt_plan',type:'text',text:plan}]},
+ ];
+ const automatic:CodeMessage={info:{id:'msg_wake',role:'user',woken:true,time:{created:when}},parts:[]};
+ const reply:CodeMessage={info:{id:'msg_done',role:'assistant',parentID:'msg_wake',time:{created:when+8000}},parts:[{id:'prt_done',type:'text',text:answer}]};
+ const publish=()=>{messages.push(automatic,reply);emit('message.updated','msg_wake');emit('message.updated','msg_done')};
+ if(new URLSearchParams(location.search).has('queued')){
+  task={id:'task_fixture',session_id:session.id,created:new Date(when).toISOString(),woken:true,prompt:'',state:'queued',title:'Prüfung'};
+ }else if(new URLSearchParams(location.search).has('live')){
+  Object.assign(window,{publishWake:publish});
+ }else publish();
+}
 const execution=()=>({target:activeTarget,available:!!activeTarget,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
 const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
@@ -86,7 +103,7 @@ window.fetch=async(input,init={})=>{
 function stream(){
  if(!task)return;
  const id='msg_new_assistant';let message=messages.find(m=>m.info.id===id);
- if(!message){message={info:{id,role:'assistant',parentID:'msg_new_user',time:{created:Date.now()}},parts:[{id:'prt_read',type:'tool',tool:'read',state:{status:'completed',input:{path:'index.html'},output:'Synthetischer Quelltext'}},{id:'prt_answer',type:'text',text:'Ich ergänze die Zuganzeige.\n\n'}]};messages.push(message);}
+ if(!message){message={info:{id,role:'assistant',parentID:'msg_new_user',time:{created:Date.now()}},parts:[{id:'prt_read',type:'tool',tool:'read',label:'Datei lesen',state:{status:'completed',input:{path:'index.html'},output:'Synthetischer Quelltext'}},{id:'prt_answer',type:'text',text:'Ich ergänze die Zuganzeige.\n\n'}]};messages.push(message);}
  message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);emit('message.updated',id);
 }
 function Fixture(){
@@ -95,10 +112,19 @@ function Fixture(){
 }
 function ActivityFixture(){
  useLanguage();const [phase,setPhase]=useState('running');
- const tools:CodeMessage['parts']=Array.from({length:13},(_,i)=>({id:'tool_'+i,type:'tool',tool:i===0?'write':i<5?'edit':'read',state:{status:i===12?(phase==='error'?'error':['running','cancelled'].includes(phase)?'running':'completed'):'completed',input:{filePath:i===12?'/project/src/spielregeln-mit-einem-sehr-langen-dateinamen.js':'/project/index.html'},output:'Synthetisches Werkzeugresultat',error:i===12&&phase==='error'?'Datei konnte nicht gelesen werden.':undefined}}));
+ const tools:CodeMessage['parts']=Array.from({length:13},(_,i)=>({id:'tool_'+i,type:'tool',tool:i===0?'write':i<5?'edit':'read',label:i===0?'Datei schreiben':i<5?'Datei bearbeiten':'Datei lesen',state:{status:i===12?(phase==='error'?'error':['running','cancelled'].includes(phase)?'running':'completed'):'completed',input:{filePath:i===12?'/project/src/spielregeln-mit-einem-sehr-langen-dateinamen.js':'/project/index.html'},output:'Synthetisches Werkzeugresultat',error:i===12&&phase==='error'?'Datei konnte nicht gelesen werden.':undefined}}));
+ if(phase==='failures'){
+  const errors=[
+   'Klartext', {type:'tool.execution',message:'Fehler <b>als Text</b>'},
+   {type:'tool.execution',message:JSON.stringify({call:'internal',error:'Nicht erneut ausgeführt.',error_code:'already_written'})},
+   {}, null, {message:' '}, {message:42}, {message:'{"error":'}, {message:'{"error":{"text":"internal"}}'},
+   {message:JSON.stringify({error:JSON.stringify({error:'internal'})})}, {message:'["internal"]'}, {message:'{"error":" "}'},
+  ];
+  tools.splice(0,tools.length,...errors.map((error,i)=>({id:'failed_'+i,type:'tool',tool:'read',label:'Datei lesen',state:{status:'error',input:{},error}})));
+ }
  const steps=tools.flatMap((part,i)=>i<8?[{id:'reason_'+i,type:'reasoning',text:'INTERNAL_REASONING_FIXTURE'},part]:[part]);
  const messages:CodeMessage[]=[{info:{id:'user',role:'user',time:{created:1}},parts:[{id:'prompt',type:'text',text:'Bitte verbessere Vier gewinnt.'}]},{info:{id:'assistant',role:'assistant',parentID:'user',time:{created:2}},parts:phase==='reasoning'?[{id:'reason_only',type:'reasoning',text:'INTERNAL_REASONING_FIXTURE'}]:[{id:'commentary',type:'text',text:'Ich ergänze die Spielregeln und prüfe die geänderten Dateien.'},...steps]},{info:{id:'final',role:'assistant',parentID:'user',time:{created:3,completed:phase==='complete'?4:undefined}},parts:phase==='complete'?[{id:'answer',type:'text',text:'Die Spielregeln sind ergänzt. Externe Tests wurden nicht ausgeführt.'}]:[]}];
- return <main style={{padding:24,height:'100dvh',display:'flex',flexDirection:'column'}}><header className="inline-actions" style={{marginBottom:24}}><select aria-label="Aktivitätsfall" value={phase} onChange={e=>setPhase(e.target.value)}>{['running','complete','cancelled','error','reasoning'].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(value=><option key={value}>{value}</option>)}</select><LanguageSwitch/></header><div className="cs-studio" style={{display:'flex',flex:1,minHeight:0}}><CodeChat messages={messages} sent={null} working={phase==='running'||phase==='reasoning'} waiting={false} state={phase==='complete'?'completed':phase==='error'?'failed':phase==='reasoning'?'running':phase} children={null}/></div></main>;
+ return <main style={{padding:24,height:'100dvh',display:'flex',flexDirection:'column'}}><header className="inline-actions" style={{marginBottom:24}}><select aria-label="Aktivitätsfall" value={phase} onChange={e=>setPhase(e.target.value)}>{['running','complete','cancelled','error','failures','reasoning'].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(value=><option key={value}>{value}</option>)}</select><LanguageSwitch/></header><div className="cs-studio" style={{display:'flex',flex:1,minHeight:0}}><CodeChat messages={messages} sent={null} working={phase==='running'||phase==='reasoning'} waiting={false} state={phase==='complete'?'completed':phase==='error'?'failed':phase==='reasoning'?'running':phase} children={null}/></div></main>;
 }
 function SavedAppFixture(){
  useLanguage();

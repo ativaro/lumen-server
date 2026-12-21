@@ -45,12 +45,11 @@ pub(crate) async fn reader(
     }
 }
 
-async fn inbox(
-    db: &Database,
+/// The stored Inbox context may belong to the first turn of this conversation.
+pub(crate) async fn inbox_reference(
     tx: &mut RequestTransaction,
     task: &Value,
-    executing: bool,
-) -> Result<bool, ApiError> {
+) -> Result<Option<Value>, ApiError> {
     let mut refs = task["attachments"].clone();
     if !task_read::inbox_context(&refs)?
         && task["conversation_id"] != task["id"]
@@ -64,7 +63,7 @@ async fn inbox(
         refs = root.0;
     }
     if !task_read::inbox_context(&refs)? {
-        return Ok(false);
+        return Ok(None);
     }
     let reference = refs
         .as_array()
@@ -72,6 +71,18 @@ async fn inbox(
         .iter()
         .find(|r| r["kind"] == "inbox")
         .ok_or_else(denied)?;
+    Ok(Some(reference.clone()))
+}
+
+async fn inbox(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: &Value,
+    executing: bool,
+) -> Result<bool, ApiError> {
+    let Some(reference) = inbox_reference(tx, task).await? else {
+        return Ok(false);
+    };
     if task["kind"] != "assistant" || task["target"] != "server" || task["tools_enabled"] != true {
         return Err(denied());
     }
@@ -478,6 +489,9 @@ pub(crate) async fn change_in(
             true
         };
         if changed {
+            if action == "cancel" {
+                crate::notification_delivery::settle_approval(&mut tx, id).await?;
+            }
             ran = action == "cancel"
                 && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_computer_run')")
                     .bind(id)

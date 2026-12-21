@@ -1,8 +1,19 @@
 //! The person's yes that a tool call waits for, recorded on its receipt: once per run before commands and file
-//! transfers on her computer, where a yes is needed (`own_computer::admit`), and for each message to a chat before
-//! it is sent (`chat_tool`), and once per ambiguous internal write after a worker loss.
+//! transfers on her computer, where a yes is needed (`own_computer::admit`), for what a tool does in her name before
+//! it is done, and once per ambiguous internal write after a worker loss. Every plan that asks says it
+//! the same way, as `title` (the question), `body` (the words themselves), `lines` (label and text of what it adds)
+//! and `note` (what her yes means, a paragraph to a line): the one card of the page shows exactly that, no matter what is asked.
+//! Which window of a device may show and answer a card, the plan says itself (`window`). What her yes does is the
+//! tool's: where the contract says `runs_on_yes`, her yes is the call itself made once more with the plan she was shown
+//! (`tool::carry`); otherwise it lets the run go on.
+//! It also says what follows her answer, in fields the server reads without knowing what was asked: `notice` (`title` and
+//! `body` of the Mitteilung while the run waits; `{more}` and `{until}` stand where the server puts "und 2 weitere" and the time
+//! the request lapses), `outcome` (what the run is told of her yes `allowed`, her no `declined` and no answer `expired`, and
+//! optionally `restarted`, what it is told of her yes after a restart) and, written by whoever carries her yes out, `effect`
+//! (what it did, for the page of the run; its `line`, `what` and `subject` of it, is what stands of it under the
+//! message a run is about, like the steps of `acts` do).
 use crate::{
-    access::{Database, RequestTransaction, ToolCall},
+    access::{Database, RequestTransaction, ToolCall, Yes},
     api::{ApiError, invalid},
 };
 use axum::{
@@ -29,16 +40,22 @@ const REFUSED: ApiError = ApiError(
     "Nicht ausgeführt: Die Person hat den Rechner für diesen Lauf nicht erlaubt (abgelehnt oder nicht beantwortet). Starte in diesem Lauf keinen Befehl dort, übertrage keine Datei dorthin oder von dort und frage nicht erneut. Sag ihr, dass es nicht getan wurde.",
 );
 
+/// What a run is told when no further attempt of a repeated change is allowed.
+const NO_REPEAT: &str = "no new permission to repeat this operation. Do not retry it";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Answer {
     allow: bool,
+    /// Echoed from a card that was asked again: who it names now.
+    renewed: Option<String>,
     repeat: Option<Uuid>,
 }
 
 /// Only a worker loss establishes this boundary. Lock the previous receipt before looking
 /// for a decision, so two listeners cannot reserve the same permission. The reservation
-/// and the new start receipt commit together, before the normal tool path can run.
+/// and the new start receipt commit together, before the normal tool path can run. A call that was held as a step of
+/// `acts` (its answer says `done: false` and names the step) made no change: her yes stands in the step.
 pub(crate) async fn repeat(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -51,6 +68,7 @@ pub(crate) async fn repeat(
         "SELECT c.id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
          WHERE t.id=$1 AND t.generation=$2 AND t.actor_id=lumen_uid() AND t.state='running'
            AND c.actor_id=t.actor_id AND c.data_owner=t.data_owner AND c.name=$3 AND c.state='completed'
+           AND NOT coalesce(c.result->>'done'='false' AND jsonb_exists(c.result,'act'),false)
            AND jsonb_exists(t.engine_trace#>'{resume,before_restart}',c.id::text)
          ORDER BY c.created DESC,c.id DESC LIMIT 1 FOR UPDATE OF c")
         .bind(task).bind(generation).bind(name).fetch_optional(tx.connection()).await?;
@@ -89,7 +107,13 @@ pub(crate) async fn repeat(
         "Noch nicht ausgeführt. Nach der Unterbrechung könnte dies eine Wiederholung sein. Der Auftrag wartet auf eine einmalige Entscheidung. Beende diesen Schritt."
     };
     if decision.is_none() {
-        let plan = json!({"repeat": previous, "name":name, "title": "Weitere Änderung nach einer Unterbrechung"});
+        let english = crate::english::chosen(tx).await?;
+        let say = |german: &str| crate::english::say(english, german);
+        let plan = json!({"repeat": previous, "name":name, "title": say("Weitere Änderung erlauben?"), "code": true,
+            "lines": [{"label": say("Bereits ausgeführt"), "text": say(&crate::tool_contract::label(name))}],
+            "note": format!("{}\n{}: {previous}", say("Nach der Unterbrechung könnte sich die Änderung wiederholen. Deine Erlaubnis gilt nur für die Angaben oben."), say("Vorheriger Beleg")),
+            "notice": {"title": "Der Auftrag wartet auf deine Erlaubnis", "body": "Nach einer Unterbrechung könnte eine Änderung doppelt erfolgen. Prüfe sie im Browser im Auftrag. Ohne deine Erlaubnis bleibt sie aus. Offen bis {until}."},
+            "outcome": {"allowed": "the person allowed one additional attempt with the exact requested arguments. The decision ran nothing. Retry that call unchanged once", "restarted": NO_REPEAT, "declined": NO_REPEAT, "expired": NO_REPEAT}});
         request(tx, task, generation, call, &plan).await?;
     }
     let changed = sqlx::query(
@@ -124,19 +148,26 @@ pub(crate) async fn computer(
         return Ok(Some(REFUSED));
     }
     if !any("pending") {
+        let english = crate::english::chosen(&mut call.request).await?;
+        let say = |german: &str| crate::english::say(english, german);
         let (title, body) = if call.name == "lumen_files_transfer" {
             (
-                format!("Datei von oder zu „{name}“ übertragen"),
-                crate::file_transfer::described(&call.arguments),
+                say("Dateiübertragung auf deinem Rechner erlauben?"),
+                crate::file_transfer::described(&call.arguments, english),
             )
         } else {
             (
-                format!("Befehl auf „{name}“ ausführen"),
+                say("Befehl auf deinem Rechner erlauben?"),
                 call.arguments["command"].clone(),
             )
         };
-        let plan = json!({"title":format!("{title}. Deine Erlaubnis gilt für alle weiteren Befehle dieses Auftrags und seine Dateiübertragungen dort."),
-            "body":body,"device":computer,"name":name});
+        let plan = json!({"title": title, "body": body, "code": true, "device": computer, "name": name,
+            "lines": [{"label": say("Rechner"), "text": name}],
+            "note": say("Niemand schaut zu, und Lumen hat Fremdes gelesen. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner."),
+            "notice": {"title": "Der Auftrag wartet auf deine Erlaubnis", "body": format!("Lumen möchte in diesem Auftrag Befehle auf „{name}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne deine Erlaubnis startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge.", until = "{until}")},
+            "outcome": {"allowed": "she allowed commands and file transfers on her computer for this run. Her yes started nothing: if a call of lumen_computer_run or lumen_files_transfer asked and has not run since, make that same call again now; no command or file transfer of this run asks again",
+                "declined": "she declined; nothing was started. Do not start a command on her computer and do not transfer a file to or from it in this run, and say that it was not done",
+                "expired": "no answer arrived within seven days; nothing was started. Do not start a command on her computer and do not transfer a file to or from it in this run, and say that it was not done"}});
         ask(call, receipt, &plan).await?;
     }
     Ok(Some(ASKED))
@@ -148,6 +179,17 @@ pub(crate) async fn ask(call: &mut ToolCall, receipt: Uuid, plan: &Value) -> Res
     request(&mut call.request, task, generation, receipt, plan).await
 }
 
+/// Whether the plan says everything the server reads of it later: the question, the Mitteilung and the three answers.
+fn complete(plan: &Value) -> bool {
+    let said = |text: &Value| text.as_str().is_some_and(|text| !text.is_empty());
+    said(&plan["title"])
+        && said(&plan["notice"]["title"])
+        && said(&plan["notice"]["body"])
+        && ["allowed", "declined", "expired"]
+            .iter()
+            .all(|answer| said(&plan["outcome"][answer]))
+}
+
 async fn request(
     tx: &mut RequestTransaction,
     task: Uuid,
@@ -155,11 +197,28 @@ async fn request(
     receipt: Uuid,
     plan: &Value,
 ) -> Result<(), ApiError> {
+    if !complete(plan) {
+        return Err(invalid());
+    }
     let count=sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1,decision_state='pending',decision_generation=$2,decision_expires=clock_timestamp()+make_interval(days=>$3) WHERE id=$4 AND task_id=$5 AND actor_id=lumen_uid() AND state='started' AND confirmation IS NULL")
         .bind(SqlJson(plan)).bind(generation).bind(crate::service_calls::RUN_WAITS_DAYS).bind(receipt).bind(task).execute(tx.connection()).await?.rows_affected();
     if count != 1 {
         return Err(CHANGED);
     }
+    Ok(())
+}
+
+/// Records on the receipt what her yes did (`effect`), for the page of the run: whoever carries a yes out says it.
+pub(crate) async fn effect(
+    tx: &mut RequestTransaction,
+    receipt: Uuid,
+    done: Value,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE assistant_tool_calls SET confirmation=confirmation||jsonb_build_object('effect',$2::jsonb) WHERE id=$1 AND actor_id=lumen_uid()")
+        .bind(receipt)
+        .bind(SqlJson(done))
+        .execute(tx.connection())
+        .await?;
     Ok(())
 }
 
@@ -169,11 +228,40 @@ pub(crate) async fn pending(
     show_repeat: bool,
 ) -> Result<Vec<SqlJson<Value>>, ApiError> {
     // One at a time. For the computer one answer settles every request of the run, a message to a chat only itself.
+    // What she is shown is what the plan says (`title`, `body`, `lines`, `note`); `together` says that her yes may be
+    // given with the steps of the run, `code` that the body is a command; `chat` is read by the installed desktop (`desktop_backend.tool_card`).
     Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title',
         'body',CASE WHEN jsonb_exists(confirmation,'repeat') THEN c.arguments::text ELSE confirmation->>'body' END,
-        'device',confirmation->>'device','device_name',confirmation->>'name','chat',confirmation->>'chat') || CASE WHEN jsonb_exists(confirmation,'repeat') THEN jsonb_build_object('repeat',confirmation->>'repeat') ELSE '{}'::jsonb END
+        'lines',coalesce(confirmation->'lines','[]'::jsonb),'note',confirmation->>'note','together',coalesce((confirmation->>'together')::boolean,false),'code',coalesce((confirmation->>'code')::boolean,false),
+        'device',confirmation->>'device','device_name',confirmation->>'name','chat',confirmation->>'chat') || jsonb_strip_nulls(jsonb_build_object('renewed',confirmation->>'renewed')) || CASE WHEN jsonb_exists(confirmation,'repeat') THEN jsonb_build_object('repeat',confirmation->>'repeat') ELSE '{}'::jsonb END
         FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
         WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation AND ($2 OR NOT jsonb_exists(confirmation,'repeat')) ORDER BY c.created,c.id LIMIT 1").bind(task).bind(show_repeat).fetch_all(tx.connection()).await?)
+}
+
+/// The one step the chat window of a device may see and answer (`proposal_api::begin_step`): a plan that says `window`, of a
+/// run she asked in a chat. No command, file, service or other proposal.
+async fn window_step(tx: &mut RequestTransaction, task: Uuid, id: Uuid) -> Result<bool, ApiError> {
+    let says: Option<bool> = sqlx::query_scalar("SELECT coalesce((c.confirmation->>'window')::boolean,false) FROM assistant_tool_calls c JOIN chat_runs r ON r.task_id=c.task_id AND r.user_id=c.actor_id WHERE c.id=$1 AND c.task_id=$2 AND c.actor_id=lumen_uid()")
+        .bind(id)
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?;
+    Ok(says.unwrap_or(false))
+}
+
+/// The tool asks her again instead of carrying out her yes (`tool::carry`): `plan` is what she is shown now, in the place of
+/// the card she saw. Her answer is refused and the new card stays, so the run still waits.
+pub(crate) async fn ask_again(call: &mut ToolCall, plan: &Value) -> Result<(), ApiError> {
+    let receipt = call.yes().ok_or_else(invalid)?.receipt;
+    let (task, _) = call.run().ok_or(crate::access::Error::Scope)?;
+    sqlx::query("UPDATE assistant_tool_calls SET confirmation=$1 WHERE id=$2 AND task_id=$3 AND actor_id=lumen_uid()")
+        .bind(SqlJson(plan))
+        .bind(receipt)
+        .bind(task)
+        .execute(call.request.connection())
+        .await?;
+    call.asked_again();
+    Ok(())
 }
 
 pub(crate) async fn listing(
@@ -182,11 +270,19 @@ pub(crate) async fn listing(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = crate::proposal_api::begin(&db, &headers, &Method::GET).await?;
-    crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
+    let (mut tx, window) = crate::proposal_api::begin_step(&db, &headers, &Method::GET).await?;
+    if !window {
+        crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
+    }
     let show_repeat =
         uri.query() == Some("repeat=true") && tx.session.device == crate::access::Device::Browser;
-    let list = pending(&mut tx, task, show_repeat).await?;
+    let mut list = pending(&mut tx, task, show_repeat).await?;
+    if window
+        && let Some(id) = list.first().and_then(|r| r.0["id"].as_str())
+        && !window_step(&mut tx, task, id.parse().map_err(|_| invalid())?).await?
+    {
+        list.clear();
+    }
     if let Some(row) = list.first().filter(|r| r.0["repeat"].is_string()) {
         let current:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval'")
             .bind(task).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
@@ -212,13 +308,22 @@ pub(crate) async fn reply(
     uri: Uri,
     Json(answer): Json<Answer>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = crate::task_approvals::receiver(
-        &db,
-        &headers,
-        &Method::POST,
-        uri.path().starts_with("/bridge/"),
-    )
-    .await?;
+    let (mut tx, window) = if uri.path().starts_with("/bridge/") {
+        let tx = crate::task_approvals::receiver(&db, &headers, &Method::POST, true).await?;
+        (tx, false)
+    } else {
+        let (mut tx, window) =
+            crate::proposal_api::begin_step(&db, &headers, &Method::POST).await?;
+        // Her yes is hers, also here (`task_approvals::receiver`).
+        crate::task_approvals::needs_key(&mut tx).await?;
+        (tx, window)
+    };
+    if window && !window_step(&mut tx, task, id).await? {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diesen Schritt erlaubst du in Lumen, nicht in diesem Fenster.",
+        ));
+    }
     // A paired desktop locks its own row for each of its requests and then reads her tasks, or answers this very
     // request. Every answer takes the row of the asked desktop first, before `result_area` shares the task, or the
     // two (or two answers) wait for each other. The recorded preview that names the desktop never changes.
@@ -233,10 +338,12 @@ pub(crate) async fn reply(
             .await?;
         tx.actor_role().await?;
     }
-    crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
+    if !window {
+        crate::task_read::result_area(&mut tx, task, db.origin(), "tasks").await?;
+    }
     // Both replies can hold a shared lock on the task here. A second reply must not
     // wait on the receipt while the first one needs the task exclusively to resume.
-    let (plan,generation,name):(SqlJson<Value>,i32,String)=sqlx::query_as("SELECT confirmation,decision_generation,name FROM assistant_tool_calls WHERE id=$1 AND task_id=$2 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() FOR UPDATE SKIP LOCKED")
+    let (plan,generation,name,arguments):(SqlJson<Value>,i32,String,SqlJson<Value>)=sqlx::query_as("SELECT confirmation,decision_generation,name,arguments FROM assistant_tool_calls WHERE id=$1 AND task_id=$2 AND actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() FOR UPDATE SKIP LOCKED")
         .bind(id).bind(task).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
     let row:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND state='waiting_approval' AND generation=$2 FOR UPDATE")
         .bind(task).bind(generation).fetch_optional(tx.connection()).await?.ok_or(CHANGED)?;
@@ -250,15 +357,33 @@ pub(crate) async fn reply(
     let outcome = if answer.allow {
         let source =
             crate::access::confirmation_authority(&mut tx, task, generation, &name).await?;
-        if let Some(chat) = plan.0["chat"].as_str() {
-            // Exactly the text she was shown, sent with her yes.
-            let chat = chat.parse().map_err(|_| invalid())?;
-            let text = plan.0["body"].as_str().ok_or_else(invalid)?;
-            crate::chat::deliver(&mut tx, chat, text, id).await?;
-        } else if repeat.is_none() {
-            let target = serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
-            crate::ops_tools::permitted_target(&source, target)?;
-            crate::ops_tools::permitted_target(&tx.session, target)?;
+        if repeat.is_none() {
+            if crate::tool_contract::runs_on_yes(&name) {
+                // Her yes is the call itself, made once more as the tool with what she saw, in this answer: what it
+                // refuses leaves the card open, and a card it asks again is kept as it wrote it.
+                let yes = Yes {
+                    plan: plan.0.clone(),
+                    receipt: id,
+                    renewed: answer.renewed.clone(),
+                };
+                let mut call =
+                    ToolCall::on_yes(tx, name.clone(), arguments.0, (task, generation), yes)
+                        .await?;
+                let made = crate::tool::carry(&db, &mut call).await;
+                let again = call.was_asked_again();
+                tx = call.into_request();
+                if let Err(error) = made {
+                    if again {
+                        tx.commit().await?;
+                    }
+                    return Err(error);
+                }
+            } else {
+                let target =
+                    serde_json::from_value(plan.0["device"].clone()).map_err(|_| invalid())?;
+                crate::ops_tools::permitted_target(&source, target)?;
+                crate::ops_tools::permitted_target(&tx.session, target)?;
+            }
         }
         // The stored word of a yes (migration 272).
         "queued"
@@ -306,4 +431,24 @@ pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {
         tx.commit().await?;
     }
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_says_the_question_the_notice_and_the_three_answers() {
+        let plan = json!({"title":"Q?","notice":{"title":"T","body":"B"},
+            "outcome":{"allowed":"a","declined":"d","expired":"e"}});
+        assert!(complete(&plan));
+        for gap in [
+            json!({"title":"Q?","notice":{"title":"T","body":"B"},"outcome":{"allowed":"a","declined":"d"}}),
+            json!({"title":"Q?","notice":{"title":"T"},"outcome":plan["outcome"]}),
+            json!({"title":"Q?","notice":{"title":"T","body":""},"outcome":plan["outcome"]}),
+            json!({"notice":plan["notice"],"outcome":plan["outcome"]}),
+        ] {
+            assert!(!complete(&gap), "{gap}");
+        }
+    }
 }

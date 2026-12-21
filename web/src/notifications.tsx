@@ -8,16 +8,17 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { Answer } from "./answer";
+import { InChat } from "./chat-links";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string; source_key?:string|null;
-  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
-export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'|'chat'; id:string; item_id?:string;item_ref?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
+  created:string; updated?:string; kind?:string; /** Of a reminder: the key it was made under, which names it in "In Chat & Meet". */ reminder_key?:string|null; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
+export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'inbox_draft'|'calendar_event'|'inbox_task'|'infrastructure'|'routine'|'act'|'chat'; id:string; item_id?:string;item_ref?:string;meeting?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number;
   // A Mitteilung of a Bestand someone shares with the person: whose it is.
   owner?:string };
 // What the server words itself, told apart by the key it gave the notice. What the person or the model wrote stays.
-const ownTitle=/^(infrastructure|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|wake\.)/;
+const ownTitle=/^(infrastructure|inbox-send:|inbox:(?!mail:)|meeting:|chat:|code-approval:|server-update:|task-approval:|task-problem:|routine\.schedule:|wake\.|act:)/;
 const ownBody=/^(infrastructure|inbox-send:|inbox:(notice-problem|reply):|code-approval:|server-update:|task-approval:|task-problem:|task-result:|routine\.schedule:|wake\.|act:)/;
-const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')||/^Zurückgenommen: /.test(row.title)&&row.source_key?.startsWith('act:')?tr(row.title):row.title;
+const titleSaid=(row:Notice)=>ownTitle.test(row.source_key??'')||['Neue Nachricht','Dein Auftrag'].includes(row.title)&&/^(inbox|task-result):/.test(row.source_key??'')?tr(row.title):row.title;
 // A chat's or meeting's body is „Von <name>“: too short for a pattern, so only its word is translated.
 const bodySaid=(row:Notice)=>/^(chat|meeting):/.test(row.source_key??'')?row.body.replace(/^Von(?= )/,()=>tr('Von')):ownBody.test(row.source_key??'')?tr(row.body):row.body;
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
@@ -63,9 +64,9 @@ export type NotificationActions = {
   canReply:()=>boolean; replied:(id:string)=>Promise<void>;
   openTask:(id:string)=>Promise<void>; discuss:(draft:NoticeDraft)=>Promise<boolean>; openOrigin:(origin:NoticeOrigin,noticeId:number)=>Promise<void>;
 };
-export function Notifications({ openTask, discuss, openOrigin, canReply, replied, today=false, showAll }: NotificationActions & {today?:boolean;showAll?:()=>void}) {
+export function Notifications({ openTask, discuss, openOrigin, canReply, replied, today=false, showAll, view }: NotificationActions & {today?:boolean;showAll?:()=>void;view?:string}) {
   const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<string|null>(null),
-    [error,setError]=useState(''),[busy,setBusy]=useState(true),[loaded,setLoaded]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState(today?'proactive':'open');
+    [error,setError]=useState(''),[busy,setBusy]=useState(true),[loaded,setLoaded]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState(today?'proactive':view??'open');
   const generation=useRef(0),mutating=useRef(false),replyIntent=useRef({signature:'',key:''});
   const [answer,setAnswer]=useState<{id:number;text:string;revision:number}|null>(null),[decision,setDecision]=useState<Notice|null>(null);
   function changed(fresh:Notice){setItems(old=>[fresh,...old.filter(item=>item.id!==fresh.id)]);}
@@ -96,8 +97,8 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
       } catch(e) {mutating.current=false;await load();throw e;}
     });
   }
-  async function talk(row:Notice) {
-    await run(async()=>{await discuss(await api<NoticeDraft>('/notifications/'+row.id+'/context'));});
+  async function talk(row:Notice,question='') {
+    await run(async()=>{const draft=await api<NoticeDraft>('/notifications/'+row.id+'/context');await discuss(question?{...draft,prompt:draft.prompt+'\n\n'+question}:draft);});
   }
   async function open(row:Notice) {
     if(row.origin?.kind==='service_call'){setDecision(row);return;}
@@ -146,10 +147,12 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
             <button aria-label={tr(row.archived?'Wiederherstellen':'Meldung schließen')} disabled={busy} onClick={()=>void change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button>
           </div>
           <h2>{titleSaid(row)}</h2>{row.body&&<Answer text={bodySaid(row)}/>}{row.source_current===false&&<p className="muted">{tr("Die ursprünglichen Inhalte werden nicht mehr angezeigt.")}</p>}
+          {row.kind==='reminder'&&row.reminder_key&&<InChat closed share={false} kind="reminder" id={row.reminder_key} title={row.title}/>}
           <div className="notification-actions">
             {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}
             {row.kind!=='question'&&<button className="secondary" disabled={busy||row.source_current===false} onClick={()=>void talk(row)}><MessageCircle size={17}/>{tr('Mit Lumen besprechen')}</button>}
+            {row.kind!=='question'&&<button className="secondary" disabled={busy||row.source_current===false} onClick={()=>void talk(row,tr('Warum zeigst du mir das?'))}>{tr('Warum?')}</button>}
             {!row.archived&&row.kind!=='decision'&&<button className="secondary" disabled={busy||row.source_current===false} onClick={()=>void change(row,{resolved:!row.resolved})}><CircleCheck size={17}/>{tr(row.resolved?'Wieder öffnen':'Erledigen')}</button>}
           </div>
           {answer?.id===row.id&&<form className="notification-reply" onSubmit={e=>{e.preventDefault();void reply(row);}}>

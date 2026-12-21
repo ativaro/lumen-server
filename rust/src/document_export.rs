@@ -368,10 +368,16 @@ async fn export(
     Ok(json!({"file":file,"report":output.report}))
 }
 
+/// `POST /api/drive/documents/export`: "Abbrechen" of the page ends this request, and a file that was cancelled must not
+/// appear (`telemetry::with_the_page`).
 pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(create_run(db, request)).await
+}
+
+async fn create_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
     let headers = request.headers().clone();
     db.begin(&headers, &Method::POST, Scope::Area("drive"))
         .await?
@@ -386,6 +392,50 @@ pub(crate) async fn create(
     Ok(Json(
         export(&db, Proof::Http(headers), plan, operation).await?,
     ))
+}
+
+/// The export of a run, in its own process (`run`) or, on her yes to a held one, in the process of her answer
+/// (`acts_tool`). After foreign content a watched run exports only with her yes (`acts::hold`).
+pub(crate) async fn tool(
+    db: &Database,
+    mut call: ToolCall,
+    operation: Option<Uuid>,
+    invocation: Vec<u8>,
+) -> Result<Value, ApiError> {
+    if call.name != "lumen_drive_pdf_export" {
+        return Err(invalid());
+    }
+    if let Some(held) = crate::acts::hold(db, &mut call, operation).await? {
+        call.finish().await?;
+        return Ok(held);
+    }
+    let arguments = call.arguments.clone();
+    let object = arguments.as_object().ok_or_else(invalid)?;
+    if object.len() != 1 || !object.contains_key("plan") {
+        return Err(invalid());
+    }
+    let mut plan: Plan =
+        serde_json::from_value(arguments["plan"].clone()).map_err(|_| invalid())?;
+    if plan.operation_id.is_some() {
+        return Err(invalid());
+    }
+    plan.validate()?;
+    call.finish().await?;
+    let mut value = export(
+        db,
+        Proof::Tool {
+            invocation,
+            arguments,
+        },
+        plan,
+        operation.ok_or_else(invalid)?,
+    )
+    .await?;
+    value["open_url"] = json!(format!(
+        "/?app=reader&file={}",
+        value["file"]["id"].as_str().unwrap_or("")
+    ));
+    Ok(value)
 }
 
 pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -415,39 +465,9 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?;
         let (call, operation) = crate::tool::authorize(&db, &invocation).await?;
-        if call.name != "lumen_drive_pdf_export" {
-            return Err(invalid());
-        }
-        let arguments = call.arguments.clone();
-        let object = arguments.as_object().ok_or_else(invalid)?;
-        if object.len() != 1 || !object.contains_key("plan") {
-            return Err(invalid());
-        }
-        let mut plan: Plan =
-            serde_json::from_value(arguments["plan"].clone()).map_err(|_| invalid())?;
-        if plan.operation_id.is_some() {
-            return Err(invalid());
-        }
-        plan.validate()?;
-        call.finish().await?;
-        let value = export(
-            &db,
-            Proof::Tool {
-                invocation,
-                arguments,
-            },
-            plan,
-            operation.ok_or_else(invalid)?,
-        )
-        .await;
+        let value = tool(&db, call, operation, invocation).await;
         db.close().await;
-        value.map(|mut v| {
-            v["open_url"] = json!(format!(
-                "/?app=reader&file={}",
-                v["file"]["id"].as_str().unwrap_or("")
-            ));
-            v
-        })
+        value
     }
     .await;
     let reply = match result {

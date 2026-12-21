@@ -35,6 +35,16 @@ async page => {
  await page.evaluate(()=>window.activityFixture.select('third'));
  await activity.getByText('Use a skill',{exact:false}).first().waitFor();
  assert((await activity.innerText()).includes('Preparing tool call')&&(await activity.innerText()).includes('Preparing: 1'),'English queued activity remains translated after a task switch');
+ // What the server says a tool is called is what is shown, in both languages: never the name of the tool.
+ await page.evaluate(()=>window.activityFixture.select('unnamed'));
+ await activity.getByText('Read mail',{exact:true}).first().waitFor();
+ assert((await activity.innerText()).includes('Find weather places'),'English label of a tool that had no name');
+ assert(!/lumen_/.test(await page.locator('main').innerText()),'No tool name in the English activity list');
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
+ await activity.getByText('Mail lesen',{exact:true}).first().waitFor();
+ assert((await activity.innerText()).includes('Wetterorte suchen')&&(await activity.innerText()).includes('Serverwerkzeug'),'German label of a tool that had no name, and the word for one the server no longer has');
+ assert(!/lumen_/.test(await page.locator('main').innerText()),'No tool name in the German activity list');
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
  await page.evaluate(()=>window.activityFixture.select('evidence'));
  await activity.getByText('Executed: 1',{exact:false}).first().waitFor();
  assert((await activity.innerText()).includes('Outcome uncertain: 1'),'Interrupted remote outcome remains explicitly uncertain');
@@ -42,6 +52,15 @@ async page => {
  await activity.locator('.tool-evidence summary').first().click();
  assert((await activity.innerText()).includes('Server receipt')&&(await activity.innerText()).includes('Tool completed'),'Server evidence is discoverable without showing tool contents');
  assert(await activity.locator('time').count()===1,'Only actual server timestamps are displayed');
+ // A call that only held a change counts by what became of the change, not by its own receipt.
+ await page.evaluate(()=>window.activityFixture.select('held'));
+ await activity.getByText('Waiting for permission: 1',{exact:false}).first().waitFor();
+ const said=label=>activity.locator('li',{has:page.locator('strong',{hasText:label})}).first().locator('small').first().innerText();
+ assert(await said('Create note')==='Waiting for permission: 1','A change that waits for her yes is not counted as executed');
+ assert(await said('Create reminder')==='Executed: 1','A change she allowed is executed');
+ assert(await said('Create task')==='Declined: 1','A change she declined is neither executed nor failed');
+ assert(await said('Change project')==='Failed: 1','A change that failed is a failure');
+ assert(await said('Search notes and projects')==='Executed: 1','A call that held nothing counts as before');
  await page.setViewportSize({width:390,height:844});
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Work steps fit a narrow mobile viewport');
  await page.screenshot({path:'output/playwright/tool-activity/evidence-mobile.png',fullPage:true});

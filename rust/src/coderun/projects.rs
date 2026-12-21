@@ -1541,11 +1541,14 @@ impl Archive {
                 .collect::<Outcome<Vec<_>>>()?;
             messages.push(json!({"info":info,"parts":parts}));
         }
-        if one.is_some() {
-            messages.pop().ok_or_else(unavailable)
+        let mut messages = if one.is_some() {
+            messages.pop().ok_or_else(unavailable)?
         } else {
-            Ok(Value::Array(messages))
-        }
+            Value::Array(messages)
+        };
+        // Each tool part says what the person calls its tool (`tool_contract::label`).
+        crate::tool_contract::label_parts(&mut messages);
+        Ok(messages)
     }
 }
 
@@ -1588,7 +1591,8 @@ mod archive_tests {
          ('msg_other','{}',2,'ses_other');
          INSERT INTO part VALUES ('prt_b','{\"type\":\"file\"}','ses_test','msg_a'),
          ('prt_a','{\"type\":\"text\"}','ses_test','msg_a'),
-         ('prt_c','{\"type\":\"tool\",\"state\":{\"status\":\"completed\"}}','ses_test','msg_b'),
+         ('prt_c','{\"type\":\"tool\",\"tool\":\"read\",\"state\":{\"status\":\"completed\"}}','ses_test','msg_b'),
+         ('prt_d','{\"type\":\"tool\",\"tool\":\"lumen_lumen_notes_search\",\"state\":{\"status\":\"completed\"}}','ses_test','msg_b'),
          ('prt_extra','{}','ses_other','msg_b');",
         )
         .execute(&mut conn)
@@ -1609,8 +1613,13 @@ mod archive_tests {
         let last = archive.messages(None, None, 1).await.unwrap();
         assert_eq!(last[0]["info"]["id"], "msg_b");
         assert!(last[0]["info"]["time"].get("completed").is_none());
-        assert_eq!(last[0]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(last[0]["parts"].as_array().unwrap().len(), 2);
         assert_eq!(last[0]["parts"][0]["state"]["status"], "completed");
+        // The tool part says what the person calls its tool: no page of the web keeps a table of names.
+        assert_eq!(last[0]["parts"][0]["label"], "Datei lesen");
+        // The engine names Lumen's own tools with the key of its connection before their name (`lumen_` + `lumen_notes_search`).
+        assert_eq!(last[0]["parts"][1]["tool"], "lumen_lumen_notes_search");
+        assert_eq!(last[0]["parts"][1]["label"], "Notizen und Projekte suchen");
         let first = archive.messages(None, Some("msg_b"), 1).await.unwrap();
         assert_eq!(first[0]["parts"][0]["id"], "prt_a");
         assert_eq!(first[0]["parts"][1]["messageID"], "msg_a");

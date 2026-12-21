@@ -8,7 +8,10 @@ use axum::http::StatusCode;
 use lumen_engine::SessionSnapshot;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use uuid::Uuid;
 pub(crate) const INVALID: ApiError = ApiError(
     StatusCode::CONFLICT,
@@ -33,10 +36,15 @@ pub(crate) struct History {
 }
 
 pub(crate) async fn lock(tx: &mut RequestTransaction, entry: Uuid) -> Result<()> {
+    lock_existing(tx, entry).await?.then_some(()).ok_or(INVALID)
+}
+
+/// Missing or archived projects cannot be woken. A competing lock remains a
+/// transient database error and must not cause the clock to pause the wake.
+pub(crate) async fn lock_existing(tx: &mut RequestTransaction, entry: Uuid) -> Result<bool> {
     let held:Option<Uuid>=sqlx::query_scalar("SELECT id FROM code_library WHERE id=$1 AND owner_id=lumen_uid() AND kind='code' AND NOT archived FOR UPDATE NOWAIT")
         .bind(entry).fetch_optional(tx.connection()).await?;
-    held.ok_or(INVALID)?;
-    Ok(())
+    Ok(held.is_some())
 }
 
 pub(super) async fn count(tx: &mut RequestTransaction, entry: Uuid, session: &str) -> Result<i64> {
@@ -73,12 +81,87 @@ fn project_materials(row: &mut serde_json::Value, prompts: &HashMap<String, Stri
     Ok(())
 }
 
+pub(crate) fn prompt_id(task: Uuid, generation: i32) -> String {
+    let id = if generation == 1 {
+        task
+    } else {
+        Uuid::new_v5(&task, &generation.to_be_bytes())
+    };
+    format!("msg_{}", id.simple())
+}
+
+/// Only for presenting already authorized rows. The immutable Code record, not
+/// a prompt or a routine that can expire, identifies the automatic turn.
+async fn wake_ids(tx: &mut RequestTransaction, ids: &[Uuid]) -> Result<HashSet<Uuid>> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT n.task_id, coalesce(n.owner_id=lumen_uid() AND n.owner_id=t.actor_id
+           AND n.wake_origin->>'occurrence'=t.idempotency_key AND EXISTS (
+             SELECT FROM code_native_turns s WHERE s.task_id=(n.wake_origin->>'source')::uuid
+               AND (s.owner_id,s.entry_id,s.session_id)=(n.owner_id,n.entry_id,n.session_id)),false)
+         FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
+         WHERE n.task_id=ANY($1) AND n.wake_origin IS NOT NULL",
+    )
+    .bind(ids)
+    .fetch_all(tx.connection())
+    .await?;
+    rows.into_iter()
+        .map(|(id, valid)| valid.then_some(id).ok_or(INVALID))
+        .collect()
+}
+
+/// Project a whole page, including any embedded history, in one batch. Never
+/// persist the display form or pass it back into a model session.
+pub(crate) async fn present_turns(
+    tx: &mut RequestTransaction,
+    rows: Vec<&mut serde_json::Value>,
+) -> Result<()> {
+    let mut prompts = Vec::new();
+    for row in rows {
+        let Some(fields) = row.as_object_mut() else {
+            continue;
+        };
+        fields.remove("woken");
+        if let Some(id) = fields
+            .get("id")
+            .and_then(|x| x.as_str())
+            .and_then(|id| id.parse().ok())
+        {
+            prompts.push((id, fields));
+        }
+    }
+    let ids: Vec<Uuid> = prompts.iter().map(|(id, _)| *id).collect();
+    let wakes = wake_ids(tx, &ids).await?;
+    for (id, fields) in prompts {
+        if wakes.contains(&id) {
+            fields.insert("woken".into(), serde_json::json!(true));
+            fields.insert("prompt".into(), serde_json::json!(""));
+        }
+    }
+    Ok(())
+}
+
 impl History {
+    pub(super) async fn wake_messages(
+        &self,
+        tx: &mut RequestTransaction,
+    ) -> Result<HashSet<String>> {
+        let ids: Vec<_> = self.published.values().map(|t| t.id).collect();
+        Ok(wake_ids(tx, &ids)
+            .await?
+            .into_iter()
+            .map(|id| prompt_id(id, 1))
+            .collect())
+    }
+
     pub(super) fn page(
         &self,
         one: Option<&str>,
         before: Option<&str>,
         limit: usize,
+        wakes: HashSet<String>,
     ) -> Result<serde_json::Value> {
         let (_, saved) = self.restore()?;
         let rows = match saved {
@@ -88,6 +171,44 @@ impl History {
         let serde_json::Value::Array(mut items) = rows else {
             return Err(INVALID);
         };
+        // Keep internal exchanges in the sealed session for the engine only. Apply
+        // the projection before pagination and before resolving individual ids.
+        let mut parents = HashMap::new();
+        for turn in self.published.values().filter(|t| t.generation > 1) {
+            let first = prompt_id(turn.id, 1);
+            for n in 1..=turn.generation {
+                parents.insert(prompt_id(turn.id, n), (first.clone(), n == turn.generation));
+            }
+        }
+        items.retain_mut(|row| {
+            let info = &mut row["info"];
+            if let Some(fields) = info.as_object_mut() {
+                fields.remove("woken");
+            }
+            if info["role"] == "user" {
+                if info["id"].as_str().is_some_and(|id| wakes.contains(id)) {
+                    info["woken"] = serde_json::json!(true);
+                    row["parts"] = serde_json::json!([]);
+                    return true;
+                }
+                return info["id"]
+                    .as_str()
+                    .and_then(|id| parents.get(id))
+                    .is_none_or(|(first, _)| info["id"] == *first);
+            }
+            if let Some((first, last)) = info["parentID"].as_str().and_then(|id| parents.get(id)) {
+                info["parentID"] = serde_json::json!(first);
+                if !last {
+                    // Keep the original tool receipts at their original ids; only the
+                    // private wait text and the subsequent internal prompt disappear.
+                    return row["parts"].as_array_mut().is_some_and(|parts| {
+                        parts.retain(|part| part["type"] == "tool");
+                        !parts.is_empty()
+                    });
+                }
+            }
+            true
+        });
         let locate = |id: &str| {
             items
                 .iter()
@@ -100,6 +221,7 @@ impl History {
         if let Some(id) = one {
             let mut item = items.remove(locate(id)?);
             project_materials(&mut item, &self.material_prompts)?;
+            crate::tool_contract::label_parts(&mut item);
             return Ok(item);
         }
         if let Some(id) = before {
@@ -109,7 +231,10 @@ impl History {
         for item in &mut page {
             project_materials(item, &self.material_prompts)?;
         }
-        Ok(serde_json::Value::Array(page))
+        let mut page = serde_json::Value::Array(page);
+        // Each tool part says what the person calls its tool (`tool_contract::label`).
+        crate::tool_contract::label_parts(&mut page);
+        Ok(page)
     }
     pub(crate) async fn load(
         tx: &mut RequestTransaction,
@@ -128,7 +253,7 @@ impl History {
             "SELECT n.task_id,n.entry_project_id,n.contract_hash,t.state,t.generation,
             CASE WHEN $3::uuid IS NULL AND jsonb_array_length(t.attachments)>0
                  THEN t.prompt END AS material_prompt,
-            t.engine_trace->>'code_snapshot' AS reference,t.lease_until>clock_timestamp() AS live,
+            t.engine_trace->>'code_snapshot' AS reference,t.engine_trace->'code_wait' IS NOT NULL AS paused,t.lease_until>clock_timestamp() AS live,
             t.revision=2 AND t.lease_until IS NULL AND t.engine_session IS NULL
               AND EXISTS(SELECT 1 FROM outbox o WHERE o.task_id=t.id AND NOT o.queued) AS never_sent,
             EXISTS(SELECT 1 FROM outbox o JOIN tasks current_task ON current_task.id=$3
@@ -169,12 +294,21 @@ impl History {
                 }
                 result.current = Some(turn);
             } else {
+                // An abandoned sealed wait was never published. Only an explicit
+                // new turn can follow it, using the last confirmed snapshot.
+                if key.is_none()
+                    && row.try_get::<bool, _>("paused")?
+                    && matches!(state, Some("failed" | "cancelled"))
+                {
+                    continue;
+                }
                 // Match worker/clock.rs ordering only for still-undispatched follow-ups.
                 // A timestamp never establishes a committed predecessor.
                 if own.is_none()
                     && key.is_none()
-                    && generation == 1
+                    && (generation == 1 || row.try_get::<bool, _>("paused")?)
                     && (state == Some("queued")
+                        || (state == Some("waiting_approval") && row.try_get::<bool,_>("paused")?)
                         // Cancellation was the first transition and dispatch never committed.
                         // Only a reader may omit this turn. Never resume a cancelled predecessor.
                         || (state == Some("cancelled") && row.try_get::<bool, _>("never_sent")?)
@@ -226,7 +360,10 @@ impl History {
         ))
     }
     fn read(&self, write: Uuid) -> Result<(Uuid, SessionSnapshot)> {
-        let (dir, v) = self.version(self.published.get(&write).ok_or(INVALID)?, write)?;
+        self.read_turn(self.published.get(&write).ok_or(INVALID)?, write)
+    }
+    fn read_turn(&self, turn: &Turn, write: Uuid) -> Result<(Uuid, SessionSnapshot)> {
+        let (dir, v) = self.version(turn, write)?;
         if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return Err(INVALID);
         }
@@ -252,14 +389,52 @@ impl History {
             },
         ))
     }
-    pub(crate) fn stage(&self, previous: Uuid, snapshot: &SessionSnapshot) -> Result<Uuid> {
+    // Domain separation keeps a private wait from ever serving as a published turn.
+    fn paused(&self, binding: &serde_json::Value, offset: i32) -> Result<Turn> {
+        let mut turn = self.current.clone().ok_or(INVALID)?;
+        turn.generation -= offset;
+        if binding["generation"] != turn.generation || turn.generation < 1 {
+            return Err(INVALID);
+        }
+        let fields = (&binding["head"], &binding["model"], &binding["parts"]);
+        turn.policy = Sha256::new()
+            .chain_update(b"lumen-code-wait-v1")
+            .chain_update(turn.policy)
+            .chain_update(serde_json::to_vec(&fields).map_err(|_| INVALID)?)
+            .finalize()
+            .into();
+        Ok(turn)
+    }
+    pub(crate) fn resume(
+        &self,
+        previous: Uuid,
+        binding: &serde_json::Value,
+    ) -> Result<SessionSnapshot> {
+        let write =
+            Uuid::parse_str(binding["write"].as_str().ok_or(INVALID)?).map_err(|_| INVALID)?;
+        let (parent, snapshot) = self.read_turn(&self.paused(binding, 1)?, write)?;
+        if parent != previous {
+            return Err(INVALID);
+        }
+        Ok(snapshot)
+    }
+    pub(crate) fn stage(
+        &self,
+        previous: Uuid,
+        snapshot: &SessionSnapshot,
+        wait: Option<&serde_json::Value>,
+    ) -> Result<Uuid> {
         if previous.is_nil() != self.published.is_empty()
             || (!previous.is_nil() && !self.published.contains_key(&previous))
         {
             return Err(INVALID);
         }
         let id = Uuid::new_v4();
-        let (dir, v) = self.version(self.current.as_ref().ok_or(INVALID)?, id)?;
+        let paused = wait.map(|binding| self.paused(binding, 0)).transpose()?;
+        let (dir, v) = self.version(
+            paused.as_ref().or(self.current.as_ref()).ok_or(INVALID)?,
+            id,
+        )?;
         engine_process::private_dir(&dir)?;
         v.stage_bound(&dir, snapshot, previous.as_bytes())
             .map_err(|_| INVALID)?;
@@ -370,13 +545,13 @@ mod storage_tests {
             published: HashMap::new(),
             material_prompts: HashMap::new(),
         };
-        let first = h.stage(Uuid::nil(), &save("first")).ok().unwrap();
+        let first = h.stage(Uuid::nil(), &save("first"), None).ok().unwrap();
         // No commit. A staged object cannot promote itself.
         assert!(matches!(h.restore(),Ok((u,None)) if u.is_nil()));
         h.published.insert(first, h.current.take().unwrap());
         h.current = Some(make_turn());
-        let second = h.stage(first, &save("second")).ok().unwrap();
-        let fork = h.stage(first, &save("sibling")).ok().unwrap();
+        let second = h.stage(first, &save("second"), None).ok().unwrap();
+        let fork = h.stage(first, &save("sibling"), None).ok().unwrap();
         assert!(matches!(h.restore(),Ok((u,Some(s))) if u==first && s.info()["title"]=="first"));
         let turn = h.current.take().unwrap();
         h.published.insert(second, turn.clone());

@@ -138,7 +138,7 @@ export function ProjectSources(p:{
    <div className="lpn-chips" role="group" aria-label={tr('Nach Art filtern')}>{(['all',...order.filter(kind=>rows.some(row=>row.kind===kind))] as const).map(kind=>
     <button type="button" key={kind} aria-pressed={filter===kind} onClick={()=>setFilter(kind)}>{tr(kind==='all'?'Alle':kinds[kind].plural)} {kind==='all'?rows.length+plus:rows.filter(row=>row.kind===kind).length}</button>)}</div>
    <div className="lpn-reading"><span>{p.reading}</span><span className="lpn-chips"><button type="button" aria-pressed={p.selection===null&&!p.excluded.length} onClick={p.all}>{tr('Alle')}</button><button type="button" aria-pressed={p.selection?.length===0} onClick={p.none}>{tr('Keine')}</button></span></div>
-   {removed&&<div className="lpn-removed" role="status"><span>{tr('„{title}“ wurde entfernt.').replace('{title}',removed.title)}</span><button type="button" disabled={p.busy} onClick={()=>void undo()}>{tr('Rückgängig')}</button></div>}
+   {removed&&<div className="lpn-removed" role="status"><span>{tr('„{title}“ wurde entfernt.').replace('{title}',removed.title)}</span><button type="button" disabled={p.busy} onClick={()=>void undo()}>{tr('Zurücknehmen')}</button></div>}
    <ul className="lpn-source-list">{shown.map(row=>{const Icon=kinds[row.kind].icon;return <li key={row.key}><div className="lpn-source">
      <input type="checkbox" aria-label={tr('Lumen darf lesen')+': '+row.title} disabled={row.locked||p.loading} checked={row.on} onChange={()=>p.toggle(row.key)}/>
      <Icon size={20} aria-hidden="true"/>

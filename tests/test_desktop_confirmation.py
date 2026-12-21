@@ -12,6 +12,7 @@ import pytest
 
 import database
 import native_worker
+import tool_dispatch
 from accounts import no_quiet
 from database import connection
 from test_auth import account
@@ -19,7 +20,7 @@ from test_desktop_app_session import RENEW
 from test_desktop_seat import app_session, asked, bearer, listed, pair, send, task
 from test_paired_computer import pc, refused as barred, run, woken_by
 from test_project_collections import create
-from test_tool_rights import refused
+from test_tool_rights import notes
 
 MIGRATIONS = Path(__file__).parents[1] / "server/migrations"
 OVER = "Die Bestätigung dieses Geräts ist abgelaufen"
@@ -123,14 +124,25 @@ def test_one_click_in_her_browser_counts_again_without_disconnecting(isolated_da
     assert owner.post(path, json={}).status_code == 404
 
 
-def test_a_refused_changing_tool_names_the_lapsed_confirmation_and_the_click(isolated_database):
-    _, user = account()
+def test_a_change_of_a_conversation_without_a_current_confirmation_waits_for_her_yes(isolated_database):
+    """Nobody watches it, so the change follows the level of its area like that of any run nobody watches (`acts::hold`):
+    it is held for her yes. The reason and the click come with the rules the run reads (`acts::CONFIRMATION_EXPIRED`)."""
+    client, user = account()
     lapsed = native_worker.running_task(user, watched=False, device_confirmation_expired=True)
-    status, text = refused(lapsed, "lumen_notes_create", dict(title="Direkt", body="x"))
-    assert status == 403, text
-    for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "lumen_act", "ohne Rückfrage", "trennen muss sie nichts"):
-        assert part in text, (part, text)
-    assert "Verbindung wiederherstellen" not in text
+    held = tool_dispatch.invoke(lapsed, "lumen_notes_create", dict(title="Direkt", body="x"))
+    assert held["done"] is False and "setting for this area" in held["status"], held
+    assert notes(user, "Direkt") == 0
+    allowed = client.post(f"/api/acts/{held['act']}/decision", json=dict(allow=True))
+    assert allowed.status_code == 200 and allowed.json()["state"] == "done", allowed.text
+    assert notes(user, "Direkt") == 1
+
+
+def test_the_rules_of_a_run_nobody_watches_name_the_lapsed_confirmation_and_the_click():
+    text = (Path(__file__).parents[1] / "rust/src/acts.rs").read_text()
+    rule = next(line for line in text.splitlines() if line.startswith("pub(crate) const CONFIRMATION_EXPIRED"))
+    for part in ("30 Tage", "im Browser unter Geräte", "Für 30 Tage bestätigen", "ohne Rückfrage", "trennen muss sie nichts"):
+        assert part in rule, part
+    assert "Verbindung wiederherstellen" not in rule
 
 
 def running(credential, **extra):

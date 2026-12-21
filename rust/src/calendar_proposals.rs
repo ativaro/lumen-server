@@ -567,6 +567,18 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
         i32::try_from(revision).map_err(|_| invalid())?,
     )?;
     events::save(&mut tx, calendar, event, target.is_some()).await?;
+    // A new event Lumen proposed in a run about a message leads back to it from her yes on: the proposal is the call's
+    // own id, so its run is found by it.
+    if target.is_none()
+        && let Some(task) = sqlx::query_scalar::<_, Uuid>(
+            "SELECT task_id FROM assistant_tool_calls WHERE id=$1 AND actor_id=lumen_uid()",
+        )
+        .bind(id)
+        .fetch_optional(tx.connection())
+        .await?
+    {
+        crate::chat_links::made_in_run(&mut tx, task, "event", id).await?;
+    }
     sqlx::query("UPDATE calendar_proposals SET state='accepted' WHERE id=$1")
         .bind(id)
         .execute(tx.connection())

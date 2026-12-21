@@ -1,0 +1,43 @@
+---
+name: lumen-chat
+description: Write the minutes (Protokoll) of a meeting that ended in a Lumen Chat from what was said in it, when the person asks for them or a routine whose text names this skill does.
+---
+
+# Lumen: Protokoll einer Besprechung
+
+When a meeting ends, Lumen leaves a note in the chat. The minutes are your answer to that
+note. The person asks for them in a conversation ("write me the minutes"), or a routine on
+`meeting.ended` whose text names this skill does. This skill grants no access: it says how
+to use `lumen_chat_read` and `lumen_chat_write`.
+
+## Reading
+
+- A routine run has what was new below its text: `art` `meeting.ended`, `id` the chat and
+  `ab` / `bis` the number of the note. Asked by hand, take the chat she means and the
+  latest note of a meeting in it.
+- `lumen_chat_read` with that chat gives messages and what was said in meetings in one
+  order of numbers, 50 rows at a time (`before` gives the 50 before a number). A line said
+  in a meeting has `spoken: true`, `from` (who said it), `time`, `at` (`mm:ss` from the
+  first line of its meeting) and `text`. The note of an
+  ended meeting has `event: "meeting"` and its `number`. The note stands at the end of the
+  meeting; a sentence that was still on its way can stand after it.
+
+## Writing
+
+- The minutes have these parts: Entschieden (Decided), Offen (Open), Aufgaben je Name
+  (Tasks per name) and Zeiten [mm:ss] (Times). Write them in the person's language and
+  with the words of that language for the parts. Tasks stand under the name of who takes
+  them: the card in the chat offers each person "Meine Aufgaben anlegen" from them.
+- Times: put the time of the spoken line a point comes from behind it, as `[mm:ss]` in square
+  brackets: the `at` of that line (`[04:12]`); after an hour the minutes go on (`[75:30]`).
+  Take lines of this meeting only, not those of an earlier meeting. In the chat each
+  `[mm:ss]` is a button that opens the transcript at that line, so give the time of a line
+  that was said, and use square brackets with a colon for nothing else. Other devices show
+  it as written.
+
+## Sending
+
+- Send them with `lumen_chat_write`: `chat`, `text` as it should stand there (plain text,
+  complete by itself) and `answers_number` the number of the note. Only as the answer to
+  that note do they stand in the chat as minutes, and a guest who reads along does not see
+  them. Nothing is sent until the person allows exactly this text.

@@ -253,12 +253,12 @@ def test_a_check_reads_records_and_cannot_change_a_system(monkeypatch, peer, rus
     assert seen["state"]["systems"][0]["tools"] == seen["alias"]
     assert unrelated["id"].replace("-", "")[:12] not in seen["context"]
     # The run has its own tools and the ones every run has by the rights of its person (tests/test_tool_rights.py);
-    # a button of the app is a run nobody watches: it takes steps, and no house serves here.
+    # a button of the app is a run nobody watches: its changes follow the level of their area, and no house serves here.
     assert {"lumen_infrastructure_read", "lumen_infrastructure_record", "lumen_infrastructure_plan",
             "lumen_infrastructure_run", "lumen_infrastructure_propose", "lumen_infrastructure_inventory", "lumen_infrastructure_measure", "lumen_infrastructure_incident", "lumen_infrastructure_desired", "lumen_notes_read", "lumen_notes_create",
             "lumen_notes_propose_edit", "lumen_notes_search", "lumen_inbox_search",
             "lumen_web_search", "lumen_web_read", "lumen_wait", "lumen_conversation_read"} <= seen["names"]
-    assert "lumen_act" in seen["names"] and "lumen_house_read" not in seen["names"]
+    assert "lumen_house_read" not in seen["names"]
 
     # The guard: only what the service declared read-only reaches it.
     assert seen["unlisted"].status_code == 403
@@ -2336,6 +2336,11 @@ def test_a_plan_may_rest_on_no_page_and_says_so(monkeypatch, target, rust_server
     assert all(row["status"] == "proposed" and row["executed"] is False for row in (seen["none"], seen["unlisted"], seen["mixed"]))
     assert not list(place.iterdir())
     none, unlisted, mixed = (proposal(owner, seen[name]["id"]) for name in ("none", "unlisted", "mixed"))
+    task_url = "/api/tasks/" + str(task["id"])
+    detail = owner.get(task_url).raise_for_status().json()
+    assert set(detail["infrastructure_plans"]) == {none["id"], unlisted["id"], mixed["id"]}
+    assert not detail["waits_for_service"]
+    assert admin.get(task_url).status_code in (403, 404)
     assert none["sources"] == [] and [(row["free"], row["source"]) for row in none["steps"]] == [(True, "")] * 3
     assert unlisted["sources"] == [] and [row["source"] for row in unlisted["steps"] if row["free"]] == [""]
     assert [(row["free"], row["source"]) for row in mixed["steps"]] == [(True, ""), (True, page), (True, ""), (True, "")]
@@ -2344,6 +2349,8 @@ def test_a_plan_may_rest_on_no_page_and_says_so(monkeypatch, target, rust_server
     assert approve(owner, none["id"], plan="0" * 64).status_code == 409 and not list(place.iterdir())
     assert approve(owner, none["id"]).status_code == 200
     done = settled(owner, none["id"])
+    pending = owner.get(task_url).raise_for_status().json()["infrastructure_plans"]
+    assert none["id"] not in pending and set(pending) == {unlisted["id"], mixed["id"]}
     assert done["state"] == "completed" and [row["state"] for row in done["steps"]] == ["completed"] * 3 and [path.name for path in place.iterdir()] == ["keine"]
 
 

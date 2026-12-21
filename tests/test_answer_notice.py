@@ -19,7 +19,7 @@ from test_run_continuity import folder, keep
 from test_taskexec import run, submit
 from test_taskexec_code import project as project, turn as code_turn
 from test_taskexec_routine import due, run as run_routine, tell
-from test_taskexec_tools import call, value
+from test_taskexec_tools import NO_ANSWER, call, value
 from test_vault_remote_unlock import mobile
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -81,7 +81,28 @@ def test_the_answer_to_a_question_from_the_phone_is_told_there_once(api, choice,
     assert run(identity)["state"] == "completed" and len(notices(user)) == 1
     if choice == "immediate" and not quiet:
         # The local stand-in of Apple receives the hint, without a word of the question.
-        run_native("database_delivery_contract", user=user["id"], device=device, notice=notice["id"], case="accepted")
+        badge = phone.get("/api/notifications").json()["unread"]
+        run_native("database_delivery_contract", user=user["id"], device=device, notice=notice["id"], case="accepted", badge=badge)
+
+
+def test_a_run_that_ends_without_words_is_told_as_done_and_not_as_an_answer(api, monkeypatch, tmp_path):
+    """The run wrote and has nothing to add: it is done (`taskexec_engine::respond`), and no answer stands in the conversation, so the
+    hint does not say so. It says what the conversation says of the run, and what the person asked is still the title."""
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    _, user = account()
+    phone, _ = enrolled(api, user)
+
+    def respond(task, context, check, progress):
+        value(call(task["_native"], "lumen_notes_create", {"title": "Zettel", "body": "Gelegt"}, 2))
+        raise RuntimeError(NO_ANSWER)
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(phone, QUESTION, tools=True)
+    task = run(identity)
+    assert task["state"] == "completed" and task["result"] == "", task["error"]
+    (notice,) = notices(user)
+    assert (notice["title"], notice["body"], notice["kind"]) == (QUESTION, "Erledigt", "result")
+    assert notice["source_key"] == "task-result:" + identity
 
 
 def test_a_device_that_cannot_receive_hints_and_the_browser_are_told_nothing(api):

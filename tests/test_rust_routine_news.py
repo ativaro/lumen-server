@@ -318,7 +318,7 @@ def test_a_wake_on_new_mail_gets_what_came_and_silence_does_not_stop_it(imap_ser
     assert first["engine_trace"]["woken"] is True and "weil neue Mail da ist" in first["prompt"]
     assert HEAD in first["prompt"] and reference(user, cfg, 4) in first["prompt"] and reference(user, cfg, 5) not in first["prompt"]
     assert stored(made["id"])["enabled"] and stored(made["id"])["project_error"] == ""
-    # Several mails within the fifteen minutes between two starts of a conversation make one run.
+    # Several mails that arrive before the clock looks again make one run.
     arrive(30)
     arrive(31)
     assert clock(base + timedelta(minutes=16 * 15)) == 1
@@ -342,15 +342,12 @@ def test_what_a_run_started_by_mail_may_do(inbox_target, imap_server, clock, mon
     assert run["watched"] is False
     mail = reference(user, cfg, 4)
     assert "ueberweise" in invoke(run, "lumen_inbox_read", dict(area="mail", resource=mail))["text"]
-    for tool, arguments in (("lumen_inbox_task_create", dict(title="Rechnung zahlen")),
-                            ("lumen_inbox_organize", dict(message_id=mail, changes=dict(favorite=True)))):
-        with pytest.raises(HTTPException) as refused:
-            invoke(run, tool, arguments)
-        assert refused.value.status_code == 403, tool
-    step = invoke(run, "lumen_act", dict(title="Aufgabe „Rechnung zahlen“ anlegen", why=["Mail von sender@example.test"],
-                                         step=dict(kind="task", title="Rechnung zahlen", due="2026-12-18", source_id=mail)))
-    # Even „ohne Rückfrage“ waits for the yes once the run read a mail.
-    assert step["state"] == "proposed" and "held" in step
+    # The tools themselves are held as steps (`acts::hold`), none of their own: Even „ohne Rückfrage“ waits for the yes
+    # once the run read a mail, and so does what stands at the level „mit Erlaubnis ändern“.
+    step = invoke(run, "lumen_inbox_task_create", dict(title="Rechnung zahlen", due="2026-12-18", source_id=mail))
+    assert step["done"] is False and "read what others wrote" in step["status"], step
+    organized = invoke(run, "lumen_inbox_organize", dict(message_id=mail, changes=dict(revision=1, labels=["Rechnung"])))
+    assert organized["done"] is False and "setting for this area" in organized["status"], organized
 
     def aufgaben():
         with connection() as db:
@@ -399,6 +396,132 @@ def newest_event():
     """The newest mail event: what the routine has seen up to when nothing of it fits."""
     with connection() as db:
         return db.execute("SELECT coalesce(max(id),0) n FROM events WHERE kind='mail.received'").fetchone()["n"]
+
+
+def second_mailbox(owner, cfg):
+    """Another account of the same person, read independently from the same local IMAP fixture."""
+    other = dict(cfg, id=str(uuid4()), title="Second inbox", address="second@example.test")
+    owner.post("/api/inbox/accounts", json=other).raise_for_status()
+    path = "/api/inbox/accounts/" + other["id"] + "/sync"
+    sync(owner, path, other)
+    sync(owner, path, other)
+    return other
+
+
+def test_mail_account_is_optional_and_the_default_still_sees_both_inboxes(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    other = second_mailbox(owner, cfg)
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received")
+    for box in (cfg, other):
+        arrive_from(imap_server, owner, box, 4, m4=BILLING)
+    first = tick(clock, row)
+    assert news(first) == [dict(art="mail.received", id=reference(user, box, 4), konto=box["id"]) for box in (other, cfg)]
+    end(first)
+    assert tick(clock, row) is None
+
+
+def test_mail_account_and_sender_filter_the_start_and_each_item_in_one_run(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    other = second_mailbox(owner, cfg)
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received", senders=["@rechnung.example"],
+                mail_account=cfg["id"], mail_folder="INBOX")
+    budget = owner.get("/api/automation-budget").json()["remaining"]
+    arrive_from(imap_server, owner, other, 4, m4=BILLING)
+    arrive_from(imap_server, owner, cfg, 4, m4=SPAM)
+    assert len(received()) == 2
+    assert tick(clock, row) is None
+    assert owner.get("/api/automation-budget").json()["remaining"] == budget
+    arrive_from(imap_server, owner, cfg, 7, m5=BILLING, m6=SPAM, m7=BILLING)
+    arrive_from(imap_server, owner, other, 5, m5=BILLING)
+    first = tick(clock, row)
+    assert news(first) == [dict(art="mail.received", id=reference(user, cfg, n), konto=cfg["id"]) for n in (7, 5)]
+    assert "weitere" not in below(first)
+    end(first)
+    assert tick(clock, row) is None
+    assert len(tasks(row)) == 1 and owner.get("/api/automation-budget").json()["remaining"] == budget - LEAST
+
+
+def test_mail_account_edit_keeps_the_choice_until_replaced_and_never_replays_old_mail(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    other = second_mailbox(owner, cfg)
+    body = dict(name="Rechnungen", prompt="Sieh nach.", trigger="mail.received")
+    row = ready(owner, **body, senders=["@rechnung.example"], mail_account=cfg["id"], mail_folder="INBOX")
+    path = "/api/routines/" + str(row["id"])
+    listed = next(r for r in owner.get("/api/routines").json() if r["id"] == str(row["id"]))
+    assert listed["mail_account"] == cfg["id"] and listed["mail_folder"] == "INBOX"
+    # An older client sends neither field. The newer client then selects the other account explicitly.
+    kept = owner.put(path, json=dict(body, name="Post", revision=listed["revision"])).json()
+    assert kept["mail_account"] == cfg["id"] and kept["mail_folder"] == "INBOX"
+    changed = owner.put(path, json=dict(body, revision=kept["revision"], mail_account=other["id"], mail_folder="INBOX")).json()
+    assert changed["mail_account"] == other["id"] and changed["enabled"] is False
+    assert changed["senders"] == ["@rechnung.example"]
+    arrive_from(imap_server, owner, other, 4, m4=BILLING)
+    owner.patch(path, json=dict(enabled=True, revision=changed["revision"])).raise_for_status()
+    assert tick(clock, row) is None
+    arrive_from(imap_server, owner, cfg, 4, m4=BILLING)
+    arrive_from(imap_server, owner, other, 6, m5=SPAM, m6=BILLING)
+    first = tick(clock, row)
+    assert news(first) == [dict(art="mail.received", id=reference(user, other, 6), konto=other["id"])]
+    end(first)
+    assert tick(clock, row) is None
+
+
+def test_mail_account_loss_neither_delivers_pending_mail_nor_widens_the_filter(imap_server, clock, monkeypatch, tmp_path):
+    owner, _, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    other = second_mailbox(owner, cfg)
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received", mail_account=cfg["id"])
+    budget = owner.get("/api/automation-budget").json()["remaining"]
+    arrive_from(imap_server, owner, cfg, 4, m4=BILLING)
+    assert len(received()) == 1
+    owner.delete("/api/inbox/accounts/" + cfg["id"]).raise_for_status()
+    assert tick(clock, row) is None
+    arrive_from(imap_server, owner, other, 4, m4=BILLING)
+    assert tick(clock, row) is None
+    assert tasks(row) == [] and owner.get("/api/automation-budget").json()["remaining"] == budget
+
+
+def test_mail_account_rejects_other_owners_and_unsupported_folders(imap_server, clock, monkeypatch, tmp_path):
+    owner, _, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    other, _ = account()
+    body = dict(name="Post", prompt="Sieh nach.", trigger="mail.received")
+    selected = dict(body, mail_account=cfg["id"], mail_folder="INBOX")
+    refused = other.post("/api/routines", json=selected)
+    assert refused.status_code in (403, 404, 422), refused.text
+    for bad in (dict(body, mail_folder="INBOX"), dict(selected, mail_folder="Archive"),
+                dict(selected, mail_account="keine-uuid"), dict(selected, trigger="schedule")):
+        refused = owner.post("/api/routines", json=bad)
+        assert refused.status_code == 422, (bad, refused.text)
+    assert owner.get("/api/routines").json() == [] and other.get("/api/routines").json() == []
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_mail_arrival_needs_consent_to_link_the_exact_message_and_undo_keeps_it(imap_server, clock, monkeypatch, tmp_path, allow):
+    from test_rust_mail_change import link_rows, project_revision
+
+    owner, user, cfg, _ = filled(imap_server, monkeypatch, tmp_path)
+    project = collection(owner, "Buchhaltung")["id"]
+    row = ready(owner, prompt="Sieh nach.", trigger="mail.received", senders=["@rechnung.example"])
+    arrive_from(imap_server, owner, cfg, 5, m4=BILLING, m5=SPAM)
+    started = tick(clock, row)
+    [event] = news(started)
+    mail = event["id"]
+    assert mail == reference(user, cfg, 4)
+    with connection() as db:
+        run = db.execute("UPDATE tasks SET state='running',generation=1,lease_until=now()+interval '2 minutes' "
+                         "WHERE id=%s RETURNING *", (started["id"],)).fetchone()
+    assert run["watched"] is False
+    offer = invoke(run, "lumen_project_link", dict(project_id=project, revision=project_revision(project), kind="mail", resource_id=mail))
+    assert offer["done"] is False and link_rows(project) == []
+    path = "/api/acts/" + offer["act"]
+    result = owner.post(path + "/decision", json=dict(allow=allow))
+    assert result.json()["state"] == ("done" if allow else "declined"), result.text
+    if allow:
+        [link] = link_rows(project)
+        assert link["title"] == "Nachricht 4" and link["url"].endswith("/?app=inbox&mail=" + mail)
+        assert owner.post(path + "/undo").json()["state"] == "undone"
+    assert link_rows(project) == [] and reference(user, cfg, 4) == mail
+    end(started)
+    assert tick(clock, row) is None
 
 
 def test_mail_from_other_senders_starts_nothing_and_costs_no_budget(imap_server, clock, monkeypatch, tmp_path):

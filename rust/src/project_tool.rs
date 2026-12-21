@@ -221,8 +221,17 @@ pub(crate) async fn execute(
             let args: List =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             scope(call, None, false, origin).await?;
-            project_collections::list_values(&mut call.request, &args.query, args.offset, false)
-                .await
+            let mut answer = project_collections::list_values(
+                &mut call.request,
+                &args.query,
+                args.offset,
+                false,
+            )
+            .await?;
+            // It counts by content (`reads_foreign: "content"`): each row says it, the answer what one of them does.
+            crate::outflow::mark_projects(&mut call.request, &mut answer["items"]).await?;
+            answer["holds_foreign"] = json!(crate::outflow::delivered(&answer["items"]));
+            Ok(answer)
         }
         "lumen_project_read" => {
             let args: ReadProject =
@@ -231,7 +240,19 @@ pub(crate) async fn execute(
                 return Err(invalid());
             }
             scope(call, Some(args.project_id), true, origin).await?;
-            read_project(call, args.project_id, args.offset).await
+            let mut answer = read_project(call, args.project_id, args.offset).await?;
+            // It counts by content (`reads_foreign: "content"`): foreign unless all it shows is surely hers.
+            let own = crate::outflow::own_read(
+                &mut call.request,
+                &call.name,
+                &call.arguments,
+                &answer,
+                &[],
+                &Default::default(),
+            )
+            .await?;
+            answer["holds_foreign"] = json!(!own);
+            Ok(answer)
         }
         "lumen_project_create" => {
             let args: Create =
@@ -252,30 +273,94 @@ pub(crate) async fn execute(
                 return Err(invalid());
             }
             scope(call, Some(args.project_id), false, origin).await?;
-            crate::project_edit::apply(
+            // On her yes: the project as the steps before it on the card left it, and what it did not set out to change
+            // (a field that says what the project said where the card began) is what stands now.
+            let (revision, base) = crate::acts::chain(call, args.project_id, args.revision).await?;
+            let (mut title, mut notes, mut archived) = (args.title, args.notes, args.archived);
+            let was: Option<(String, String, bool)> = if call.allowed() {
+                sqlx::query_as("SELECT title,notes,archived FROM project_collections WHERE id=$1")
+                    .bind(args.project_id)
+                    .fetch_optional(call.request.connection())
+                    .await?
+            } else {
+                None
+            };
+            if let (Some(base), Some((now_title, now_notes, now_archived))) = (&base, &was) {
+                if title == base["title"].as_str().unwrap_or_default() {
+                    title.clone_from(now_title);
+                }
+                if notes == base["notes"].as_str().unwrap_or_default() {
+                    notes.clone_from(now_notes);
+                }
+                if archived == base["archived"].as_bool().unwrap_or_default() {
+                    archived = *now_archived;
+                }
+            }
+            let mut saved = crate::project_edit::apply(
                 &mut call.request,
                 args.project_id,
-                args.revision,
-                &args.title,
-                &args.notes,
-                args.archived,
+                revision,
+                &title,
+                &notes,
+                archived,
             )
-            .await
+            .await?;
+            if let Some((old_title, old_notes, old_archived)) = was {
+                crate::acts::way_back(true, &mut saved, |saved| {
+                    json!({"op":"project_update","project":args.project_id,"revision":saved["revision"],
+                        "before":{"title":old_title,"notes":old_notes,"archived":old_archived},
+                        "target":args.project_id,"from":revision,"to":saved["revision"]})
+                });
+            }
+            Ok(saved)
         }
         "lumen_project_link" | "lumen_project_unlink" => {
             let args: Link =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
             scope(call, Some(args.project_id), false, origin).await?;
-            crate::project_links::link(
+            let unlink = call.name == "lumen_project_unlink";
+            // What a mail stands as in a project is a web link under a name of its own (`project_links::link`).
+            let (kind, resource) = match args.kind.as_str() {
+                "mail" => (
+                    "url",
+                    Uuid::new_v5(&args.resource_id, args.project_id.as_bytes()),
+                ),
+                kind => (kind, args.resource_id),
+            };
+            // A link that was there is what the way back of its removal puts back.
+            let existed: bool = unlink
+                && call.allowed()
+                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind=$2 AND resource_id=$3)")
+                    .bind(args.project_id)
+                    .bind(kind)
+                    .bind(resource)
+                    .fetch_one(call.request.connection())
+                    .await?;
+            // On her yes: the project as the steps before it on the card left it.
+            let (revision, _) = crate::acts::chain(call, args.project_id, args.revision).await?;
+            let mut done = crate::project_links::link(
                 &mut call.request,
                 args.project_id,
                 &args.kind,
                 args.resource_id,
-                args.revision,
-                call.name == "lumen_project_unlink",
+                revision,
+                unlink,
                 origin,
             )
-            .await
+            .await?;
+            if existed {
+                crate::acts::way_back(call.allowed(), &mut done, |project| {
+                    json!({"op":"project_link","restore":true,"project":args.project_id,"resource_kind":kind,"resource_id":resource,"revision":project["revision"],
+                        "target":args.project_id,"from":revision,"to":project["revision"]})
+                });
+            } else if !unlink {
+                // What a link put into the project, the way back takes out again (a mail by the same name as it was put in).
+                crate::acts::way_back(call.allowed(), &mut done, |project| {
+                    json!({"op":"project_link","project":args.project_id,"resource_kind":args.kind,"resource_id":args.resource_id,"revision":project["revision"],
+                        "target":args.project_id,"from":revision,"to":project["revision"]})
+                });
+            }
+            Ok(done)
         }
         "lumen_project_resources" => {
             let args: Resources =
@@ -344,7 +429,16 @@ pub(crate) async fn execute(
                 return Err(invalid());
             }
             scope(call, Some(args.project_id), false, origin).await?;
-            crate::project_items::archive_item(
+            // What stood before is what the way back puts back.
+            let before: bool = sqlx::query_scalar(
+                "SELECT archived FROM project_items WHERE project_id=$1 AND id=$2",
+            )
+            .bind(args.project_id)
+            .bind(args.item_id)
+            .fetch_optional(call.request.connection())
+            .await?
+            .unwrap_or(false);
+            let mut done = crate::project_items::archive_item(
                 &mut call.request,
                 args.project_id,
                 args.item_id,
@@ -352,7 +446,13 @@ pub(crate) async fn execute(
                 args.archived,
                 true,
             )
-            .await
+            .await?;
+            crate::acts::way_back(
+                call.allowed(),
+                &mut done,
+                |task| json!({"op":"project_task","project":args.project_id,"item":args.item_id,"revision":task["revision"],"archived":before}),
+            );
+            Ok(done)
         }
         "lumen_project_task_actions" => {
             let args: ReadProject =
@@ -454,10 +554,25 @@ pub(crate) async fn execute(
                 },
             )
             .await?;
-            crate::project_tasks::values(&mut call.request, args.project_id, Some(id), None)
-                .await?
-                .pop()
-                .ok_or_else(invalid)
+            let mut made =
+                crate::project_tasks::values(&mut call.request, args.project_id, Some(id), None)
+                    .await?
+                    .pop()
+                    .ok_or_else(invalid)?;
+            // Making it moved the project on by one: the steps after it on the card count from there (`acts::chain`).
+            let to: i64 = if call.allowed() {
+                sqlx::query_scalar("SELECT revision::bigint FROM project_collections WHERE id=$1")
+                    .bind(args.project_id)
+                    .fetch_one(call.request.connection())
+                    .await?
+            } else {
+                0
+            };
+            crate::acts::way_back(call.allowed(), &mut made, |task| {
+                json!({"op":"project_task","project":args.project_id,"item":id,"revision":task["revision"],
+                    "target":args.project_id,"from":to - 1,"to":to,"made":{"kind":"project_task","id":id}})
+            });
+            Ok(made)
         }
         _ => Err(invalid()),
     }

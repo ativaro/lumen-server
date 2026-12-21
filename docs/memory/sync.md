@@ -20,7 +20,7 @@ des periodischen Lesespiegels. Er prüft ihn vor dem Absenden erneut und beginnt
 bei geändertem Bestand eine frische Engine-Sitzung, damit zurückgezogene Inhalte
 nicht aus alten Modellnachrichten wiederkehren. Nicht erreichbarer Server führt
 zu einer sichtbaren Meldung, keinem stillen lokalen Ersatz. Bestehende lokale
-Erinnerungen bleiben unverändert und nach bewusstem Trennen lokal nutzbar.
+Gedächtnis-Einträge bleiben unverändert und nach bewusstem Trennen lokal nutzbar.
 Explizit lokale Werkzeuge bleiben erreichbar und als solche beschrieben.
 „Server-Gedächtnis“ und Kontextquellen öffnen den gemeinsamen Servereditor.
 

@@ -821,9 +821,10 @@ pub(crate) async fn turns(
     let (mut tx, _) = r.authorized(true, false).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('session_id',n.session_id,'mode',n.mode,'id',t.id,'state',t.state,'created',t.created,'prompt',t.prompt,'model',t.model) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 ORDER BY n.created DESC LIMIT 51 OFFSET $2")
         .bind(id).bind(offset).fetch_all(tx.connection()).await?;
-    r.finish(tx).await?;
     let next = (rows.len() > 50).then_some(offset + 50);
-    let items: Vec<Value> = rows.into_iter().take(50).map(|r| r.0).collect();
+    let mut items: Vec<Value> = rows.into_iter().take(50).map(|r| r.0).collect();
+    history::present_turns(&mut tx, items.iter_mut().collect()).await?;
+    r.finish(tx).await?;
     Ok(Json(json!({"items":items,"next":next})))
 }
 
@@ -1107,7 +1108,6 @@ pub(crate) async fn start_turn(
         return Err(changed());
     }
     let (device, revision) = turn_principal(&mut tx).await?;
-    let owner = tx.session.id;
     main_session(&mut tx, id, &body.session_id).await?;
     materials(&mut tx, db.origin(), id, Some(&body.session_id), None).await?;
     if let Some(device) = device {
@@ -1128,17 +1128,7 @@ pub(crate) async fn start_turn(
                 // The earlier submission vanished between the two steps; send again.
                 return Err(changed());
             }
-            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("code-turn-user:{owner}"))
-                .execute(tx.connection())
-                .await?;
-            let parallel: i64 = sqlx::query_scalar("SELECT count(DISTINCT n.entry_id) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.owner_id=$1 AND n.entry_id<>$2 AND t.state IN ('queued','running','waiting_approval')")
-                .bind(owner).bind(id).fetch_one(tx.connection()).await?;
-            if parallel >= 4 {
-                return Err(conflict(
-                    "Es laufen bereits vier unabhängige Code-Projekte.",
-                ));
-            }
+            capacity(&mut tx, id).await?;
             let active: Vec<(String, String)> = sqlx::query_as("SELECT n.session_id,n.mode FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=$1 AND t.state IN ('queued','running','waiting_approval')")
                 .bind(id).fetch_all(tx.connection()).await?;
             if active
@@ -2134,6 +2124,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
                 publication = Some((sid.clone(), history::count(&mut tx, id, sid).await?));
             } else {
                 let history = history::History::load(&mut tx, id, sid, None).await?;
+                let wakes = history.wake_messages(&mut tx).await?;
                 let one = pieces.get(4).map(|s| s.to_string());
                 let limit = query
                     .get("limit")
@@ -2144,7 +2135,7 @@ async fn forward(db: Database, id: Uuid, path: String, request: Request) -> Resu
                 let before = query.get("before").cloned();
                 call.finish(tx).await?;
                 let page = tokio::task::spawn_blocking(move || {
-                    history.page(one.as_deref(), before.as_deref(), limit)
+                    history.page(one.as_deref(), before.as_deref(), limit, wakes)
                 })
                 .await
                 .map_err(|_| history::INVALID)??;
@@ -2407,6 +2398,27 @@ fn plain(failure: Failure) -> ApiError {
     }
 }
 
+/// User submissions and the clock compete under the same account lock.
+pub(crate) async fn capacity(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> std::result::Result<(), ApiError> {
+    let owner = tx.session.id;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("code-turn-user:{owner}"))
+        .execute(tx.connection())
+        .await?;
+    let parallel: i64 = sqlx::query_scalar("SELECT count(DISTINCT n.entry_id) FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.owner_id=$1 AND n.entry_id<>$2 AND t.state IN ('queued','running','waiting_approval')")
+                .bind(owner).bind(id).fetch_one(tx.connection()).await?;
+    if parallel >= 4 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Es laufen bereits vier unabhängige Code-Projekte.",
+        ));
+    }
+    Ok(())
+}
+
 /// taskexec: the running Code turn still owns its unarchived project.
 pub(crate) async fn turn_origin(
     tx: &mut RequestTransaction,
@@ -2418,7 +2430,10 @@ pub(crate) async fn turn_origin(
         .fetch_one(tx.connection())
         .await
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-    if !valid {
+    let bound:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM code_native_turns n JOIN code_native_projects p ON p.entry_id=n.entry_id
+        WHERE n.task_id=$1 AND n.entry_id=$2 AND (n.wake_origin IS NULL OR n.wake_origin->>'head'=p.head))")
+        .bind(task).bind(project).fetch_one(tx.connection()).await?;
+    if !valid || !bound {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Kein aktiver Code-Auftrag.",

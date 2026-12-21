@@ -1,18 +1,22 @@
 // Adapted from Pictus 9c532102 web/src/components/Lightbox.tsx:
 // identity-bound preview decoding, bounded adjacent preloads, rotation and pointer swipe.
 // Lumen owns the selected photo, authorized URLs and mutations; the dialog is native.
+// Chat shows a picture of a message in it: one picture, without details.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Camera, ChevronLeft, ChevronRight, Info, RotateCcw, RotateCw, X } from "lucide-react";
 import { tr } from "./i18n";
 import { InChat } from "./chat-links";
 import type { Photo } from "./photos";
 import PhotoPlayback from "./photo-playback";
+import "./photos.css";
 
-export default function PhotoLightbox({ photo, list, source, select, close, details, actions, loading, hasMore, more }: {
+export default function PhotoLightbox({ photo, list, source, select, close, details, actions, loading, hasMore, more, label = tr("Photos – Bildansicht"), closeLabel = tr("Foto schließen") }: {
   photo: Photo; list: Photo[]; source: (photo: Photo, kind: string) => string;
-  select: (photo: Photo) => void; close: () => void; details: ReactNode; actions: ReactNode;
-  loading: boolean; hasMore: boolean; more: () => void;
+  select: (photo: Photo) => void; close: () => void; details?: ReactNode; actions: ReactNode;
+  loading: boolean; hasMore: boolean; more: () => void; label?: string; closeLabel?: string;
 }) {
+  // Without a list there is nothing to step through; Photos always has one.
+  const listed = list.length > 0 || hasMore;
   const dialog = useRef<HTMLDialogElement>(null), stageRef = useRef<HTMLDivElement>(null);
   const [info, setInfo] = useState(false), [rot, setRot] = useState(0);
   const [loadedPhotoId, setLoadedPhotoId] = useState<string | null>(null);
@@ -119,9 +123,9 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
     };
   }, [photo.id]);
 
-  return <dialog className="photo-lightbox" ref={dialog} aria-label={tr("Photos – Bildansicht")} onCancel={e => { e.preventDefault(); close(); }}>
-    <header className="photo-lightbox-header"><button autoFocus onClick={close} aria-label={tr("Foto schließen")}><X size={21}/></button><strong>{photo.name}</strong>
-      <span>{index >= 0 ? `${index + 1} / ${list.length}${hasMore ? "+" : ""}` : ""}</span><button aria-pressed={info} onClick={() => setInfo(v => !v)}><Info size={18}/>{tr("Bilddetails")}</button></header>
+  return <dialog className="photo-lightbox" ref={dialog} aria-label={label} onCancel={e => { e.preventDefault(); close(); }}>
+    <header className="photo-lightbox-header"><button autoFocus onClick={close} aria-label={closeLabel}><X size={21}/></button><strong>{photo.name}</strong>
+      <span>{listed && index >= 0 ? `${index + 1} / ${list.length}${hasMore ? "+" : ""}` : ""}</span>{details !== undefined && <button aria-pressed={info} onClick={() => setInfo(v => !v)}><Info size={18}/>{tr("Bilddetails")}</button>}</header>
     <div className={"photo-lightbox-body" + (info ? " with-info" : "")}>
       <div className="photo-lightbox-stage" ref={stageRef}>
         {photo.ready && !photo.trashed ? <>
@@ -131,8 +135,8 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
             onLoad={e => { const image = e.currentTarget; void image.decode().catch(() => {}).then(() => { if (current.current === identity) setLoadedPhotoId(identity); }); }}
             onError={() => { if (current.current === identity) setFailed(true); }}/>}<PhotoPlayback key={photo.id} photo={photo} source={source}/></> : <div className="photo-lightbox-unready"><Camera size={56}/><p>{tr(photo.trashed ? "Foto im Papierkorb" : "Noch keine Vorschau")}</p><button onClick={() => setInfo(true)}>{tr("Bilddetails öffnen")}</button></div>}
         {failed && <div className="photo-lightbox-failure" role="alert"><p>{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p><button onClick={() => setAttempt(n => n + 1)}>{tr("Erneut versuchen")}</button></div>}
-        <button className="photo-lightbox-prev" disabled={index <= 0} onClick={() => step(-1)} aria-label={tr("Vorheriges Foto")}><ChevronLeft/></button>
-        <button className="photo-lightbox-next" disabled={index < 0 || (index === list.length - 1 && (!hasMore || loading))} onClick={() => step(1)} aria-label={tr("Nächstes Foto")}><ChevronRight/></button>
+        {listed && <><button className="photo-lightbox-prev" disabled={index <= 0} onClick={() => step(-1)} aria-label={tr("Vorheriges Foto")}><ChevronLeft/></button>
+        <button className="photo-lightbox-next" disabled={index < 0 || (index === list.length - 1 && (!hasMore || loading))} onClick={() => step(1)} aria-label={tr("Nächstes Foto")}><ChevronRight/></button></>}
         {!photo.mime.startsWith("video/") && <div className="photo-lightbox-rotate"><button onClick={() => setRot(r => (r + 270) % 360)} aria-label={tr("Ansicht nach links drehen")}><RotateCcw size={18}/></button><button onClick={() => setRot(r => (r + 90) % 360)} aria-label={tr("Ansicht nach rechts drehen")}><RotateCw size={18}/></button></div>}
       </div>
       {info && <aside className="photo-lightbox-info">{details}<InChat closed kind="file" id={photo.id} title={photo.name}/></aside>}

@@ -62,18 +62,50 @@ def test_native_origin_rejects_unsafe_targets_without_saving(peer, rust_server, 
         assert not db.execute("SELECT 1 FROM service_origins WHERE origin=%s", (origin,)).fetchone()
 
 
-def test_native_origin_plaintext_is_explicit_and_service_only(peer, rust_server):
+@pytest.mark.parametrize("purpose", ["service", "provider"])
+def test_native_origin_plaintext_is_explicit_and_per_purpose(peer, rust_server, purpose):
     owner, user = administrator()
     target = peer["origin"].replace("https://", "http://")
-    assert rust_server.post(PATH, headers=auth(owner), json={"origin": target}).status_code == 400
-    assert rust_server.post(PATH, headers=auth(owner), json={"origin": target, "allow_plaintext": True}).status_code == 200
-    assert rust_server.post(PATH, headers=auth(owner), json={"origin": target, "allow_plaintext": True, "purpose": "provider"}).status_code == 400
+    body = {"origin": target, "purpose": purpose}
+    other = "provider" if purpose == "service" else "service"
+    refused = rust_server.post(PATH, headers=auth(owner), json=body)
+    assert refused.status_code == 400
+    if purpose == "provider":
+        # An unencrypted address without the permission is refused for what it is, not for a path, credentials or an anchor it does not have.
+        assert "allow_plaintext" in refused.json()["detail"] and "ohne Pfad" not in refused.json()["detail"], refused.text
+    assert rust_server.post(PATH, headers=auth(owner), json={**body, "allow_plaintext": True}).status_code == 200
+    # The approval belongs to one purpose: the other list does not hold it.
+    assert {"origin": target, "host_managed": False} in rust_server.get(PATH, params={"purpose": purpose}, headers=auth(owner)).json()
+    assert target not in {row["origin"] for row in rust_server.get(PATH, params={"purpose": other}, headers=auth(owner)).json()}
     headers = auth(owner)
     headers.pop("X-Lumen-CSRF", None)
-    assert rust_server.request("DELETE", PATH, headers=headers, json={"origin": target}).status_code == 403
+    assert rust_server.request("DELETE", PATH, headers=headers, json=body).status_code == 403
     with connection() as db:
         db.execute("UPDATE users SET admin=false WHERE id=%s", (user["id"],))
-    assert rust_server.request("DELETE", PATH, headers=auth(owner), json={"origin": target}).status_code == 403
+    assert rust_server.request("DELETE", PATH, headers=auth(owner), json=body).status_code == 403
+
+
+@pytest.mark.parametrize("origin", ["http://10.0.0.5:11434", "http://192.0.2.7"])
+def test_native_origin_provider_takes_a_private_http_address_and_withdraws_it(peer, rust_server, origin):
+    owner, _ = administrator()
+    body = {"origin": origin, "purpose": "provider", "allow_plaintext": True}
+    assert rust_server.post(PATH, headers=auth(owner), json=body).status_code == 200
+    assert {"origin": origin, "host_managed": False} in rust_server.get(PATH, params={"purpose": "provider"}, headers=auth(owner)).json()
+    assert rust_server.request("DELETE", PATH, headers=auth(owner), json=body).status_code == 200
+    assert origin not in {row["origin"] for row in rust_server.get(PATH, params={"purpose": "provider"}, headers=auth(owner)).json()}
+
+
+@pytest.mark.parametrize("origin", ["http://127.0.0.1:11434", "http://[::1]:11434", "http://169.254.169.254", "http://10.0.0.5:11434/v1", "http://user:secret@10.0.0.5:11434"])
+def test_native_origin_provider_plaintext_keeps_the_network_boundary(peer, rust_server, origin):
+    owner, _ = administrator()
+    response = rust_server.post(PATH, headers=auth(owner), json={"origin": origin, "purpose": "provider", "allow_plaintext": True})
+    assert response.status_code == 400, response.text
+    assert "secret" not in response.text
+    # The refusal names an address of a model provider, not a remote MCP target, and says what to enter instead.
+    assert "Remote-MCP" not in response.text and "Dienstziel" not in response.text
+    assert "http://10.0.0.5:11434" in response.json()["detail"]
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM service_origins WHERE origin=%s", (origin,)).fetchone()
 
 
 def test_native_origin_mobile_list_needs_services_and_cannot_inherit_admin(peer, rust_server):

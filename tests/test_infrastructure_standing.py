@@ -22,6 +22,7 @@ from test_infrastructure import (administrator, assert_proposal_turn, call, ente
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import notices
 from test_rust_api import rust_server as rust_server  # noqa: F401
+from test_rust_mobile_push import quiet_until, run_native
 from test_vault_remote_unlock import mobile
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -587,7 +588,7 @@ def test_weckt_dich_breaks_the_quiet_hours_only_when_set_and_not_settled(monkeyp
     assert page(owner)["systems"][0]["wake"] is True
     native_worker.routine_tick()
     (wake,) = woken(first)
-    assert wake["origin"] == {"kind": "infrastructure", "id": mail["id"], "item_ref": f"incident:{first}"}
+    assert wake["origin"] == {"kind": "infrastructure", "id": mail["id"], "item_ref": f"incident:{first}", "past_quiet": True}
     assert (wake["kind"], wake["attention"], wake["push_mode"]) == ("problem", True, "immediate")
     with connection() as db:
         now = db.execute("SELECT push_after<=now() AS due FROM notifications WHERE user_id=%s AND source_key=%s",
@@ -611,6 +612,48 @@ def test_weckt_dich_breaks_the_quiet_hours_only_when_set_and_not_settled(monkeyp
                    (second, user["id"]))
     native_worker.routine_tick()
     assert woken(second) == []
+
+
+def test_weckt_dich_passes_a_quiet_time_that_holds_the_ordinary_and_the_dringend_one(monkeypatch, target, rust_server, tmp_path):
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    owner, user = administrator()
+    (mail,) = systems(owner, target, "mail-01")
+    hour = datetime.now(timezone.utc).hour
+    notice = ("INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin,attention,read,push_pending,push_after,push_mode) "
+              "VALUES(%s,%s,%s,'','problem',%s,%s::jsonb,true,%s,%s,now(),'immediate') RETURNING id")
+    with connection() as db:
+        # Quiet hours now, a quiet time she allowed, and Mitteilungen also to the phone.
+        db.execute("INSERT INTO notification_preferences(user_id,delivery,proactive_push) VALUES(%s,%s::jsonb,true) ON CONFLICT(user_id) DO UPDATE SET delivery=excluded.delivery,proactive_push=true",
+                   (user["id"], '{"timezone":"UTC","quiet_from":%d,"quiet_until":%d,"modes":{"problem":"immediate"}}' % (hour, (hour + 2) % 24)))
+        quiet_until(db, user, "1 day")
+        # What the desktop knew before, and a Dringend one as a broken limit sends it: at once, past no quiet.
+        known = db.execute(notice, (user["id"], user["data_owner"], "Alt", "alt", "{}", True, False)).fetchone()["id"]
+        urgent = db.execute(notice, (user["id"], user["data_owner"], "Infrastruktur: Störfall – Platte voll", "dringend",
+                                     '{"kind":"infrastructure","id":"%s"}' % mail["id"], False, True)).fetchone()["id"]
+    made = owner.post(f"/api/infrastructure/systems/{mail['id']}/event-key", json={}).json()
+    remote, headers = TestClient(app), {"Authorization": "Bearer " + made["token"]}
+    assert remote.post(urlsplit(made["url"]).path, headers=headers, json={"id": "q-1", "event": "q-1"}).status_code == 202
+    with connection() as db:
+        incident = db.execute("SELECT id FROM infrastructure_incidents WHERE user_id=%s AND state='open'", (user["id"],)).fetchone()["id"]
+        db.execute("UPDATE infrastructure_incidents SET opened=now()-interval '16 minutes' WHERE id=%s", (incident,))
+    assert owner.post(f"/api/infrastructure/systems/{mail['id']}/wake", json={"wake": True}).status_code == 200
+    native_worker.routine_tick()
+    with connection() as db:
+        ids = {row["source_key"]: row["id"] for row in db.execute("SELECT source_key,id FROM notifications WHERE user_id=%s", (user["id"],))}
+    wake, ordinary = ids[f"infrastructure-incident-wake:{incident}"], ids[f"infrastructure-incident:{incident}"]
+
+    def pushed(identity):
+        return "LUMEN_TEST_PUSH_PENDING=1" in run_native("pending_notification_contract", user=user["id"], notice=identity)
+
+    assert [pushed(wake), pushed(ordinary), pushed(urgent)] == [True, False, False]
+    assert owner.get("/api/notifications/count").json()["unread"] == 1
+    token = owner.post("/api/devices", json={"name": "Tisch", "capabilities": ["notifications"]}).json()["token"]
+    desktop = TestClient(app, headers={"Authorization": "Bearer " + token})
+    heard = desktop.get("/bridge/notifications", params={"after": known})
+    assert heard.status_code == 200, heard.text
+    assert [row["id"] for row in heard.json()["items"]] == [wake]
 
 
 # What stands in the way of a plan running under a Dauerfreigabe, case by case: each shows the refusal, and each of them was

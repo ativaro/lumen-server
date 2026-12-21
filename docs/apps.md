@@ -120,27 +120,27 @@ wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich e
 ist vorhanden. Optionale lokale WAV-Vertonung und der Sprachdialog im gemeinsamen Suchfeld sind vorhanden; dafür müssen Erkennungs- und Stimmenmodelle eingerichtet sein.
 Siehe [Medienvertrag](media-contract.md).
 
-## Bookmarks
+## Lesezeichen
 
-Die eigene Startseite: Kacheln mit Adresse (HTTP oder HTTPS, ohne Benutzername und Kennwort), Name, Gruppe und
+Die eigene Startseite: Lesezeichen mit Adresse (HTTP oder HTTPS, ohne Benutzername und Kennwort), Name, Gruppe und
 höchstens einem Satz mit seinem Zeitpunkt. Suche auf der Seite (Taste `/`, Eingabetaste öffnet den ersten
-Treffer), Papierkorb mit Zurückholen und endgültigem Löschen (`DELETE /api/bookmarks/trash`, mit `?id=` für eine
-Kachel; nur die Person auf der Seite, Lumens Werkzeug nicht). Kacheln gehören nur der Person; es gibt kein Teilen.
+Treffer), Papierkorb mit Zurückholen und endgültigem Löschen (`DELETE /api/bookmarks/trash`, mit `?id=` für ein
+Lesezeichen; nur die Person auf der Seite, Lumens Werkzeug nicht). Lesezeichen gehören nur der Person; es gibt kein Teilen.
 
-Bitte an Lumen: Die Zeile neben der Suche, „Lumen: Warum?“ an einer Kachel, die nicht antwortet, „Richte meine
+Bitte an Lumen: Die Zeile neben der Suche, „Lumen: Warum?“ an einem Lesezeichen, das nicht antwortet, „Richte meine
 Startseite ein“ auf der leeren Seite und „Lumen dazu fragen“ in den Details starten ein gewöhnliches Gespräch
 (`POST /api/tasks` wie die Eingabe dort). Keine eigene Lauf-Art, keine eigene Werkzeugliste.
 
-Messwerte: Eine Kachel kann ein System aus Infrastruktur nennen (Formular oder `system` des Werkzeugs). Die Seite
-liest dann dessen vorhandene Messwerte über `GET /api/infrastructure` mit den Rechten der Person und zeigt auf der
-Kachel höchstens drei, was über seiner Schwelle liegt zuerst. Bookmarks misst nichts selbst. Wird das System
-entfernt, bleibt die Kachel.
+Messwerte: Ein Lesezeichen kann ein System aus Infrastruktur nennen (Formular oder `system` des Werkzeugs). Die Seite
+liest dann dessen vorhandene Messwerte über `GET /api/infrastructure` mit den Rechten der Person und zeigt am
+Lesezeichen höchstens drei, was über seiner Schwelle liegt zuerst. Die Seite misst nichts selbst. Wird das System
+entfernt, bleibt das Lesezeichen.
 
 Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach dem Speichern, bei der Rückkehr
-in den Browsertab) oder wenn Lumen die Kacheln liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
+in den Browsertab) oder wenn Lumen die Lesezeichen liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
 Anmeldung; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host verfolgt.
 
-Das Logo einer Kachel kommt vom Dienst selbst, nie von fremden Logo-Diensten: Hat eine Kachel noch keines,
+Das Logo eines Lesezeichens kommt vom Dienst selbst, nie von fremden Logo-Diensten: Hat ein Lesezeichen noch keines,
 fragt dieselbe Prüfung nach den Bildern, die die Seite als Icon nennt (`apple-touch-icon`, `icon`; erst
 Vektorbild, dann das größte, höchstens drei), sonst nach `/favicon.ico`. Nur derselbe Host, ohne Anmeldung und
 Cookies, nach denselben Regeln wie die Prüfung, zusammen höchstens weitere 4 Sekunden. Behalten wird PNG, JPEG,
@@ -157,15 +157,23 @@ Server fragt dort nicht: kein freigegebenes Ziel, er selbst, Link-Local oder ein
 Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge, Websuche oder Rechner.
 
 Lumen nutzt `lumen_bookmarks_read` und `lumen_bookmarks_save` in jedem Lauf nach den Rechten der Person. In
-Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Kacheln; Teilaufträge speichern nichts.
+Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Lesezeichen; Teilaufträge speichern nichts.
 
 ## Chat & Meet
 
-Menschen auf demselben Server schreiben sich, im Browser: Einzelchats (je Paar genau einer) und Gruppen mit Name
-und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Reaktionen (👍 ❤️ 😄 🙏),
-Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
+Menschen auf demselben Server schreiben sich, im Browser, am gekoppelten iPhone und in Lumen Desktop (Geräterecht
+`chat`; dort mit einer aktuellen App auch Besprechungen): Einzelchats (je Paar genau einer) und Gruppen mit Name
+und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Emoji-Reaktionen, angeheftete Chats,
+die Linie „Neu ab hier“, Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
 sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Besprechungen gibt es, wo
-ein LiveKit-Server eingerichtet ist (unten). Noch ohne Lumen-Werkzeuge.
+ein LiveKit-Server eingerichtet ist (unten). Lumen liest die Chats einer Person auf ihre Bitte („@Lumen“) und
+schreibt dort erst, wenn sie genau diesen Text erlaubt; das Chatfenster eines Geräts darf genau diesen Schritt
+erlauben oder ablehnen. Hält das Gerät das Recht `tasks`, zeigt das Chatfenster auch die Karte „Änderung von Lumen“
+unter der Nachricht des Laufs, mit Erlauben, Nicht jetzt und Zurücknehmen (am Desktop mit dem Schlüssel der Person,
+`docs/acts.md`); ohne das Recht sagt es nur, dass etwas auf ihre Erlaubnis wartet. Steht die Frage im Chat, erreicht ihr Lauf auch keine verbundenen Dienste
+(Remote-MCP, Vault, Programme des Rechners) der Person; mit „Nur ich“ bleiben sie. Frage und Antwort eines solchen Laufs liest mit dem Chat nur, wer auch ihre Gespräche lesen
+darf (Geräterecht `tasks`). Ein Bild öffnet sich groß im Chat, mit „Speichern“ und „Schließen“ (die Bildansicht von
+Photos, `web/tests/chat-stage1.browser.js`).
 
 Eine eigene Nachricht steht beim Senden sofort im Chat, mit Uhr („unterwegs“), danach mit Haken. Nimmt der Server sie
 nicht an, stehen darunter „Erneut senden“ und „Verwerfen“; erneutes Senden speichert nichts doppelt (`client_key`). Die
@@ -213,7 +221,8 @@ nur Art und Kennung: Die Sache bleibt in ihrer App, der Verweis gibt niemandem e
 Karte mit ihren eigenen Rechten. Wer die Sache nicht sehen darf (oder sie gibt es nicht mehr), bekommt vom Server weder
 Titel noch Art noch Kennung, nur „Inhalt, den du nicht sehen darfst“. Anhängen kann man nur, was man selbst sieht, und
 nur an die eigene Nachricht. Inbox-Aufgaben gehören nur ihrer Person; andere sehen immer die gesperrte Karte. Suche:
-`GET /api/chats/things?query=`.
+`GET /api/chats/things?query=`. Ein Fenster von Lumen Desktop zeigt nur seine App: Dort sind die Karten Links, die die
+Desktop-App im Browser öffnet; eine gesperrte (dem Rechner fehlt das Recht) führt zur Nachricht im Browser.
 
 Der Rückweg heißt überall „In Chat & Meet“ (Drive: Datei und Ordner, Notes, Projekte und Projektaufgabe, Inbox:
 Aufgabe und Termin): die Nachrichten und Gruppen, die auf die Sache zeigen, auch eine Datei, die vom Gerät gesendet
@@ -225,7 +234,8 @@ keinen Chat gibt.
 Nur wer einen Verweis geschickt hat, liest darunter, wer im Chat die Sache nicht sehen darf (je Mitglied mit dessen
 eigenen Rechten geprüft, wie bei den Mitteilungen; Personen, die erst später dazukamen, zählen nicht). Bei einer
 eigenen Datei oder einem eigenen Ordner gibt „Zum Lesen freigeben“ genau diesen Personen eine gewöhnliche
-Lese-Freigabe in Drive; dort lässt sie sich zurücknehmen. Alles andere gibt man in seiner App frei, wo sie das kann.
+Lese-Freigabe in Drive; dort lässt sie sich zurücknehmen. Das geht im Browser und am Telefon mit dem Geräterecht für
+eigene Drive-Freigaben (`drive_sharing`), in Lumen Desktop nie. Alles andere gibt man in seiner App frei, wo sie das kann.
 Ab drei solchen Verweisen in einer Nachricht stehen diese Zeilen hinter einer, die sich aufklappen lässt.
 Wer eine Gruppe verwaltet, verknüpft sie in der Gruppeninfo mit einem Projekt, das er sieht
 (`PUT /api/chats/{chat}/project`). Das gibt niemandem ein Recht am Projekt; wer es nicht sehen darf, sieht die
@@ -237,8 +247,8 @@ bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachri
 Nachricht merkt sich, was daraus entstanden ist: Notiz und Projektaufgabe im selben Schritt wie das Anlegen
 (`from_message`), sonst danach mit `POST /api/chats/{chat}/messages/{id}/made`; wer die Sache nicht sehen darf, liest
 nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angelegt ist, gilt am eigenen Rechner nicht als
-eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Erlaubnis nichts. Chat hat keine eigenen Aufgaben oder Termine, und ein
-Termin bekommt noch keinen Besprechungslink.
+eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Erlaubnis nichts. Chat hat keine eigenen Aufgaben oder Termine; eine angesetzte
+Besprechung steht als Termin im Kalender (siehe Besprechungen), jeder andere Termin bekommt noch keinen Besprechungslink.
 
 „Weiterleiten“ im Menü einer Nachricht legt sie als neue Nachricht der weiterleitenden Person in einen anderen ihrer Chats
 (Migration 310, `POST /api/chats/{chat}/messages/{id}/forward` mit `to` und `key`; auch in denselben Chat). Gelesen wird mit der
@@ -310,8 +320,8 @@ Personen und ernennt weitere Verwalter. Geht der letzte, übernimmt das älteste
 dürfen schreiben und gehen. Änderungen an der Gruppe stehen als Zeile im Verlauf.
 
 Offene Seiten erfahren Änderungen über den Ereignisstrom des Kontos (`chat.changed`, nur die Chat-Kennung) und
-lesen dann neu; zusätzlich alle 15 Sekunden. Nur Browser-Sitzungen: gekoppelte Geräte haben dafür noch kein
-Recht. Es gibt keine Ende-zu-Ende-Verschlüsselung und keine Moderation: Ändern und zurücknehmen kann nur, wer die
+lesen dann neu; zusätzlich alle 15 Sekunden. Gekoppelte Geräte mit dem Recht „Chat & Meet“ nutzen dieselben
+Adressen und hören die Änderungen auf ihrem eigenen Ereignisstrom. Es gibt keine Ende-zu-Ende-Verschlüsselung und keine Moderation: Ändern und zurücknehmen kann nur, wer die
 Nachricht geschrieben hat.
 
 ### Besprechungen
@@ -319,15 +329,31 @@ Nachricht geschrieben hat.
 Nur wo ein selbst betriebener LiveKit-Server eingerichtet ist (`LUMEN_LIVEKIT_URL`, `_API`, `_KEY`, `_SECRET`, siehe
 `rust/src/livekit.rs`); sonst zeigt Lumen nichts davon. Ton, Bild und geteilter Bildschirm laufen über LiveKit
 unverändert, ohne dessen Cloud und ohne dessen Agenten; Lumen schreibt die Zugangszeichen, ruft den Raumdienst und
-prüft LiveKits Meldungen. Kein Lauf, kein Modell, kein Werkzeug.
+prüft LiveKits Meldungen. Die Adressen nehmen Browser und gekoppelte Geräte mit dem Recht „Chat & Meet“.
 
 Eine Besprechung gehört zu einem Chat (Migration 293, `chat_meetings.rs`): „Besprechung starten“ öffnet den Vorraum,
 sie entsteht erst beim Beitreten, eine je Chat zugleich; „Ansetzen“ legt eine für eine Zeit an, absagen heißt beenden.
 Die anderen bekommen eine Mitteilung, außer sie haben den Chat stumm geschaltet. Beitreten darf jedes Mitglied.
 Wer eingeladen hat oder die Gruppe verwaltet, beendet für alle, erneuert den Gastlink, schaltet stumm und entfernt.
 Während der Besprechung ist der Chat der Gruppe ihre Seitenansicht. Sie endet durch „Für alle beenden“; eine sofort
-gestartete auch durch LiveKits Meldung, dass der Raum leer ist. Sonst fällt sie einen Tag nach Beginn oder angesetzter
-Zeit weg.
+gestartete auch durch LiveKits Meldung, dass der Raum leer ist, eine angesetzte dadurch nur, wenn ihre Zeit erreicht ist
+und etwas mitgeschrieben wurde. Sonst fällt sie einen Tag nach Beginn oder angesetzter Zeit weg.
+
+**Termin im Kalender** (`chat_meeting_dates.rs`, kein neuer Zeitgeber, keine Tabelle). „Ansetzen“ legt für jedes Mitglied des
+Chats mit Konto einen gewöhnlichen Termin in den eigenen Kalender, auch für die ansetzende Person und auch bei stumm
+geschaltetem Chat; für Gäste und Außenstehende nie, und eine sofort gestartete Besprechung legt keinen an. Der Termin
+steht im ersten nicht ausgeblendeten Kalender, den die Person selbst angelegt hat; hat sie keinen, entsteht einer namens
+„Kalender“. Er trägt den Titel der Besprechung (ohne Titel „Besprechung“), den Beginn, 30 Minuten Dauer (eine Besprechung
+hat kein Ende), in der Zeitzone der Person und in ihrer Sprache, und die Erinnerung des Kalenders mit einer Minute
+Vorlauf, dem kleinsten Wert, den es kennt (0 heißt dort „aus“). Sie kommt wie jede Terminerinnerung nur, wo die Person
+Terminerinnerungen eingeschaltet hat (Standard: aus); ihre Einstellung ändert das nicht. In der Nutzlast steht
+`_meeting` (Chat und Besprechung), und der Kalender gibt es als `meeting` aus: Im Termin führt „Besprechung öffnen“
+zurück, in der Besprechungskarte des Chats führt „Termin im Kalender“ (`date` in `GET /api/meetings`) zum Termin. Die
+Kennung des Termins ist aus Besprechung und Person abgeleitet; dieselbe Anfrage noch einmal legt nichts doppelt an. Sagt
+jemand die Besprechung ab, bevor ihre Zeit beginnt, oder verlässt oder verliert jemand die Gruppe, kommt der Termin
+dieser Person in den Papierkorb des Kalenders (dort wiederherstellbar). Eine begonnene Besprechung lässt ihren Termin
+stehen. Ein Fehler im Kalender einer Person hindert die Besprechung nicht. Es gibt kein Verschieben (absagen und neu
+ansetzen) und kein Ablehnen einer Einladung; wer erst später in den Chat kommt, bekommt keinen Termin.
 
 Der Gastlink (`/gast#…`) führt ohne Konto in genau diese
 Besprechung: Titel, wer einlädt, Zeit, dann Name und Vorraum. Sonst sieht ein Gast nichts aus Lumen, auch den Chat
@@ -338,6 +364,34 @@ Grenzen: Es gibt keinen Warteraum. „Entfernen“ allein sperrt nicht aus: Wer 
 wieder; aussperren heißt aus dem Chat nehmen oder den Link erneuern. Danach reicht das alte Zugangszeichen noch bis zu
 zehn Minuten, weil ein selbst betriebenes LiveKit es nicht widerruft. Wer aus dem Chat genommen wurde, kennt den
 Gastlink, bis er erneuert ist. Verschieben heißt absagen und neu ansetzen.
+
+**Klingeln.** Eine sofort gestartete Besprechung klingelt 45 Sekunden bei den anderen („Annehmen“, „Später“), nicht in
+ihrer Ruhezeit, nicht während einer erlaubten „Ruhe bis“ (außer der Chat kommt darin durch, `lumen_quiet_until`) und
+nicht bei stumm geschaltetem Chat. Endet sie, ohne dass jemand angenommen, „Später“ getippt oder den Hinweis gelesen hat, bleibt seine Mitteilung als verpasst stehen (ungelesen, „… verpasst“, das Klingeln abgelaufen); die übrigen gelten als erledigt. Der Hinweis aufs iPhone trägt dann die Kategorie `lumen_ring`. Kein eigener Weg: Die Mitteilung trägt in `origin.ring` das Ende (beim Lesen dazu in `ring_left` die restlichen Sekunden nach der Uhr des Servers),
+`GET /api/meetings` nennt die restlichen Sekunden, und Lesen der Mitteilung oder `POST /api/meetings/{m}/later` beendet
+es überall. Die Hand heben geht über LiveKits Datenkanal (`hand`) und wird nirgends gespeichert.
+
+**Mitschrift** (`meeting_script.rs`, Migration 350). Beim Beitritt aus. Ein Mitglied schaltet sie ein oder aus
+(`POST …/script`); alle sehen es, Gäste auch. Jedes Gerät schickt nur das eigene Mikrofon, Satz für Satz
+(`POST …/speech`, WAV 16 kHz, höchstens 30 Sekunden, mit dem Zeichen aus dem Beitritt). Erkannt wird auf diesem Server
+mit der Spracherkennung des Diktats (ohne sie lässt sich nichts einschalten); der Ton wird nicht aufbewahrt. Die Zeilen
+gehören zum Chat: `GET …/lines` und `lumen_chat_read` lesen sie, mit denselben Rechten wie Nachrichten.
+**Nachlesen** (Web, `chat-script-view.tsx`): Die Nebenansicht „Mitschrift“ liest `GET …/lines` für Mitglieder des Chats ab
+ihrem Beitritt, laufend oder beendet (kein Ablauf, keine Größengrenze, kein Blättern); Gäste lesen sie nie. Sie öffnet sich
+an der Notiz „Besprechung beendet“, in der Leiste einer laufenden Besprechung und über jede Zeit `[mm:ss]` des Protokolls
+(Sekunden seit der ersten gesprochenen Zeile; ohne Zeile in drei Sekunden Nähe sagt sie das und markiert keine).
+
+**Protokoll.** Kein eigener Lauf: Wer die Mitschrift einschaltet, während dafür in diesem Chat noch kein Auftrag wartet, bekommt aus der Seite eine gewöhnliche, einmalige
+Routine auf `meeting.ended` in diesem Chat (unter Routinen änderbar und löschbar; braucht „Aufgaben“, ein Gerät ohne
+das Recht sagt, dass es nicht ging). Sie startet eine Minute nach dem Ende, für die letzten Sätze, und nur, wenn etwas mitgeschrieben wurde. Am Ende steht im Chat die Notiz „Besprechung beendet“; lief keine Mitschrift, sagt
+sie das und nichts startet. Der Text der Routine ist ein Satz, der die Anleitung `lumen-chat` nennt („Schreib das Protokoll der
+Besprechung in den Chat (Anleitung lumen-chat).“); wie das Protokoll aussieht (Entschieden, Offen, Aufgaben je Name,
+Zeiten [mm:ss]), wie Lumen die Zeilen liest und dass es als Antwort auf die Notiz geschrieben wird, steht in dieser
+Anleitung (`server/skills/lumen-chat/SKILL.md`), nicht im Seitencode. Sie steht auch bereit, wenn jemand das Protokoll von
+Hand verlangt. Bereits angelegte Routinen behalten ihren früheren Text. Lumen schreibt mit
+`lumen_chat_write` erst nach dem Erlauben. Seine
+Antwort auf die Notiz zeigt der Chat als Protokollkarte mit „Meine Aufgaben anlegen“; Menschen antworten nicht auf die
+Notiz. „Was hab ich verpasst?“ in der Besprechung fragt Lumen im Seitenfenster, nur für die fragende Person.
 
 ## Haushalt
 

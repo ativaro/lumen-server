@@ -79,6 +79,30 @@ async page => {
     await emit('open',{});
     await page.getByText(rows[0].result,{exact:true}).waitFor({timeout:1000});
 
+    // A terminal event must leave the pretyped follow-up ready, including failure and Stop.
+    const sendReady = {};
+    const runningRow = {...rows[0]};
+    for (const state of ["failed", "cancelled", "completed"]) {
+      const text = "Endzustand " + state;
+      Object.assign(rows[0], {state, result:text, revision:rows[0].revision + 1});
+      await emit("message",{kind:"task.changed",payload:{id:rows[0].id}});
+      await page.locator(".conversation-message--assistant").getByText(text,{exact:true}).waitFor();
+      const elapsed = await page.evaluate(async () => {
+        const start = performance.now();
+        while (performance.now() - start < 1000) {
+          if (!document.querySelector(".composer-stop") &&
+              document.querySelector('.composer button.send[type="submit"]:enabled')) return performance.now() - start;
+          await new Promise(requestAnimationFrame);
+        }
+        throw Error("Follow-up remained disabled");
+      });
+      assert(await input.inputValue()==="Mein ungesendeter Entwurf bleibt erhalten.","Terminal event erased draft");
+      sendReady[state] = elapsed;
+      assert(elapsed < 100, "Not ready within 100 ms: " + state);
+      Object.assign(rows[0], runningRow, {revision:rows[0].revision + 1});
+      await emit("message",{kind:"task.changed",payload:{id:rows[0].id}});
+      await page.getByText(runningRow.result,{exact:true}).waitFor();
+    }
     const recent=page.getByRole('region',{name:'Letzte Gespräche'});
     await recent.getByRole('button',{name:'Mehr laden',exact:true}).click();
     await recent.getByRole('button',{name:/Gespräch 7/}).waitFor();
@@ -137,6 +161,8 @@ async page => {
     await page.route('**/api/health',async route=>{await pendingStatus;return route.fulfill({json:{worker:true}});});
     const expired=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/me'&&response.status()===401);
     profileStatus=401;
+    // The page has just read its profile and does not read it again by itself a moment later: coming back to the tab does.
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
     await expired;
     await page.waitForFunction(()=>!document.querySelector('.conversation-page-host'));
     await page.waitForFunction(()=>window.__refreshStreams.length>0&&window.__refreshStreams.at(-1).closed);
@@ -157,6 +183,6 @@ async page => {
     catch { throw Error('Health 503 swallowed the later /me 401; protected conversation remains visible'); }
     assert(await page.getByText(rows[0].result,{exact:true}).count()===0,'Health failure swallowed later session revocation');
     assert(!errors.length,errors.join('\n'));
-    return {passed:true,syntheticAPI:true,responseWhileHealthPending,responseMs,reconnectRefresh:true,historicalChangesReconciled:true,dismissalReconciled:true,draftPreserved:true,reopenedSelectionPreserved:true,revocationPurges:true,expiryWhileHealthPending:true,expiryAfterHealthFailure:true,productionFont:true,themes:4,narrow:true};
+    return {passed:true,syntheticAPI:true,sendReady,responseWhileHealthPending,responseMs,reconnectRefresh:true,historicalChangesReconciled:true,dismissalReconciled:true,draftPreserved:true,reopenedSelectionPreserved:true,revocationPurges:true,expiryWhileHealthPending:true,expiryAfterHealthFailure:true,productionFont:true,themes:4,narrow:true};
   } finally { releaseHealth(); releaseTask?.(); }
 }

@@ -76,7 +76,7 @@ async (page, screenshot) => {
     const task = /^\/tasks\/([^/]+)(\/tools)?$/.exec(path);
     if (task && tasks.has(task[1])) {
       const row = tasks.get(task[1]);
-      if (task[2]) return send([{id: "s1", name: "lumen_infrastructure_run", state: "completed", error: null}, {id: "s2", name: "lumen_infrastructure_record", state: "completed", error: null}]);
+      if (task[2]) return send([{id: "s1", name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "completed", error: null}, {id: "s2", name: "lumen_infrastructure_record", label: "Ergebnis festhalten", state: "completed", error: null}]);
       if (++row.polls >= 2 && row.state !== "completed") {
         Object.assign(row, {state: "completed", revision: 2, result: "Geprüft. Stabilität in Ordnung, Performance mit Hinweis, Sicherheit wichtig."});
         const met = systems.find(item => item.id === row.on);

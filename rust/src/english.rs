@@ -142,7 +142,7 @@ fn filled(key: &str) -> Option<String> {
             }
         }
         // {0} is what stood there, {t0} the same translated, {l0} a list of such texts, {o0} the person's own words
-        // joined by „oder“.
+        // joined by „oder“, {d0} a date as the program writes it, in the way of English.
         let mut out = String::new();
         let mut rest = pattern.english;
         while let Some(open) = rest.find('{') {
@@ -150,12 +150,13 @@ fn filled(key: &str) -> Option<String> {
             rest = &rest[open..];
             let filled = rest.find('}').and_then(|close| {
                 let inside = &rest[1..close];
-                let number = inside.trim_start_matches(['t', 'l', 'o']);
+                let number = inside.trim_start_matches(['t', 'l', 'o', 'd']);
                 let found = part(number)?;
                 let text = match &inside[..inside.len() - number.len()] {
                     "t" => tr(found),
                     "l" => found.split(", ").map(tr).collect::<Vec<_>>().join(", "),
                     "o" => found.replace(" oder ", " or "),
+                    "d" => dated(found),
                     _ => found.to_owned(),
                 };
                 Some((text, close))
@@ -177,6 +178,36 @@ fn filled(key: &str) -> Option<String> {
     None
 }
 
+/// A date the program wrote as TT.MM.JJJJ, optionally followed by „um HH:MM“ or, as the time a request lapses is written
+/// (`taskexec.rs`), „, HH:MM“, as English writes it (the web interface does the same, `dated` in `web/src/i18n.tsx`);
+/// anything else as it is.
+fn dated(text: &str) -> String {
+    let (day, time) = match text.split_once(" um ").or_else(|| text.split_once(", ")) {
+        Some((day, time)) => (day, Some(time)),
+        None => (text, None),
+    };
+    let clock = |time: &str| {
+        time.len() == 5
+            && time
+                .bytes()
+                .enumerate()
+                .all(|(at, b)| (at == 2) == (b == b':') && (at == 2 || b.is_ascii_digit()))
+    };
+    // The medium date of British English, as the browser writes it: "5 Sept 2026".
+    let medium = |date: jiff::civil::Date| {
+        date.strftime("%-d %b %Y")
+            .to_string()
+            .replace(" Sep ", " Sept ")
+    };
+    match (jiff::civil::Date::strptime("%d.%m.%Y", day), time) {
+        (Ok(date), None) if day.len() == 10 => medium(date),
+        (Ok(date), Some(time)) if day.len() == 10 && clock(time) => {
+            format!("{} at {time}", medium(date))
+        }
+        _ => text.to_owned(),
+    }
+}
+
 /// The iPhone app, on a device that is not German (the app's own rule). The web interface translates itself.
 fn app_in_english(headers: &HeaderMap) -> bool {
     let text = |name| {
@@ -192,7 +223,8 @@ fn app_in_english(headers: &HeaderMap) -> bool {
 }
 
 /// The fields of an answer that hold texts of the program: of the notices as listed or opened (`/api/notifications`,
-/// `…/feed`, `…/{id}`), and why a task stopped or what it does just now.
+/// `…/feed`, `…/{id}`), what each step of a run is called (`/api/tasks/{id}/tools`), and why a task stopped or what it
+/// does just now.
 fn shown(path: &str) -> &'static [&'static str] {
     if let Some(rest) = path.strip_prefix("/api/notifications") {
         let listed = match rest.strip_prefix('/') {
@@ -200,10 +232,29 @@ fn shown(path: &str) -> &'static [&'static str] {
             None => rest.is_empty(),
         };
         if listed { &["title", "body"] } else { &[] }
+    } else if path.starts_with("/api/tasks/") && path.ends_with("/tools") {
+        &["error", "progress", "label"]
     } else if path.starts_with("/api/tasks") || path.starts_with("/api/conversations") {
         &["error", "progress"]
     } else {
         &[]
+    }
+}
+
+/// The steps of `/api/acts`: the title, the name of the tool and the reasons of each, as the program stored them. The
+/// words inside a step are the person's or the model's and stay.
+fn translate_steps(value: &mut Value) {
+    for step in value.as_array_mut().into_iter().flatten() {
+        for field in ["title", "label"] {
+            if let Some(text) = step[field].as_str() {
+                step[field] = Value::String(tr(text));
+            }
+        }
+        for reason in step["why"].as_array_mut().into_iter().flatten() {
+            if let Some(text) = reason.as_str() {
+                *reason = Value::String(tr(text));
+            }
+        }
     }
 }
 
@@ -228,13 +279,14 @@ pub(crate) async fn for_the_app(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let listed = shown(request.uri().path());
+    let steps = request.uri().path() == "/api/acts";
     let response = next.run(request).await;
     let failed = response.status().is_client_error() || response.status().is_server_error();
     let json = response
         .headers()
         .get(header::CONTENT_TYPE)
         .is_some_and(|kind| kind == "application/json");
-    if !json || !failed && listed.is_empty() {
+    if !json || !failed && listed.is_empty() && !steps {
         return response;
     }
     let (mut parts, body) = response.into_parts();
@@ -247,7 +299,11 @@ pub(crate) async fn for_the_app(request: Request, next: Next) -> Response {
     let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
         return Response::from_parts(parts, Body::from(bytes));
     };
-    translate(&mut value, if failed { &["detail"] } else { listed });
+    if steps && !failed {
+        translate_steps(&mut value);
+    } else {
+        translate(&mut value, if failed { &["detail"] } else { listed });
+    }
     parts.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(parts, Body::from(value.to_string()))
 }
@@ -296,7 +352,7 @@ mod tests {
         );
         assert_eq!(
             tr("Aus der Aufnahme [„Plan“](?app=audio) vom 30.11.2026\n\nJa\n"),
-            "From the recording [“Plan”](?app=audio) of 30.11.2026\n\nJa\n"
+            "From the recording [“Plan”](?app=audio) of 30 Nov 2026\n\nJa\n"
         );
         let photo = tr(
             "Brot\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen](?app=photos&photo=7) · Dateiversion 1\n\nLokal erkannt am: heute · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n",
@@ -308,9 +364,82 @@ mod tests {
             "{photo}"
         );
         assert_eq!(tr("Treffen – Zusammenfassung"), "Treffen – Summary");
+        // The title of a quiet time (`wake::ask_quiet`) is stored as the program writes it and said in the person's language
+        // where it is shown: its date and hour are no number alone, so the key has the word between them.
+        assert_eq!(
+            tr("Ruhe bis 20.12.2026 um 08:00"),
+            "Quiet until 20 Dec 2026 at 08:00"
+        );
+        assert_eq!(
+            tr("Zurückgenommen: Ruhe bis 05.01.2027 um 22:30"),
+            "Taken back: Quiet until 5 Jan 2027 at 22:30"
+        );
+        assert_eq!(
+            tr("Ruhe bis 05.09.2027 um 07:00"),
+            "Quiet until 5 Sept 2027 at 07:00"
+        );
+        // What is no date stays as it stands.
+        assert_eq!(
+            tr("Ruhe bis 31.02.2026 um 08:00"),
+            "Quiet until 31.02.2026 at 08:00"
+        );
         // A text of the person stays.
         assert_eq!(tr("Brot kaufen"), "Brot kaufen");
         assert_eq!(tr(""), "");
+    }
+
+    /// The Mitteilung of a run that waits for her yes is stored in German with `{more}` and `{until}` filled in as the
+    /// server writes them (`taskexec.rs`: " und 2 weitere", "TT.MM.JJJJ, HH:MM"), and read in her language.
+    #[test]
+    fn the_notice_of_a_waiting_request_says_the_others_and_the_time_in_english() {
+        for (german, english) in [
+            (
+                "Lumen möchte eine Nachricht in „Garten“ senden{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an.",
+                "Lumen wants to send a message in “Garten”{more}. Open until {until}; nothing is sent without your permission. Look at the text in the chat or in the task.",
+            ),
+            (
+                "Lumen möchte Nachrichten in „Garten“ markieren{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts markiert. Sieh sie dir im Chat oder im Auftrag an.",
+                "Lumen wants to mark messages in “Garten”{more}. Open until {until}; nothing is marked without your permission. Look at them in the chat or in the task.",
+            ),
+            (
+                "Lumen möchte einen Gast in „Garten“ einladen{more}. Offen bis {until}; ohne deine Erlaubnis kommt niemand dazu. Sieh dir im Auftrag in Lumen im Browser an, was der Gast sehen würde.",
+                "Lumen wants to invite a guest to “Garten”{more}. Open until {until}; without your permission nobody is added. In the task in Lumen in the browser you see what the guest would see.",
+            ),
+            (
+                "Lumen möchte in diesem Auftrag Befehle auf „Büro“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne deine Erlaubnis startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge.",
+                "In this task, Lumen wants to run commands on “Büro” or transfer files to or from there. Open until {until}; nothing starts there without your permission. See in the task what it starts with: in Lumen in the browser or on the iPhone under Settings → Technical tasks.",
+            ),
+            (
+                "Nach einer Unterbrechung könnte eine Änderung doppelt erfolgen. Prüfe sie im Browser im Auftrag. Ohne deine Erlaubnis bleibt sie aus. Offen bis {until}.",
+                "A change might be repeated after the interruption. Review the task in your browser. The change requires your permission. You have until {until} to decide.",
+            ),
+        ] {
+            // Written by the server as `taskexec.rs` writes it; a notice stored before its time had " um " says the same.
+            for (more, said, until, shown) in [
+                ("", "", "26.12.2026, 14:03", "26 Dec 2026 at 14:03"),
+                (
+                    " und 2 weitere",
+                    " and 2 more",
+                    "05.09.2027, 08:00",
+                    "5 Sept 2027 at 08:00",
+                ),
+                ("", "", "26.12.2026 um 14:03", "26 Dec 2026 at 14:03"),
+            ] {
+                let stored = german.replace("{more}", more).replace("{until}", until);
+                let wanted = english.replace("{more}", said).replace("{until}", shown);
+                // A message and a mark ask in the same breath; a request of the computer or a repeat has no others.
+                if !german.contains("{more}") && !more.is_empty() {
+                    continue;
+                }
+                assert_eq!(tr(&stored), wanted, "{stored}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_steps_of_a_run_keep_translating_their_errors_and_now_their_names() {
+        assert_eq!(shown("/api/tasks/7/tools"), ["error", "progress", "label"]);
+        assert_eq!(shown("/api/tasks/7"), ["error", "progress"]);
     }
 
     #[test]

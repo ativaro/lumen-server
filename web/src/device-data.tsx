@@ -11,10 +11,11 @@ export const dataAreas: Record<string, string> = {
   code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Compose", media: "Lumen Audio Studio",
   artifacts: "Ergebnisdateien", preferences_sync: "Persönliche Einstellungen",
   inbox: "Mailkonten", household: "Haushaltseinträge", services: "Freigegebene Dienstzugänge", photos: "Alle Photos",
+  chat: "Chat & Meet",
 };
 type Access = { areas: string[]; revision: number; revoked: boolean };
 type Device = { id: string; name: string; revoked: boolean; kind?: string };
-const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "drive_sharing", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media", "services", "inbox", "household", "backup", "device_control"]);
+const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "drive_sharing", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media", "services", "inbox", "household", "backup", "device_control", "chat"]);
 
 export function DeviceData({ device, devices, onChoose, onChanged }: {
   device: Device; devices: Device[]; onChoose: (id: string) => void; onChanged: () => Promise<void>;

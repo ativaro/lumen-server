@@ -93,7 +93,7 @@ fn clock(v: &Value) -> Result<(), ApiError> {
             .is_none_or(|n| !(1..=31).contains(&n))
         || v["minutes"]
             .as_i64()
-            .is_none_or(|n| !(15..=525600).contains(&n))
+            .is_none_or(|n| !(1..=525600).contains(&n))
     {
         return Err(invalid());
     }
@@ -324,4 +324,16 @@ pub(crate) fn validate(source: &Value) -> Result<(), ApiError> {
         _ => return Err(invalid()),
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_clock_may_start_every_minute_and_not_in_none() {
+        let clock = |minutes: i64| json!({"kind":"interval","time":"08:00","date":"2030-01-01","days":[0],"month_day":1,"minutes":minutes});
+        assert!(super::clock(&clock(1)).is_ok() && super::clock(&clock(525600)).is_ok());
+        assert!(super::clock(&clock(0)).is_err() && super::clock(&clock(-1)).is_err());
+        assert!(super::clock(&clock(525601)).is_err());
+    }
 }

@@ -169,7 +169,8 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
     assert native.get(base + '/preview/').status_code == 403
 
 
-def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
+@pytest.mark.parametrize("delegate", [False, True])
+def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path, delegate):
     import json, ssl, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import service_keys as engine
@@ -194,7 +195,14 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
             arguments={'id':note['id'],'kind':'note','revision':1,'offset':0} if name==material else {
                 'path':'/code-projects/'+str(user['id'])+'/'+entry['id']+'/working/index.html',
                 'content':'<h1>Actual native tool output</h1>'}
-            delta={'content':'The full app file has been written.'} if done else {'tool_calls':[{
+            final = "The full app file has been written."
+            if delegate and len(results)==2 and len(requests)==3:
+                name=next(tool["function"]["name"] for tool in body["tools"] if tool["function"]["name"].endswith("lumen_subtask"))
+                arguments={"titel":"Check","auftrag":"Check the fixture.","quellen":[]}
+                done=False
+            if delegate and len(results)>=3 and "fixture-part-result" not in json.dumps(body["messages"]):
+                final="Pending private wait."
+            delta={'content':final} if done else {'tool_calls':[{
                 'index':0,'id':'call_native_'+str(len(results)),'type':'function','function':{'name':name,'arguments':json.dumps(arguments)}}]}
             data = {'id': 'chatcmpl-native', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'test',
                     'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]}
@@ -242,12 +250,30 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         assert 'id' in task, task
         native_worker.execute(task['id'])
         status = client.get('/api/tasks/' + str(task['id'])).json()
+        if delegate:
+            from test_rust_subtask import only_part, settle
+            assert status['state'] == 'waiting_approval', (status['state'],status.get('error'),len(requests))
+            assert 'code_wait' not in (status.get('engine_trace') or {})
+            part = only_part(task['id'])
+            monkeypatch.setattr(native_worker,'run',lambda task, context, check: 'fixture-part-result')
+            native_worker.execute(part)
+            assert settle(part)['state']=='completed'
+            assert native_worker.step('subtasks')['continued']==1
+            native_worker.execute(task['id'],generation=2)
+            status=client.get('/api/tasks/' + str(task['id'])).json()
+            assert status['state']=='completed', (status['state'],status.get('error'),len(requests))
+            assert 'fixture-part-result' in json.dumps(requests[-1][1]['messages'])
+            assert status['result']=='The full app file has been written.'
+            assert only_part(task['id']) == part
         assert status['state'] == 'completed', (
             status['state'], status.get('error'), len(requests),
             [[msg.get('content') for msg in body['messages'] if msg['role'] == 'tool'] for _, body in requests],
         )
         assert client.get(base + '/file?path=index.html').content == b'<h1>Actual native tool output</h1>'
         history = client.get(base + '/engine/session/' + session + '/message').json()
+        if delegate:
+            assert 'fixture-part-result' not in json.dumps(history) and 'Pending private wait.' not in json.dumps(history)
+            assert sum(part['type']=='tool' and part['tool']=='write' for message in history for part in message['parts'])==1
         assert any(part['type'] == 'tool' and part['tool'] == 'write' for message in history for part in message['parts'])
         assert any(part['type']=='tool' and part['tool'].endswith('code_material_read') and part['state']['status']=='completed' for message in history for part in message['parts'])
         assert 'selected-container-material-canary' in json.dumps(history)

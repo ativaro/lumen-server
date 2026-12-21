@@ -70,7 +70,6 @@ def _answer(stream, failures):
         check = lambda: ask({"op": "check"})  # noqa: E731
         if asked["native"]:
             task["_native"] = dict(asked["native"], check=check)
-            task["_memory_learning"] = asked["native"]["learning"]
         if asked["ephemeral"]:
             task["_ephemeral"] = True
         task["_system"] = asked.get("system")
@@ -78,7 +77,7 @@ def _answer(stream, failures):
         task["_usage"] = lambda session, usage, model: ask({"op": "usage", "session": session, "usage": usage, "model": model})
         task["_trace"] = lambda messages, model: ask({"op": "messages", "messages": messages, "model": model})
         arguments = [task, asked["context"], check, lambda text: ask({"op": "progress", "text": text})]
-        script = run if asked["native"] and not asked["native"]["learning"] and run is not None else respond
+        script = run if asked["native"] and run is not None else respond
         if script is None:
             raise AssertionError("This model run has no scripted answer")
         import inspect
@@ -189,16 +188,6 @@ def tool(task, name, arguments):
     if isinstance(result, dict) and isinstance(result.get("error"), str) and set(result) <= {"error", "uncertain", "inputSchema", "error_code"}:
         raise HTTPException(409, result["error"])
     return result
-
-
-def memory_learn(task_id, generation=1):
-    """The queue body `lumen.memory.learn` for one task."""
-    return step(f"learn-job:{task_id}:{generation}")
-
-
-def learn(task):
-    """The learning pass a completed task starts; settles its own outcome."""
-    return step("learn:" + str(task["id"]))
 
 
 def spawn(extra=None, **kwargs):

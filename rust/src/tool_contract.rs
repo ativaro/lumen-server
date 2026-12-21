@@ -114,13 +114,27 @@ pub(crate) fn computers(
     Ok(devices)
 }
 
+/// Only an attended task can upgrade a proposal to an immediate edit.
+/// A paired client outside a run never receives that upgrade from this field.
+pub(crate) fn effect(spec: &Value, watched: bool) -> Option<&str> {
+    if watched && let Some(kind) = spec.get("watched_effect") {
+        return kind.as_str();
+    }
+    spec["effect"].as_str()
+}
+
 fn classified(spec: &Value) -> bool {
+    if let Some(kind) = spec.get("watched_effect")
+        && !(spec["effect"] == "proposes" && kind == "changes" && restricted_to_parent(spec))
+    {
+        return false;
+    }
     match spec["writes"].as_bool() {
         Some(false) => spec.get("effect").is_none(),
         Some(true) => {
             matches!(
                 spec["effect"].as_str(),
-                Some("changes" | "proposes" | "records" | "steps" | "sets_up")
+                Some("changes" | "proposes" | "records" | "sets_up")
             ) && spec.get("area").is_some_and(|area| {
                 area.is_null()
                     || area
@@ -141,6 +155,88 @@ pub(crate) fn all() -> &'static serde_json::Map<String, Value> {
 /// `_remote_mcp`) is of a tool removed since; whoever judges receipts by their tool takes it the strict way.
 pub(crate) fn names() -> Vec<&'static str> {
     all().keys().map(String::as_str).collect()
+}
+
+/// How the person calls a tool, as the program writes it (German; the web's `tr` and `english::for_the_app` say it in
+/// English): the `label` of the contract, the engine's own tools, `Dienstwerkzeug: …` for a connected service, and
+/// `Serverwerkzeug` for a tool this program no longer has. Never the name itself: nothing that a person reads says
+/// `lumen_…`. The one place that knows it; the web, the iPhone and the desktop show what the server says.
+pub(crate) fn label(name: &str) -> String {
+    named(name).unwrap_or_else(|| "Serverwerkzeug".to_owned())
+}
+
+/// `label`, or `None` for a name this program does not know (a step stored for a tool it no longer has).
+pub(crate) fn named(name: &str) -> Option<String> {
+    // In a Code conversation the engine puts the key of its connection (`lumen_`) before the name of each tool of the
+    // connection, and these are `lumen_…` already: the contract knows the name without that one key, for every tool alike.
+    let contract = |name: &str| {
+        CONTRACTS
+            .runs
+            .get(name)
+            .or_else(|| CONTRACTS.devices.get(name))
+            .and_then(|spec| spec["label"].as_str())
+    };
+    if let Some(label) = contract(name).or_else(|| contract(name.strip_prefix("lumen_")?)) {
+        return Some(label.to_owned());
+    }
+    if let Some((_, label)) = ENGINE.iter().find(|(tool, _)| *tool == name) {
+        return Some((*label).to_owned());
+    }
+    remote(name).map(|tool| format!("Dienstwerkzeug: {}", tool.replace('_', " ")))
+}
+
+/// The tools of the engine in a run of a Code project (`taskexec/code.rs::permission`) and in the conversations before
+/// it (`webfetch`, `websearch`). They are the engine's, not part of the contract.
+const ENGINE: [(&str, &str); 15] = [
+    ("read", "Datei lesen"),
+    ("write", "Datei schreiben"),
+    ("edit", "Datei bearbeiten"),
+    ("apply_patch", "Änderungen anwenden"),
+    ("glob", "Dateien finden"),
+    ("grep", "Im Code suchen"),
+    ("list", "Ordner ansehen"),
+    ("lsp", "Code nachschlagen"),
+    ("bash", "Befehl ausführen"),
+    ("task", "Teilauftrag ausführen"),
+    ("todowrite", "Arbeitsschritte planen"),
+    ("question", "Frage stellen"),
+    ("skill", "Anleitung verwenden"),
+    ("webfetch", "Webseite lesen"),
+    ("websearch", "Im Web suchen"),
+];
+
+/// The tool of a connected service from the name of its call: `m_`, twelve digits of the connection, `_` and the
+/// service's own name for the tool.
+pub(crate) fn remote(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("m_")?;
+    let (connection, tool) = rest.split_at_checked(12)?;
+    let tool = tool.strip_prefix('_')?;
+    (connection
+        .bytes()
+        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && (1..=160).contains(&tool.len())
+        && tool
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')))
+    .then_some(tool)
+}
+
+/// Every tool part of the messages of a Code conversation (one message or a list) says what the person calls it. The
+/// engine's own parts are not rewritten: `label` is added next to `tool`.
+pub(crate) fn label_parts(messages: &mut Value) {
+    let rows = match messages {
+        Value::Array(rows) => rows.as_mut_slice(),
+        one => std::slice::from_mut(one),
+    };
+    for part in rows
+        .iter_mut()
+        .filter_map(|row| row.get_mut("parts")?.as_array_mut())
+        .flatten()
+    {
+        if part["type"] == "tool" {
+            part["label"] = Value::String(label(part["tool"].as_str().unwrap_or_default()));
+        }
+    }
 }
 
 /// What a project conversation may reach on the public web, from its stored context: `research`,
@@ -182,15 +278,28 @@ pub(crate) fn chat(name: &str) -> bool {
     get(name).is_ok_and(|spec| spec["chat"] == true)
 }
 
+/// Whether her yes to a plan this tool asked with is the call itself, made once more as the tool with the plan she was
+/// shown (`tool::carry`), and not only the go-ahead for the run to make it again. A property of the tool, and this is the
+/// one place that reads it (`tool_approval::reply`).
+pub(crate) fn runs_on_yes(name: &str) -> bool {
+    get(name).is_ok_and(|spec| spec["runs_on_yes"] == true)
+}
+
 /// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
 /// (`subtask`). A subtask reads and thinks; its run acts. A subtask is never watched, so a tool that changes the
 /// person's data directly is not offered to it anyway (`acts::offered`: `effect` is `changes`). What this property
-/// keeps from it is what still has an effect in a run nobody watches: a step (`lumen_act`), a proposal, a draft or a
+/// keeps from it is what still has an effect in a run nobody watches: a proposal, a draft or a
 /// plan for the person, a record or a set-up, a reminder or a notice, memory, a wake, and everything that starts
 /// another run, an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`). A
 /// property of the tool, every tool states it, and this is the one place that reads it.
 pub(crate) fn parent_only(name: &str) -> bool {
     get(name).is_ok_and(restricted_to_parent)
+}
+
+/// Whether the tool changes something of the person's in a run nobody watches (`effect`, without `watched_effect`): a
+/// subtask is never watched and never changes anything (`subtask::allowed`).
+pub(crate) fn changes(name: &str) -> bool {
+    get(name).is_ok_and(|spec| effect(spec, false) == Some("changes"))
 }
 
 fn restricted_to_parent(spec: &Value) -> bool {
@@ -203,6 +312,14 @@ fn restricted_to_parent(spec: &Value) -> bool {
 /// where a run has no other tool.
 pub(crate) fn direct(spec: &Value) -> bool {
     spec["direct"] == true
+}
+
+/// How a held change of the tool is taken back: the operation of its way back (`acts::WAYS`), or nothing when no
+/// operation takes it back. A property of every tool that `changes` something, and this is the one place that reads it.
+/// The step says it before she allows it (`acts::tool_step`), and the tool hands over what the way back needs when it
+/// runs on her yes (`acts::way_back`).
+pub(crate) fn undo(name: &str) -> Option<&'static str> {
+    get(name).ok()?["undo"].as_str()
 }
 
 pub(crate) fn permits_policy(policy: &str, name: &str) -> Result<bool, ApiError> {
@@ -264,6 +381,21 @@ mod policy_tests {
     }
 
     #[test]
+    fn her_yes_runs_the_call_itself_only_where_the_tool_says_so() {
+        // The contract says it per tool, and nothing else decides it (`tool_approval::reply`).
+        assert!(super::runs_on_yes("lumen_chat_write"));
+        for name in [
+            "lumen_chat_read",
+            "lumen_computer_run",
+            "lumen_files_transfer",
+            "lumen_notes_create",
+            "lumen_nothing",
+        ] {
+            assert!(!super::runs_on_yes(name), "{name}");
+        }
+    }
+
+    #[test]
     fn every_tool_states_whether_it_is_listed_with_its_definition() {
         // One property of the tool, read in one place; a tool a skill or a fixed text names stays direct.
         let mut direct = 0;
@@ -284,8 +416,17 @@ mod policy_tests {
         ] {
             assert!(super::direct(&super::all()[name]), "{name}");
         }
-        for name in ["lumen_notes_create", "lumen_inbox_draft", "lumen_act"] {
+        for name in ["lumen_notes_create", "lumen_inbox_draft"] {
             assert!(!super::direct(&super::all()[name]), "{name}");
+        }
+    }
+
+    #[test]
+    fn memory_changes_require_a_watched_run() {
+        for name in ["lumen_memory_propose", "lumen_memory_forget"] {
+            let spec = super::for_call(name, true).unwrap_or_else(|_| panic!("{name}"));
+            assert_eq!(super::effect(spec, false), Some("proposes"));
+            assert_eq!(super::effect(spec, true), Some("changes"));
         }
     }
 
@@ -298,6 +439,9 @@ mod policy_tests {
             json!({"writes":false,"effect":"changes"}),
             json!({"writes":true,"effect":"new","area":"files"}),
             json!({"writes":true,"effect":"proposes","area":"unknown"}),
+            json!({"writes":true,"effect":"changes","area":"notes","watched_effect":"proposes","parent_only":true}),
+            json!({"writes":true,"effect":"proposes","area":"notes","watched_effect":"changes"}),
+            json!({"writes":false,"watched_effect":"changes"}),
         ] {
             assert!(!super::classified(&spec));
         }
@@ -384,15 +528,12 @@ mod policy_tests {
     }
 
     #[test]
-    fn two_tools_wait_for_the_code_turn_to_continue_in_its_own_session() {
-        // Interim until B3 of the Code turn: only B3 may empty this list (`tests/test_one_run_path.py`).
-        let mut resumable: Vec<&str> = super::all()
-            .iter()
-            .filter(|(_, spec)| spec["needs"] == "resumable")
-            .map(|(name, _)| name.as_str())
-            .collect();
-        resumable.sort_unstable();
-        assert_eq!(resumable, ["lumen_subtask", "lumen_wake"]);
+    fn no_turn_needs_a_separate_resumption_catalogue() {
+        assert!(
+            super::all()
+                .values()
+                .all(|spec| spec["needs"] != "resumable")
+        );
     }
 
     #[test]
@@ -411,6 +552,31 @@ mod policy_tests {
             assert_eq!(super::project_allows_web("lumen_web_search", web), search);
             assert!(super::project_allows_web("lumen_project_read", web));
         }
+    }
+
+    #[test]
+    fn every_change_says_whether_something_takes_it_back_and_how() {
+        // Every tool that changes the person's data says it, one that does names an operation `acts::reverse` knows,
+        // and no other tool carries the property.
+        let mut named = 0;
+        for (name, spec) in super::all().iter().chain(super::CONTRACTS.devices.iter()) {
+            if spec["effect"] == "changes" {
+                match &spec["undo"] {
+                    serde_json::Value::Bool(false) => {}
+                    serde_json::Value::String(way) => {
+                        assert!(crate::acts::WAYS.contains(&way.as_str()), "{name}: {way}");
+                        named += 1;
+                    }
+                    other => panic!("{name} says {other} of its way back"),
+                }
+            } else {
+                assert!(spec.get("undo").is_none(), "{name}");
+            }
+        }
+        assert_eq!(named, 11);
+        assert_eq!(super::undo("lumen_drive_copy"), Some("file"));
+        assert_eq!(super::undo("lumen_drive_edit"), None);
+        assert_eq!(super::undo("lumen_nothing"), None);
     }
 
     #[test]
@@ -447,7 +613,6 @@ mod policy_tests {
         assert_eq!(
             only,
             [
-                "lumen_act",
                 "lumen_bookmarks_save",
                 "lumen_calendar_propose",
                 "lumen_chat_write",
@@ -578,4 +743,129 @@ fn confirmation_follows_the_target_and_survives_paging() {
         .unwrap(),
         vec![device]
     );
+}
+
+#[cfg(test)]
+mod label_tests {
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn every() -> impl Iterator<Item = (&'static String, &'static serde_json::Value)> {
+        super::CONTRACTS
+            .runs
+            .iter()
+            .chain(super::CONTRACTS.devices.iter())
+    }
+
+    #[test]
+    fn every_tool_of_the_contract_has_a_label_in_both_languages_and_no_two_share_one() {
+        let mut seen: HashMap<String, &str> = HashMap::new();
+        assert!(every().count() > 100);
+        for (name, spec) in every() {
+            let german = super::label(name);
+            assert_eq!(
+                spec["label"],
+                german.as_str(),
+                "{name}: the contract is the source"
+            );
+            assert!(
+                !german.trim().is_empty()
+                    && !german.contains("lumen_")
+                    && german != "Serverwerkzeug",
+                "{name}: {german}"
+            );
+            assert_ne!(
+                crate::english::tr(&german),
+                german,
+                "{name}: no English text for {german}"
+            );
+            if let Some(other) = seen.insert(german.clone(), name) {
+                panic!("{other} and {name} are both called {german}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_without_a_label_is_never_said_as_it_is() {
+        for name in [
+            "lumen_gone_since",
+            "",
+            "remote_mcp_tool",
+            "m_0123456789AB_x",
+            "m_0123456789ab_",
+        ] {
+            assert_eq!(super::label(name), "Serverwerkzeug", "{name}");
+            assert_eq!(super::named(name), None, "{name}");
+        }
+        assert_eq!(
+            super::named("lumen_notes_create").as_deref(),
+            Some("Notiz anlegen")
+        );
+        // The tools of a connected service carry the service's own words for the tool.
+        assert_eq!(
+            super::label("m_0123456789ab_read_counter"),
+            "Dienstwerkzeug: read counter"
+        );
+        assert_eq!(
+            crate::english::tr(&super::label("m_0123456789ab_read_counter")),
+            "Service tool: read counter"
+        );
+        // The tools of the engine in a Code run.
+        for (name, german) in [
+            ("skill", "Anleitung verwenden"),
+            ("read", "Datei lesen"),
+            ("bash", "Befehl ausführen"),
+            ("todowrite", "Arbeitsschritte planen"),
+        ] {
+            assert_eq!(super::label(name), german, "{name}");
+            assert_ne!(crate::english::tr(german), german, "{german}");
+        }
+    }
+
+    #[test]
+    fn the_key_of_the_engines_connection_before_a_name_changes_nothing_for_the_person() {
+        // In a Code conversation the engine names Lumen's own tools with the key of its connection before the name
+        // (`lumen_` + `lumen_notes_create`): one rule at one place, for every tool of the contract alike.
+        assert!(every().count() > 100);
+        for (name, spec) in every() {
+            let engine = format!("lumen_{name}");
+            assert_eq!(super::named(&engine), super::named(name), "{engine}");
+            assert_eq!(
+                super::label(&engine),
+                spec["label"].as_str().unwrap(),
+                "{engine}"
+            );
+        }
+        // One key and no more, only for what the contract knows, and none for the engine's own tools: the rest stays
+        // `Serverwerkzeug`.
+        for name in [
+            "lumen_lumen_lumen_notes_create",
+            "lumen_lumen_gone_since",
+            "lumen_",
+            "lumen_lumen_",
+            "lumen_read",
+            "lumen_lumen_read",
+        ] {
+            assert_eq!(super::label(name), "Serverwerkzeug", "{name}");
+            assert_eq!(super::named(name), None, "{name}");
+        }
+        let mut message = json!({"info":{},"parts":[{"type":"tool","tool":"lumen_lumen_notes_search"},{"type":"tool","tool":"lumen_lumen_gone_since"}]});
+        super::label_parts(&mut message);
+        assert_eq!(message["parts"][0]["label"], "Notizen und Projekte suchen");
+        assert_eq!(message["parts"][1]["label"], "Serverwerkzeug");
+    }
+
+    #[test]
+    fn the_tool_parts_of_a_message_say_what_the_person_calls_them() {
+        let part = |tool: &str| json!({"type":"tool","tool":tool,"state":{"status":"completed"}});
+        let mut one = json!({"info":{"id":"m"},"parts":[{"type":"text","text":"x"},part("lumen_inbox_read"),part("edit")]});
+        super::label_parts(&mut one);
+        assert_eq!(one["parts"][0].get("label"), None);
+        assert_eq!(one["parts"][1]["label"], "Mail lesen");
+        assert_eq!(one["parts"][2]["label"], "Datei bearbeiten");
+        let mut list = json!([one.clone(), {"info":{}}, 3, null]);
+        super::label_parts(&mut list);
+        assert_eq!(list[0]["parts"][1]["label"], "Mail lesen");
+        assert_eq!(list[1].get("parts"), None);
+    }
 }

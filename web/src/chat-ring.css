@@ -1,0 +1,14 @@
+/* A call, after the click draft: a card at the lower edge, the whole screen on a phone. Above a running meeting. */
+.ring { position: fixed; z-index: 40; right: 16px; bottom: 36px; display: flex; flex-direction: column; gap: 4px; width: 330px; max-width: calc(100% - 32px); padding: 12px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--window); color: var(--text); box-shadow: 0 6px 20px rgb(0 0 0 / .35); }
+.ring h2 { margin: 0; font-size: 14px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.ring p { margin: 0; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.ring > div { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ring-face { display: none; }
+
+@media (max-width: 600px) {
+  .ring { inset: 0; align-items: center; justify-content: center; gap: 16px; width: auto; max-width: none; padding: 24px 24px calc(24px + env(safe-area-inset-bottom)); border: 0; border-radius: 0; text-align: center; }
+  .ring-face { display: inline-grid; place-items: center; width: 88px; height: 88px; border: 1px solid var(--line); border-radius: 50%; background: var(--soft); font-size: 26px; font-weight: 700; }
+  .ring h2 { font-size: 26px; font-weight: 500; line-height: 1.3; }
+  .ring > div { flex-direction: column; align-self: stretch; }
+  .ring button { min-height: 44px; }
+}

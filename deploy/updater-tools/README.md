@@ -6,29 +6,27 @@ copied from images whose bundled dependencies failed the container scan.
 
 | Program | Source | Lumen build |
 |---|---|---|
-| Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.2` |
-| Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.3` |
-| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.3` |
+| Docker CLI | `docker/cli` v29.9.3 | `29.9.3-lumen.3` |
+| Docker Compose | `docker/compose` v5.7.0 | `v5.7.0-lumen.4` |
+| restic | `restic/restic` v0.19.1 | `0.19.1-lumen.4` |
 
 `deploy/Dockerfile.updater` records the upstream archive SHA-256 values and the
-pinned Go 1.27.4 builder. Each directory here holds the complete amended module
+pinned Go 1.27.5 builder. Each directory here holds the complete amended module
 locks. `build-info.txt` records the modules in the resulting binary, not every
 optional module in the upstream source tree. The original upstream archives,
 amended locks and upstream notices accompany the image.
 
-The gateway and these tools use Go 1.27.4 and the OpenTelemetry SDK and trace modules at 1.47.0. The gateway also uses the log SDK at 1.47.0. Regenerate the build reports from the binaries before regenerating the source inventory.
+The gateway and these tools use Go 1.27.5 and the OpenTelemetry SDK and trace modules at 1.47.0. The gateway also uses the log SDK at 1.47.0. Regenerate the build reports from the binaries before regenerating the source inventory.
 
-Security changes include klauspost/compress 1.20.2 for all three tools, x/net 0.62.0, the x/crypto fix commit
-`v0.58.1-0.20261009181718-2f1f834330b2`, and for restic the corrected
+Security changes include klauspost/compress 1.20.2 for all three tools, x/net 0.64.0,
+x/crypto 0.60.0, and for restic the corrected
 go-jose 4.1.6, compression and OpenTelemetry dependencies. restic is built without
 its optional self-update command and with its upstream `disable_grpc_modules`
 tag. Lumen owns release installation; restic does not download replacement code.
 
 The Go advisory for the old OpenPGP package is
 [GO-2026-5932](https://pkg.go.dev/vuln/GO-2026-5932). The fixed module separates
-that deprecated package; it is not linked into these programs. The amendment is
-pinned to the published fix commit because the next tagged x/crypto release was
-not available during qualification.
+that deprecated package. None of these three binaries links it.
 
 Verification in the Dockerfile runs the relevant upstream repository, crypto,
 Compose and Docker CLI tests before building. Container scanning still applies

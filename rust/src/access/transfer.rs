@@ -182,11 +182,11 @@ impl Database {
             .map_err(|_| super::Error::Database)??;
         let mut tx = self.transaction().await?;
         // Active stages need no per-file transaction on every new upload.
-        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM drive_uploads t WHERE id=ANY($1) AND NOT completed AND (device_id=user_id OR EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND 'drive'=ANY(d.capabilities)))")
+        let active: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM drive_uploads t WHERE id=ANY($1) AND NOT completed AND (device_id=user_id OR EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat']))")
             .bind(&keys).fetch_all(&mut *tx).await?;
         let active: std::collections::HashSet<Uuid> = active.into_iter().collect();
         keys.retain(|key| !active.contains(key));
-        let revoked: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM drive_uploads t WHERE NOT completed AND t.device_id<>t.user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND 'drive'=ANY(d.capabilities))")
+        let revoked: Vec<Uuid> = sqlx::query_scalar("SELECT t.id FROM drive_uploads t WHERE NOT completed AND t.device_id<>t.user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat'])")
             .fetch_all(&mut *tx).await?;
         tx.commit().await?;
         keys.extend(revoked);
@@ -202,7 +202,7 @@ impl Database {
             if !locked {
                 continue;
             }
-            let row = sqlx::query("SELECT completed,device_id<>user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND 'drive'=ANY(d.capabilities)) AS revoked FROM drive_uploads t WHERE id=$1")
+            let row = sqlx::query("SELECT completed,device_id<>user_id AND NOT EXISTS(SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=t.device_id AND NOT d.revoked AND u.active AND d.capabilities && ARRAY['drive','chat']) AS revoked FROM drive_uploads t WHERE id=$1")
                 .bind(id).fetch_optional(&mut *tx).await?;
             let (completed, revoked) = if let Some(row) = row {
                 (

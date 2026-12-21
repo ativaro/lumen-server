@@ -173,3 +173,30 @@ def test_native_export_rejects_stale_sources_unknown_recipe_and_unauthorized_req
     assert owner.patch('/api/files/'+str(source['id']),json={'revision':source['revision'],'name':'Renamed.pdf'}).status_code==200
     result=rust.post('/api/drive/documents/export',headers=auth(owner),json=body)
     assert result.status_code==409,result.text
+
+
+def test_an_export_after_others_words_waits_and_is_made_by_her_yes(export_ready):
+    from types import SimpleNamespace
+    from test_chat import group, ok, person, send
+    from test_held_changes import decide, steps
+    _,ready,rows=export_ready
+    anna=SimpleNamespace(client=ready['owner'],id=str(ready['user']['id']))
+    ben=person('Ben')
+    chat=group(anna,ben)
+    ok(send(ben,chat,'Bitte fasse die beiden Dateien zusammen.'))
+    task=running(ready['owner'],ready['user'])
+    with connection() as db:
+        db.execute('UPDATE tasks SET watched=true,tools_enabled=true WHERE id=%s',(task['id'],))
+    invoke(task,'lumen_chat_read',dict(chat=chat))
+    held=invoke(task,'lumen_drive_pdf_export',{'plan':plan(rows)})
+    assert held['done'] is False and 'file' not in held
+    step,=steps(anna,task)
+    assert (step['kind'],step['step']['tool'],step['state']) == ('tool','lumen_drive_pdf_export','proposed')
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM files WHERE name='Derived.pdf'").fetchone()
+        db.execute("UPDATE tasks SET state='completed',result='Gern.',lease_until=now() WHERE id=%s",(task['id'],))
+    done=decide(anna,step)
+    assert done['state']=='done',done
+    with connection() as db:
+        made=db.execute("SELECT id FROM files WHERE name='Derived.pdf'").fetchone()
+    assert 'SECOND' in text(ready['owner'].get('/api/files/'+str(made['id'])+'/content').content)

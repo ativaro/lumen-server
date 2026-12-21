@@ -52,6 +52,16 @@ pub(crate) fn public_origin(origin: &mut Value) {
     let Some(fields) = origin.as_object_mut() else {
         return;
     };
+    fields.remove("evidence");
+    // A meeting that rings: the seconds left as the Server counts them, so no device's clock decides how long.
+    if let Some(end) = fields
+        .get("ring")
+        .and_then(Value::as_str)
+        .and_then(|end| end.parse::<Timestamp>().ok())
+    {
+        let left = (end.as_second() - Timestamp::now().as_second()).max(0);
+        fields.insert("ring_left".into(), json!(left));
+    }
     if fields.get("item_id").is_some_and(|value| {
         !value.is_null()
             && value
@@ -96,19 +106,34 @@ pub(crate) async fn remind(
     Ok(Json(result))
 }
 
+/// When a reminder may be due, and the reason where it may not: with date, time and zone, after now, within a year.
+/// The one check of a reminder (`remind_value`) and of the call that is held before it (`tool::execute_with`).
+pub(crate) fn due_time(due: &str) -> Result<Timestamp, ApiError> {
+    let refuse = |text: &'static str| ApiError(StatusCode::UNPROCESSABLE_ENTITY, text);
+    let due: Timestamp = due.parse().map_err(|_| {
+        refuse(
+            "Die Zeit braucht Datum, Uhrzeit und Zeitzone, zum Beispiel 2026-12-02T07:00:00+01:00.",
+        )
+    })?;
+    let now = Timestamp::now();
+    if due <= now {
+        return Err(refuse("Die Fälligkeit (due) liegt nicht in der Zukunft."));
+    }
+    if now.duration_until(due) > jiff::SignedDuration::from_secs(366 * 86400) {
+        return Err(refuse(
+            "Eine Erinnerung liegt höchstens ein Jahr im Voraus.",
+        ));
+    }
+    Ok(due)
+}
+
 pub(crate) async fn remind_value(
     tx: &mut RequestTransaction,
     value: Value,
 ) -> Result<Value, ApiError> {
     let body: Reminder = serde_json::from_value(value).map_err(|_| invalid())?;
-    let due: Timestamp = body.due.parse().map_err(|_| invalid())?;
-    let now = Timestamp::now();
-    if body.title.is_empty()
-        || body.title.chars().count() > 300
-        || body.title.contains('\0')
-        || due <= now
-        || now.duration_until(due) > jiff::SignedDuration::from_secs(366 * 86400)
-    {
+    let due = due_time(&body.due)?;
+    if body.title.is_empty() || body.title.chars().count() > 300 || body.title.contains('\0') {
         return Err(invalid());
     }
     let user = tx.session.id;
@@ -189,28 +214,34 @@ pub(crate) async fn page(
     }
     let descending = !uri.path().starts_with("/bridge/");
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
-    let result = page_value(&mut tx, after, descending).await?;
+    let result = page_value(&mut tx, after, descending, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
+
+const PAGE_ROW: &str = "SELECT jsonb_build_object('id',id,'task_id',task_id,'title',left(title,300),'body',left(body,2000),'created',created,'updated',updated,'read',read,'archived',archived,'resolved',resolved,'kind',kind,'origin',origin,'snoozed_until',snoozed_until,'state_revision',state_revision,'attention',attention,'proactive',proactive,'push_mode',push_mode) FROM notifications WHERE user_id=lumen_uid() AND id";
 
 pub(crate) async fn page_value(
     tx: &mut RequestTransaction,
     after: i64,
     descending: bool,
+    origin: &str,
 ) -> Result<Value, ApiError> {
     if after < 0 {
         return Err(invalid());
     }
-    let mut statement = sqlx::QueryBuilder::new(
-        "SELECT jsonb_build_object('id',id,'task_id',task_id,'title',left(title,300),'body',left(body,2000),'created',created,'updated',updated,'read',read,'archived',archived,'resolved',resolved,'kind',kind,'origin',origin,'snoozed_until',snoozed_until,'state_revision',state_revision,'attention',attention,'proactive',proactive) FROM notifications WHERE user_id=lumen_uid() AND id",
-    );
+    let mut statement = sqlx::QueryBuilder::new(PAGE_ROW);
     statement.push(if descending { "<" } else { ">" });
     statement.push_bind(if descending && after == 0 {
         i64::MAX
     } else {
         after
     });
+    // A desktop asking for what came after the newest it knows alerts her: what a quiet time holds is not told.
+    let alerting = !descending && after > 0;
+    if alerting {
+        statement.push(" AND lumen_quiet_until(origin) IS NULL");
+    }
     statement.push(if descending {
         " AND visible_after<=now() ORDER BY id DESC LIMIT 100"
     } else {
@@ -226,15 +257,32 @@ pub(crate) async fn page_value(
     } else {
         None
     };
-    crate::notification_sources::decorate(tx, &mut rows).await?;
+    // A notice published anew keeps its number (one per chat, per task), and one a quiet time held may have been passed
+    // by a later one of a chat let through. To a desktop, which asks for what came after the newest it knows, both have
+    // come after that one: they stand in front and take no part in the paging.
+    if !descending && after > 0 && rows.len() < 100 {
+        let mut renewed = sqlx::QueryBuilder::new(PAGE_ROW);
+        renewed.push("<=").push_bind(after);
+        renewed.push(" AND visible_after<=now() AND lumen_quiet_until(origin) IS NULL AND NOT read AND NOT archived AND NOT resolved AND greatest(CASE WHEN state_revision>1 THEN updated END,nullif(lumen_deliverable(user_id,origin,visible_after),visible_after))>(SELECT created FROM notifications WHERE user_id=lumen_uid() AND id=").push_bind(after);
+        renewed
+            .push(") ORDER BY id DESC LIMIT ")
+            .push_bind(100 - rows.len() as i64);
+        let renewed: Vec<SqlJson<Value>> = renewed
+            .build_query_scalar()
+            .fetch_all(tx.connection())
+            .await?;
+        rows.splice(0..0, renewed.into_iter().rev().map(|r| r.0));
+    }
+    crate::notification_sources::decorate(tx, &mut rows, origin).await?;
     let unread = unread(tx).await?;
     Ok(
         json!({"items":rows.into_iter().map(|r|public(SqlJson(r))).collect::<Vec<_>>(),"next":next,"unread":unread}),
     )
 }
 
-async fn unread(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
-    let ordinary: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
+/// What the app counts as unread for the caller; the number on the phone's icon is this one (`push_background.rs`).
+pub(crate) async fn unread(tx: &mut RequestTransaction) -> Result<i64, ApiError> {
+    let ordinary: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id=lumen_uid() AND visible_after<=now() AND lumen_quiet_until(origin) IS NULL AND NOT read AND NOT archived AND NOT resolved AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())").fetch_one(tx.connection()).await?;
     Ok(ordinary + crate::notification_sources::calendar_unread(tx).await?)
 }
 
@@ -245,7 +293,7 @@ pub(crate) async fn count(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
     let unread = unread(&mut tx).await?;
-    let next: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(min(greatest(visible_after,coalesce(snoozed_until,visible_after)))) FROM notifications WHERE user_id=lumen_uid() AND NOT read AND NOT archived AND NOT resolved AND greatest(visible_after,coalesce(snoozed_until,visible_after))>now()")
+    let next: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(least(min(greatest(visible_after,coalesce(snoozed_until,visible_after))),(SELECT min((step->>'until')::timestamptz) FROM acts WHERE user_id=lumen_uid() AND kind='quiet' AND state='done' AND (step->>'until')::timestamptz>now()))) FROM notifications WHERE user_id=lumen_uid() AND NOT read AND NOT archived AND NOT resolved AND greatest(visible_after,coalesce(snoozed_until,visible_after))>now()")
         .fetch_one(tx.connection()).await?;
     tx.commit().await?;
     Ok(Json(
@@ -261,7 +309,7 @@ pub(crate) async fn single(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = crate::notification_preferences::begin(&db, &headers, &Method::GET, &uri).await?;
     let mut rows = vec![owned(&mut tx, identity(&id)?, false).await?];
-    crate::notification_sources::decorate(&mut tx, &mut rows).await?;
+    crate::notification_sources::decorate(&mut tx, &mut rows, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(public(SqlJson(rows.remove(0)))))
 }
@@ -324,7 +372,7 @@ pub(crate) async fn feed(
         let last = chunk.last().ok_or_else(invalid)?;
         anchor = Some(last["rank"].as_str().ok_or_else(invalid)?.into());
         after = last["id"].as_i64();
-        crate::notification_sources::decorate(&mut tx, &mut chunk).await?;
+        crate::notification_sources::decorate(&mut tx, &mut chunk, db.origin()).await?;
         result.extend(
             chunk
                 .into_iter()
@@ -381,7 +429,7 @@ pub(crate) async fn change(
     )
     .await?;
     let mut tx = crate::notification_preferences::begin(&db, &headers, &method, &uri).await?;
-    let result = change_value(&mut tx, id, value).await?;
+    let result = change_value(&mut tx, id, value, db.origin()).await?;
     tx.commit().await?;
     Ok(Json(result))
 }
@@ -390,6 +438,7 @@ pub(crate) async fn change_value(
     tx: &mut RequestTransaction,
     id: i64,
     mut value: Value,
+    origin: &str,
 ) -> Result<Value, ApiError> {
     if id < 1 {
         return Err(invalid());
@@ -441,7 +490,7 @@ pub(crate) async fn change_value(
     }
     let original = owned(tx, id, true).await?;
     let mut projected = vec![original.clone()];
-    crate::notification_sources::decorate(tx, &mut projected).await?;
+    crate::notification_sources::decorate(tx, &mut projected, origin).await?;
     if fields.get("resolved") == Some(&json!(false)) && projected[0]["source_current"] == false {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -490,7 +539,7 @@ pub(crate) async fn change_value(
         .bind(fields.contains_key("snoozed_until")).bind(snooze.map(|v|v.to_string())).fetch_one(tx.connection()).await?;
     crate::events::account(tx, "notification.changed", json!({"id":id})).await?;
     let mut rows = vec![row.0];
-    crate::notification_sources::decorate(tx, &mut rows).await?;
+    crate::notification_sources::decorate(tx, &mut rows, origin).await?;
     Ok(public(SqlJson(rows.remove(0))))
 }
 

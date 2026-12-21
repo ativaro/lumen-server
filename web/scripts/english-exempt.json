@@ -15,7 +15,6 @@
   "Authorization: Bearer",
   "Bcc",
   "Bearer",
-  "Bookmarks",
   "Bytes",
   "Bytes ·",
   "CC",
@@ -32,7 +31,6 @@
   "Details",
   "Deutsch",
   "Drive",
-  "Earlier changes",
   "English",
   "Forgejo",
   "GeoNames",
@@ -103,7 +101,6 @@
   "Vault",
   "Version",
   "Wake-on-LAN",
-  "What’s new",
   "_CLIENT_ID",
   "_CLIENT_SECRET",
   "dpi",
@@ -321,7 +318,12 @@
    "Übersetze den folgenden Text vollständig in dies"
   ],
   "rust/src/wake.rs": [
+   "Adresse und Schlüssel für das Ereignis",
+   "Das Wecken endet am",
+   "Das Wecken ist gesetzt.",
+   "Das Wecken ist geändert.",
    "Es wurde gesetzt, nachdem du fremden Inhalt gele",
+   "Gewünscht war der",
    "Lumen hat sich selbst geweckt: Das Wecken wurde",
    "weil der Rechner da ist, auf den das Wecken gewa",
    "weil der erwartete Befehl nicht mehr läuft. Wie",
@@ -331,7 +333,10 @@
    "weil eine neue Datei da ist",
    "weil es fällig ist ({0})",
    "weil in dem Chat, den du beobachtest, etwas gesc",
-   "weil neue Mail da ist"
+   "weil neue Mail da ist",
+   "{0} Es startet so nicht",
+   "{0} Es trägt nur die Ruhe",
+   "{0} Lumen meldet sich wieder"
   ],
   "rust/src/web_tools.rs": [
    "<html><head><title>Stand-in</title></head><body>",

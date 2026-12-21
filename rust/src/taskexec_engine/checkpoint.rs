@@ -17,11 +17,17 @@ pub(crate) struct Journal {
     tools: Arc<Tools>,
     binding: [u8; 32],
     active: OnceLock<(Weak<Slot>, String)>,
+    run_lock: Arc<OnceLock<std::fs::File>>,
     previous: Mutex<Option<Value>>,
 }
 
 impl Journal {
-    pub(crate) fn new(tools: Arc<Tools>, task: &Value, cfg: &Value) -> Result<Self, ApiError> {
+    pub(crate) fn new(
+        tools: Arc<Tools>,
+        task: &Value,
+        cfg: &Value,
+        run_lock: Arc<OnceLock<std::fs::File>>,
+    ) -> Result<Self, ApiError> {
         // Include only stable inputs. In particular the per-process token, listening
         // port and notice on continuation are not the identity of a connection.
         let mut hash = Sha256::new();
@@ -54,6 +60,7 @@ impl Journal {
             tools,
             binding: hash.finalize().into(),
             active: OnceLock::new(),
+            run_lock,
             previous: Mutex::new(None),
         })
     }
@@ -78,6 +85,9 @@ impl Journal {
     }
 
     pub(super) fn attach(&self, slot: &Arc<Slot>, sid: &str) -> Result<(), ApiError> {
+        if let Some(lock) = slot.engine.retain_run_lock() {
+            self.run_lock.set(lock).map_err(|_| STOP)?;
+        }
         self.active
             .set((Arc::downgrade(slot), sid.to_owned()))
             .map_err(|_| STOP)
@@ -130,7 +140,7 @@ impl Journal {
                 .map_err(|_| STOP)?
                 .map_err(|_| STOP)?;
         let info = snapshot.info();
-        let selected = crate::engine_session::selected_skills(false)?;
+        let selected = crate::engine_session::selected_skills()?;
         let names = remote.keys().cloned().collect::<Vec<_>>();
         let rules = crate::engine_session::rules(&selected, &names);
         let permissions = info["permissions"].as_array().ok_or(STOP)?;
@@ -180,7 +190,14 @@ impl Journal {
             .fetch_optional(tx.connection())
             .await?
             .ok_or(STOP)?;
-        let next = json!({"write":write,"generation":t.generation});
+        let mut next = json!({"write":write,"generation":t.generation});
+        if let Some(id) = self
+            .run_lock
+            .get()
+            .and_then(crate::engine_process::folder_id)
+        {
+            next["folder"] = json!(id);
+        }
         let changed=sqlx::query(
             "UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{checkpoint}',$5)
              WHERE id=$1 AND actor_id=lumen_uid() AND data_owner=$2::text::lumen_data_owner

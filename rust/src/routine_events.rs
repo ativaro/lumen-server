@@ -160,9 +160,15 @@ pub(crate) async fn receive(
             return Err(error);
         }
     };
-    let outcome =
-        crate::routine_jobs::external(&mut tx, id, &parsed.key, &parsed.input, Timestamp::now())
-            .await?;
+    let outcome = crate::routine_jobs::external(
+        &mut tx,
+        id,
+        &parsed.key,
+        &parsed.input,
+        Timestamp::now(),
+        db.origin(),
+    )
+    .await?;
     record(
         &mut tx,
         id,
@@ -291,7 +297,8 @@ pub(crate) async fn test(
     let input = input(event, &data)?;
     let key = Uuid::new_v4().simple().to_string();
     let outcome =
-        crate::routine_jobs::external(&mut tx, id, &key, &input, Timestamp::now()).await?;
+        crate::routine_jobs::external(&mut tx, id, &key, &input, Timestamp::now(), db.origin())
+            .await?;
     record(&mut tx, id, event, Some(&data), &outcome, None).await?;
     tx.commit().await?;
     Ok(Json(json!({"outcome":code(&outcome)})))

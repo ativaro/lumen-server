@@ -111,6 +111,8 @@ def test_real_export_and_authority(rust_server,monkeypatch,tmp_path,fmt,mime,sig
             assert row['origin']['id']==task['id'] and row['origin']['finding']==index+1
             assert result['content']['findings'][index]['evidence'] not in row['notes']
             assert bool(row['reminder'])==(index==2)
+        # The run had read a source: taking its words over makes the project's texts nothing of hers (354).
+        with connection() as db:assert db.execute('SELECT holds_foreign FROM project_collections WHERE id=%s',(project['id'],)).fetchone()['holds_foreign'] is True
     if fmt=='living':
         with connection() as db:
             db.execute("UPDATE documents SET body='Corrected measurement: 41.',revision=revision+1 WHERE id=%s",(note['id'],))

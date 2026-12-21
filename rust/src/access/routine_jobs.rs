@@ -48,8 +48,8 @@ impl Database {
     }
 
     /// Wakes of Lumen's own: one whose end date has passed or whose conversation is gone ends (also
-    /// an event wake, which no clock ever calls); one that ended more than two days ago goes, since
-    /// its runs count in the budget of the last 24 hours until then. It stays while a run of it still
+    /// an event wake, which no clock ever calls); a wake or a one-time routine that ended more than
+    /// two days ago goes, since its runs count in the budget of the last 24 hours until then. It stays while a run of it still
     /// works or waits for the person's yes: without its wake that run would no longer be one of theirs.
     pub(crate) async fn wake_purge(&self) -> Result<u64, crate::api::ApiError> {
         let swept = sqlx::query("UPDATE routines r SET ended=now(),next_run=NULL,pending='[]'::jsonb WHERE r.origin='lumen' AND r.ended IS NULL AND (r.until<now() OR NOT EXISTS(SELECT 1 FROM tasks t WHERE t.conversation_id=r.wake_conversation AND NOT t.dismissed))")
@@ -58,7 +58,7 @@ impl Database {
             .rows_affected();
         Ok(swept
             + sqlx::query(
-                "DELETE FROM routines r WHERE r.origin='lumen' AND r.ended<now()-interval '2 days' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.routine_id=r.id AND t.state<>ALL($1))",
+                "DELETE FROM routines r WHERE r.ended<now()-interval '2 days' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.routine_id=r.id AND t.state<>ALL($1))",
             )
             .bind(&crate::wake::TERMINAL[..])
             .execute(&self.pool)
@@ -171,6 +171,109 @@ impl RequestTransaction {
             return Err(Error::Scope);
         }
         self.automation_origin = origin;
+        Ok(())
+    }
+}
+
+impl super::ToolCall {
+    /// Only the current tool receipt may delegate this turn to the clock.
+    pub(crate) async fn bind_wake_source(
+        &mut self,
+        db: &Database,
+        wake: Uuid,
+        receipt: Uuid,
+    ) -> Result<(), crate::api::ApiError> {
+        let (task, generation) = self.run().ok_or(Error::Scope)?;
+        let tx = &mut self.request;
+        let source: Option<(Uuid, String)> =
+            sqlx::query_as("SELECT entry_id,session_id FROM code_native_turns WHERE task_id=$1")
+                .bind(task)
+                .fetch_optional(tx.connection())
+                .await?;
+        let Some((entry, session)) = source else {
+            return Ok(());
+        };
+        crate::code_runtime::turn_origin(tx, task, entry).await?;
+        let lineage =
+            crate::code_runtime::turn_materials(tx, db.origin(), entry, Some(&session), None)
+                .await?;
+        sqlx::query("RESET ROLE").execute(tx.connection()).await?;
+        let saved = sqlx::query_scalar::<_, bool>("SELECT lumen_record_code_wake($1,$2,$3,$4,$5)")
+            .bind(task)
+            .bind(generation)
+            .bind(receipt)
+            .bind(wake)
+            .bind(lineage)
+            .fetch_one(tx.connection())
+            .await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(tx.connection())
+            .await?;
+        if !saved? {
+            return Err(Error::Scope.into());
+        }
+        Ok(())
+    }
+}
+
+impl RequestTransaction {
+    /// The ordinary clock already holds the occurrence. Only that transaction
+    /// can bind its new turn, before the outbox makes the task dispatchable.
+    pub(crate) async fn bind_woken_turn(
+        &mut self,
+        task: Uuid,
+        parent: Uuid,
+        due: Option<&str>,
+        server: &str,
+    ) -> Result<(), crate::api::ApiError> {
+        let project:Option<(Uuid,String)>=sqlx::query_as("SELECT n.entry_id,n.session_id FROM code_native_turns n JOIN tasks t ON t.id=$1 WHERE n.task_id=t.conversation_id")
+            .bind(task).fetch_optional(self.connection()).await?;
+        let Some((project, session)) = project else {
+            return Ok(());
+        };
+        if self.session.device != Device::Worker {
+            return Err(Error::Scope.into());
+        }
+        if !crate::code_runtime::history::lock_existing(self, project).await? {
+            return Err(Error::Scope.into());
+        }
+        crate::code_runtime::capacity(self, project).await?;
+        let prior =
+            crate::code_runtime::history::History::load(self, project, &session, None).await?;
+        let tip = tokio::task::spawn_blocking(move || prior.restore().map(|(tip, _)| tip))
+            .await
+            .map_err(|_| Error::Scope)??;
+        let confirmed:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN code_native_turns n ON n.task_id=t.id WHERE t.id=$1 AND t.state='completed' AND t.engine_trace->>'code_snapshot'=$2 AND n.entry_id=$3 AND n.session_id=$4 FOR SHARE OF t)")
+            .bind(parent).bind(tip.to_string()).bind(project).bind(session).fetch_one(self.connection()).await?;
+        if !confirmed {
+            return Err(Error::Scope.into());
+        }
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let bound = sqlx::query_scalar::<_, Option<bool>>("SELECT lumen_issue_code_wake($1,$2)")
+            .bind(task)
+            .bind(due)
+            .fetch_one(self.connection())
+            .await;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        match bound? {
+            Some(true) => {}
+            Some(false) => return Err(Error::Scope.into()),
+            None => {
+                return Err(crate::api::ApiError(
+                    axum::http::StatusCode::CONFLICT,
+                    "Das Projekt ist noch beschäftigt.",
+                ));
+            }
+        }
+        let (entry,device,Json(lineage)):(Uuid,Option<Uuid>,Json<Vec<String>>)=sqlx::query_as("SELECT entry_id,device_id,wake_origin->'lineage' FROM code_native_turns WHERE task_id=$1")
+            .bind(task).fetch_one(self.connection()).await?;
+        if let Some(device) = device {
+            self.clock_device(device, true).await?;
+        }
+        crate::code_runtime::turn_origin(self, task, entry).await?;
+        crate::code_runtime::turn_materials(self, server, entry, None, Some(lineage)).await?;
         Ok(())
     }
 }

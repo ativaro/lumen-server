@@ -11,9 +11,13 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const ORIGIN: ApiError = ApiError(
+/// The one sentence for a provider address the administration has not approved, also for one it withdrew since.
+pub(crate) const NOT_APPROVED: &str =
+    "Diese Anbieteradresse ist nicht von der Serververwaltung freigegeben.";
+const ORIGIN: ApiError = ApiError(StatusCode::BAD_REQUEST, NOT_APPROVED);
+const SCHEME: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
-    "Diese Anbieteradresse ist nicht von der Serververwaltung freigegeben.",
+    "Bitte eine Adresse wie https://anbieter.example/v1 angeben, ohne Zugangsdaten, Abfrage und Anker. Eine http://-Adresse kann nur die Serververwaltung ausdrücklich freigeben.",
 );
 const ANONYMOUS: &str = "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.";
 
@@ -105,17 +109,29 @@ pub(crate) async fn config(
     Ok((raw.is_some(), cfg))
 }
 
-pub(crate) async fn origin_allowed(
+/// How the administration approves a saved provider address: its scheme in lower case and its address as written,
+/// `https://host` or `http://10.0.0.5:11434`. The scheme belongs to the origin, so an approved `https://host` is
+/// not an approval of `http://host`.
+pub(crate) fn origin_of(address: &str) -> Option<String> {
+    let (scheme, rest) = address.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    Some(format!("{}://{authority}", scheme.to_ascii_lowercase()))
+}
+
+pub(crate) async fn address_allowed(
     tx: &mut RequestTransaction,
-    origin: &str,
+    address: &str,
 ) -> Result<bool, ApiError> {
-    let configured =
-        crate::service_origins::managed(crate::service_origins::Purpose::Provider).contains(origin);
+    let Some(origin) = origin_of(address) else {
+        return Ok(false);
+    };
+    let configured = crate::service_origins::managed(crate::service_origins::Purpose::Provider)
+        .contains(&origin);
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
     let found: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM service_origins WHERE purpose='provider' AND origin=$1)",
     )
-    .bind(origin)
+    .bind(&origin)
     .fetch_one(tx.connection())
     .await?;
     sqlx::query("SET LOCAL ROLE lumen_app")
@@ -146,22 +162,18 @@ pub(crate) async fn prepare(
     body.api_key = trim(&body.api_key).to_owned();
     body.base_url = trim(&body.base_url).trim_end_matches('/').to_owned();
     if !body.base_url.is_empty() {
-        let parsed = reqwest::Url::parse(&body.base_url).map_err(|_| ORIGIN)?;
-        if parsed.scheme() != "https"
+        // An `http://` address passes only where the administration approved exactly that address.
+        let parsed = reqwest::Url::parse(&body.base_url).map_err(|_| SCHEME)?;
+        if !matches!(parsed.scheme(), "http" | "https")
             || !parsed.username().is_empty()
             || parsed.password().is_some()
             || parsed.query().is_some()
             || parsed.fragment().is_some()
             || body.base_url.contains('\\')
         {
-            return Err(ORIGIN);
+            return Err(SCHEME);
         }
-        let (scheme, address) = body.base_url.split_once("://").ok_or(ORIGIN)?;
-        if !scheme.eq_ignore_ascii_case("https") {
-            return Err(ORIGIN);
-        }
-        let authority = address.split('/').next().ok_or(ORIGIN)?;
-        if !origin_allowed(tx, &format!("https://{authority}")).await? {
+        if !address_allowed(tx, &body.base_url).await? {
             return Err(ORIGIN);
         }
     }
@@ -208,9 +220,12 @@ pub(crate) async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = browser(&db, &headers, &Method::GET).await?;
     let (_, cfg) = config(&mut tx, false).await?;
+    // The saved address as the administration holds it now: the page does not show a withdrawn one as working.
+    let url = text(&cfg, "base_url");
+    let approved = url.is_empty() || address_allowed(&mut tx, url).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":public_image(&image_config(&cfg)),"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
+        json!({"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":public_image(&image_config(&cfg)),"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
     ))
 }
 
@@ -265,4 +280,30 @@ pub(crate) async fn store(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin_of;
+
+    #[test]
+    fn the_scheme_is_part_of_the_origin_and_written_small() {
+        assert_eq!(
+            origin_of("https://model.test/v1").unwrap(),
+            "https://model.test"
+        );
+        assert_eq!(
+            origin_of("HTTP://10.0.0.5:11434/v1/").unwrap(),
+            "http://10.0.0.5:11434"
+        );
+        assert_eq!(
+            origin_of("http://10.0.0.5:11434").unwrap(),
+            "http://10.0.0.5:11434"
+        );
+        assert_ne!(
+            origin_of("http://model.test"),
+            origin_of("https://model.test")
+        );
+        assert_eq!(origin_of("model.test/v1"), None);
+    }
 }

@@ -49,7 +49,7 @@ export function KnowledgePermissions({documentId, collection, disabled, changed,
       {option(false, "Lesen für diese Sammlung sperren")}
       {own?.allowed === true && <><hr/><button role="menuitemcheckbox" aria-checked={own.edit_notes} disabled={disabled || busy || !ready}
         onClick={() => void save(true, !own.edit_notes)}><Check size={14}/>{tr("Notizänderungen automatisch übernehmen")}</button></>}
-      {own?.edit_notes && <p>{tr("Lumen darf bestehende freigegebene Notizen hier überarbeiten. Änderungen erscheinen im Auftrag und lassen sich rückgängig machen. Löschen bleibt ausgeschlossen.")}</p>}
+      {own?.edit_notes && <p>{tr("Lumen darf bestehende freigegebene Notizen hier überarbeiten. Änderungen erscheinen im Auftrag und lassen sich zurücknehmen. Löschen bleibt ausgeschlossen.")}</p>}
       <p>{tr("Diese Regel gilt für vorhandene und neue Notizen in dieser Sammlung. Untersammlungen übernehmen sie, bis sie eine eigene Regel haben. Die Einstellung an einer einzelnen Notiz hat Vorrang.")}</p>
       <p>{tr("Diese Freigabe steuert den KI-Zugriff auf Lumen Server. Der Zugriff anderer Personen wird separat geregelt.")}</p>
     </Menu>}

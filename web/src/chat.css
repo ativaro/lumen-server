@@ -4,7 +4,9 @@
 :root[data-theme=atelier] { --read: #0b6bb8; }
 
 /* The app fills the window; its three parts scroll on their own. */
-.panorama[data-page=chat] { height: 100dvh; overflow: hidden; }
+.panorama[data-page=chat] { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+/* The native windows (`mobile-app`, `embedded-app`) lay the shell out as blocks; the chat fills them too. */
+.panorama.embedded-app[data-page=chat] .main { display: flex; flex-direction: column; }
 .panorama[data-page=chat] .main { flex: 1; min-height: 0; overflow: hidden; grid-template-rows: minmax(0, 1fr) auto; }
 .panorama[data-page=chat] .content { display: flex; flex-direction: column; min-height: 0; max-width: none; padding: 0; overflow: hidden; }
 .panorama[data-page=chat] .content > .notice { margin: 8px 16px; }
@@ -19,9 +21,11 @@
 .ch-listhead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 12px 8px; }
 .panorama .ch-listhead h1 { flex: 1; margin: 0; font-size: 20px; font-weight: 500; }
 .panorama .ch-listhead button { padding: 6px 10px; font-size: 12px; }
-.ch-filters { display: flex; gap: 8px; padding: 0 12px 8px; }
-.panorama .ch-filters button { min-height: 28px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text); font-size: 12px; }
+.ch-filters { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 8px; }
+.panorama .ch-filters button { min-height: 28px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 14px; background: transparent; color: var(--text); font-size: 12px; white-space: nowrap; }
 .panorama .ch-filters button[aria-pressed=true] { background: var(--soft); }
+/* Her quiet time is on: an outline in the accent, not the fill of the chosen filter. */
+.panorama .ch-filters .ch-hush[aria-pressed=true] { background: transparent; border-color: var(--accent); color: var(--accent); }
 .panorama .ch-filters .ch-search { margin-left: auto; }
 .ch-status { margin: 0; padding: 0 12px 8px; color: var(--muted); font-size: 12px; }
 .ch-status:empty { display: none; }
@@ -36,7 +40,7 @@
 .ch-count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--accent); color: var(--on-accent); font-size: 11px; line-height: 20px; text-align: center; }
 
 .ch-stage { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); }
-.ch-head { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
+.ch-head { container-type: inline-size; display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
 .ch-title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .panorama .ch-page .ch-who { display: flex; flex: 1; justify-content: flex-start; gap: 12px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text); text-align: left; }
 .panorama .ch-title h2, .ch-title small { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -76,7 +80,10 @@
 .ch-message:not(.same, .own) .ch-bubble { border-top-left-radius: 3px; }
 .ch-message.own:not(.same) .ch-bubble { border-top-right-radius: 3px; }
 .ch-message.own .ch-bubble { background: color-mix(in srgb, var(--accent) 20%, var(--window)); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.panorama .ch-message:focus { outline: none; }
 .ch-message:focus .ch-bubble { outline: 2px solid var(--accent); outline-offset: 3px; }
+.ch-bubble.ch-minutes h3 { margin: 2px 0 4px; font-size: 15px; font-weight: 600; }
+.ch-page .ch-mytasks { align-self: flex-start; gap: 6px; margin: 8px 0 4px; }
 .ch-bubble p { margin: 0; color: var(--text); line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ch-sender { color: var(--who, var(--accent)); font-size: 12px; font-weight: 600; }
 .ch-forwarded { display: flex; align-items: center; gap: 4px; min-width: 0; margin: 0 0 2px; color: var(--muted); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
@@ -98,12 +105,31 @@
 .panorama .ch-page .ch-refused button.secondary { background: var(--button); }
 .ch-unsent { color: var(--danger); }
 .ch-muted { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.panorama .ch-page .ch-panel[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.ch-group { padding: 10px 12px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.ch-page .quiet-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; padding: 0 12px 8px; }
+.ch-foryou { margin: 0 12px 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); max-height: 40%; overflow: auto; }
+.ch-foryou h2 { margin: 0 0 4px; font-size: 13px; }
+.ch-foryou ul { margin: 0; padding: 0; list-style: none; }
+.ch-foryou li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 0; }
+.ch-foryou li + li { border-top: 1px solid var(--line); }
+.panorama .ch-foryou li > button:first-child { flex: 1 1 100%; min-width: 0; min-height: 0; gap: 0; padding: 0; display: flex; flex-direction: column; align-items: flex-start; border: 0; background: transparent; color: var(--text); text-align: left; }
+.ch-foryou small { color: var(--muted); }
+.ch-acts { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: 4px; }
+.ch-page .ch-foryou .ch-acts button { min-height: 28px; padding: 2px 8px; font-size: 12px; white-space: nowrap; }
+@media (pointer: coarse) { .ch-page .ch-foryou .ch-acts button { min-height: 40px; } }
+.ch-new { display: flex; align-items: center; gap: 8px; color: var(--read); font-size: 12px; font-weight: 600; }
+.ch-new::before, .ch-new::after { content: ""; flex: 1; border-top: 1px solid var(--read); }
+.panorama .ch-page .ch-new button { min-height: 28px; padding: 2px 10px; border: 1px solid var(--read); border-radius: calc(var(--radius) * .7); color: var(--read); font-size: 12px; font-weight: 600; }
+@media (pointer: coarse) { .panorama .ch-page .ch-new button { min-height: 44px; } }
 .ch-count.muted { background: var(--line); color: var(--text); }
+.ch-asleep { flex-shrink: 0; white-space: nowrap; }
 .ch-page .ch-more { width: 28px; min-height: 28px; flex-shrink: 0; padding: 0; border: 0; background: transparent; color: var(--muted); opacity: .7; }
 .ch-message:hover .ch-more, .ch-page .ch-more:focus-visible, .ch-page .ch-more[aria-expanded=true] { opacity: 1; }
 .ch-menu { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; padding: 4px; background: var(--window); border: 1px solid var(--line); border-radius: var(--radius); }
 .panorama .ch-page .ch-menu .ch-sign { min-width: 40px; padding: 4px 8px; border: 0; background: transparent; color: var(--text); }
 .panorama .ch-page .ch-menu .ch-sign[aria-pressed=true] { background: var(--soft); }
+.panorama .ch-page .ch-menu a.ch-quiet { display: inline-flex; align-items: center; min-height: 40px; text-decoration: none; }
 .ch-reacts { display: flex; flex-wrap: wrap; gap: 4px; position: relative; margin: -4px 32px 0 8px; }
 .own .ch-reacts { justify-content: flex-end; margin: -4px 8px 0 32px; }
 .panorama .ch-page .ch-reacts button { min-height: 24px; gap: 4px; padding: 0 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--window); color: var(--text); font-size: 12px; }
@@ -117,10 +143,10 @@
 .ch-wave i:nth-child(5n+2) { height: 20px; }
 .ch-wave i:nth-child(7n+4) { height: 24px; }
 .ch-wave i.on { background: var(--read); }
-.ch-picture { display: block; margin: 4px 0 2px; }
+.panorama .ch-page button.ch-picture { display: block; min-height: 0; margin: 4px 0 2px; padding: 0; border: 0; background: transparent; }
 /* A fixed box: a picture that arrives late never moves what is being read. */
 .ch-picture img { display: block; width: 260px; max-width: 100%; height: 180px; object-fit: cover; border-radius: 8px; }
-.ch-page .ch-file { display: flex; align-items: center; gap: 12px; margin: 4px 0 2px; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); text-decoration: none; }
+.ch-page .ch-file { display: flex; align-items: center; gap: 12px; margin: 4px 0 2px; padding: 8px 12px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: var(--surface); color: var(--text); text-decoration: none; text-align: start; }
 .ch-page .ch-file:hover { border-color: var(--accent); }
 .ch-file svg { flex-shrink: 0; }
 .ch-file span { display: flex; flex-direction: column; min-width: 0; }
@@ -194,11 +220,30 @@
 .ch-side { display: flex; flex-direction: column; width: 320px; flex-shrink: 0; min-height: 0; background: var(--window); border-left: 1px solid var(--line); }
 .ch-sidehead { display: flex; align-items: center; gap: 4px; padding: 12px; border-bottom: 1px solid var(--line); }
 .panorama .ch-sidebody h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.panorama .ch-sidebody .approval-card h3 { margin-bottom: 12px; }
 .panorama .ch-page .ch-sidehead .ch-tab { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: calc(var(--radius) * .7); background: transparent; color: var(--text); font-size: 12px; white-space: nowrap; }
 .panorama .ch-page .ch-sidehead .ch-tab[aria-pressed=true] { border-color: var(--accent); background: var(--soft); }
 .panorama .ch-page .ch-sidehead .ch-close { flex: 0 0 36px; width: 36px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--muted); }
 .ch-sidebody { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; padding: 12px; overflow: auto; }
 .ch-sidebody > * { flex-shrink: 0; }
+/* The sheet is low on a phone: a card taller than it keeps her buttons in view while she reads it. */
+.ch-sidebody .approval-card { overflow: visible; }
+/* bottom: the padding of .ch-sidebody, so the bar rests on the edge of the sheet and no strip of the card shows under it. */
+.ch-sidebody .approval-card .inline-actions { position: sticky; bottom: -12px; padding-block: 8px; background: var(--surface); }
+/* Lumen beside the chat: the conversation above, its sentences and input below. */
+.ch-talkname { display: flex; flex-direction: column; min-width: 0; }
+.ch-turn { overflow-wrap: anywhere; }
+.ch-turn > p { margin: 4px 0; }
+.ch-turn > .ch-asked { margin-left: auto; width: fit-content; max-width: 92%; padding: 6px 10px; border-radius: var(--radius); background: var(--soft); white-space: pre-wrap; }
+.ch-turn .answer > :first-child { margin-top: 4px; }
+.ch-talk { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+.ch-context { display: flex; align-items: center; gap: 4px; margin: 0; color: var(--muted); font-size: 12px; }
+.panorama .ch-page .ch-context button { min-height: 24px; padding: 0 4px; }
+.ch-sentences { display: flex; flex-wrap: wrap; gap: 4px; }
+.panorama .ch-page .ch-sentences button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: transparent; color: var(--text); font-size: 13px; }
+.ch-talkline { display: flex; align-items: center; gap: 8px; }
+.ch-talkline input { flex: 1; min-width: 0; }
+.ch-page .ch-backlumen { align-self: center; margin-bottom: 8px; }
 .ch-name { margin: 0; font-size: 18px; text-align: center; overflow-wrap: anywhere; }
 .ch-rename { display: flex; gap: 8px; }
 .panorama .ch-rename input { flex: 1; min-width: 0; min-height: 40px; margin: 0; padding: 8px 12px; border: 1px solid var(--line); color: var(--text); }
@@ -229,7 +274,12 @@
 .panorama .ch-dialog label.ch-check { flex-direction: row; align-items: center; gap: 10px; min-height: 36px; margin: 0; cursor: pointer; }
 .panorama .ch-dialog .ch-check input { width: 18px; height: 18px; min-height: 0; margin: 0; padding: 0; accent-color: var(--accent); }
 
-@media (max-width: 1150px) { .ch-list { width: 264px; } .ch-side { width: 264px; } .ch-panel span:not(.lumen-app-icon) { display: none; } }
+/* By the header's own width: the list and the side view take their share of the window. What goes is in the info. */
+@container (max-width: 860px) { .ch-head .ch-panel span:not(.lumen-app-icon, .lumen-halo) { display: none; } }
+@container (max-width: 560px) { .ch-head .ch-wide { display: none; } }
+@media (max-width: 1150px) { .ch-list { width: 264px; } .ch-side { width: 264px; } }
+/* The list is 264 px wide here: four filters in both languages stand in one row. */
+@media (min-width: 761px) and (max-width: 1150px) { .ch-filters { gap: 4px; } .panorama .ch-filters button { padding-inline: 8px; } }
 @media (max-width: 760px) {
   .panorama[data-page=chat] .main { display: flex; flex-direction: column; }
   .panorama[data-page=chat] .content { flex: 1; padding: 0; }
@@ -237,9 +287,13 @@
   .ch-list { width: 100%; border: 0; }
   .ch-page[data-open=true] .ch-list, .ch-page[data-open=false] .ch-stage, .ch-page[data-side=true] .ch-stage { display: none; }
   .ch-side { width: 100%; border: 0; }
+  /* The Lumen panel is a sheet over the lower part of the chat, not a page of its own. */
+  .ch-page[data-side=talk] { position: relative; }
+  .ch-page[data-side=talk] .ch-side { position: absolute; z-index: 5; inset: auto 0 0 0; height: 75%; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; background: var(--window); box-shadow: 0 -8px 24px rgb(0 0 0 / .24); }
   .panorama .ch-page .ch-back { display: inline-flex; }
   .ch-head { gap: 8px; padding: 6px 8px; }
-  .ch-head .ch-face { width: 36px; height: 36px; }
+  /* As in the click draft on a phone: no face beside the name. */
+  .ch-head .ch-face { display: none; }
   .ch-stream { padding: 4px 8px 12px; }
   .ch-pins summary { padding: 0 12px; }
   .ch-message { max-width: 92%; }
@@ -257,8 +311,41 @@
 /* A selection stays in the existing chat and follows the same surfaces and touch sizes. */
 .ch-selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
 .ch-selection > span { flex: 1; min-width: 96px; }
+/* The search of the open chat: a strip under the head like the selection; the hit it stands on is outlined in the chat. */
+.ch-find { display: flex; align-items: center; gap: 8px; flex-shrink: 0; padding: 6px 16px; background: var(--window); border-bottom: 1px solid var(--line); }
+.ch-find input { flex: 1; min-width: 96px; margin: 0; }
+.ch-find-state { margin-left: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+/* As tall as the buttons of the head above it (44 px, the size of a finger); the word has the measures of the other fields of the chat (.ch-field). */
+.panorama .ch-page .ch-find .ch-panel { min-height: 44px; }
+.panorama .ch-find input { min-height: 44px; padding: 8px 12px; font-size: 14px; }
+@media (max-width: 760px) {
+  /* On a phone the count takes a line of its own under the word, so that the three buttons keep their size. */
+  .ch-find { flex-wrap: wrap; gap: 4px 6px; padding: 6px 8px; }
+  .ch-find input { flex-basis: 120px; }
+  .panorama .ch-page .ch-find .ch-panel { width: 44px; min-width: 0; padding-inline: 0; }
+  .ch-find-state { order: 9; flex-basis: 100%; margin: 0 4px; white-space: normal; }
+}
+.ch-message.found .ch-bubble { outline: 2px solid var(--accent); outline-offset: 3px; background: color-mix(in srgb, var(--accent) 14%, var(--window)); }
 .ch-select { display: flex; align-items: center; justify-content: center; flex-shrink: 0; width: 40px; min-height: 40px; cursor: pointer; }
 .ch-select input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .ch-message.selected .ch-bubble { outline: 2px solid var(--accent); outline-offset: -2px; }
 .ch-line:has(.ch-select) .ch-bubble { min-width: 0; flex: 1; }
 .ch-people button > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+
+/* Guests: their page is one column; the same view of the messages sits in the dialogs. */
+.ch-page.ch-guest { flex-direction: column; height: 100dvh; background: var(--surface); }
+.ch-guest .ch-input { align-items: flex-end; }
+.ch-seen { max-height: min(320px, 45dvh); margin: 0 0 8px; padding: 4px 8px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.ch-sees { margin: 0 0 12px; padding-left: 20px; }
+.ch-dialog .ch-link { width: 100%; }
+
+/* Marked messages: the name field in the bar of the selection, and the line that takes a mark back. */
+.ch-markname { flex: 1 1 240px; flex-direction: row; gap: 8px; }
+.ch-markname input { flex: 1; min-width: 0; }
+.ch-marked { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+/* The next appointment, above what needs her. */
+.ch-next { margin: 0 12px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.panorama .ch-next button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border: 0; border-radius: inherit; background: transparent; color: var(--text); text-align: left; }
+.ch-next button > span { display: flex; flex-direction: column; min-width: 0; }
+.ch-next b { overflow-wrap: anywhere; }
+.ch-next small { color: var(--muted); }

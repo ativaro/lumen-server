@@ -286,7 +286,7 @@ export function Documents({
         kind,
         memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
         collection: kind === "note" ? collection || "" : undefined,
-        title: kind === "memory" ? tr("Neue Erinnerung") : tr("Neue Notiz"),
+        title: kind === "memory" ? tr("Neuer Gedächtnis-Eintrag") : tr("Neue Notiz"),
       });
       setDoc(created);
       setDirty(false);
@@ -339,8 +339,8 @@ export function Documents({
   const shared = doc && doc.confirmed;
   const named = collections.filter(row => row.name);
   const total = collections.reduce((sum, row) => sum + row.count, 0);
-  const heading = collection === null ? tr(kind === "note" ? "Alle Notizen" : "Alle Erinnerungen")
-    : kind === "memory" ? tr(memoryCategories[collection] || "Alle Erinnerungen") : collection || tr("Ohne Sammlung");
+  const heading = collection === null ? tr(kind === "note" ? "Alle Notizen" : "Alle Gedächtnis-Einträge")
+    : kind === "memory" ? tr(memoryCategories[collection] || "Alle Gedächtnis-Einträge") : collection || tr("Ohne Sammlung");
   const count = kind !== "note" ? undefined : collection === null ? total : collections.find(row => row.name === collection)?.count ?? 0;
   const openPoints = docs.reduce((sum, item) => sum + (item.checklist?.open.length ?? 0), 0);
   const groups = view === "points" ? docs.map(item => ({
@@ -432,7 +432,7 @@ export function Documents({
             </form>
           )}
           <div className="knowledge-collection-list">
-            {collectionRow(null, kind === "note" ? tr("Alle Notizen") : tr("Alle Erinnerungen"), <BookOpen size={16} />, kind === "note" ? total : undefined)}
+            {collectionRow(null, kind === "note" ? tr("Alle Notizen") : tr("Alle Gedächtnis-Einträge"), <BookOpen size={16} />, kind === "note" ? total : undefined)}
             {kind === "note" && trashAllowed && <div className="knowledge-collection"><button ref={trashButton} type="button" disabled={dirty || busy}
               onClick={() => navigate({kind:"note_trash", id:""})}><Trash2 size={16}/><span>{tr("Papierkorb")}</span></button></div>}
             {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => collectionRow(key, tr(title), <Brain size={16} />))}
@@ -444,13 +444,13 @@ export function Documents({
         <section
           id={kind === "note" ? "notes-list-pane" : undefined}
           className="knowledge-notes"
-          aria-label={kind === "note" ? tr("Notizliste") : tr("Erinnerungen")}
+          aria-label={kind === "note" ? tr("Notizliste") : tr("Gedächtnis-Einträge")}
         >
           <div className="knowledge-search">
             <Search size={16} />
             <input
-              aria-label={tr(kind === "memory" ? "Erinnerungen finden" : "Notizen finden")}
-              placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Text oder #tags suchen …")}
+              aria-label={tr(kind === "memory" ? "Gedächtnis-Einträge finden" : "Notizen finden")}
+              placeholder={tr(kind === "memory" ? "Gedächtnis-Einträge finden …" : "Text oder #tags suchen …")}
               aria-describedby={kind === "note" ? "note-tag-search-hint" : undefined}
               value={q}
               disabled={busy}
@@ -468,7 +468,7 @@ export function Documents({
             <span className="knowledge-new">
               <button
                 className="primary"
-                aria-label={kind === "note" ? tr("Neue Notiz") : tr("Neue Erinnerung")}
+                aria-label={kind === "note" ? tr("Neue Notiz") : tr("Neuer Gedächtnis-Eintrag")}
                 disabled={!canCreate || busy}
                 onClick={create}
               >
@@ -491,11 +491,11 @@ export function Documents({
           <div ref={list} className="knowledge-note-list" aria-busy={loading}>
             {loading && docs.length === 0 && (
               <p role="status" className="muted">
-                {tr(kind === "memory" ? "Erinnerungen werden geladen …" : "Notizen werden geladen …")}
+                {tr(kind === "memory" ? "Gedächtnis-Einträge werden geladen …" : "Notizen werden geladen …")}
               </p>
             )}
             {!loading && docs.length === 0 && (
-              <p className="muted">{tr(kind === "memory" ? "Keine Erinnerungen in dieser Auswahl." : "Keine Notizen in dieser Auswahl.")}</p>
+              <p className="muted">{tr(kind === "memory" ? "Keine Gedächtnis-Einträge in dieser Auswahl." : "Keine Notizen in dieser Auswahl.")}</p>
             )}
             {view === "notes" && docs.map((d) => (
               <button
@@ -547,7 +547,7 @@ export function Documents({
                   })
                 }
               >
-                {tr(kind === "memory" ? "Weitere Erinnerungen laden" : "Weitere Notizen laden")}
+                {tr(kind === "memory" ? "Weitere Gedächtnis-Einträge laden" : "Weitere Notizen laden")}
               </button>
             )}
           </div>
@@ -560,7 +560,7 @@ export function Documents({
             aria-label={
               kind === "note"
                 ? tr("Geöffnete Notiz")
-                : tr("Geöffnete Erinnerung")
+                : tr("Geöffneter Gedächtnis-Eintrag")
             }
           >
             <div className="knowledge-note-heading">
@@ -631,7 +631,7 @@ export function Documents({
             {kind === "memory" && (
               <p className="muted">
                 {doc.source_task
-                  ? tr("Herkunft: bestätigter Lumen-Vorschlag · Auftrag ") +
+                  ? tr("Herkunft: Lumen · Auftrag ") +
                     doc.source_task.slice(0, 8)
                   : tr("Herkunft: von dir eingetragen")}
               </p>
@@ -667,13 +667,13 @@ export function Documents({
             icon={BookOpen}
             title={
               kind === "memory"
-                ? tr("Erinnerungen, die mitkommen")
+                ? tr("Gedächtnis-Einträge, die mitkommen")
                 : tr("Ein guter Platz für deine Gedanken")
             }
             text={
               kind === "memory"
                 ? tr(
-                    "Nur von dir bestätigte Erinnerungen werden an deine gekoppelten Geräte übertragen.",
+                    "Freigegebene Gedächtnis-Einträge werden an deine gekoppelten Geräte übertragen.",
                   )
                 : tr("Wähle eine Notiz oder halte einen neuen Gedanken fest.")
             }
@@ -732,7 +732,7 @@ export function Documents({
             }
           >
             <Trash2 size={16} />
-            {kind === "note" ? tr("Notiz entfernen …") : tr("Erinnerung entfernen …")}
+            {kind === "note" ? tr("Notiz entfernen …") : tr("Gedächtnis-Eintrag entfernen …")}
           </button>
         </Menu>
       )}

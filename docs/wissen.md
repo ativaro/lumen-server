@@ -14,6 +14,6 @@ Die Freigabe **Lumen darf diese Notiz verwenden** ist unabhängig vom Abgleich.
 Nur freigegebene, aktuell lesbare Notizen dürfen als KI-Kontext verwendet werden.
 Eine Freigabe hängt eine Notiz nicht automatisch an jedes Gespräch. Ein Widerruf
 kann bereits übertragene Inhalte oder ausdrücklich angehängte Kopien nicht
-zurückholen. Bestätigte Erinnerungen bleiben im getrennten Lumen Gedächtnis.
+zurückholen. Bestätigte Gedächtnis-Einträge bleiben im getrennten Lumen Gedächtnis.
 
 [Notizabgleich](note-sync.md) · [Konto- und Projektmodell](account-resources.md)

@@ -2,42 +2,14 @@ import { useEffect, useState } from "react";
 import { Check, CircleAlert, LoaderCircle, Wrench } from "lucide-react";
 import { api, states, Task, type SourceItem, type TaskSources } from "./api";
 import { locale, tr } from "./i18n";
+import { DECIDED } from "./task-steps";
 import "./tool-activity.css";
 
-const names: Record<string, string> = {
-  lumen_code_files:"Projektdateien prüfen", lumen_code_file_read:"Code lesen", lumen_code_file_write:"Prüffassung schreiben",
-  lumen_code_file_replace:"Textstelle ändern", lumen_code_file_delete:"Datei aus Prüffassung entfernen", lumen_code_diff:"Änderungen vergleichen",
-  lumen_notes_search: "Notizen und Projekte suchen", lumen_notes_read: "Notiz lesen",
-  lumen_memory_read: "Erinnerung öffnen", lumen_memory_forget: "Vergessen vorbereiten",
-  lumen_memory_list: "Erinnerungen lesen", lumen_notes_propose_edit: "Notizänderung vorbereiten", lumen_notes_propose_connections: "Zusammenhänge vorschlagen",
-  lumen_memory_propose: "Erinnerung vorschlagen", lumen_files_search: "Dateien suchen",
-  lumen_files_read: "Anhang lesen", lumen_files_versions: "Dateiversionen prüfen",
-  lumen_tasks_list: "Aufträge prüfen", lumen_conversation_read: "Gespräche durchsuchen und lesen", lumen_project_read: "Projekt lesen",
-  lumen_project_create_item: "Projektentwurf anlegen", lumen_routines_list: "Routinen prüfen",
-  lumen_routine_preview: "Zeitplan prüfen", lumen_routine_prepare: "Routine vorbereiten", lumen_wake: "Wecken setzen", lumen_subtask: "Teilauftrag übergeben",
-  lumen_computer_run: "Befehl auf Lumens Rechner ausführen", lumen_computer_status: "Befehl auf Lumens Rechner prüfen", lumen_computer_stop: "Befehl auf Lumens Rechner beenden", lumen_files_transfer: "Datei übertragen",
-  lumen_routine_history: "Routineverlauf prüfen", lumen_system_status: "Serverstatus prüfen", lumen_about: "Über Lumen nachschlagen", lumen_bookmarks_read: "Bookmarks lesen", lumen_bookmarks_save: "Bookmarks speichern",
-  lumen_devices_list: "Geräte prüfen", lumen_desktop_wake: "Gerät aufwecken",
-  lumen_backups_status: "Sicherungen prüfen", lumen_vault_status: "Tresorabgleich prüfen",
-  lumen_household_list: "Haushalt lesen", lumen_storage_usage: "Speicherbelegung prüfen",
-  lumen_infrastructure_read: "Infrastruktur lesen", lumen_infrastructure_record: "Ergebnis festhalten", lumen_infrastructure_inventory: "Bestand festhalten", lumen_infrastructure_measure: "Messwerte einrichten", lumen_infrastructure_plan: "Upgrade-Plan vorlegen", lumen_infrastructure_run: "Lesenden Befehl oder Aufruf am System ausführen", lumen_infrastructure_propose: "Änderung vorschlagen",
-  lumen_inbox_contacts:"Kontakte suchen",lumen_inbox_contact_save:"Kontakt speichern",lumen_inbox_contact_archive:"Kontakt-Papierkorb ändern",
-  lumen_inbox_accounts: "Mailkonten prüfen", lumen_calendar_accounts: "Kalenderkonten prüfen",
-  lumen_media_list: "Aufnahmen suchen", lumen_inbox_draft: "Mailentwurf vorbereiten",
-  lumen_calendars_list: "Kalender suchen", lumen_calendar_propose: "Termin vorschlagen",
-  lumen_chat_read: "Chats lesen", lumen_chat_write: "Chatnachricht vorbereiten",
-  lumen_vault_entries: "Tresoreinträge prüfen", lumen_vault_mcp_propose: "Dienstverbindung anfragen",
-  lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_search: "Im Web suchen", lumen_files_describe: "Bild auswerten", lumen_project_source_describe: "Projektbild auswerten", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
-  skill: "Anleitung verwenden", read:"Datei lesen", write:"Datei schreiben", edit:"Datei bearbeiten", apply_patch:"Änderungen anwenden", glob:"Dateien finden", grep:"Im Code suchen", bash:"Befehl ausführen", task:"Teilauftrag ausführen", webfetch:"Webseite lesen", websearch:"Im Web suchen",
-};
-type Step = { id: string; name: string; state: string; error: string | null; source?: string; uncertain?: boolean; created?: string | null; finished?: string | null };
-export function toolLabel(name: string) {
-  if (names[name]) return tr(names[name]);
-  const remote = /^m_[a-f0-9]{12}_([A-Za-z0-9_.-]{1,160})$/.exec(name);
-  return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
-}
+/** `step`: the state of the change this call held for her yes (`acts`), where it held one: the call itself is complete then, the change not. */
+/** `label`: what the person calls the tool, said by the server (`tool_contract::label`): the page keeps no table of names. */
+type Step = { id: string; name: string; label: string; state: string; error: string | null; source?: string; uncertain?: boolean; step?: string | null; created?: string | null; finished?: string | null };
 const sourceKinds: Record<string, string> = {
-  note: "Notiz", memory: "Erinnerung", project: "Projekt", file: "Datei", conversation: "Gespräch",
+  note: "Notiz", memory: "Gedächtnis", project: "Projekt", file: "Datei", conversation: "Gespräch",
   web: "Websuche ausgeführt", system: "System abgefragt", mail: "Mail abgefragt", suche: "Suche ausgeführt",
 };
 function sourceLabel(item: SourceItem) {
@@ -71,7 +43,7 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    let fetching = false;
+    let fetching = false, again = false;
     setRows([]);
     setError("");
     const load = async () => {
@@ -81,11 +53,14 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
         const next = await api<Step[]>(tools ?? "/tasks/" + task.id + "/tools", undefined, undefined, controller.signal);
         if (!controller.signal.aborted) { setRows(next); setError(""); }
       } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
-      finally { fetching = false; }
+      finally { fetching = false; if (again && !controller.signal.aborted) { again = false; void load(); } }
     };
     void load();
     const timer = task.state === "running" || task.waits_for_part ? window.setInterval(load, 1500) : undefined;
-    return () => { controller.abort(); window.clearInterval(timer); };
+    // Her yes or no to a step of this run changes what the list says of it, also when the run is long over: it reads again, as the card of the steps does (a read that is under way is followed by one more).
+    const decided = () => { if (fetching) again = true; else void load(); };
+    window.addEventListener(DECIDED, decided);
+    return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener(DECIDED, decided); };
   }, [task.id, task.state, task.generation, task.waits_for_part, tools]);
   const unavailable = error && <p className="muted" role="status">{tr("Werkzeugverlauf nicht verfügbar")}: {error}</p>;
   if (!rows.length && !task.parts?.length && !task.delegated_by) return unavailable || null;
@@ -97,11 +72,14 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
     groups.set(row.name, group);
   }
   const current = active ? [...rows].reverse().find(row => row.state === "started" || row.state === "queued") : undefined;
-  const failed = rows.filter(row => row.state === "failed" && !row.uncertain).length;
-  const uncertain = rows.filter(row => row.uncertain).length;
+  // A call that held a change counts by what became of the change, not by its own receipt.
+  const unclearRow = (row: Step) => !!row.uncertain || row.step === "uncertain";
+  const failedRow = (row: Step) => row.state === "failed" && !row.uncertain || row.step === "failed";
+  const failed = rows.filter(row => failedRow(row) && !unclearRow(row)).length;
+  const uncertain = rows.filter(unclearRow).length;
   return <details className="tool-activity" open={expanded || undefined}>
     <summary><Wrench size={15} aria-hidden="true" />{tr("Belege und Laufzeitmeldungen")}{rows.length > 0 && <> · {rows.length}</>}
-      <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : toolLabel(current.name) : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
+      <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : tr(current.label || "Serverwerkzeug") : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
         {failed > 0 && <> · {tr("Fehler prüfen")}: {failed}</>}</span>
       {uncertain > 0 && <span role="status">{tr("Ergebnis unklar")}: {uncertain}</span>}
     </summary>
@@ -116,16 +94,20 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
     </ul>}
     <ol aria-label={tr("Werkzeugverlauf")}>
       {[...groups].map(([name, steps]) => {
-        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine").length;
+        const completed = steps.filter(row => row.state === "completed" && row.source !== "engine" && !["proposed", "declined", "failed", "uncertain", "executing"].includes(row.step ?? "")).length;
         const reported = steps.filter(row => row.state === "completed" && row.source === "engine").length;
-        const unclear = steps.filter(row => row.uncertain).length;
-        const failures = steps.filter(row => row.state === "failed" && !row.uncertain).length;
+        const waiting = steps.filter(row => row.step === "proposed").length;
+        const declined = steps.filter(row => row.step === "declined").length;
+        const unclear = steps.filter(unclearRow).length;
+        const failures = steps.filter(row => failedRow(row) && !unclearRow(row)).length;
         const queued = steps.filter(row => row.state === "queued").length;
-        const pending = steps.length - completed - reported - failures - unclear;
+        const pending = steps.length - completed - reported - failures - unclear - waiting - declined;
         const working = active && pending > 0;
-        const Icon = working ? LoaderCircle : failures || pending || unclear ? CircleAlert : Check;
+        const Icon = working ? LoaderCircle : failures || pending || unclear || waiting ? CircleAlert : Check;
         const statuses = [
           completed ? `${tr("Ausgeführt")}: ${completed}` : "",
+          waiting ? `${tr("Wartet auf Erlaubnis")}: ${waiting}` : "",
+          declined ? `${tr("Abgelehnt")}: ${declined}` : "",
           reported ? `${tr("Von der Engine gemeldet")}: ${reported}` : "",
           unclear ? `${tr("Ergebnis unklar")}: ${unclear}` : "",
           failures ? `${tr("Fehlgeschlagen")}: ${failures}` : "",
@@ -134,10 +116,10 @@ export function ToolActivity({ task, expanded = false, tools, openPart }: { task
         ].filter(Boolean).join(" · ");
         const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
         return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
-          <div><strong>{toolLabel(name)}</strong><small>{statuses}</small>
+          <div><strong>{tr(steps[0].label || "Serverwerkzeug")}</strong><small>{statuses}</small>
             <details className="tool-evidence"><summary>{tr("Ausführungsbelege")}</summary><ul>
               {steps.map(step => <li key={step.id}>
-                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(step.uncertain ? "Ergebnis unklar" : step.state === "completed" ? "Werkzeug abgeschlossen" : step.state === "failed" ? "Fehlgeschlagen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
+                <span>{tr(step.source === "engine" ? "Laufzeitmeldung" : "Serverbeleg")} · {tr(unclearRow(step) ? "Ergebnis unklar" : step.step === "proposed" ? "Wartet auf Erlaubnis" : step.step === "declined" ? "Abgelehnt" : failedRow(step) ? "Fehlgeschlagen" : step.state === "completed" ? "Werkzeug abgeschlossen" : active ? step.state === "queued" ? "Wird vorbereitet" : "Lumen arbeitet" : "Ergebnis prüfen")}</span>
                 {step.created && <time dateTime={step.created}>{new Date(step.created).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</time>}
               </li>)}
             </ul></details>

@@ -53,7 +53,7 @@ def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
     assert all("workspace_id" not in x["inputSchema"]["properties"] for x in catalogue)
 
 
-def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_path):
+def test_worker_reads_real_note_then_saves_memory(monkeypatch, tmp_path):
     import json
     import native_worker as task_execution
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -69,7 +69,7 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
     task = client.post(
         "/api/tasks",
         json=dict(
-            prompt="Read my travel note and propose remembering my preference",
+            prompt="Read my travel note and remember my preference",
             idempotency_key=str(uuid4()),
         ),
     ).json()
@@ -79,26 +79,24 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
         native = t["_native"]
         seen["note"] = value(call(native, "lumen_notes_read", {"id": note["id"]}, 2))
         seen["memory"] = value(call(native, "lumen_memory_propose", dict(title="Travel preference", body="Take the train"), 3))
-        return "A memory preview is ready for your approval."
+        return "Saved the travel preference."
 
     monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(task["id"])
     result = client.get("/api/tasks/" + task["id"]).json()
     assert result["state"] == "completed", result
-    assert seen["note"]["body"] == "Take the train" and result["result"].startswith("A memory preview")
+    assert seen["note"]["body"] == "Take the train" and result["result"].startswith("Saved")
     proposals = client.get("/api/tasks/" + task["id"] + "/proposals").json()
-    assert len(proposals) == 1 and proposals[0]["state"] == "pending"
-    assert (
-        client.get("/api/documents", params=dict(kind="memory")).json()
-        == []
-    )
+    assert proposals == []
+    memory, = client.get("/api/documents", params=dict(kind="memory")).json()
+    assert seen["memory"]["id"] == memory["id"] and memory["confirmed"]
     calls = client.get("/api/tasks/" + task["id"] + "/tools").json()
     assert len(calls) == 2 and all(c["state"] == "completed" for c in calls)
     other, _ = account()
     assert other.get("/api/tasks/" + task["id"] + "/tools").status_code == 404
-    # Duplicate worker delivery must not produce another proposal.
+    # Duplicate worker delivery must not produce another memory.
     task_execution.execute(task["id"])
-    assert len(client.get("/api/tasks/" + task["id"] + "/proposals").json()) == 1
+    assert len(client.get("/api/documents", params=dict(kind="memory")).json()) == 1
 
 
 def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path):
@@ -190,20 +188,20 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
             prompt="Remember this", idempotency_key=str(uuid4())
         ),
     ).json()
-    arguments = {"title": "Preference", "body": "One proposal only"}
+    arguments = {"title": "Preference", "body": "One memory only"}
     seen = {}
 
     def respond(t, context, check, *args):
         seen["first"] = value(call(t["_native"], "lumen_memory_propose", arguments, 2))
         # The same change again is not made again: the model reads where it stands and the run goes on.
         seen["again"] = call(t["_native"], "lumen_memory_propose", arguments, 3)
-        return "Eine Vorschau ist bereit."
+        return "Gemerkt."
 
     monkeypatch.setattr(task_execution, "respond", respond)
     task_execution.execute(job["id"])
     assert client.get("/api/tasks/" + job["id"]).json()["state"] == "completed"
     assert seen["again"]["isError"] and "already_written" in seen["again"]["content"][0]["text"]
-    assert len(client.get("/api/tasks/" + job["id"] + "/proposals").json()) == 1
+    assert len(client.get("/api/documents", params=dict(kind="memory")).json()) == 1
     with connection() as db:
         db.execute("UPDATE assistant_tool_calls SET state='started' WHERE task_id=%s", (job["id"],))
         task = db.execute("SELECT * FROM tasks WHERE id=%s", (job["id"],)).fetchone()

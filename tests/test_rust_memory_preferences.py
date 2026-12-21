@@ -1,9 +1,6 @@
 """Memory consent stays private and revision bound across the native boundary."""
 from concurrent.futures import ThreadPoolExecutor
 
-import pytest
-
-from database import connection
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
 
@@ -58,19 +55,6 @@ def test_native_review_and_atomic_memory_consent(rust_server):
                             json=dict(items=[refs[0], refs[0]], confirmed=False)).status_code == 422
 
 
-@pytest.mark.parametrize('state', ['idle', 'queued', 'completed'])
-def test_native_learning_status_preserves_counts(rust_server, state):
-    from uuid import uuid4
-    owner, user = account()
-    if state != 'idle':
-        task = owner.post('/api/tasks', json=dict(prompt='Synthetic', idempotency_key=str(uuid4()))).json()
-        with connection(user['id']) as db:
-            db.execute("UPDATE tasks SET kind='memory_learning',memory_learning=%s WHERE id=%s",
-                       ('' if state == 'queued' else state, task['id']))
-    expected = owner.get('/api/memory/learning-status').json()
-    actual = rust_server.get('/api/memory/learning-status', headers=auth(owner))
-    assert actual.status_code == 200, actual.text
-    assert actual.json() == expected
 
 
 def test_native_mobile_memory_consent_needs_current_capability(rust_server):
@@ -79,6 +63,6 @@ def test_native_mobile_memory_consent_needs_current_capability(rust_server):
     owner, _, mobile, device = paired_mobile()
     for areas, status in [(['tasks'], 403), (['memory_sync'], 200), (['tasks'], 403)]:
         grants(owner, device, areas)
-        for route in ('preferences', 'review', 'learning-status'):
+        for route in ('preferences', 'review'):
             response = rust_server.get('/api/memory/' + route, headers=auth(mobile))
             assert response.status_code == status, response.text

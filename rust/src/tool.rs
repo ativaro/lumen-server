@@ -1,6 +1,6 @@
 //! Fixed internal worker operations; never registered on the HTTP router.
 use crate::{
-    access::Database,
+    access::{Database, ToolCall},
     api::{ApiError, invalid},
 };
 use serde::Deserialize;
@@ -42,11 +42,19 @@ struct Reader {
     operation_id: Option<Uuid>,
 }
 
+/// The held step she allowed (`acts_tool`): the call stands in the step, whose id is the receipt of the call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Allowed {
+    act: Uuid,
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Invocation {
     Task(Task),
     Reader(Reader),
+    Step(Allowed),
 }
 
 #[derive(Deserialize)]
@@ -149,6 +157,7 @@ pub(crate) async fn authorize(
                 .await?,
             Some(proof.call),
         ),
+        Invocation::Step(proof) => (database.step_call(proof.act).await?, Some(proof.act)),
         Invocation::Reader(proof) => {
             let writing = proof.operation_id.is_some() || proof.name == "lumen_inbox_organize";
             (
@@ -198,7 +207,7 @@ pub(crate) async fn execute_with(
     if proposals_only
         && !matches!(
             call.name.as_str(),
-            "lumen_act" | "lumen_house_read" | "lumen_devices_list"
+            "lumen_house_read" | "lumen_house_call" | "lumen_devices_list"
         )
         && !(call.name.starts_with("lumen_computer_")
             && crate::own_computer::elsewhere(&call.arguments).is_some())
@@ -215,6 +224,24 @@ pub(crate) async fn execute_with(
         call.finish().await?;
         return Ok((reach, limit));
     }
+    // What a tool refuses by its arguments alone, it refuses before the call is held: she is not asked for a yes that
+    // cannot work, and the run is told why.
+    if call.name == "lumen_notification_remind"
+        && let Some(due) = call.arguments["due"].as_str()
+    {
+        crate::notifications::due_time(due)?;
+    }
+    // After foreign content a watched run changes only with her yes, where the change can wait as a step.
+    if let Some(held) = crate::acts::hold(database, &mut call, operation).await? {
+        call.finish().await?;
+        return Ok((held, limit));
+    }
+    // The export runs in its own process when the run asks (`tool_dispatch::mode`); on her yes it runs here.
+    if call.name == "lumen_drive_pdf_export" && call.allowed() {
+        return crate::document_export::tool(database, call, operation, input.to_vec())
+            .await
+            .map(|value| (value, limit));
+    }
     if call.name == "lumen_inbox_draft" {
         return crate::inbox_draft_tool::create(
             database,
@@ -224,6 +251,18 @@ pub(crate) async fn execute_with(
         )
         .await
         .map(|value| (value, limit));
+    }
+    // A run makes a note in a process of its own (`tool_dispatch::mode`); her yes makes the held one here.
+    if call.name == "lumen_notes_create" && call.allowed() {
+        let mut made =
+            crate::note_create::create(&mut call, operation.ok_or_else(invalid)?).await?;
+        crate::acts::way_back(
+            true,
+            &mut made,
+            |note| json!({"op":"note","note":note["id"],"revision":note["revision"],"made":{"kind":"note","id":note["id"]}}),
+        );
+        call.finish().await?;
+        return Ok((made, limit));
     }
     if call.name == "lumen_inbox_task_create" {
         return crate::inbox_task_tool::create(
@@ -363,7 +402,7 @@ pub(crate) async fn execute_with(
         })?
         .map(|value| (value, limit));
     }
-    // These wait on a calendar, the house, a mailbox, a system or a tile's address: each ends its own
+    // These wait on a calendar, the house, a mailbox, a system or a bookmark's address: each ends its own
     // transaction.
     match call.name.as_str() {
         "lumen_bookmarks_read" | "lumen_bookmarks_save" => {
@@ -383,6 +422,11 @@ pub(crate) async fn execute_with(
         }
         "lumen_house_read" => {
             return crate::acts_house::read(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        "lumen_house_call" => {
+            return crate::acts_house::call(database, call, input)
                 .await
                 .map(|value| (value, limit));
         }
@@ -413,47 +457,63 @@ pub(crate) async fn execute_with(
         }
         _ => {}
     }
-    let result = match call.name.as_str() {
+    let result = in_transaction(database, &mut call, operation).await?;
+    call.finish().await?;
+    Ok((result, limit))
+}
+
+/// Her yes to a call that waited for it (`tool_approval::reply`, the contract's `runs_on_yes`): the tool itself, made once
+/// more with the plan she was shown, in the transaction of her answer. The tool finds her yes on the call (`ToolCall::yes`)
+/// and does what the plan says instead of asking again; what it refuses, her yes does not allow. Nothing is held again.
+pub(crate) async fn carry(database: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
+    let receipt = call.yes().map(|yes| yes.receipt);
+    in_transaction(database, call, receipt).await
+}
+
+/// The tools that work in the transaction of their call and end with it (`execute_with`, `carry`).
+async fn in_transaction(
+    database: &Database,
+    call: &mut ToolCall,
+    operation: Option<Uuid>,
+) -> Result<Value, ApiError> {
+    Ok(match call.name.as_str() {
         "lumen_routine_preview"
         | "lumen_routine_prepare"
         | "lumen_server_routine_preview"
         | "lumen_server_routine_create"
         | "lumen_server_routine_edit"
         | "lumen_server_routine_enable" => {
-            crate::routines::control_tool(database, &mut call, operation).await?
+            crate::routines::control_tool(database, call, operation).await?
         }
-        "lumen_wake" => crate::wake::tool(database, &mut call, operation).await?,
-        "lumen_subtask" => crate::subtask::tool(database, &mut call, operation).await?,
+        "lumen_wake" => crate::wake::tool(database, call, operation).await?,
+        "lumen_subtask" => crate::subtask::tool(database, call, operation).await?,
         "lumen_routines_list"
         | "lumen_routine_history"
         | "lumen_server_routines"
-        | "lumen_server_routine_history" => crate::routines::tool(database, &mut call).await?,
+        | "lumen_server_routine_history" => crate::routines::tool(database, call).await?,
         "lumen_notification_send"
         | "lumen_notifications_list"
         | "lumen_notification_state"
         | "lumen_notification_remind" => {
-            crate::notification_tool::execute(database, &mut call, operation).await?
+            crate::notification_tool::execute(database, call, operation).await?
         }
-        "lumen_about" => crate::about::execute(&mut call).await?,
+        "lumen_about" => crate::about::execute(call).await?,
         "lumen_chat_read" | "lumen_chat_write" => {
-            crate::chat_tool::execute(database, &mut call, operation).await?
-        }
-        "lumen_act" => {
-            crate::acts::execute(database, &mut call, operation.ok_or_else(invalid)?).await?
+            crate::chat_tool::execute(database, call, operation).await?
         }
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"
         | "lumen_backups_status"
-        | "lumen_desktop_wake" => crate::ops_tools::execute(database, &mut call, operation).await?,
-        "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, &mut call).await?,
+        | "lumen_desktop_wake" => crate::ops_tools::execute(database, call, operation).await?,
+        "lumen_inbox_tasks" => crate::inbox_task_tool::list(database, call).await?,
         "lumen_tool_read" => {
             call.workflow(database).await?;
-            crate::code_library::tool_read(&mut call).await?
+            crate::code_library::tool_read(call).await?
         }
         "lumen_household_list" | "lumen_household_entries" | "lumen_household_save" => {
             call.workflow(database).await?;
-            crate::mcp_household::tool(&mut call, operation).await?
+            crate::mcp_household::tool(call, operation).await?
         }
         "lumen_infrastructure_read"
         | "lumen_infrastructure_record"
@@ -463,12 +523,10 @@ pub(crate) async fn execute_with(
         | "lumen_infrastructure_incident"
         | "lumen_infrastructure_desired"
         | "lumen_infrastructure_propose" => {
-            crate::infrastructure::tool(database, &mut call, operation).await?
+            crate::infrastructure::tool(database, call, operation).await?
         }
         // A Wunsch is recorded where it is recognised: in a conversation.
-        "lumen_infrastructure_wish" => {
-            crate::infrastructure_wishes::tool(&mut call, operation).await?
-        }
+        "lumen_infrastructure_wish" => crate::infrastructure_wishes::tool(call, operation).await?,
         // vault2: Vault labels, proposals and request status
         "lumen_vault_entries"
         | "lumen_vault_request"
@@ -477,14 +535,14 @@ pub(crate) async fn execute_with(
         | "lumen_vault_mcp_propose"
         | "lumen_vault_status" => {
             call.workflow(database).await?;
-            crate::vault_use::tool(&mut call, operation).await?
+            crate::vault_use::tool(call, operation).await?
         }
         "lumen_inbox_contacts"
         | "lumen_inbox_contact_save"
         | "lumen_inbox_contact_archive"
         | "lumen_inbox_recipients" => {
             call.workflow(database).await?;
-            crate::inbox_contact_tool::execute(&mut call, operation).await?
+            crate::inbox_contact_tool::execute(call, operation).await?
         }
         "lumen_inbox_rule_prepare" => {
             crate::inbox_rules::prepare(
@@ -500,8 +558,28 @@ pub(crate) async fn execute_with(
         "lumen_inbox_organize" => {
             let args: Organize =
                 serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            crate::inbox_messages::organize_in(&mut call.request, args.message_id, args.changes)
-                .await?
+            let (id, mut changes) = (args.message_id, args.changes);
+            // On her yes: the mail as the steps before it on the card left it, and what stood before is what the way back
+            // puts back.
+            let mut was = None;
+            if call.allowed()
+                && let Some(named) = changes["revision"].as_i64()
+            {
+                let (now, _) = crate::acts::chain(call, id, named).await?;
+                changes["revision"] = json!(now);
+                let old = crate::inbox_messages::reference(&mut call.request, id, true).await?;
+                let keys = changes.as_object().into_iter().flat_map(|c| c.keys());
+                was = Some((now, crate::inbox_messages::organized_before(&old, keys)));
+            }
+            let mut sorted =
+                crate::inbox_messages::organize_in(&mut call.request, id, changes).await?;
+            if let Some((from, before)) = was {
+                crate::acts::way_back(true, &mut sorted, |mail| {
+                    json!({"op":"mail_sort","message":id,"revision":mail["reference_revision"],"before":before,
+                        "target":id,"from":from,"to":mail["reference_revision"]})
+                });
+            }
+            sorted
         }
         "lumen_tasks_list" => {
             empty(&call.arguments)?;
@@ -524,14 +602,14 @@ pub(crate) async fn execute_with(
         | "lumen_project_tasks"
         | "lumen_project_task_read"
         | "lumen_project_task_create" => {
-            crate::project_tool::execute(database, &mut call, operation, database.origin()).await?
+            crate::project_tool::execute(database, call, operation, database.origin()).await?
         }
-        "lumen_notes_read" => crate::note_tool::read(&mut call).await?,
-        "lumen_memory_read" => crate::memory_retrieval::read(&mut call).await?,
-        "lumen_memory_propose" => crate::memory_tool::propose(&mut call).await?,
-        "lumen_memory_forget" => crate::memory_tool::forget(&mut call).await?,
+        "lumen_notes_read" => crate::note_tool::read(call).await?,
+        "lumen_memory_read" => crate::memory_retrieval::read(call).await?,
+        "lumen_memory_propose" => crate::memory_tool::propose(database, call).await?,
+        "lumen_memory_forget" => crate::memory_tool::forget(database, call).await?,
         "lumen_notes_propose_edit" | "lumen_notes_propose_connections" => {
-            crate::note_tool::propose(&mut call).await?
+            crate::note_tool::propose(call).await?
         }
         "lumen_reader_marks" => {
             let args: ReaderFile =
@@ -651,16 +729,31 @@ pub(crate) async fn execute_with(
             let (row, _) = call.file(args.id, database.origin()).await?;
             user_file(&row)?;
             let _slot = database.upload_slot_now()?;
-            crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?
+            let mut copy = crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?;
+            // The way back puts the copy into the bin again, while nobody changed it since.
+            crate::acts::way_back(
+                call.allowed(),
+                &mut copy,
+                |copy| json!({"op":"file","file":copy["id"],"revision":copy["revision"],"name":copy["name"],"folder_id":copy["folder_id"],"made":{"kind":"file","id":copy["id"]}}),
+            );
+            copy
         }
         _ => return Err(invalid()),
-    };
-    call.finish().await?;
-    Ok((result, limit))
+    })
 }
 
+/// The call of a run that the worker makes here (also a command for her other computer): it goes with its caller, so a
+/// run that has ended takes the command it put on her computer's desk back and does not have it fetched
+/// (`telemetry::with_the_page`).
 pub(crate) async fn proposal(
     axum::extract::State(database): axum::extract::State<Database>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(proposal_run(database, headers)).await
+}
+
+async fn proposal_run(
+    database: Database,
     headers: axum::http::HeaderMap,
 ) -> Result<axum::Json<Value>, ApiError> {
     let denied = || {

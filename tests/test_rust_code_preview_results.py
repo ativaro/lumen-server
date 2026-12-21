@@ -141,6 +141,16 @@ def test_task_app_result_is_created_once(runner, rust_server):
     assert not runner
 
 
+def test_a_task_from_a_result_makes_the_project_foreign(runner, rust_server):
+    client, _, base, _, project = prepare()
+    mark = "SELECT holds_foreign AS n FROM project_collections WHERE id=%s"
+    assert count(mark, project) is False
+    body = {"operation_id": str(uuid4()), "kind": "task", "title": "Follow up", "body": "Text of an app", "project_id": project}
+    response = client.post(base + "/app-result", json=body)
+    assert response.status_code == 200, response.text
+    assert count(mark, project) is True
+
+
 def test_bridge_targets_and_app_result_follow_device_grants(runner, rust_server):
     client, _, _, entry, project = prepare()
     paired = client.post("/api/devices", json={"name": "Synthetic Code device", "capabilities": ["tasks", "artifacts"]}).json()

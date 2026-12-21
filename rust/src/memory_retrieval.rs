@@ -118,7 +118,7 @@ async fn candidates(
     if count > 5000 {
         return Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.",
+            "Gedächtnissuche ist auf 5000 aktive Gedächtnis-Einträge begrenzt.",
         ));
     }
     let mut ranking = Ranking::new(query);
@@ -435,7 +435,7 @@ pub(crate) async fn read_current(call: &mut ToolCall, id: Uuid) -> Result<Value,
         })
         .ok_or(ApiError(
             StatusCode::NOT_FOUND,
-            "Erinnerung nicht für Lumen freigegeben.",
+            "Gedächtnis-Eintrag nicht für Lumen freigegeben.",
         ))?;
     let owner = crate::photo_publish::owner(&row)?;
     crate::task_read::audience(&mut call.request, &owner.sql(), &call.destination).await?;

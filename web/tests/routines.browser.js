@@ -4,11 +4,16 @@ async page => {
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});
   const assert=(value,message)=>{if(!value)throw Error(message)},errors=[],posts=[],puts=[],patches=[],tests=[],deletes=[],opened=[],resumes=[],requested=[];
+  // The route handler notes a request a moment after the click returns: wait for it before reading what was noted.
+  const noted=async seen=>{for(let waited=0;!seen()&&waited<10000;waited+=50)await page.waitForTimeout(50)};
   const wake=(id,fields)=>({id,name:'Wecken',prompt:'',kind:'assistant',trigger:'interval',interval_minutes:1440,cron:'0 9 * * *',timezone:'Europe/Zurich',source_ids:[],service_refs:[],enabled:true,revision:1,next_run:null,project_error:'',can_write:true,event_key:false,event_last:null,last_run:null,code_entry_id:null,origin:'lumen',wake_conversation:'70000000-0000-4000-8000-000000000001',once:false,until:null,idle_runs:0,...fields});
   const once=wake('60000000-0000-4000-8000-000000000001',{name:'Pakete prüfen',prompt:'Prüfe um 7 Uhr, ob alle Pakete angekommen sind.\nMelde nur, was fehlt.',once:true,next_run:'2026-12-02T06:00:00+00:00',after_foreign:true});
   const stopped=wake('60000000-0000-4000-8000-000000000002',{name:'Wocheninfo',prompt:'Fasse jeden Montag die offenen Aufgaben zusammen.',enabled:false,trigger:'schedule',project_error:'Zwölfmal hintereinander nichts gemeldet und nichts geändert. Lumen hat dieses Wecken angehalten; du kannst es weiterlaufen lassen.'});
   const changes=wake('60000000-0000-4000-8000-000000000003',{name:'Notizen',prompt:'Sieh nach, was sich in den Notizen geändert hat.',trigger:'document.changed',until:'2026-12-31T22:00:00+00:00',next_run:'2026-12-01T10:00:15+00:00',edited:'2026-12-01T09:30:00+00:00'});
   let rows=[once,stopped,changes],next=1;
+  const invoices={id:'30000000-0000-4000-8000-000000000001',title:'Post',address:'invoice@example.test'};
+  const privateMail={...invoices,id:'30000000-0000-4000-8000-000000000002',address:'family@example.test'};
+  let accounts=[invoices,privateMail,{...invoices,id:'30000000-0000-4000-8000-000000000003',address:'offline@example.test',connection_error:true}];
   const stamp=()=>new Date().toISOString();
   // The runs of a routine with the answer of each: a long one is cut and says so.
   const runs=[
@@ -17,7 +22,7 @@ async page => {
     {id:'90000000-0000-4000-8000-000000000003',state:'failed',error:'Das Modell hat keine Antwort geliefert.',created:stamp(),artifact_id:null,result:'',result_cut:false},
   ];
   page.on('pageerror',e=>errors.push(e.message));
-  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
+  await page.addInitScript(()=>localStorage.setItem('lumen-language',sessionStorage.getItem('routine-test-language')||'de'));
   await page.route('**/api/**',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
     const send=json=>route.fulfill({json});
@@ -38,15 +43,16 @@ async page => {
     if(found&&path.endsWith('/event-test')){tests.push(path);return send({outcome:'started'});}
     if(found&&path.endsWith('/history'))return send(runs);
     if(found&&path.endsWith('/events'))return send([]);
+    if(path==='/api/inbox/accounts'&&method==='GET')return accounts===null?route.fulfill({status:503,json:{detail:'Test'}}):send(accounts);
     if(path==='/api/chats')return send({chats:[],names:{}});
-    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000});
+    if(path==='/api/automation-budget')return send({used:3000000,remaining:477000000,limit:480000000,max_limit:480000000,revision:1});
     if(path==='/api/notifications/delivery')return send({quiet_from:22,quiet_until:7,timezone:'Europe/Zurich'});
     if(path==='/api/me')return send({user:{id:'40000000-0000-4000-8000-000000000001',name:'QA',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'glass'},enabled:false,revision:0});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
-    if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions'].includes(path))return send([]);
+    if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions','/api/acts'].includes(path))return send([]);
     return send({});
   });
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/?app=routines');
@@ -112,6 +118,7 @@ async page => {
   await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').fill('Fasse zusammen, was diese Woche erledigt wurde und was offen ist.');
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  await noted(()=>puts.length>=1);
   assert(puts.length===1&&puts[0].prompt.endsWith('was offen ist.')&&puts[0].revision===2,'Change sent with its revision: '+JSON.stringify(puts));
   assert(!('kind' in puts[0])&&!('template' in puts[0]),'No kind and no template on change');
 
@@ -122,6 +129,7 @@ async page => {
   await main.getByRole('button',{name:'Speichern und aktivieren'}).click();
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   await main.getByRole('button',{name:'Routine jetzt einmal ausführen'}).click();
+  await noted(()=>tests.length>=1);
   assert(tests.length===1,'Run once asked the server once');
   assert(posts.length===2&&posts[1].trigger==='external','Event start sent');
 
@@ -171,8 +179,8 @@ async page => {
   assert(await main.getByRole('button',{name:'Jeden Abend · 21 Uhr'}).getAttribute('aria-pressed')==='true','The Rückschau starts every evening');
   assert(!(await main.getByRole('checkbox',{name:/Nur wenn es Neues gibt/}).isChecked()),'Its conversations are no event: it starts every evening');
   const back=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
-  for(const part of ['seit deiner letzten Rückschau','schlage eine Anleitung vor oder ändere die passende','montags alle Anleitungen','Doppelte zu einer zusammenführen','Überholtes ändern','Erlauben'])assert(back.includes(part),'The task of the Rückschau names: '+part);
-  assert((await main.innerText()).includes('„Anleitungen vorschlagen und wiederverwenden“'),'The template says which switch guides need');
+  for(const part of ['seit deiner letzten Rückschau','speichere eine Anleitung oder ändere die passende','montags alle Anleitungen','Doppelte zu einer zusammenführen','Überholtes ändern','Erlauben'])assert(back.includes(part),'The task of the Rückschau names: '+part);
+  assert((await main.innerText()).includes('„Anleitungen speichern und wiederverwenden“'),'The template says which switch guides need');
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:900});
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow with the Rückschau at '+width);
@@ -194,11 +202,20 @@ async page => {
   assert(await main.getByRole('group',{name:'Start'}).getByRole('button',{name:'Wenn neue Mail kommt'}).getAttribute('aria-pressed')==='true','The start on new mail is chosen');
   const from=main.getByLabel('Nur Mail von');
   await from.waitFor();
+  const inbox=main.getByRole('combobox',{name:'Posteingang',exact:true});
+  assert(await inbox.count()===1,'New mail needs an inbox choice, with all inboxes as the default');
+  await inbox.getByRole('option',{name:/invoice@example.test/}).waitFor({state:'attached'});
+  assert(await inbox.inputValue()===''&&await inbox.locator('option:checked').innerText()==='Alle Posteingänge','No automatic selection');
+  assert(await inbox.locator('option').count()===3&&await inbox.getByRole('option',{name:/family@example.test/}).count()===1,'Only connected inboxes, distinguish equal titles');
+  await inbox.focus();await inbox.press('ArrowDown');
+  assert(await inbox.inputValue()===invoices.id,'Select the first inbox by keyboard');
   await from.fill(' @firma.de, Rechnung@beispiel.ch ,, ');
   assert((await main.locator('.routine-flow-summary').innerText()).includes('nur von @firma.de, Rechnung@beispiel.ch'),'The summary names the senders');
   await main.getByRole('button',{name:'Wenn eine neue Datei kommt'}).click();
-  assert(await main.getByLabel('Nur Mail von').count()===0,'Another start has no sender field');
+  assert(await inbox.count()===0&&await main.getByLabel('Nur Mail von').count()===0,'Another start has no mail fields');
   await main.getByRole('button',{name:'Wenn neue Mail kommt'}).click();
+  await inbox.getByRole('option',{name:/invoice@example.test/}).waitFor({state:'attached'});
+  assert(await inbox.inputValue()===invoices.id&&(await main.locator('.routine-flow-summary').innerText()).includes(invoices.address),'Keep the selected inbox and name it in the summary');
   assert(await main.getByLabel('Nur Mail von').inputValue()===' @firma.de, Rechnung@beispiel.ch ,, ','What was typed is still there');
   for(const width of [1440,390]){
     await page.setViewportSize({width,height:900});
@@ -210,6 +227,8 @@ async page => {
   await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
   const billing=posts.at(-1);
   assert(billing.name==='Rechnungen'&&billing.trigger==='mail.received'&&JSON.stringify(billing.senders)==='["@firma.de","Rechnung@beispiel.ch"]','The trimmed pieces are sent, no empty one: '+JSON.stringify(billing));
+  assert(billing.mail_account===invoices.id&&billing.mail_folder==='INBOX','Save the one selected inbox with the senders');
+  assert(posts.slice(0,-1).every(body=>!('mail_account' in body)&&!('mail_folder' in body)),'No account or folder for other triggers');
   assert(posts.slice(0,-1).every(body=>Array.isArray(body.senders)&&body.senders.length===0),'Any other routine sends no senders: '+JSON.stringify(posts.map(body=>body.senders)));
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click();
   // The list and the wakes say it in words, and without senders they say what they said before.
@@ -217,7 +236,7 @@ async page => {
   rows=[{...rows.find(row=>row.name==='Rechnungen')},wake('60000000-0000-4000-8000-000000000006',{prompt:'Sieh die Rechnung nach.',trigger:'mail.received',senders:['paypal']}),
     wake('60000000-0000-4000-8000-000000000007',{prompt:'Sieh jede Mail an.',trigger:'mail.received'})];
   await page.goto(origin+'/?app=routines');
-  await main.getByText('Bei neuer Mail von @firma.de, Rechnung@beispiel.ch',{exact:true}).waitFor();
+  await main.getByText('Bei neuer Mail von @firma.de, Rechnung@beispiel.ch · Gewählter Posteingang',{exact:true}).waitFor();
   await main.getByText('Lumen meldet sich wieder bei neuer Mail von paypal',{exact:true}).waitFor();
   await main.getByText('Lumen meldet sich wieder bei neuer Mail',{exact:true}).waitFor();
   rows=kept_rows;
@@ -241,7 +260,52 @@ async page => {
   await main.getByRole('button',{name:'Zurück zu den Routinen'}).click().catch(()=>{});
   await page.goto(origin+'/?app=routines');
   await main.getByRole('region',{name:'Von Lumen gesetzt'}).getByRole('button',{name:'Gespräch öffnen'}).first().click();
+  await noted(()=>opened.length>=1);
   assert(opened.length===1&&opened[0]==='/api/conversations/70000000-0000-4000-8000-000000000001','The conversation of the wake was asked for: '+opened);
+  // Reopen a saved routine after a mailbox has gone. Never silently widen its scope.
+  rows=[kept_rows.find(row=>row.name==='Rechnungen')];
+  accounts=[privateMail];
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('button',{name:'Öffnen',exact:true}).click();
+  await main.getByRole('button',{name:'Bearbeiten',exact:true}).click();
+  await inbox.getByRole('option',{name:'Posteingang nicht mehr verfügbar'}).waitFor({state:'attached'});
+  assert(await inbox.inputValue()===invoices.id&&await main.getByRole('button',{name:'Nur speichern, pausiert'}).isDisabled()&&
+    await main.getByRole('button',{name:'Speichern und aktivieren'}).isDisabled(),'Removed mailbox blocks saving until an explicit choice');
+  if(page.lumenShot)await page.lumenShot('inbox-gone');
+  await inbox.selectOption(privateMail.id);
+  await main.getByRole('button',{name:'Nur speichern, pausiert'}).click();
+  await main.getByRole('button',{name:'Fertig, zur Routine'}).click();
+  await noted(()=>puts.at(-1)?.mail_account===privateMail.id);
+  assert(puts.at(-1).mail_account===privateMail.id&&puts.at(-1).mail_folder==='INBOX','Replace the saved inbox');
+  accounts=null;
+  await page.reload();
+  await main.getByRole('button',{name:'Öffnen',exact:true}).click();
+  await main.getByRole('button',{name:'Bearbeiten',exact:true}).click();
+  await main.getByText('Posteingänge konnten nicht geladen werden.',{exact:true}).waitFor();
+  assert(await inbox.isDisabled()&&await inbox.inputValue()===privateMail.id&&await inbox.locator('option:checked').innerText()==='Gewählter Posteingang'&&
+    await main.getByRole('button',{name:'Speichern und aktivieren'}).isDisabled(),'A failed lookup neither removes nor reports the saved inbox as gone');
+  if(page.lumenShot)await page.lumenShot('inbox-error');
+  accounts=[privateMail];
+  await main.getByRole('button',{name:'Erneut laden',exact:true}).click();
+  await inbox.getByRole('option',{name:/family@example.test/}).waitFor({state:'attached'});
+  assert(await inbox.inputValue()===privateMail.id&&await main.getByRole('button',{name:'Nur speichern, pausiert'}).isEnabled(),'Retry recovers the same selection');
+  await page.evaluate(()=>sessionStorage.setItem('routine-test-language','en'));
+  await page.goto(origin+'/?app=routines');
+  await main.getByRole('button',{name:'Open',exact:true}).click();
+  await main.getByRole('button',{name:'Edit',exact:true}).click();
+  const english=main.getByRole('combobox',{name:'Inbox',exact:true});
+  await english.getByRole('option',{name:/family@example.test/}).waitFor({state:'attached'});
+  assert(await english.inputValue()===privateMail.id&&await english.getByRole('option',{name:'All inboxes'}).count()===1,'Reopen the selected inbox in English');
+  for(const width of [1440,390]){
+    await page.setViewportSize({width,height:900});
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No English overflow at '+width);
+    if(page.lumenShot)await page.lumenShot('inbox-en-'+width);
+  }
+  await english.selectOption('');
+  await main.getByRole('button',{name:'Save only, paused'}).click();
+  await main.getByRole('button',{name:'Done, to the routine'}).click();
+  await noted(()=>puts.at(-1)?.mail_account==='');
+  assert(puts.at(-1).mail_account===''&&!puts.at(-1).mail_folder&&JSON.stringify(puts.at(-1).senders)===JSON.stringify(billing.senders),'Explicitly clear account and folder, keep senders');
   assert(errors.length===0,'No browser errors: '+errors.join(','));
   return {passed:true,created:posts.length,changed:puts.length,runOnce:tests.length,wakes:deletes.length};
 }

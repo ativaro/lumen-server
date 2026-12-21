@@ -95,6 +95,26 @@ impl LiveKit {
         )
     }
 
+    // Another first line than a guest link, so neither passes for the other.
+    fn speak_text(meeting: Uuid, who: &str) -> String {
+        format!("lumen-speak\n{meeting}\n{who}")
+    }
+
+    /// What lets whoever was let into a meeting hand in what they say there: their identity and name, signed.
+    pub(crate) fn speak_ticket(&self, meeting: Uuid, identity: &str, name: &str) -> String {
+        let who = URL_SAFE_NO_PAD.encode(json!([identity, name]).to_string());
+        let tag = hmac::sign(&self.mac(), Self::speak_text(meeting, &who).as_bytes());
+        format!("{who}.{}", URL_SAFE_NO_PAD.encode(tag))
+    }
+
+    /// Identity and name of a ticket for this meeting.
+    pub(crate) fn speaker(&self, ticket: &str, meeting: Uuid) -> Option<(String, String)> {
+        let (who, tag) = ticket.split_once('.')?;
+        let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
+        hmac::verify(&self.mac(), Self::speak_text(meeting, who).as_bytes(), &tag).ok()?;
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(who).ok()?).ok()
+    }
+
     /// A call of LiveKit's room service for the room of one meeting.
     pub(crate) async fn call(
         &self,
@@ -133,22 +153,33 @@ impl LiveKit {
         }
     }
 
+    /// The claims of a token signed with this key pair, run out or not; nothing for any other text.
+    fn claims(&self, token: &str) -> Option<Value> {
+        let (signed, tag) = token.rsplit_once('.')?;
+        let tag = URL_SAFE_NO_PAD.decode(tag).ok()?;
+        hmac::verify(&self.mac(), signed.as_bytes(), &tag).ok()?;
+        let claims = URL_SAFE_NO_PAD.decode(signed.split_once('.')?.1).ok()?;
+        serde_json::from_slice(&claims).ok()
+    }
+
+    /// The guests (`guest:…`) whose pass for a room stands anywhere in `asked`, a request's address and
+    /// `Authorization`: whatever LiveKit would read it from.
+    pub(crate) fn guests_in(&self, asked: &str) -> Vec<Uuid> {
+        asked
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .filter_map(|word| {
+                self.claims(word)?["sub"]
+                    .as_str()?
+                    .strip_prefix("guest:")?
+                    .parse()
+                    .ok()
+            })
+            .collect()
+    }
+
     /// Whether `body` is what LiveKit sent: its `Authorization` is a token of this key pair that names the body's hash.
     pub(crate) fn proven(&self, authorization: &str, body: &[u8]) -> bool {
-        let Some((signed, tag)) = authorization.rsplit_once('.') else {
-            return false;
-        };
-        let Ok(tag) = URL_SAFE_NO_PAD.decode(tag) else {
-            return false;
-        };
-        if hmac::verify(&self.mac(), signed.as_bytes(), &tag).is_err() {
-            return false;
-        }
-        let claims: Option<Value> = signed
-            .split_once('.')
-            .and_then(|(_, claims)| URL_SAFE_NO_PAD.decode(claims).ok())
-            .and_then(|claims| serde_json::from_slice(&claims).ok());
-        claims.is_some_and(|claims| {
+        self.claims(authorization).is_some_and(|claims| {
             claims["iss"] == self.key.as_str()
                 && claims["exp"].as_i64().is_some_and(|end| end > now())
                 && claims["sha256"] == STANDARD.encode(Sha256::digest(body))
@@ -213,6 +244,27 @@ mod tests {
         for no in ["", ".", "abc", "abc.def", &one.simple().to_string()] {
             assert!(!live.guest_key_fits(no, one, 1), "{no}");
         }
+    }
+
+    #[test]
+    fn a_ticket_says_who_speaks_in_its_meeting_and_nowhere_else() {
+        let live = livekit();
+        let [one, two] = [1, 2].map(Uuid::from_u128);
+        let ticket = live.speak_ticket(one, "guest:1", "Jonas");
+        assert_eq!(
+            live.speaker(&ticket, one),
+            Some(("guest:1".into(), "Jonas".into()))
+        );
+        assert_eq!(live.speaker(&ticket, two), None);
+        // Another name under the same proof.
+        let other = live.speak_ticket(one, "guest:1", "Anna");
+        let forged = format!(
+            "{}.{}",
+            other.split_once('.').unwrap().0,
+            ticket.split_once('.').unwrap().1
+        );
+        assert_eq!(live.speaker(&forged, one), None);
+        assert_eq!(live.speaker(&live.guest_key(one, 1), one), None);
     }
 
     #[test]

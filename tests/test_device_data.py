@@ -6,7 +6,7 @@ from test_backup_recovery import paired
 
 # Owner-granted data areas; the native registry keeps all other capabilities.
 AREAS = ("projects", "notes", "drive", "drive_sharing", "vault_sync", "memory", "memory_sync", "backup", "device_control",
-         "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos", "code", "notifications", "translate", "media")
+         "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos", "code", "notifications", "translate", "media", "chat")
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 

@@ -31,7 +31,6 @@ RUST = Path(__file__).resolve().parents[1] / "rust/src"
 INSERTS = {
     "task_create.rs": 2,       # the one door of conversations, and `queue` (a project question, a saved tool, a flow step): classified per caller by `Start` (below)
     "routine_jobs.rs": 1,      # a routine's clock, an event, a webhook, „Jetzt ausführen“: nobody watches
-    "memory_learning.rs": 1,   # the learning pass: no tools, Lumen's own
     "inbox_calendar.rs": 1,    # a mail analysis: no tools; she asked for it, or Lumen checks the mail that arrived (`Start`)
     "compose_pdf.rs": 1,       # a job without a model run
     "photo_submit.rs": 1,      # a job without a model run
@@ -50,7 +49,6 @@ STARTS = {
     "code_block_runs.rs": (3, 0),         # the draft of an automation she describes
     "code_flow.rs": (0, 1),               # the step of an automation that asks the model (`block:`): its trigger starts it
     "inbox_calendar.rs": (1, 1),          # the analysis she asks for / the check of mail that arrived
-    "memory_learning.rs": (0, 1),         # the learning pass of the desktop
     "routine_jobs.rs": (0, 1),            # a routine's clock, an event, a webhook
     "wake.rs": (0, 1),                    # a wake of Lumen's own
     "infrastructure.rs": (1, 2),          # the question she types in the app / a button of the app, the schedule and the window of a Dauerfreigabe
@@ -131,10 +129,15 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     assert code(r"\bperson_key\(") == {"access.rs": 1, "api.rs": 1, "auth_pairing.rs": 1, "task_approvals.rs": 1}
     # ...and the routes that confirm, release or send for her through a device or an app session of her desktop ask
     # for it first (`task_approvals::needs_key`): the two decisions of the bridge, the proposals of the Code app, the
-    # release of a mail draft and the approval of a calendar change. A new such route is a new line here.
-    assert code(r"\bneeds_key\(") == {"task_approvals.rs": 2,
+    # release of a mail draft, the approval of a calendar change, the yes in a chat window to a chat message Lumen
+    # wants to send (`tool_approval`) and the yes or the way back of a held change (`acts::begin_steps`, for the chat window
+    # of a device with `tasks`). A new such route is a new line here.
+    assert code(r"\bneeds_key\(") == {"task_approvals.rs": 2, "tool_approval.rs": 1, "acts.rs": 1,
                                        "inbox_send.rs": 1, "calendar_proposals.rs": 1}
     assert code(r"lumen\.seat\b") == {"access.rs": 4, "task_create.rs": 3}
+    # The held case of the chat window (`Scope::Held`) is a transitional special case of its session class; this is all of it
+    # (`access.rs`, the steps of `acts.rs`, the house of `acts_house.rs`), so that it can be taken out without a rest.
+    assert code(r"Scope::Held\(") == {"access.rs": 2, "acts.rs": 2, "acts_house.rs": 1}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
 
 

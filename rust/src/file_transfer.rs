@@ -180,20 +180,23 @@ pub(crate) fn paired(arguments: &Value) -> bool {
 }
 
 /// What her request for the one yes shows: both ends.
-pub(crate) fn described(arguments: &Value) -> Value {
+pub(crate) fn described(arguments: &Value, english: bool) -> Value {
+    let say = |german: &str| crate::english::say(english, german);
     let shown = |end: &Value| {
         let text = |name: &str| end[name].as_str().unwrap_or_default().to_owned();
         match (text("place").as_str(), text("computer").as_str()) {
-            ("drive", _) => "Drive".to_owned(),
-            ("mail", _) => "Mail-Anhang".to_owned(),
-            (_, "") => format!("Lumens Rechner: {}", text("path")),
-            _ if text("path").is_empty() => "Rechner: Home-Ordner".to_owned(),
-            _ => format!("Rechner: {}", text("path")),
+            ("drive", _) => say("Drive"),
+            ("mail", _) => say("Mail-Anhang"),
+            (_, "") => say(&format!("Lumens Rechner: {}", text("path"))),
+            _ if text("path").is_empty() => say("Rechner: Home-Ordner"),
+            _ => format!("{}: {}", say("Rechner"), text("path")),
         }
     };
     json!(format!(
-        "Von {}\nNach {}",
+        "{} {}\n{} {}",
+        say("Von"),
         shown(&arguments["from"]),
+        say("Nach"),
         shown(&arguments["to"])
     ))
 }
@@ -487,6 +490,15 @@ async fn transfer(
     if let Target::Drive { folder_id, .. } = &to {
         let watched = call.watched();
         crate::acts::offered(&mut call.request, "lumen_drive_copy", watched, Some(task)).await?;
+        // Her own routines and wakes add new files as they are; another run without a watcher does not
+        // (`acts::hold`).
+        if !watched
+            && !crate::own_computer::her_run(&mut call.request, task)
+                .await?
+                .1
+        {
+            return Err(ApiError(StatusCode::FORBIDDEN, crate::acts::NOT_HERS));
+        }
         folder_ready(&mut call, *folder_id).await?;
     }
     let receipt = crate::own_computer::receipt(proof)?;
@@ -544,4 +556,43 @@ pub(crate) async fn tool(
     tokio::time::timeout(DEADLINE, transfer(database, call, proof))
         .await
         .map_err(|_| SLOW)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The body of the card that asks for a transfer on her computer says where from and where to, in her language.
+    #[test]
+    fn the_card_of_a_transfer_names_both_ends_in_her_language() {
+        let drive = json!({"place": "drive"});
+        let mail = json!({"place": "mail"});
+        let home = json!({"place": "computer", "computer": "7", "path": ""});
+        let there = json!({"place": "computer", "computer": "7", "path": "Berichte/Mai"});
+        let lumens = json!({"place": "computer", "computer": "", "path": "arbeit/neu.txt"});
+        for (from, to, german, english) in [
+            (
+                &drive,
+                &home,
+                "Von Drive\nNach Rechner: Home-Ordner",
+                "From Drive\nTo Computer: home folder",
+            ),
+            (
+                &mail,
+                &there,
+                "Von Mail-Anhang\nNach Rechner: Berichte/Mai",
+                "From Mail attachment\nTo Computer: Berichte/Mai",
+            ),
+            (
+                &lumens,
+                &drive,
+                "Von Lumens Rechner: arbeit/neu.txt\nNach Drive",
+                "From Lumen's computer: arbeit/neu.txt\nTo Drive",
+            ),
+        ] {
+            let arguments = json!({"from": from, "to": to});
+            assert_eq!(described(&arguments, false), json!(german));
+            assert_eq!(described(&arguments, true), json!(english));
+        }
+    }
 }

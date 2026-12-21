@@ -206,12 +206,22 @@ pub(crate) struct Hello {
 
 /// `POST /api/infrastructure-outposts/{id}/next`: an outpost asks for its next job, with its token
 /// as bearer only. Its first connection keeps its SSH key; a later other key is refused. Waits up
-/// to 25 seconds; 204 without a job.
+/// to 25 seconds; 204 without a job. Like the poll of a desktop it hands out to its caller alone and holds that caller's
+/// place, so with no caller it stops (`telemetry::with_the_page`).
 pub(crate) async fn next(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     Json(hello): Json<Hello>,
+) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(next_run(db, id, headers, hello)).await
+}
+
+async fn next_run(
+    db: Database,
+    id: Uuid,
+    headers: HeaderMap,
+    hello: Hello,
 ) -> Result<Response, ApiError> {
     let key = hello.public_key.trim();
     if !public_key(key) || hello.version.chars().count() > 40 {
@@ -309,11 +319,16 @@ struct Made {
 }
 
 /// `POST /api/infrastructure/outposts`: a new outpost, by whoever manages the Bestand, in the
-/// browser. The answer shows its token and `outpost.json` once; only the token's hash is kept.
+/// browser. The answer shows its token and `outpost.json` once; only the token's hash is kept: with no
+/// caller to receive it no outpost is made, and its name stays free (`telemetry::with_the_page`).
 pub(crate) async fn create(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(create_run(db, request)).await
+}
+
+async fn create_run(db: Database, request: Request) -> Result<Response, ApiError> {
     let uri = request.uri().clone();
     let (headers, value, _slot) = crate::notes::input(
         &db,

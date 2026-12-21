@@ -71,6 +71,15 @@ fn parse<T: serde::de::DeserializeOwned>(value: &Value) -> Result<T, ApiError> {
 }
 
 /// An opened Inbox view as paged JSON text; mail, contact and event text is untrusted data.
+/// Gives every listed thing the address that opens it, for the sources of an answer.
+fn linked(items: &mut Value, id: &str, field: &str) {
+    for item in items.as_array_mut().into_iter().flatten() {
+        if let Some(found) = item[id].as_str() {
+            item["link"] = json!(format!("/?app=inbox&{field}={found}"));
+        }
+    }
+}
+
 async fn view(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
     let args: View = parse(&call.arguments)?;
     if args.offset > 2_000_000 {
@@ -82,13 +91,21 @@ async fn view(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiE
             "Bitte die Nachrichtenreferenz verwenden.",
         ));
     }
+    // Where an answer can point for what it read here: a tap opens it.
+    let link = args.resource.and_then(|id| match args.area.as_str() {
+        "mail" => Some(format!("/?app=inbox&mail={id}")),
+        "calendar" => args
+            .calendar
+            .map(|calendar| format!("/?app=inbox&calendar={calendar}&event={id}")),
+        _ => None,
+    });
     let scope = ChatScope::of(args.area, args.resource, args.calendar, args.occurrence)?;
     call.finish().await?;
     let (title, value) = crate::inbox_chat::source(db, Who::Tool(proof), &scope, false).await?;
     let text = python_json(&value);
     let length = text.chars().count();
     let end = args.offset + 24000;
-    Ok(json!({"title":title,
+    Ok(json!({"title":title,"link":link,
         "text":text.chars().skip(args.offset).take(24000).collect::<String>(),
         "next_offset":if length > end { Some(end) } else { None }}))
 }
@@ -230,6 +247,7 @@ pub(crate) async fn execute(
             )
             .await?;
             tx.commit().await?;
+            linked(&mut result["messages"], "reference_id", "mail");
             return Ok(result);
         }
         _ => {}
@@ -247,13 +265,15 @@ pub(crate) async fn execute(
         }
         "lumen_inbox_organized" => {
             let args: Organized = parse(&call.arguments)?;
-            crate::inbox_messages::organized_in(
+            let mut result = crate::inbox_messages::organized_in(
                 &mut call.request,
                 &args.view,
                 args.after,
                 args.label.as_deref(),
             )
-            .await?
+            .await?;
+            linked(&mut result["items"], "id", "mail");
+            result
         }
         "lumen_inbox_thread" => {
             let args: Message = parse(&call.arguments)?;

@@ -45,6 +45,7 @@ async page => {
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'glass'},enabled:false,revision:0});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
+    if(path==='/api/acts')return send([]);
     if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions'].includes(path))return send([]);
     return send({});
   });
@@ -127,7 +128,8 @@ async page => {
   await page.setViewportSize({width:390,height:844});
   const field=main.getByRole('textbox',{name:'Nachricht',exact:true});
   await field.fill('Das ist **fett** und https://example.org/neu.\n- eins');
-  await field.press('Enter');
+  // The button sends with a mouse and with a finger alike; Enter only sends with a keyboard (on a touch screen it breaks the line).
+  await main.getByRole('button',{name:'Senden',exact:true}).click();
   const unsent=page.locator('.ch-message.own.refused .ch-bubble');
   await unsent.waitFor();
   assert(sentOnce&&await unsent.locator('strong').textContent()==='fett'&&await unsent.locator('a').getAttribute('href')==='https://example.org/neu'&&await unsent.locator('li').count()===1,'A message on its way reads like a sent one');

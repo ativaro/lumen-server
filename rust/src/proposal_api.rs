@@ -30,18 +30,46 @@ pub(crate) async fn begin(
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
+    admit(db, &mut tx, method).await?;
+    Ok(tx)
+}
+/// As `begin`, and also the chat window of a device: the desktop's chat app, or a phone with the right "chat" and
+/// without "tasks". The flag says that this is such a window: it answers one kind of step only (`tool_approval`) and
+/// reaches none of the proposals here.
+pub(crate) async fn begin_step(
+    db: &Database,
+    headers: &HeaderMap,
+    method: &Method,
+) -> Result<(RequestTransaction, bool), ApiError> {
+    let mut tx = db.begin(headers, method, Scope::Profile).await?;
+    let has = |right: &str| tx.session.capabilities.iter().any(|c| c == right);
+    let window = match &tx.session.device {
+        Device::Desktop { app, .. } => app == "chat",
+        Device::Mobile(_) => has("chat") && !has("tasks"),
+        _ => false,
+    };
+    if !window {
+        admit(db, &mut tx, method).await?;
+    }
+    Ok((tx, window))
+}
+async fn admit(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    method: &Method,
+) -> Result<(), ApiError> {
     match &tx.session.device {
         Device::Desktop { id, app }
             if app == "code" || (app == "inbox" && method == Method::GET) =>
         {
             let (id, app) = (*id, app.clone());
-            crate::task_access::app_reader(&mut tx, id, &app, db.origin()).await?;
+            crate::task_access::app_reader(tx, id, &app, db.origin()).await?;
         }
         Device::Browser => {}
         Device::Mobile(_) if tx.session.capabilities.iter().any(|c| c == "tasks") => {}
         _ => return Err(crate::access::Error::Scope.into()),
     }
-    Ok(tx)
+    Ok(())
 }
 fn identity(value: &Value) -> Result<Uuid, ApiError> {
     value
@@ -60,7 +88,7 @@ pub(crate) async fn listing(
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "code") {
         crate::task_access::tool_sources(&db, &mut tx, task).await?;
     }
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('expired',expires<=clock_timestamp()) FROM proposals p WHERE task_id=$1 ORDER BY created,id")
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(p)||jsonb_build_object('expired',expires<=clock_timestamp()) FROM proposals p WHERE task_id=$1 AND NOT (before ? 'direct_memory') AND NOT (state='applied' AND title='' AND body='' AND before='{}') ORDER BY created,id")
         .bind(task).fetch_all(tx.connection()).await?;
     let result = readable(&db, &mut tx, rows, |status| status == StatusCode::FORBIDDEN).await?;
     tx.commit().await?;
@@ -96,7 +124,7 @@ async fn readable(
     }
     Ok(result)
 }
-/// Every open proposal for the memory, whatever run made it, the one that lapses first first: the list of „Erinnerungen
+/// Every open proposal for the memory, whatever run made it, the one that lapses first first: the list of „Gedächtnis-Einträge
 /// prüfen“. One that cannot be read at its own task is left out and does not take the others with it.
 pub(crate) async fn open_memory(
     db: &Database,
@@ -185,6 +213,60 @@ pub(crate) async fn revoke(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+fn memory_changed() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "Der Gedächtnis-Eintrag wurde inzwischen geändert. Die neuere Fassung bleibt erhalten.",
+    )
+}
+
+/// One receipt in the conversation represents every save of this memory in this turn.
+/// Check the entire revision interval under the owner locks. A gap may be someone else's edit.
+async fn memory_edits(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    document: Uuid,
+    owner: &Owner,
+    revision: i64,
+    solutions: bool,
+) -> Result<(bool, Vec<Uuid>), ApiError> {
+    let rows: Vec<(SqlJson<Value>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT DISTINCT c.result->'revision' AS rev, p.id
+         FROM documents d JOIN assistant_tool_calls c ON c.task_id=d.source_task
+           AND c.result->>'id'=d.id::text
+         LEFT JOIN proposals p ON p.task_id=c.task_id AND p.author_id=c.actor_id
+           AND p.document_id=d.id AND p.data_owner=d.data_owner AND p.state='applied'
+           AND p.before ? 'direct_memory' AND to_jsonb(p.document_revision+1)=c.result->'revision'
+         WHERE d.id=$1 AND d.source_task=$2 AND d.data_owner=$3::text::lumen_data_owner
+           AND d.revision=$4 AND d.kind='memory' AND d.confirmed AND NOT d.deleted
+           AND ($5 OR d.memory_meta->>'kind' IS DISTINCT FROM 'solution')
+           AND c.actor_id=lumen_uid() AND c.name='lumen_memory_propose'
+           AND c.state='completed' AND c.error IS NULL AND c.result->>'status'='gemerkt'
+           AND c.result->>'uncertain' IS DISTINCT FROM 'true'
+         ORDER BY rev DESC",
+    )
+    .bind(document)
+    .bind(task)
+    .bind(owner.sql())
+    .bind(revision)
+    .bind(solutions)
+    .fetch_all(tx.connection())
+    .await?;
+    let mut next = revision;
+    let mut edits = Vec::new();
+    for (rev, id) in rows {
+        if rev.as_i64() != Some(next) || next < 1 {
+            return Err(memory_changed());
+        }
+        // Only a confirmed creation receipt can authorize removal.
+        if next > 1 {
+            edits.push(id.ok_or_else(memory_changed)?);
+        }
+        next -= 1;
+    }
+    Ok((next == 0, edits))
+}
+
 pub(crate) async fn undo(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -226,24 +308,86 @@ pub(crate) async fn undo(
     .fetch_one(tx.connection())
     .await?;
     let saved = saved.0;
+    let memory = saved["before"]["kind"] == "memory"
+        && saved["before"].get("direct_memory").is_some()
+        && saved["author_id"] == tx.session.id.to_string()
+        && matches!(tx.session.device, Device::Browser);
     if saved["state"] != "applied"
-        || saved["before"]["kind"] != "note"
+        || (saved["before"]["kind"] != "note" && !memory)
         || saved["document_id"] != visible["document_id"]
         || saved["data_owner"] != visible["data_owner"]
     {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Nur übernommene Notizänderungen können hier rückgängig gemacht werden.",
+            "Diese Änderung lässt sich nicht mehr zurücknehmen.",
         ));
     }
-    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now() WHERE id=$3 AND data_owner=$4::text::lumen_data_owner AND kind='note' AND NOT deleted AND revision=$5 RETURNING to_jsonb(documents)")
-        .bind(saved["before"]["title"].as_str().ok_or_else(invalid)?).bind(saved["before"]["body"].as_str().ok_or_else(invalid)?).bind(document).bind(target.sql()).bind(saved["document_revision"].as_i64().ok_or_else(invalid)? as i32 + 1).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Notiz inzwischen geändert. Die neuere Fassung bleibt erhalten."))?;
-    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','undone','at',now())),state='undone' WHERE id=$1").bind(id).execute(tx.connection()).await?;
+    let mut history = vec![id];
+    let row = if memory {
+        let prefs = crate::memory_preferences::load(&mut tx).await?;
+        if prefs["enabled"] != true {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Gedächtnis-Eintrag ist nicht freigegeben.",
+            ));
+        }
+        let revision = saved["document_revision"].as_i64().ok_or_else(invalid)? + 1;
+        let (created, edits) = memory_edits(
+            &mut tx,
+            task,
+            document,
+            &target,
+            revision,
+            prefs["solutions"] == true,
+        )
+        .await?;
+        if edits.first() != Some(&id) {
+            return Err(memory_changed());
+        }
+        if created {
+            crate::document_write::delete_in(&mut tx, document, revision).await?;
+            tx.commit().await?;
+            return Ok(Json(json!({"ok":true})));
+        }
+        history = edits;
+        let first = *history.last().ok_or_else(memory_changed)?;
+        let original = if first == id {
+            saved
+        } else {
+            proposal(&mut tx, first).await?
+        };
+        let previous = &original["before"];
+        if previous["source_task"] == task.to_string() {
+            return Err(memory_changed());
+        }
+        if previous["memory_kind"] == "solution" && prefs["solutions"] != true {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Dieser Gedächtnis-Eintrag ist nicht freigegeben.",
+            ));
+        }
+        sqlx::query_scalar::<_, SqlJson<Value>>(
+            "UPDATE documents SET title=$1, body=$2, memory_meta=$3, source_task=$4, revision=revision+1, updated=now()
+             WHERE id=$5 AND data_owner=$6::text::lumen_data_owner AND kind='memory' AND NOT deleted AND confirmed
+               AND revision=$7 AND source_task=$8 AND ($9 OR memory_meta->>'kind' IS DISTINCT FROM 'solution')
+             RETURNING to_jsonb(documents)")
+            .bind(previous["title"].as_str().ok_or_else(invalid)?)
+            .bind(previous["body"].as_str().ok_or_else(invalid)?)
+            .bind(SqlJson(&previous["direct_memory"]))
+            .bind(previous["source_task"].as_str().map(|_| identity(&previous["source_task"])).transpose()?)
+            .bind(document).bind(target.sql()).bind(revision)
+            .bind(task).bind(prefs["solutions"] == true)
+            .fetch_optional(tx.connection()).await?.ok_or_else(memory_changed)?
+    } else {
+        sqlx::query_scalar::<_,SqlJson<Value>>("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now() WHERE id=$3 AND data_owner=$4::text::lumen_data_owner AND kind='note' AND NOT deleted AND revision=$5 RETURNING to_jsonb(documents)")
+        .bind(saved["before"]["title"].as_str().ok_or_else(invalid)?).bind(saved["before"]["body"].as_str().ok_or_else(invalid)?).bind(document).bind(target.sql()).bind(saved["document_revision"].as_i64().ok_or_else(invalid)? as i32 + 1).fetch_optional(tx.connection()).await?.ok_or(ApiError(StatusCode::CONFLICT,"Notiz inzwischen geändert. Die neuere Fassung bleibt erhalten."))?
+    };
+    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','undone','at',now())),state='undone' WHERE id=ANY($1)").bind(&history).execute(tx.connection()).await?;
     crate::drive_edit::event(
         &mut tx,
         &target,
         "document.changed",
-        json!({"id":document,"kind":"note","revision":row.0["revision"]}),
+        json!({"id":document,"kind":row.0["kind"],"revision":row.0["revision"]}),
     )
     .await?;
     tx.commit().await?;

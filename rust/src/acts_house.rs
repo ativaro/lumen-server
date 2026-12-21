@@ -1,7 +1,7 @@
 //! The house of „Lumen handelt“: the one remote MCP connection the person named as their house.
-//! Lumen reads its tools and states, and changes something there only as a step (`acts`) that
-//! carries the call taking it back. A tool its service marks as destructive is never a step.
-//! Everything here runs in the API process, which holds live Vault grants.
+//! A run nobody watches reads its tools and states (`lumen_house_read`) and changes something there with
+//! `lumen_house_call`, a tool like any other that changes something: held for her yes (`acts::hold`), and with no way
+//! back it always waits for it. Everything here runs in the API process, which holds live Vault grants.
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
@@ -15,7 +15,10 @@ use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use uuid::Uuid;
@@ -40,15 +43,12 @@ const DESTRUCTIVE: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Ein Werkzeug, das sein Dienst als zerstörend kennzeichnet, nutzt Lumen nie von sich aus.",
 );
-
-/// A tool name as MCP receipts accept it.
-pub(crate) fn name(tool: &str) -> bool {
-    !tool.is_empty()
-        && tool.len() <= 128
-        && tool
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
-}
+/// What a call that left for the house and did not come back clearly ends as: `acts_tool` counts only a client error
+/// as „nothing changed“, anything else as unclear, and an unclear call is never repeated.
+const UNCLEAR: ApiError = ApiError(
+    StatusCode::BAD_GATEWAY,
+    "Das Haus hat nicht eindeutig geantwortet. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal.",
+);
 
 fn destructive(tool: &Value) -> bool {
     tool["annotations"]["destructiveHint"] == true
@@ -60,15 +60,16 @@ pub(crate) async fn begin(
 ) -> Result<RequestTransaction, ApiError> {
     Ok(match principal {
         Principal::Session(headers) => {
-            db.begin(headers, &Method::POST, Scope::Area("tasks"))
+            db.begin(headers, &Method::POST, Scope::Held("tasks"))
                 .await?
         }
         Principal::Actor(actor) => db.mcp_actor(*actor).await?,
     })
 }
 
-/// The person's house now: still chosen, on, offering tools and with an approved target. A stored
-/// step names the connection and revision it was made for.
+/// The person's house now: still chosen, on, offering tools and with an approved target. A call in progress names the
+/// connection and revision it began with (`expected`): another house chosen meanwhile ends it. A run reaches it only
+/// while it stands (`run`); the call her yes allowed (`call`) comes after the run and has no run.
 async fn house(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -149,11 +150,10 @@ impl Authority for House {
 async fn connect(
     db: &Database,
     principal: &Principal,
-    expected: Option<(Uuid, i64)>,
     run: Option<(Uuid, i32)>,
 ) -> Result<(Client, Arc<House>, Vec<Value>, Value), ApiError> {
     let mut tx = begin(db, principal).await?;
-    let (id, row, cfg) = house(db, &mut tx, expected, run).await?;
+    let (id, row, cfg) = house(db, &mut tx, None, run).await?;
     tx.commit().await?;
     let revision = row["revision"].as_i64().ok_or_else(invalid)?;
     let mut values = HeaderMap::new();
@@ -249,20 +249,6 @@ fn timeout() -> ApiError {
     )
 }
 
-/// Binds a stored house step to the house as it is now: a yes or „Zurücknehmen“ later reaches
-/// exactly this connection at this revision, or nothing.
-pub(crate) async fn prepare(
-    db: &Database,
-    call: &mut ToolCall,
-    step: &mut Value,
-) -> Result<(), ApiError> {
-    let run = call.run().ok_or_else(invalid)?;
-    let (id, row, _) = house(db, &mut call.request, None, Some(run)).await?;
-    step["service"] = json!(id);
-    step["revision"] = row["revision"].clone();
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
@@ -273,7 +259,7 @@ struct Read {
 }
 
 /// `lumen_house_read`: without a tool, what the house offers (each tool with whether it only
-/// reads); with a reading tool, its answer. Changes are steps (`lumen_act`), never this.
+/// reads); with a reading tool, its answer. A change is never this.
 pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
     if call.watched() {
         return Err(ApiError(
@@ -286,7 +272,7 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
     let principal = Principal::Actor(actor);
     let run = call.run().ok_or_else(invalid)?;
     let operation = async {
-        let (mut client, authority, tools, row) = connect(db, &principal, None, Some(run)).await?;
+        let (mut client, authority, tools, row) = connect(db, &principal, Some(run)).await?;
         let Some(name) = input.tool else {
             return Ok(
                 json!({"house":row["title"],"tools":tools.iter().map(|tool| json!({
@@ -300,7 +286,7 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
             .filter(|t| mcp_client::read_only(t))
             .ok_or(ApiError(
                 StatusCode::FORBIDDEN,
-                "Hier liest Lumen nur. Eine Änderung im Haus ist ein Schritt mit lumen_act.",
+                "Hier liest Lumen nur. Eine Änderung im Haus ist ein Aufruf mit lumen_house_call.",
             ))?;
         *authority.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
         let text = client.call(tool, Value::Object(input.arguments)).await?;
@@ -318,46 +304,33 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
     Ok(value)
 }
 
-/// Takes a stored house step (`back` false) or takes it back. The state is already `executing`
-/// or `undoing` and committed; refused before the house is contacted, nothing changed; refused or
-/// broken after, the outcome stays unclear and is never retried.
-pub(crate) async fn run(
-    db: &Database,
-    principal: Principal,
-    run: Option<(Uuid, i32)>,
-    id: Uuid,
-    back: bool,
-) -> Result<Value, ApiError> {
-    let mut tx = begin(db, &principal).await?;
-    let row = crate::acts::act(&mut tx, id, false)
-        .await?
-        .ok_or_else(invalid)?;
-    if row["state"] != if back { "undoing" } else { "executing" } {
-        return Err(CHANGED);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    tool: String,
+    #[serde(default)]
+    arguments: Map<String, Value>,
+}
+
+/// `lumen_house_call`: one call of a tool of the house that changes something, on the person's yes to exactly this call
+/// (`acts::hold` holds it, `acts_tool` runs it). The house is the one chosen now; a tool its service marks as destructive
+/// is never called. Refused before the call left, nothing changed (a client error: `acts_tool` ends it as failed); any
+/// error after it is unclear, and an unclear call is never repeated.
+pub(crate) async fn call(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value, ApiError> {
+    if !call.allowed() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Eine Änderung im Haus macht Lumen nur mit der Erlaubnis der Person.",
+        ));
     }
-    tx.commit().await?;
-    let step = &row["step"];
-    let expected = (
-        step["service"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(invalid)?,
-        step["revision"].as_i64().ok_or_else(invalid)?,
-    );
-    let call = if back {
-        step["undo"].clone()
-    } else {
-        json!({"tool":step["tool"],"arguments":step["arguments"]})
-    };
-    let tool_name = call["tool"].as_str().ok_or_else(invalid)?.to_owned();
-    let arguments = call["arguments"].clone();
-    let mut sent = false;
-    let outcome = tokio::time::timeout(Duration::from_secs(40), async {
-        let (mut client, authority, tools, _) =
-            connect(db, &principal, Some(expected), run).await?;
+    let input: Change = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let principal = Principal::Actor(call.request.session.id);
+    let sent = AtomicBool::new(false);
+    let operation = async {
+        let (mut client, authority, tools, _) = connect(db, &principal, None).await?;
         let tool = tools
             .iter()
-            .find(|t| t["name"] == tool_name.as_str())
+            .find(|t| t["name"] == input.tool.as_str())
             .ok_or(ApiError(
                 StatusCode::CONFLICT,
                 "Dieses Werkzeug bietet das Haus nicht mehr an.",
@@ -365,50 +338,32 @@ pub(crate) async fn run(
         if destructive(tool) {
             return Err(DESTRUCTIVE);
         }
+        let arguments = Value::Object(input.arguments.clone());
         crate::mcp_schema::validate(&tool["inputSchema"], &arguments)?;
-        *authority.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(tool_name.clone());
-        sent = true;
-        client.call(tool, arguments.clone()).await
-    })
-    .await
-    .unwrap_or_else(|_| Err(timeout()));
-    let mut tx = begin(db, &principal).await?;
-    let (state, result, error) = match outcome {
-        Ok(text) => (
-            if back { "undone" } else { "done" },
-            json!({"text":text.chars().take(2000).collect::<String>()}),
-            String::new(),
-        ),
-        // Nothing reached the house: a step failed, a way back is still open.
-        Err(error) if !sent => (
-            if back { "done" } else { "failed" },
-            row["result"].clone(),
-            error.1.to_owned(),
-        ),
-        Err(_) => (
-            if back { "undo_failed" } else { "uncertain" },
-            row["result"].clone(),
-            "Das Haus hat nicht eindeutig geantwortet. Ob sich etwas geändert hat, ist unklar; Lumen versucht es nicht noch einmal."
-                .to_owned(),
-        ),
+        *authority.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(input.tool.clone());
+        sent.store(true, Ordering::SeqCst);
+        let text = client.call(tool, arguments).await?;
+        Ok::<_, ApiError>(json!({"tool":input.tool,"text":text}))
     };
-    let undo = json!({"call":step["undo"],"title":step["undo_title"]});
-    let value = crate::acts::settle(
-        &mut tx,
-        id,
-        state,
-        &result,
-        (!back).then_some(&undo),
-        &error,
-    )
-    .await?;
-    tx.commit().await?;
-    if back && state == "done" {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Zurücknehmen ist nicht gelungen; nichts wurde geändert.",
-        ));
-    }
+    let asked = async {
+        Ok(tokio::time::timeout(Duration::from_secs(40), operation)
+            .await
+            .unwrap_or_else(|_| Err(timeout())))
+    };
+    let ended = |error: ApiError| {
+        if sent.load(Ordering::SeqCst) {
+            UNCLEAR
+        } else if error.0.is_client_error() {
+            error
+        } else {
+            ApiError(StatusCode::CONFLICT, error.1)
+        }
+    };
+    let (call, value) = crate::tool::unlocked(db, call, proof, asked)
+        .await
+        .map_err(ended)?;
+    let value = value.map_err(ended)?;
+    call.finish().await.map_err(ended)?;
     Ok(value)
 }
 
@@ -417,9 +372,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_and_destructive_tools() {
-        assert!(name("HassTurnOff") && name("climate.set_temperature") && name("a-b_c"));
-        assert!(!name("") && !name("rm -rf") && !name(&"x".repeat(129)));
+    fn destructive_tools_are_named_as_such() {
         assert!(destructive(
             &json!({"annotations":{"destructiveHint":true}})
         ));

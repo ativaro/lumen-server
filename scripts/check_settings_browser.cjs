@@ -45,7 +45,6 @@ const code=String.raw`async page=>{
   if(p==='/api/memory/preferences'){
    if(req.method()==='PUT'){if(failSave){failSave=false;return route.fulfill({status:503,json:{detail:'Synthetic save failure'}})}memory={...req.postDataJSON(),revision:memory.revision+1}}data=memory;
   }
-  if(p==='/api/memory/learning-status')data={state:'completed'};
   if(p==='/api/memory/search-status')data={mode:'ready'};
   if(p==='/api/storage')data={targets:[],classes:{},roots:[],origins:[]};
   if(p==='/api/files-storage')data={files:0,application:0,knowledge:0,cache:0,backups:0};
@@ -185,7 +184,7 @@ const code=String.raw`async page=>{
  await choose('Lumen');await open('memory');
  await shell.getByText('Einzelne Freigaben anpassen',{exact:true}).click();
  const learning=shell.getByRole('checkbox',{name:'Aus Gesprächen lernen',exact:true});await learning.waitFor();
- assert(!await shell.getByRole('checkbox',{name:'Gelernte Erinnerungen automatisch übernehmen'}).count(),'Automatic learning switch still present');
+ assert(!await shell.getByRole('checkbox',{name:'Gelernte Gedächtnis-Einträge automatisch übernehmen'}).count(),'Automatic learning switch still present');
  await learning.uncheck();await shell.getByRole('button',{name:'Verwerfen',exact:true}).click();
  assert(await learning.isChecked(),'Discard lost the saved preference');await learning.uncheck();
  await choose('Ich');await open('security');await shell.getByRole('heading',{name:'Anmeldung schützen'}).waitFor();

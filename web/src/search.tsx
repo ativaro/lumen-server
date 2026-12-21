@@ -1,8 +1,10 @@
-// One search for all apps: the magnifier in the header and Ctrl+K open it over everything; "Suchen" in the chat list and
-// the magnifier of an open chat are the same search with a filter set. What may be found is decided by the server.
+// One search for all apps: the magnifier in the header and Ctrl+K open it over everything; "Suchen" in the chat list is the
+// same search with a filter set. The magnifier of an open chat searches in the chat itself (chat-find.tsx). What may be found is
+// decided by the server.
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { FileText, X } from "lucide-react";
 import { api } from "./api";
+import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { AppIcon } from "./app-icon";
 import { Face, mmss, stamp } from "./chat-face";
 import { cardTitle, openPage, openThing, type Card } from "./chat-links";
@@ -21,7 +23,7 @@ type Hit = {
 };
 type Group = { app: App; hits: Hit[]; next: number | null };
 type Found = { groups: Group[]; names: Record<string, string> };
-type Preset = { app?: App; chat?: { id: string; name: string } };
+type Preset = { app?: App };
 
 export const openSearch = (preset: Preset = {}) => window.dispatchEvent(new CustomEvent("lumen-search", { detail: preset }));
 
@@ -45,7 +47,7 @@ export function Search({ me }: { me: string }) {
   const dialog = useRef<HTMLDialogElement>(null), field = useRef<HTMLInputElement>(null);
   const [shown, setShown] = useState(false);
   // The word and the filters stay until the page is left.
-  const [q, setQ] = useState(""), [app, setApp] = useState<App | "">(""), [chat, setChat] = useState<Preset["chat"]>();
+  const [q, setQ] = useState(""), [app, setApp] = useState<App | "">("");
   const [person, setPerson] = useState(""), [attachment, setAttachment] = useState(false);
   const [time, setTime] = useState(""), [since, setSince] = useState(""), [until, setUntil] = useState("");
   const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
@@ -55,17 +57,19 @@ export function Search({ me }: { me: string }) {
   // The first hit that "Mehr laden" added: the keyboard goes on there.
   const added = useRef("");
 
-  const only = !!(person || attachment || chat);
+  const only = !!(person || attachment);
+  // Inside Lumen's desktop and phone apps the device searches chats only.
+  const chats = only || isDesktopPresentation() || isMobilePresentation();
   const word = q.trim().length < 2 ? "" : q.trim().slice(0, 200);
   const [from, to] = range(time, since, until);
   const asked = new URLSearchParams(Object.entries({
-    q: word, app: only ? "" : app, person, attachment: attachment ? "true" : "", chat: chat?.id ?? "", from: from ?? "", to: to ?? "",
+    q: word, app: chats ? "" : app, person, attachment: attachment ? "true" : "", from: from ?? "", to: to ?? "",
   }).filter(([, value]) => value)).toString();
 
   useEffect(() => {
     const open = (event: Event) => {
       const preset = (event as CustomEvent<Preset>).detail;
-      setApp(preset.app ?? ""); setChat(preset.chat); setShown(true);
+      setApp(preset.app ?? ""); setShown(true);
       if (!dialog.current!.open) dialog.current!.showModal();
       field.current!.focus(); field.current!.select();
     };
@@ -169,9 +173,9 @@ export function Search({ me }: { me: string }) {
       </div>
       <div className="sx-filters">
         <div role="group" aria-label={tr("App")}>
-          {!only && <button type="button" className="sx-chip" aria-pressed={!app} onClick={() => setApp("")}>{tr("Alle")}</button>}
-          {apps.filter(([id]) => !only || id === "chat").map(([id, name]) =>
-            <button key={id} type="button" className="sx-chip" aria-pressed={(only ? "chat" : app) === id} onClick={() => setApp(id)}>{tr(name)}</button>)}
+          {!chats && <button type="button" className="sx-chip" aria-pressed={!app} onClick={() => setApp("")}>{tr("Alle")}</button>}
+          {apps.filter(([id]) => !chats || id === "chat").map(([id, name]) =>
+            <button key={id} type="button" className="sx-chip" aria-pressed={(chats ? "chat" : app) === id} onClick={() => setApp(id)}>{tr(name)}</button>)}
         </div>
         <div>
           <select aria-label={tr("Person")} value={person} onChange={event => setPerson(event.target.value)}>
@@ -191,11 +195,9 @@ export function Search({ me }: { me: string }) {
             <input type="date" aria-label={tr("Bis")} max="9999-12-31" value={until} onChange={event => setUntil(event.target.value)} />
           </>}
           <button type="button" className="sx-chip" aria-pressed={attachment} onClick={() => setAttachment(!attachment)}>{tr("Mit Anhang")}</button>
-          {chat && <button type="button" className="sx-chip" aria-label={say("In „{0}“ entfernen", chat.name)}
-            onClick={() => { setChat(undefined); field.current!.focus(); }}>{say("In „{0}“", chat.name)} <X size={14} aria-hidden="true" /></button>}
         </div>
-        {!only && (!app || app === "mail" || app === "event") && <p className="sx-only">{tr("E-Mail und Kalender: bereits geladene Einträge.")}</p>}
-        {only && <p className="sx-only">{tr("Person, Anhang und „In …“ gibt es nur in Chats; die anderen Apps sind ausgeblendet.")}</p>}
+        {!chats && (!app || app === "mail" || app === "event") && <p className="sx-only">{tr("E-Mail und Kalender: bereits geladene Einträge.")}</p>}
+        {only && <p className="sx-only">{tr("Person und Anhang gibt es nur in Chats; die anderen Apps sind ausgeblendet.")}</p>}
       </div>
       <div className="sx-results" aria-busy={stale || !!asked && !found && !failed}>
         <p className="sr-only" role="status">{found && !stale && groups.length ? say("{0} Treffer", String(groups.reduce((sum, group) => sum + group.hits.length, 0))) : ""}</p>

@@ -34,9 +34,9 @@ def test_native_routine_create_edit_and_revision_conflict(rust_server):
 
 @pytest.mark.parametrize("changes", [
     {"name": ""}, {"name": "x" * 101}, {"kind": "unknown"}, {"kind": "summary"}, {"kind": "household_check"}, {"prompt": "x" * 20001},
-    {"trigger": "unknown"}, {"interval_minutes": 14}, {"interval_minutes": 525601},
+    {"trigger": "unknown"}, {"interval_minutes": 0}, {"interval_minutes": -1}, {"interval_minutes": 525601},
     {"quiet_start": 22}, {"timezone": "No/Such_Zone"},
-    {"cron": "invalid"}, {"cron": "0 0 * * * *"}, {"cron": "* * * * *", "trigger": "schedule"},
+    {"cron": "invalid"}, {"cron": "0 0 * * * *"}, {"cron": "0 0 30 2 *", "trigger": "schedule"},
     {"source_ids": [str(uuid4()) for _ in range(21)]}, {"unknown": "value"},
 ])
 def test_native_invalid_routine_has_no_side_effect(rust_server, changes):
@@ -47,6 +47,17 @@ def test_native_invalid_routine_has_no_side_effect(rust_server, changes):
     with connection(user["id"]) as db:
         assert not db.execute("SELECT 1 FROM routines").fetchone()
         assert not db.execute("SELECT 1 FROM tasks").fetchone()
+
+
+@pytest.mark.parametrize("changes", [{"trigger": "interval", "interval_minutes": 1}, {"trigger": "schedule", "cron": "* * * * *"}])
+def test_native_a_start_every_minute_is_a_plan_like_any_other(rust_server, changes):
+    owner, _ = account()
+    preview = rust_server.post("/api/routines/preview", headers=auth(owner), json=body(**changes))
+    assert preview.status_code == 200, preview.text
+    dates = [datetime.fromisoformat(v) for v in preview.json()["next_runs"]]
+    assert len(dates) == 3 and [(b - a).total_seconds() for a, b in zip(dates, dates[1:])] == [60, 60]
+    saved = rust_server.post("/api/routines", headers=auth(owner), json=body(**changes))
+    assert saved.status_code == 200, saved.text
 
 
 def test_native_preview_does_not_save_or_execute(rust_server):

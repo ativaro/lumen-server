@@ -58,3 +58,48 @@ def test_hard_worker_exit_stops_at_durable_task_boundary(isolated_database, tmp_
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_recovery_requires_the_current_checkpoint_and_a_released_folder(isolated_database, rust_server):
+    """A live but quiet owner keeps the full lease. Only a confirmed exit advances now."""
+    import fcntl
+    from psycopg.types.json import Jsonb
+
+    client, user = account()
+    task = client.post("/api/tasks", json=dict(prompt="Synthetic owner", idempotency_key=str(uuid4()))).json()
+    identity = task["id"]
+    folder = Path(os.environ["LUMEN_DATA"]) / "engines" / str(user["id"]) / "account/runtime" / f"run-{identity}"
+    folder.mkdir(parents=True)
+    info = folder.stat()
+    checkpoint = dict(generation=1, write=str(uuid4()), folder=f"{info.st_dev}:{info.st_ino}")
+
+    def pin(**values):
+        trace = dict(checkpoint=values, resume=dict(count=0))
+        with connection() as db:
+            db.execute("""UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds',
+                          engine_session='test',engine_trace=%s WHERE id=%s""", (Jsonb(trace), identity))
+            db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (identity,))
+
+    def state():
+        native_worker.recover_expired()
+        with connection() as db:
+            row = db.execute("""SELECT state,generation,engine_trace->'resume'->'count' AS restarts,queued
+                FROM tasks JOIN outbox ON task_id=tasks.id WHERE tasks.id=%s""", (identity,)).fetchone()
+        return row["state"],row["generation"],row["restarts"],row["queued"]
+
+    alive = ("running", 1, 0, True)
+    pin(generation=1, write=checkpoint["write"])
+    assert state() == alive  # unmarked owner
+    pin(**dict(checkpoint, generation=0))
+    assert state() == alive  # another generation
+    pin(**dict(checkpoint, folder="0:0"))
+    assert state() == alive  # missing / replaced directory
+    pin(**checkpoint)
+    fd = os.open(folder, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert state() == alive
+    finally:
+        os.close(fd)
+    assert state() == ("queued", 2, 1, False)
+    assert state() == ("queued", 2, 1, False)

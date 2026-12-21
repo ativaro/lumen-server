@@ -40,6 +40,7 @@ pub(crate) const CAPABILITIES: &[&str] = &[
     "approvals",
     "system_read",
     "device_control",
+    "chat",
 ];
 /// Areas an owner grants on the data-access page; other capabilities stay untouched.
 const AREAS: &[&str] = &[
@@ -63,6 +64,7 @@ const AREAS: &[&str] = &[
     "notifications",
     "translate",
     "media",
+    "chat",
 ];
 const MOBILE_AREAS: &[&str] = &[
     "notes",
@@ -84,6 +86,7 @@ const MOBILE_AREAS: &[&str] = &[
     "household",
     "backup",
     "device_control",
+    "chat",
 ];
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Gerät nicht gefunden.");
 const PERSONAL: ApiError = ApiError(

@@ -125,4 +125,137 @@ assert.equal(read("draft", "ich", "1"), null, "a page still open writes nothing 
 back("ich");
 keep("draft", "ich", "1", "wieder da");
 assert.equal(read("draft", "ich", "1"), "wieder da");
-console.log("Chat outbox: order, failure, sending again, discarding, a second account, no connection, a reload and signing out passed.");
+
+// The app around the page (the window of Lumen Desktop, the iPhone app) keeps one text per account over a restart: the
+// words and what refers to them, and what has not left, never a file. Each `import` of the module with its own query is
+// a fresh start of the page: it knows nothing but what the app gives back.
+const app = { text: "", gives: 0, takes: 0 };
+globalThis.lumenKept = { get: async () => { app.gives++; return app.text; }, set: (text: string) => { app.takes++; app.text = text; } };
+const later = () => new Promise(resolve => setTimeout(resolve, 450));
+type Written = Outgoing & { created: string; text: string; attached: { name: string } | null; gone?: boolean; error?: string };
+const plain = (entry: Written): Written => entry.attached ? { ...entry, attached: null, gone: true, error: "Datei ist nach dem Neustart weg" } : entry;
+const entry = (key: string, attached: Written["attached"] = null): Written => ({ key, owner: "ich", chat: "1", created: "2026-12-20T10:00:0" + key.slice(-1) + "Z", text: "Text " + key, attached });
+stored.clear();
+
+const first = await import("../src/chat-outbox.ts?first");
+first.write("draft", "ich", "1", "Schreibt vor dem Lesen");
+await later();
+assert.equal(app.takes, 0, "nothing goes to the app before the page has read what it kept");
+assert.equal(await first.takeFromApp(), null, "the app holds nothing yet");
+assert.equal(first.read("draft", "ich", "1"), "Schreibt vor dem Lesen", "the page's own storage is as before");
+first.write("draft", "ich", "1", "Bis morgen");
+first.write("with", "ich", "1", { links: [{ kind: "note", id: "n" }], reply: { id: "m1", sender: "du" } });
+first.write("alone", "ich", "", { "1": false });
+first.write("panel", "ich", "1", "Frage an Lumen");
+first.write("unsaved", "ich", "", [{ key: "u1", chat: "1" }]);
+const store = first.deviceStore<Written>("lumen-test-first", plain);
+await store.put(entry("k1"));
+await store.put(entry("k2", { name: "geheim.pdf" }));
+await later();
+const copy = JSON.parse(app.text);
+assert.equal(copy.owner, "ich");
+assert.deepEqual(Object.keys(copy.local).sort(), ["lumen:chat-alone:ich:", "lumen:chat-draft:ich:1", "lumen:chat-panel:ich:1", "lumen:chat-unsaved:ich:", "lumen:chat-with:ich:1"],
+  "the words, what goes with them, the question to Lumen, the changes that did not save and the mode of the chat");
+assert.deepEqual(copy.unsent.map((row: Written) => row.key), ["k1", "k2"], "what has not left");
+assert.ok(!app.text.includes("geheim.pdf"), "no file, not even its name, goes to the app");
+assert.deepEqual(copy.unsent[1], { ...entry("k2"), attached: null, gone: true, error: "Datei ist nach dem Neustart weg" }, "an entry that had a file comes back refused, its words stay");
+
+// A start without anything in the page: the app gives back what was kept, and only that account's.
+stored.clear();
+const second = await import("../src/chat-outbox.ts?second");
+const taken = await second.takeFromApp();
+assert.equal(taken?.owner, "ich");
+assert.equal(second.appKeeps(), true, "the app offers the store and the page has read it");
+assert.equal(second.read("draft", "ich", "1"), "Bis morgen");
+assert.deepEqual(second.read("with", "ich", "1"), { links: [{ kind: "note", id: "n" }], reply: { id: "m1", sender: "du" } });
+assert.deepEqual(second.read("alone", "ich", ""), { "1": false });
+assert.equal(second.read("panel", "ich", "1"), "Frage an Lumen");
+const again = second.deviceStore<Written>("lumen-test-second", plain);
+assert.deepEqual((await again.left("ich")).map(row => row.key), ["k1", "k2"], "the outbox takes them up like those of a page that is gone");
+assert.deepEqual(await again.left("ich"), [], "once");
+second.write("draft", "ich", "1", "Bis morgen, noch ein Satz");
+await later();
+assert.deepEqual(JSON.parse(app.text).unsent.map((row: Written) => row.key), ["k1", "k2"], "what was taken up is kept on until it has left");
+assert.equal(JSON.parse(app.text).local["lumen:chat-draft:ich:1"], "Bis morgen, noch ein Satz");
+
+// Sent, discarded, emptied: the app's text goes. It is one text; nothing else of it stays.
+await again.delete("k1");
+await again.delete("k2");
+second.write("draft", "ich", "1", "");
+second.write("with", "ich", "1", null);
+second.write("alone", "ich", "", null);
+second.write("panel", "ich", "1", "");
+second.write("unsaved", "ich", "", null);
+await later();
+assert.equal(app.text, "", "nothing kept, no text");
+
+// "Abmelden" takes it at once and nothing is written afterwards.
+second.write("draft", "ich", "1", "Wieder etwas");
+await later();
+assert.notEqual(app.text, "");
+second.leave("ich");
+assert.equal(app.text, "", "at once");
+second.write("draft", "ich", "1", "zu spät");
+await later();
+assert.equal(app.text, "");
+
+// Not the other account's: the text names its account, the page takes up the words of that one only.
+app.text = JSON.stringify({ v: 1, owner: "du", local: { "lumen:chat-draft:ich:1": "fremd", "lumen:chat-draft:du:1": "mein" },
+  unsent: [{ key: "z", owner: "ich", chat: "1" }, { key: "w", owner: "du", chat: "1" }] });
+stored.clear();
+const third = await import("../src/chat-outbox.ts?third");
+const mine = await third.takeFromApp();
+assert.deepEqual([mine?.owner, mine?.unsent.map(row => row.key)], ["du", ["w"]]);
+assert.deepEqual([...stored.keys()], ["lumen:chat-draft:du:1"]);
+app.text = "{kein JSON";
+assert.equal(await (await import("../src/chat-outbox.ts?fourth")).takeFromApp(), null, "a text that is none is nothing");
+
+// An app that cannot read what it kept says so, it does not answer "nothing": the page writes nothing over it, asks before
+// closing as without a store, and the sign-out still takes the text away.
+globalThis.lumenKept = { get: async () => { throw new Error("not read"); }, set: (text: string) => { app.takes++; app.text = text; } };
+app.takes = 0; app.text = "Das Wichtige"; stored.clear();
+const sixth = await import("../src/chat-outbox.ts?sixth");
+assert.equal(await sixth.takeFromApp(), null);
+assert.equal(sixth.appKeeps(), false, "nothing is promised");
+sixth.write("draft", "ich", "1", "Wörter");
+await later();
+assert.deepEqual([app.takes, app.text], [0, "Das Wichtige"], "what the app kept is not written over");
+sixth.leave("ich");
+assert.equal(app.text, "", "signing out takes it away all the same");
+
+// An app that did not keep what the page gave it says so (`set` answers `false` or is refused): until a write goes through,
+// the page promises nothing and asks before closing as without a store.
+let reply: () => unknown = () => false;
+globalThis.lumenKept = { get: async () => "", set: () => reply() };
+stored.clear();
+const seventh = await import("../src/chat-outbox.ts?seventh");
+assert.equal(await seventh.takeFromApp(), null);
+assert.equal(seventh.appKeeps(), true, "an app that answers nothing is believed");
+seventh.write("draft", "ich", "1", "Eins");
+await later();
+assert.equal(seventh.appKeeps(), false, "false: not kept");
+reply = () => Promise.resolve(true);
+seventh.write("draft", "ich", "1", "Zwei");
+await later();
+assert.equal(seventh.appKeeps(), true, "kept again");
+reply = () => Promise.reject(new Error("refused"));
+seventh.write("draft", "ich", "1", "Drei");
+await later();
+assert.equal(seventh.appKeeps(), false, "refused: not kept");
+reply = () => { throw new Error("no handler"); };
+seventh.write("draft", "ich", "1", "Vier");
+await later();
+assert.equal(seventh.appKeeps(), false, "an app that fails at once: not kept");
+
+// An app without the store (a browser, a window of an older Lumen Desktop): everything as before.
+delete (globalThis as { lumenKept?: unknown }).lumenKept;
+stored.clear();
+const fifth = await import("../src/chat-outbox.ts?fifth");
+assert.equal(fifth.appKeeps(), false);
+assert.equal(await fifth.takeFromApp(), null);
+fifth.write("draft", "ich", "1", "Nur im Browser");
+assert.equal(fifth.read("draft", "ich", "1"), "Nur im Browser");
+fifth.leave("ich");
+assert.equal(fifth.read("draft", "ich", "1"), null);
+
+console.log("Chat outbox: order, failure, sending again, discarding, a second account, no connection, a reload, signing out and the app's copy over a restart passed.");

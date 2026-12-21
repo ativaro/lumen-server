@@ -204,6 +204,17 @@ def test_native_task_plan_and_rule_tools_keep_one_paused_entry(drive_tools,rust_
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==1
 
 
+def test_native_task_plan_may_start_every_minute(rust_server):
+    owner,_=account()
+    template=rust_server.get('/api/inbox/task-templates?identity=task_day',headers=auth(owner)).json()
+    source=json.loads(template['plan']['nodes'][0]['config']);source['trigger']['clock']['minutes']=1
+    template['plan']['nodes'][0]['config']=json.dumps(source)
+    body=dict(id=str(uuid4()),revision=1,name='Every minute',plan=template['plan'],policy='read')
+    saved=rust_server.post('/api/inbox/task-automations',headers=auth(owner),json=body)
+    assert saved.status_code==200,saved.text
+    assert json.loads(json.loads(saved.json()['definition']['flow'])['nodes'][0]['config'])['trigger']['clock']['minutes']==1
+
+
 @pytest.mark.parametrize('fault',['missing_trigger','manual','bad_time','bad_zone','bad_day','interval','extra','bad_block'])
 def test_native_task_plan_rejects_invalid_clock_and_sources(rust_server,fault):
     owner,_=account()
@@ -214,7 +225,7 @@ def test_native_task_plan_rejects_invalid_clock_and_sources(rust_server,fault):
     elif fault=='bad_time':source['trigger']['clock']['time']='25:00'
     elif fault=='bad_zone':source['trigger']['timezone']='Missing/Zone'
     elif fault=='bad_day':source['trigger']['clock']['days']=[9]
-    elif fault=='interval':source['trigger']['clock']['minutes']=1
+    elif fault=='interval':source['trigger']['clock']['minutes']=0
     elif fault=='extra':source['trigger']['unlimited']=True
     else:source['blocks']=[dict(kind='inbox_tasks',scope='all-private-accounts')]
     template['plan']['nodes'][0]['config']=json.dumps(source)

@@ -214,7 +214,8 @@ def test_her_routine_adds_to_her_drive_without_a_yes_and_replaces_nothing(vault_
     assert "existiert bereits" in turned_away(clock_run(user, routine), "lumen_drive_copy",
                                               {"id": own, "revision": 1, "name": "rechnung.pdf", "folder_id": folder}, 409)
     turned_away(clock_run(user, routine), "lumen_drive_create_folder", {"name": "2026", "parent_id": folder}, 409)
-    turned_away(clock_run(user, routine), "lumen_drive_edit", {"id": own, "revision": 1, "action": "trash"})
+    waiting = tool_dispatch.invoke(clock_run(user, routine), "lumen_drive_edit", {"id": own, "revision": 1, "action": "trash"})
+    assert waiting["done"] is False and "setting for this area" in waiting["status"]
     assert stored(owner) == before and download(owner, saved["file_id"]) == invoice
     assert download(owner, top) == b"eine andere\n"
     # A wake of hers is such a run as well.
@@ -243,8 +244,15 @@ def test_nobody_but_her_own_routines_and_wakes_adds_to_drive_and_only_to_hers(co
     for task in (running_task(user, watched=False, asked=False, delegated_by=parent["id"], delegated_generation=1),
                  running_task(user, initiator_id=other["id"]), running_task(user, watched=False)):
         turned_away(task, TOOL, {"from": mail, "to": into_drive(name="neu.pdf")})
+    # The tools that add are refused to a subtask and to a member's question; a program's turn has them like every run nobody
+    # watches, at the level of the area: they wait for her yes (`acts::hold`), nothing is made.
+    for task in (running_task(user, watched=False, asked=False, delegated_by=parent["id"], delegated_generation=1),
+                 running_task(user, initiator_id=other["id"])):
         turned_away(task, "lumen_drive_create_folder", {"name": "neu"})
         turned_away(task, "lumen_drive_copy", {"id": own, "revision": 1, "name": "neu.txt"})
+    program = running_task(user, watched=False)
+    for name, arguments in (("lumen_drive_create_folder", {"name": "neu"}), ("lumen_drive_copy", {"id": own, "revision": 1, "name": "neu.txt"})):
+        assert tool_dispatch.invoke(program, name, arguments)["done"] is False, name
     assert stored(owner) == before
     # Somebody else's account: neither her mail nor her folder nor her file.
     stranger, them = account()
@@ -335,7 +343,8 @@ def test_one_yes_covers_command_and_transfer_and_where_a_file_came_from_stays(co
         parked(task)
         row, = asking(server, owner, task)
         assert row["body"] == "Von Drive\nNach Rechner: Home-Ordner", row
-        assert row["title"].startswith("Datei von oder zu „Rechner“ übertragen")
+        assert (row["title"], row["lines"], row["together"]) == (
+            "Dateiübertragung auf deinem Rechner erlauben?", [dict(label="Rechner", text="Rechner")], False), row
         assert decide(server, auth(owner), task, row["id"], True).status_code == 200
         task = resumed(task)
         assert move(task, drive(report), there(desk, ""))["sha256"] == digest(b"Bericht\n")

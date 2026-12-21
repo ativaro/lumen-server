@@ -8,13 +8,13 @@
     {"id": "inbox", "name": "Inbox", "icon": "inbox", "text": "Private Post. Bewusst versenden.", "way": "Hauptnavigation → Inbox", "diagnose": {"area": "inbox", "stores": [], "engine": true}},
     {"id": "calendar", "name": "Kalender", "text": "Termine deiner verbundenen Kalender.", "way": "Inbox → Kalender"},
     {"id": "note", "name": "Notes", "icon": "wissen", "text": "Sammeln. Finden. Verstehen.", "way": "Hauptnavigation → Notes", "diagnose": {"area": "notes", "stores": ["app_data"], "engine": true}},
-    {"id": "memory", "name": "Gedächtnis", "text": "Was Lumen über dich weiß: bestätigte Erinnerungen ansehen und löschen.", "way": "Einstellungen → Gedächtnis und Lernen → Was Lumen über dich weiß"},
+    {"id": "memory", "name": "Gedächtnis", "text": "Was Lumen über dich weiß: bestätigte Gedächtnis-Einträge ansehen und löschen.", "way": "Einstellungen → Gedächtnis und Lernen → Was Lumen über dich weiß"},
     {"id": "projects", "name": "Projekte", "icon": "workbench", "text": "Projekte, Vorhaben und Aufgaben.", "way": "Hauptnavigation → Projekte", "diagnose": {"area": "projects", "stores": ["app_data"], "engine": true}},
     {"id": "household", "name": "Geräte & Verträge", "text": "Belege, Verträge und Fristen für dein Zuhause festhalten.", "way": "Projekte → Geräte & Verträge"},
     {"id": "code", "name": "Code & Automation", "icon": "code", "text": "Eigene Apps, Werkzeuge und Abläufe in einer Sammlung.", "way": "Hauptnavigation → Code & Automation", "diagnose": {"area": "code", "stores": ["app_data"], "engine": true}},
     {"id": "routines", "name": "Routinen", "text": "Wiederkehrende Aufträge mit Zeitplan.", "way": "Code & Automation → Routinen"},
     {"id": "infrastructure", "name": "Infrastruktur", "icon": "server", "text": "Fremde IT-Systeme im Blick. Lumen ändert nur mit deiner Erlaubnis.", "detail": "Fremde IT-Systeme im Blick: Lumen liest ihre Messwerte selbst, meldet sich, wenn einer eine Schwelle überschreitet, eröffnet bei einer Überschreitung oder einem Ereignis eines Systems einen Störfall mit Zeitleiste, schreibt nach dem Schließen den Abschlussbericht in Notes, nimmt im Gespräch Wünsche auf, vergleicht jede Prüfung mit dem Soll, das du bestätigst, zeigt Herstellermeldungen, die zur Version eines Systems passen, und ändert nur mit deiner Erlaubnis oder in den Grenzen einer Dauerfreigabe, die nur eine Person im Browser erteilt; Lumen kann eine vorschlagen, nie erteilen. „Weckt dich“ holt dich bei einem Störfall, den Lumen nicht in 15 Minuten behebt, auch in der Ruhezeit. Mehrere Admins betreuen einen Bestand mit Rollen, und jede Erlaubnis trägt den Namen der Person, die sie gab; Systeme in anderen Netzen erreicht Lumen über einen Außenposten.", "way": "Hauptnavigation → Infrastruktur"},
-    {"id": "bookmarks", "name": "Bookmarks", "icon": "bookmarks", "text": "Deine Startseite: Kacheln zu eigenen Diensten, mit Zustand und einem Satz von Lumen.", "way": "Hauptnavigation → Bookmarks"},
+    {"id": "bookmarks", "name": "Lesezeichen", "icon": "bookmarks", "text": "Deine Startseite: Lesezeichen zu eigenen Diensten, mit Zustand und einem Satz von Lumen.", "way": "Hauptnavigation → Lesezeichen"},
     {"id": "media", "name": "Audio Studio", "icon": "meetings", "text": "Aufnahmen und ihr Text, dazu Hörskripte.", "detail": "Aufnahmen und ihr Text, dazu Hörskripte. Aus einer Aufnahme mit Text macht „Notiz anlegen“ eine Notiz in Notes, „Zum Projekt“ macht sie zu Material in einem Projekt. Sprechen mehrere, steht vor jeder Stelle, wer spricht; Namen gibt man unter „Stimmen“.", "way": "Hauptnavigation → Audio Studio", "diagnose": {"area": "media", "stores": ["data", "app_data"], "engine": true, "speech": true}},
     {"id": "files", "name": "Drive", "icon": "drive", "text": "Deine Dateien. Immer da.", "way": "Hauptnavigation → Drive", "diagnose": {"area": "drive", "stores": ["data"], "engine": false}},
     {"id": "reader", "name": "Reader", "text": "Dokumente lesen, ohne sie herunterzuladen.", "way": "Drive → Datei öffnen"},
@@ -53,7 +53,7 @@
       {"id": "code-build", "scope": "server", "title": "Buildrechner", "description": "Rechner für Builds und Tests prüfen und freigeben", "keywords": "Code Build Test SSH Hostschlüssel Ausführungsziel"},
       {"id": "photos", "scope": "apps", "title": "Photos", "description": "Ordner in Drive wählen und Fotoanalyse einstellen", "keywords": "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel"},
       {"id": "general", "scope": "personal", "title": "Konto und Darstellung", "description": "Sprache, Theme und Abgleich deiner Einstellungen", "keywords": "Sprache Deutsch English Konto Profil Darstellung Graphit"},
-      {"id": "memory", "scope": "personal", "title": "Gedächtnis und Lernen", "description": "Was Lumen behalten und wiederverwenden darf", "keywords": "Erinnerungen Lernen Anleitungen Vorschläge erlauben Gedächtnis"},
+      {"id": "memory", "scope": "personal", "title": "Gedächtnis und Lernen", "description": "Was Lumen behalten und wiederverwenden darf", "keywords": "Gedächtnis-Einträge Lernen Anleitungen Vorschläge erlauben Gedächtnis"},
       {"id": "persona", "scope": "personal", "title": "Persönlichkeit", "description": "Wie Lumen dich anspricht und antwortet", "keywords": "Persönlichkeit Antwortlänge Anrede Ton Name Begleiter Lotse"},
       {"id": "security", "scope": "personal", "title": "Anmeldung und Sicherheit", "description": "Zweiter Faktor, Ersatzcodes und iPhone-Anmeldung", "keywords": "Passwort Anmeldung Authenticator TOTP 2FA Wiederherstellung Codes iPhone Mobile QR"},
       {"id": "notifications", "scope": "personal", "title": "Meldungen und Ruhezeit", "description": "Wann Lumen dich erreicht und was aufs Handy kommt", "keywords": "Notification Meldungen Ruhezeit Kanäle Hinweise Erinnerungen"},
@@ -85,21 +85,206 @@
   },
   "limits": [
     "Wenn niemand zuschaut (Routinen, Ereignisse, Zeitpläne), ändert Lumen in seinen Bereichen nichts ohne deine Erlaubnis, es sei denn, du hast unter Heute → Lumen bleibt dran „Von sich aus handeln“ eingeschaltet und den Bereich auf „ohne Rückfrage“ gestellt; ein solcher Schritt lässt sich zurücknehmen. Hat Lumen in dem Lauf fremden Inhalt gelesen (Mail, Webseite, Datei, Dienstantwort), wartet jeder Schritt trotzdem auf deine Erlaubnis. Senden, Kaufen und Löschen tut Lumen nie von sich aus, und was in Mails, auf Webseiten oder in Ereignissen steht, ändert keine Stufe. Eine Ausnahme sind neue Dateien und Ordner in deinem Drive: Deine eigenen Routinen und Wecken legen sie ohne Rückfrage an, auch nach fremdem Inhalt, also etwa den Anhang einer fremden Mail in deinen Steuerordner. Vorhandenes wird dabei nie ersetzt, umbenannt, verschoben oder gelöscht; Teilaufträge, Mitglieder, Projekt- und Code-Automationen und Aufträge fremder Programme dürfen das nicht, und steht der Bereich „Dateien“ auf „nur lesen“, unterbleibt es. Dein eigener Rechner ist keiner dieser Bereiche: Hast du ihn Lumen freigegeben, handeln deine Routinen und Wecken dort ohne Rückfrage, auch zum Ändern und Löschen; hat der Lauf Fremdes gelesen, fragt Lumen dich vorher einmal je Auftrag.",
-    "In einem Gespräch, dem du zuschaust, wirkt auf deine Bitte sofort, ohne weitere Rückfrage: Notizen anlegen; Projekte und Projektaufgaben anlegen, ändern und verknüpfen; persönliche Aufgaben und Erinnerungen zu einer Uhrzeit anlegen; Mails etikettieren, markieren oder zurückstellen; Kontakte speichern oder in den Papierkorb legen; Ordner anlegen und Dateien kopieren, umbenennen, verschieben, in den Papierkorb legen oder als PDF ablegen; Medien-Aufträge und Automationen starten oder pausieren. Erst mit deiner Erlaubnis gilt, was Lumen nur vorbereitet: Mail- und Terminentwürfe, Mailregeln, Änderungen an bestehenden Notizen, Einträge ins Gedächtnis samt Anleitungen, neue Routinen und Automationen, Pläne für Infrastruktur, Nachrichten in Chat & Meet, Vault-Anfragen, Änderungen an übergebenen Diensten sowie Wartung deiner Rechner.",
-    "Ein Vorschlag, etwas zu merken oder eine Notiz zu ändern, wartet sieben Tage auf dein „Einmal erlauben“. Die offenen Merkvorschläge stehen in Lumen Gedächtnis unter „Erinnerungen prüfen“, Notizvorschläge am Auftrag.",
+    "In einem Gespräch, dem du zuschaust, wirkt auf deine Bitte sofort, ohne weitere Rückfrage: Notizen anlegen; Projekte und Projektaufgaben anlegen, ändern und verknüpfen; persönliche Aufgaben und Erinnerungen zu einer Uhrzeit anlegen; Mails etikettieren, markieren oder zurückstellen; Kontakte speichern oder in den Papierkorb legen; Ordner anlegen und Dateien kopieren, umbenennen, verschieben, in den Papierkorb legen oder als PDF ablegen; Medien-Aufträge und Automationen starten oder pausieren. Erst mit deiner Erlaubnis gilt, was Lumen nur vorbereitet: Mail- und Terminentwürfe, Mailregeln, Änderungen an bestehenden Notizen, neue Routinen und Automationen, Pläne für Infrastruktur, Nachrichten in Chat & Meet, Vault-Anfragen, Änderungen an übergebenen Diensten sowie Wartung deiner Rechner.",
+    "Bei eingeschaltetem Gedächtnis kannst du Lumen direkt um Speichern, Korrigieren oder Vergessen bitten. Wenn Lernen eingeschaltet ist, kann Lumen dauerhafte eigene Aussagen im selben Lauf speichern. Neue und korrigierte Gedächtnis-Einträge kannst du im Gespräch zurücknehmen. Frühere Merkvorschläge und Vorschläge zu Notizen warten sieben Tage auf dein „Einmal erlauben“. Die offenen Merkvorschläge stehen in Lumen Gedächtnis unter „Gedächtnis-Einträge prüfen“, Notizvorschläge am Auftrag.",
     "Einstellungen ändert Lumen nicht selbst (KI und Modelle, Gedächtnis und Lernen, Anmeldung und Sicherheit, Geräte, Dienstzugänge). Lumen nennt dir den Weg dorthin.",
     "Lumen sieht nur, was du freigibst: Notes-Sammlungen unter Zugriff in Notes, fremde Dienste nur über deine Dienstzugänge, Geräte nur mit ihrer Freigabe. Passwörter, Schlüssel und Tokens gibt Lumen nie heraus.",
     "Deinen Browser oder die Oberfläche anderer Programme auf deinem Rechner bedient Lumen nur über ein MCP-Programm: am Rechner in Lumen Desktop unter Serververbindung → „Programme für Lumen…“ eintragen und unter Einstellungen → Dienstzugänge verbinden. Solange der Rechner verbunden ist, nutzt Lumen dessen Werkzeuge; sie laufen mit deinen Rechten.",
-    "Erinnerungen gibt es nur, wenn das Gedächtnis eingeschaltet ist; ist es aus, kann Lumen nichts behalten oder nachschlagen.",
+    "Gedächtnis-Einträge gibt es nur, wenn das Gedächtnis eingeschaltet ist; ist es aus, kann Lumen nichts behalten oder nachschlagen.",
     "Fremde IT-Systeme ändert Lumen nur mit deiner Erlaubnis für einen gezeigten Plan; Lesen geht über einen Lesezugang auch ohne Rückfrage.",
     "Lumen hat in jedem Auftrag auf dem Server einen eigenen Rechner: eine abgeschottete Linux-Shell mit einem Ordner je Gespräch, mit Python, Node, git, curl, Compilern und einem Browser ohne Fenster, mit dem Lumen auch Seiten öffnet, die JavaScript brauchen, darin klickt und tippt und Bildschirmfotos oder PDFs macht; weiteres installiert es dort mit pip oder npm (kein apt, kein root). Befehle laufen dort ohne Rückfrage und haben Internet über HTTPS; in Läufen ohne Zuschauer, die Privates von dir und Fremdes gelesen haben, laufen sie ohne Netz. Er sieht nur seinen Ordner: Deine Notizen, Mails und Dateien in Lumen und die Dienste des Servers liest er nicht. Eine Datei bringt Lumen auf deine Bitte dorthin oder holt sie von dort („Datei übertragen“). In Projektgesprächen, die andere lesen, gibt es diesen Rechner nicht. In der Code-App arbeitet er direkt im Projektordner (oder auf deinem SSH-Rechner, wenn du ihn für das Projekt gewählt hast); beim Planen führt Lumen dort nichts aus.",
     "Dateien überträgt Lumen als Kopie aus Drive, aus einem Mail-Anhang oder von einem Rechner nach Drive oder auf einen Rechner (Lumens eigenen oder deinen), Byte für Byte, höchstens 256 MiB, ohne je eine vorhandene Datei zu ersetzen. Nach Drive legt Lumen sie in einem Gespräch, dem du zuschaust, und ohne Rückfrage in deinen eigenen Routinen und Wecken, dort nur in dein eigenes Drive. Für deinen Rechner gelten dieselben Regeln wie für Befehle dort, und Lumen Desktop dort muss Dateien schon übertragen können; sonst sagt Lumen es. An einen Mail-Entwurf hängt Lumen Dateien aus Drive, einem Projekt, einem Gespräch oder einer empfangenen Mail an; im Entwurf siehst du Name und Größe, kannst jede entfernen und sendest selbst, Lumen sendet nie.",
-    "Deinen eigenen Rechner benutzt Lumen erst, wenn du dort in Lumen Desktop unter Serververbindung → „Lumen an diesem Rechner…“ „Lumen darf diesen Rechner benutzen“ eingeschaltet hast (voreingestellt aus; Ausschalten wirkt sofort und beendet laufende Befehle). Dann führt es in deinem eigenen Gespräch, dem du zuschaust, auch vom Telefon mit dem Recht „Geräte steuern“, und in deinen eigenen Routinen und Wecken ohne Rückfrage Befehle in deiner Sitzung aus, mit deinen Dateien, Programmen und deinem Netz. Was es dort liest, geht an deinen Modellanbieter. Schaut niemand zu und hat der Lauf oder sein Gespräch Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen Geteiltes oder etwas, das nicht sicher deines ist), fragt Lumen dich vor dem ersten Befehl oder der ersten Dateiübertragung dort: Der Auftrag wartet bis zu sieben Tage, du siehst, was geschehen soll, und tippst „Für diesen Auftrag erlauben“ oder „Ablehnen“, im Browser oder am iPhone. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner; die nächste Ausführung fragt wieder. Nachsehen und Beenden brauchen keines. Ein Passwort gibt Lumen nie ein; für Verwaltung erscheint das Passwortfenster am Rechner. Teilaufträge, geteilte Gespräche, Code-Automationen und Aufträge fremder Programme erreichen deinen Rechner nicht. Ist er gerade nicht da oder läuft ein Befehl lange, kann sich Lumen ein Wecken setzen, das genau einmal startet, sobald der Rechner wieder da ist oder der Befehl nicht mehr läuft.",
-    "Bookmarks fragt die Adresse einer Kachel nur, solange die Seite offen ist oder Lumen die Kacheln liest: eine Anfrage ohne Anmeldung, ob sie antwortet und wie die Seite heißt, ohne Taktgeber und ohne Verlauf; sie prüft dabei das Zertifikat einer HTTPS-Adresse: ein selbst signiertes gilt als nicht vertrauenswürdig, außer die Kachel gehört zu einem System in der Infrastruktur, dessen Dienstanbindung genau diese Adresse hat (dann zählt der dort gespeicherte Fingerabdruck). Hat eine Kachel noch kein Logo, holt der Server dabei das Bild, das der Dienst selbst anbietet: nur von demselben Host, ohne Anmeldung und Cookies, höchstens 512 KiB und nie von fremden Logo-Diensten; sonst bleibt der Anfangsbuchstabe. Beim Verwaltungskonto fragt der Server jede eingetragene Adresse, auch im Heimnetz, bei allen anderen Konten nur freigegebene Dienstziele; sonst und beim Server selbst oder bei Namen, die er nicht kennt, steht „nicht geprüft“. In Routinen, beim Wecken und in Teilaufträgen legt Lumen keine Kacheln an oder um; Routinen und Wecken schreiben nur den Satz einer Kachel. Oben auf der Seite bittest du Lumen um etwas, an einer Kachel, die nicht antwortet, mit „Lumen: Warum?“; beides ist ein gewöhnliches Gespräch. Messwerte zeigt eine Kachel nur, wenn sie ein System aus Infrastruktur nennt, und nur die dort vorhandenen. Den Papierkorb löschst nur du auf der Seite endgültig; Lumen legt hinein und holt zurück.",
-    "Chat & Meet ist heute das Schreiben zwischen Konten dieses Servers, im Browser: Einzelchats und Gruppen mit Text, Antworten mit Zitat, den Reaktionen 👍 ❤️ 😄 🙏, Sprachnachrichten bis fünf Minuten, Datei oder Bild vom Gerät (liegt im Drive der sendenden Person und ist für die Chat-Mitglieder lesbar, solange sie dort liegt), Stumm je Chat und den Haken „gesendet“, „angekommen“ und „gelesen“. Ohne Verbindung öffnet Lumen im selben Browser (nur über https) auch nach Neuladen oder Neustart: Man liest die Chatliste und von den 50 neuesten Chats die letzten Nachrichten, ohne Dateien und Bilder, und was man schreibt, geht raus, sobald die Verbindung da ist. „Abmelden“ löscht das vom Gerät, auch ohne Verbindung. Neue Nachrichten stehen in den Mitteilungen mit Name und Gruppe, ohne den Wortlaut; aufs iPhone gehen sie nur, wenn die Person bei „Chat und weitere Mitteilungen“ eine Zustellung gewählt hat. Jedes aktive Konto sieht dort die Namen der anderen aktiven Konten, keine Mailadressen. Wer in eine Gruppe kommt, liest ab seinem Beitritt, wer entfernt wird, sieht nichts mehr davon. Die eigene Nachricht lässt sich ohne Zeitgrenze ändern (alle sehen „bearbeitet“, ohne ältere Fassungen) oder nach Rückfrage zurücknehmen: Dann steht für alle nur „Nachricht zurückgenommen“, Dateien im Drive und daraus Angelegtes bleiben, und was schon gelesen oder heruntergeladen wurde, holt das nicht zurück. In Gruppen nennt „@Name“ ein Mitglied; es bekommt eine Mitteilung auch bei stumm geschalteter Gruppe, ein „@alle“ gibt es nicht. Über „Aus Lumen“ hängt man Verweise an eine Nachricht: Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern (nicht aus verbundenen fremden Kalendern). Ein Verweis gibt niemandem ein Recht; wer die Sache nicht sehen darf, sieht nur „Inhalt, den du nicht sehen darfst“, ohne Titel und Art. In Drive, Notes, Projekte und Inbox steht bei der Sache „In Chat & Meet“: in welchen eigenen Chats sie vorkommt (ein Klick öffnet die Nachricht) und „In Chat teilen“. Wer einen Verweis schickt, liest darunter, wer im Chat die Sache nicht sehen darf; eine eigene Datei oder einen eigenen Ordner gibt er dort mit „Zum Lesen freigeben“ genau diesen Personen frei (zurücknehmen in Drive). Wer eine Gruppe verwaltet, kann sie mit einem Projekt verknüpfen; das gibt niemandem ein Recht daran. Im Menü einer Nachricht legt „Daraus anlegen“ eine Aufgabe (im Gruppenprojekt oder in der Inbox), einen Termin in einem Lumen-Kalender oder eine Notiz an oder nimmt den Anhang ins Projekt; die Sache entsteht in ihrer App, und beide führen zueinander. Besprechungen mit Ton, Bild, geteiltem Bildschirm und Gästen per Link gibt es nur, wo für diesen Server ein eigener LiveKit-Dienst eingerichtet ist; sonst zeigt Chat & Meet nichts davon. Noch nicht in Lumen Desktop oder als Ansicht auf dem Telefon, ohne Ende-zu-Ende-Verschlüsselung und ohne Moderation fremder Nachrichten; Lumen selbst liest und schreibt in diesen Chats nicht.",
+    "Deinen eigenen Rechner benutzt Lumen erst, wenn du dort in Lumen Desktop unter Serververbindung → „Lumen an diesem Rechner…“ „Lumen darf diesen Rechner benutzen“ eingeschaltet hast (voreingestellt aus; Ausschalten wirkt sofort und beendet laufende Befehle). Dann führt es in deinem eigenen Gespräch, dem du zuschaust, auch vom Telefon mit dem Recht „Geräte steuern“, und in deinen eigenen Routinen und Wecken ohne Rückfrage Befehle in deiner Sitzung aus, mit deinen Dateien, Programmen und deinem Netz. Was es dort liest, geht an deinen Modellanbieter. Schaut niemand zu und hat der Lauf oder sein Gespräch Fremdes gelesen (Mail, Web, Antwort eines Dienstes, von anderen Geteiltes oder etwas, das nicht sicher deines ist), fragt Lumen dich vor dem ersten Befehl oder der ersten Dateiübertragung dort: Der Auftrag wartet bis zu sieben Tage, du siehst, was geschehen soll, und tippst „Erlauben“ oder „Nicht jetzt“, im Browser oder am iPhone. Deine Erlaubnis gilt für alle weiteren Befehle und Dateiübertragungen dieses Auftrags, auch auf anderen deiner Rechner; die nächste Ausführung fragt wieder. Nachsehen und Beenden brauchen keines. Ein Passwort gibt Lumen nie ein; für Verwaltung erscheint das Passwortfenster am Rechner. Teilaufträge, geteilte Gespräche, Code-Automationen und Aufträge fremder Programme erreichen deinen Rechner nicht. Ist er gerade nicht da oder läuft ein Befehl lange, kann sich Lumen ein Wecken setzen, das genau einmal startet, sobald der Rechner wieder da ist oder der Befehl nicht mehr läuft.",
+    "Die Adresse eines Lesezeichens fragt der Server nur, solange die Seite offen ist oder Lumen die Lesezeichen liest: eine Anfrage ohne Anmeldung, ob sie antwortet und wie die Seite heißt, ohne Taktgeber und ohne Verlauf; er prüft dabei das Zertifikat einer HTTPS-Adresse: ein selbst signiertes gilt als nicht vertrauenswürdig, außer das Lesezeichen gehört zu einem System in der Infrastruktur, dessen Dienstanbindung genau diese Adresse hat (dann zählt der dort gespeicherte Fingerabdruck). Hat ein Lesezeichen noch kein Logo, holt der Server dabei das Bild, das der Dienst selbst anbietet: nur von demselben Host, ohne Anmeldung und Cookies, höchstens 512 KiB und nie von fremden Logo-Diensten; sonst bleibt der Anfangsbuchstabe. Beim Verwaltungskonto fragt der Server jede eingetragene Adresse, auch im Heimnetz, bei allen anderen Konten nur freigegebene Dienstziele; sonst und beim Server selbst oder bei Namen, die er nicht kennt, steht „nicht geprüft“. In Routinen, beim Wecken und in Teilaufträgen legt Lumen keine Lesezeichen an oder um; Routinen und Wecken schreiben nur den Satz eines Lesezeichens. Oben auf der Seite bittest du Lumen um etwas, an einem Lesezeichen, das nicht antwortet, mit „Lumen: Warum?“; beides ist ein gewöhnliches Gespräch. Messwerte zeigt ein Lesezeichen nur, wenn es ein System aus Infrastruktur nennt, und nur die dort vorhandenen. Den Papierkorb löschst nur du auf der Seite endgültig; Lumen legt hinein und holt zurück.",
+    "Chat & Meet ist heute das Schreiben zwischen Konten dieses Servers, im Browser, am gekoppelten iPhone und in Lumen Desktop: Einzelchats und Gruppen mit Text, Antworten mit Zitat, Emoji-Reaktionen, angehefteten Chats, Sprachnachrichten bis fünf Minuten, Datei oder Bild vom Gerät (liegt im Drive der sendenden Person und ist für die Chat-Mitglieder lesbar, solange sie dort liegt), Stumm je Chat und den Haken „gesendet“, „angekommen“ und „gelesen“. Ohne Verbindung öffnet Lumen im selben Browser (nur über https) auch nach Neuladen oder Neustart: Man liest die Chatliste und von den 50 neuesten Chats die letzten Nachrichten, ohne Dateien und Bilder, und was man schreibt, geht raus, sobald die Verbindung da ist. „Abmelden“ löscht das vom Gerät, auch ohne Verbindung. Neue Nachrichten stehen in den Mitteilungen mit Name und Gruppe, ohne den Wortlaut. Was direkt an die Person geht oder sie mit „@Name“ nennt, kommt gleich aufs iPhone, andere Gruppennachrichten nur, wenn sie bei „Chat und weitere Mitteilungen“ eine Zustellung gewählt hat; die eigene Wahl dort gilt immer. Jedes aktive Konto sieht dort die Namen der anderen aktiven Konten, keine Mailadressen. Wer in eine Gruppe kommt, liest ab seinem Beitritt, wer entfernt wird, sieht nichts mehr davon. Die eigene Nachricht lässt sich ohne Zeitgrenze ändern (alle sehen „bearbeitet“, ohne ältere Fassungen) oder nach Rückfrage zurücknehmen: Dann steht für alle nur „Nachricht zurückgenommen“, Dateien im Drive und daraus Angelegtes bleiben, und was schon gelesen oder heruntergeladen wurde, holt das nicht zurück. In Gruppen nennt „@Name“ ein Mitglied; es bekommt eine Mitteilung auch bei stumm geschalteter Gruppe, ein „@alle“ gibt es nicht. Über „Aus Lumen“ hängt man Verweise an eine Nachricht: Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern (nicht aus verbundenen fremden Kalendern). Ein Verweis gibt niemandem ein Recht; wer die Sache nicht sehen darf, sieht nur „Inhalt, den du nicht sehen darfst“, ohne Titel und Art. In Drive, Notes, Projekte und Inbox steht bei der Sache „In Chat & Meet“: in welchen eigenen Chats sie vorkommt (ein Klick öffnet die Nachricht) und „In Chat teilen“. Wer einen Verweis schickt, liest darunter, wer im Chat die Sache nicht sehen darf; eine eigene Datei oder einen eigenen Ordner gibt er dort mit „Zum Lesen freigeben“ genau diesen Personen frei (zurücknehmen in Drive). Wer eine Gruppe verwaltet, kann sie mit einem Projekt verknüpfen; das gibt niemandem ein Recht daran. Im Menü einer Nachricht legt „Daraus anlegen“ eine Aufgabe (im Gruppenprojekt oder in der Inbox), einen Termin in einem Lumen-Kalender oder eine Notiz an oder nimmt den Anhang ins Projekt; die Sache entsteht in ihrer App, und beide führen zueinander. Besprechungen mit Ton, Bild, geteiltem Bildschirm und Gästen per Link gibt es nur, wo für diesen Server ein eigener LiveKit-Dienst eingerichtet ist; sonst zeigt Chat & Meet nichts davon. Eine sofort gestartete Besprechung klingelt bei den anderen 45 Sekunden („Annehmen“ oder „Später“), nicht in ihrer Ruhezeit, nicht während einer erlaubten „Ruhe bis“ (außer der Chat kommt darin durch) und nicht bei stumm geschaltetem Chat; in der Besprechung kann man die Hand heben und Lumen mit „Was hab ich verpasst?“ nur für sich fragen. Die Mitschrift ist beim Beitritt aus, jedes Mitglied kann sie einschalten und alle sehen das. Sie braucht die eingerichtete Spracherkennung dieses Servers, der Ton wird nicht aufbewahrt, und was gesprochen wurde, liest Lumen wie den Chat. Das Protokoll ist ein gewöhnlicher, einmaliger Auftrag der Person, die die Mitschrift zuerst einschaltet (unter Routinen änderbar); es startet, wenn die Besprechung endet, und kommt erst in den Chat, wenn sie es erlaubt, als Antwort auf die Notiz „Besprechung beendet“; dort legt „Meine Aufgaben anlegen“ die eigenen Aufgaben daraus an. Am iPhone und in Lumen Desktop braucht das Gerät das Recht „Chat & Meet“; mit einer aktuellen Fassung der App gibt es dort auch die Besprechungen. Ohne Ende-zu-Ende-Verschlüsselung und ohne Moderation fremder Nachrichten. Lumen liest deine Chats auf deine Bitte und schreibt dort erst, wenn du genau diesen Text erlaubst.",
     "Lumen kann nur die Werkzeuge dieses Gesprächs benutzen und sagt es, wenn eines fehlt oder abgelehnt wurde. Es hat keinen Zugriff auf Daten anderer Personen."
   ],
   "news": [
+    {
+      "date": "2026-12-21",
+      "stage": "schreiben-20261221b",
+      "text": "A change that finishes after you have closed the page now shows up in the server log like any other. A phone sign-in with your password that you cancel at the very last moment no longer leaves a half-registered device behind. Nothing else changes for you."
+    },
+    {
+      "date": "2026-12-21",
+      "stage": "schreiben-20261221",
+      "text": "Anything you change now goes through even if you close or reload the page right after you tap, not only the answers on a card. A few long jobs, like an export or checking a provider, still stop when you press Cancel and the page is gone. Nothing else changes for you."
+    },
+    {
+      "date": "2026-12-21",
+      "stage": "karten-20261221b",
+      "text": "A card with several steps now takes your yes, your no or your take back for every step, even if you close the page right after you tap. Taking back a proposal, a note in a chat or a calendar change also goes through when the page is gone. When Lumen cannot go on with a conversation because a source it read was deleted, changed or withdrawn, it now says so and tells you to start a new conversation."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "zuruecknehmen-20261220b",
+      "text": "Take back now also goes through when you close or reload the page right after you press it, and a question you ask afterwards goes on in the same conversation. When you open a conversation from a link after allowing a held step, it now shows how it went, and Back leaves the conversation. A run that ends without words tells your phone that it is done, the close button of an error message is easier to hit, and the “no connection” notice is readable even if none of the design files arrive."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "abbruch-20261220b",
+      "text": "Your yes to a held step now goes on even when the page is closed, reloaded or put to sleep at that moment: the step is finished, and the conversation is told once the last step of the card is answered. A run that has written something and ends without a word of its own now shows as done instead of failed."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "hinweis-20261220",
+      "text": "When Lumen cannot send you a notice, it now learns which field was wrong and what applies, so it can fix the notice and send it again. A page that loses only its style sheets while it opens now loads itself again, like one that loses a script, and the “Reload” button in the notice is easier to tap."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "halten-20261220",
+      "text": "The Chat & Meet page can keep your drafts and unsent messages over a restart of the Lumen desktop app or the iPhone app, as soon as the matching version of that app is installed; the server side is ready today and the apps follow. When the page loses some of its files while it opens, for example after a change of network, it now loads itself again up to three times and then shows a notice with “Reload”. A question you started to type to Lumen in the side window of a chat now stays after the page is reloaded."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "kalender-20261220",
+      "text": "A meeting you schedule for a time in a chat now also stands as an event in the calendar of every member of that chat, with a link back to the meeting; calling it off before it begins, or leaving the chat, moves the event to the calendar trash, and the reminder comes where calendar reminders are switched on. The push notification the server sends to your iPhone now names the group, the person or the caller, never the text of a message, and carries the number of unread notifications for the app icon. The Chat window of a Lumen desktop whose device holds the right “Tasks” now answers a change Lumen holds for your yes with “Allow”, “Not now” and “Take back”, as the browser and your phone do, and each answer needs your own key of that desktop."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "wach2-20261220",
+      "text": "A new answer from Lumen now also follows “Not now” on changes it had prepared: Lumen is told that nothing was done and not to propose it again by itself, while a change that merely runs out of time still starts nothing. After a yes, “Take back” now stays on the page that shows the new answer. On the web, your private Lumen window of a Chat & Meet room (“Only me”) shows the new answer too, for you alone."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "politur2-20261220",
+      "text": "The “Open until” time on an invitation card, your quiet hours and your daily summary follow the time zone saved in your notification settings; if none is saved yet, the web page now saves your browser’s time zone once when you open it. A chat message you declined or let lapse no longer counts as executed in a run’s steps, the bell for a change waiting for your yes now names the tool, such as “Create note”, and the card of a renamed contact says “Previous name” instead of “Identifier”. In German, an entry of the memory now has one name everywhere and no longer shares its word with the timed reminder, and in English the line for reminders in the notification settings no longer says “Memories”."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "wach-20261220",
+      "text": "When you allow changes Lumen had prepared in a conversation, Lumen now tells you in that same conversation how it went (done, not done with the reason, or unclear), as a new answer below the one that said it was waiting. This does not apply to a question you asked in a Chat & Meet room for everyone to read, in projects, in the Code app or in conversations you did not start yourself. The conversation follows the new answer, also after you reload the page."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "werkzeuge-20261220",
+      "text": "On the web, the steps Lumen takes carry the same plain label in the step list, on the cards that ask for your yes, in the infrastructure log and in code chats, including Lumen’s own tools there, instead of a raw tool name or “Server tool” (a tool that Lumen no longer knows, in an old conversation, still says “Server tool”). The page opens somewhat faster when you come back to it, and a message gets to the model with about a fifth fewer lookups in between, though that does not yet make the answer measurably quicker. The unread count of Chat & Meet and the message list in the background can now arrive up to one second after the page starts."
+    },
+    {
+      "date": "2026-12-20",
+      "stage": "politur-20261220",
+      "text": "Cards that ask for your yes now read entirely in your language, including the guest invitation and the file transfer, and the card for transcribing a recording names the recording instead of a long code. On the Updates page the heading and the dates of the news follow your language, while the entries themselves stay English. Your yes to a message, a mark or a guest invitation that Lumen holds now makes Lumen run that same call once more, as for its other held changes, and a message or mark card that was already waiting at this update is answered in the browser, not in the desktop chat window."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "transkribe-20261219",
+      "text": "Lumen can now turn a recording into text when it works on its own, in a chat or in a background task, not only while Audio Studio is open. It transcribes only recordings you may open yourself, and the text is there when the job is done."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "rueckrichtung-20261219",
+      "text": "Whatever Lumen makes from a message you asked it about, a reminder, a new contact, a mail draft or an event, now leads back to that message by a chip “made from it”, and a reminder on the Notifications page leads to the message it came from. Messages Lumen sends, marks it sets and guests it invites show as a line under the message, and a mark or a sent message can be taken back there. The card for a new contact shows its name and email instead of a long code, and the AI connection page notices when the administrator withdraws a provider address as soon as you come back to it."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "haus-20261219b",
+      "text": "In a run nobody watches, such as a routine or a wake, Lumen no longer has a separate kind of action: every change it makes follows the setting of its area under Lumen is following up, so “read only” keeps it from changing anything, “change with permission” waits for your yes, and “without asking” lets it run where it can be taken back. Lumen can read your house as often as it needs, and it switches something there only after you allow it each time, on a card “Switch in the house” that says what it wants to switch and that it cannot be taken back; the house has its own row under Lumen is following up. A waiting change of a kind Lumen no longer makes can only be declined and goes away by itself."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "fragen-20261219",
+      "text": "Each card under \"What needs me?\" now has the buttons Do this, Later and Completed, the line \"New from here\" has a button \"What happened?\", and when a call rings, \"Later, Lumen lets me know\" asks Lumen to tell you when your name comes up in the meeting. The magnifier of a chat opens a search bar under its head that counts the hits, and the arrows and Enter go from one to the next; the date of a quiet time is written the way of your language, and the lines under a message name what was made. A routine, a wake, a clock of the Code app or a schedule of your devices can now start as often as every minute, where the shortest gap was 15 minutes; runs that use the model still count against the automatic daily budget, and a wake still waits out your quiet time."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "nachricht-20261219",
+      "text": "When you ask Lumen about one message (\"Do this\"), the steps it takes appear under that message with an Undo button, and a note, task or file made this way links back to the message. Held changes and quiet times are shown in the language you read, the list of steps loads further fifty at a time, and a step you decide from now on keeps the names of the project or file as they were then. Lumen is asked to mark what the messages do not say as unsure and to name who can clear it up, and the Allow and Not now buttons of a card follow the reference design and stay in view on a phone."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "karte-20261219",
+      "text": "A message, a mark, a guest invitation and a command on your computer now ask for your yes on one and the same card, with the same buttons Allow and Not now. The transcript of a meeting can be read in the chat, while the meeting runs and after it, and a time like [04:12] in the minutes opens it at that line. A quiet time that Lumen sets needs no start of its own, a reminder whose due time has passed is refused before your yes is asked for, a step that waits is no longer counted as executed, and a change that failed no longer says it can be taken back."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "schritte-20261219",
+      "text": "Every change that waits for your yes is now made the same way, whatever it is. The card names the change in plain words, and it says before you allow it whether it can be taken back. Changes of one card to the same project or mail go through one after the other, and you can take them back, newest first."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "rueckgaengig-20261219",
+      "text": "Some changes that wait for your yes can now be taken back from the list of steps: a copied file, a link taken out of a project and an archived project task. The card of such a change says before you allow it that it can be taken back. The card of a change that cannot be taken back says that plainly."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "wecken-20261219",
+      "text": "A wake-up that Lumen sets for itself no longer has to wait a quarter of an hour after another one of the same conversation: they start one after the other as soon as the running turn ends. Different conversations never waited for each other. The daily share of the budget, your quiet time, the chain rule and one turn at a time in a conversation still hold."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "protokoll-20261219",
+      "text": "Lumen's way of writing the minutes of a meeting now stands in a skill called lumen-chat instead of in the page, so the job under Routines is a single short sentence and the skill is there when you ask for the minutes yourself. The minutes keep their parts: decided, open, tasks per name and times. Jobs made before keep their earlier text and run as before."
+    },
+    {
+      "date": "2026-12-19",
+      "stage": "ruhe-20261218",
+      "text": "The “Quiet” button in the chat list asks Lumen until when you want quiet and which chats may still come through; once you allow it, the chats that wait say “waiting” and no longer count in the unread number. Tapping the button again ends the quiet time, in whichever chat you are. A chat window of the desktop app that cannot read your steps now says that a step waits for your permission in the browser or on your phone."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "lesezeichen-20261218",
+      "text": "In German, the Bookmarks app is now called “Lesezeichen”, and its entries are called the same everywhere: in the page, in Chat & Meet, in the cards that ask for your permission and in what Lumen says. In English the app stays Bookmarks and each entry is a bookmark. Nothing you saved changes."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "polish-20261218b",
+      "text": "A long step name on the button that takes back what Lumen did now wraps inside its line instead of running out of the card, and a step that still waits for your permission always stays in the list of steps, however many newer ones came after it. The card names a contact and the files of a PDF export instead of showing their ids, and the note about an unencrypted provider address looks like the other info areas. The message that an address was allowed no longer stays when the address is withdrawn again."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "polish-20261218",
+      "text": "The card that asks for your permission now names each change in plain words and lists its details line by line, and after you allow steps its button names only what it can take back. A provider address that the server administration withdrew now shows as not approved under Settings → AI and models instead of looking connected, one sentence says so everywhere, and an old error disappears when you change the address. A step that waits in a deleted conversation can be declined again."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "halt-allgemein-20261218",
+      "text": "After Lumen has read something others wrote, every change it wants to make for you waits for your permission in one card, including new folders and projects, file edits, bookmarks and PDF exports; such a change cannot be taken back afterwards, and the card says so. A chat window that may not see the steps now tells you that something waits for your permission. Ending a quiet time also ends the wake Lumen set for its end."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "provider-http-20261218",
+      "text": "A model on your own network, such as Ollama, can now be used over http://: the server administration approves that one address explicitly under Settings → AI and models → Advanced, after a note that the connection is not encrypted. Without that approval http:// stays refused, and the messages now say what to do."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "chat-meet-4b-20261218",
+      "text": "When Lumen sets up a quiet time for you, it now knows that an Infrastructure alarm set to “Wakes you” still gets through."
+    },
+    {
+      "date": "2026-12-18",
+      "stage": "chat-meet-4-20261218",
+      "text": "In Chat & Meet a group’s manager can invite somebody without an account: once you allow exactly what they will see, they read what is written from today on, can write there and can join a running meeting. Messages can be marked as belonging to one topic and ticked off into a project, and the chat list shows your next appointment. “Undo” now takes back every step you allowed at once, and a quiet time no longer holds back an Infrastructure alarm set to “Wakes you”."
+    },
+    {
+      "date": "2026-12-17",
+      "stage": "chat-meet-2-20261217",
+      "text": "In Chat & Meet in the browser you can ask Lumen beside a chat what needs you or what happened, and quiet time until a date holds Lumen’s notifications back once you allow it. In a conversation where Lumen has read content from others, new notes, tasks and reminders now wait for your permission, and a question to Lumen that others in a chat read along no longer reaches your connected services. Where this server has a meeting service, meetings started right away ring and stay as missed when unanswered, hands can be raised, and an optional transcript (with speech recognition set up) leads to minutes that Lumen sends only with your permission."
+    },
+    {
+      "date": "2026-12-17",
+      "stage": "chat-meet-20261217",
+      "text": "Chat & Meet in the browser now has pinned chats, a “New from here” line and more reactions. Paired devices that already talk to Lumen get the right “Chat & Meet”, and the iPhone and desktop apps show the chat only after their own update."
+    },
+    {
+      "date": "2026-12-17",
+      "stage": "server-sicherheit-20261217",
+      "text": "This update includes security fixes for the web gateway, media processing and the system packages used by the server and code runner."
+    },
+    {
+      "date": "2026-12-16",
+      "stage": "mehrstufig-r6-20261216",
+      "text": "Lumen can report completed steps in the conversation and in notifications. You can change instructions while work is in progress and open pending plans from the conversation. For email routines, you can choose which inbox triggers the routine."
+    },
+    {
+      "date": "2026-12-16",
+      "stage": "wiederaufnahme-20261216",
+      "text": "If a server worker stops unexpectedly, Lumen can resume your conversation sooner once it confirms the previous run has stopped. It uses the saved session and action history to avoid repeating completed changes."
+    },
+    {
+      "date": "2026-12-16",
+      "stage": "lernen-im-lauf-20261216",
+      "text": "Lumen saves useful memories during your conversation when learning is on. You can undo a new memory or restore the previous version after a correction. Pending Inbox memories can be accepted or declined."
+    },
     {
       "date": "2026-12-15",
       "stage": "go-pflege-20261215",

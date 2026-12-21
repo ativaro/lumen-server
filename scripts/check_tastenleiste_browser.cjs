@@ -24,7 +24,7 @@ const code=String.raw`async page => {
   if(p==='/api/conversations')value={items:conversations.slice(url.searchParams.has('before')?5:0,url.searchParams.has('before')?7:5),next:url.searchParams.has('before')?null:'task-4'};
   if(p.startsWith('/api/conversations/'))value=conversations.find(x=>x.conversation_id===p.split('/').pop());
   if(p==='/api/tasks')value=conversations;
-  if(p.endsWith('/tools'))value=[{id:'step',name:'lumen_notes_read',state:'completed',error:null}];
+  if(p.endsWith('/tools'))value=[{id:'step',name:'lumen_notes_read',label:'Notiz lesen',state:'completed',error:null}];
   if(p.endsWith('/sources'))value={items:[],unavailable:0};
   if(p==='/api/documents')value=[note];
   if(p==='/api/documents/note')value=note;

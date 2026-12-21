@@ -1,13 +1,13 @@
 import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {ArrowDown,Check,Code2,Copy,MessageCircle,Terminal} from 'lucide-react';
+import {WakeStatus} from './conversations';
 import {Answer} from './answer';
 import {LumenHalo} from './lumen-halo';
 import {locale,tr} from './i18n';
 import {states} from './api';
-import {toolLabel} from './tool-activity';
 
-type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;state?:{status:string;title?:string;input:unknown;output?:string;error?:string;metadata?:Record<string,unknown>}};
-export type CodeMessage={info:{id:string;role:string;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
+type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;label?:string;state?:{status:string;title?:string;input:unknown;output?:string;error?:unknown;metadata?:Record<string,unknown>}};
+export type CodeMessage={info:{id:string;role:string;woken?:boolean;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
 export type SentMessage={text:string;after:string;created:number};
 
 function Time({created}:{created:number}){
@@ -20,12 +20,26 @@ function toolContext(part:Part){
  const path=input&&typeof input==='object'?((input as Record<string,unknown>).filePath||(input as Record<string,unknown>).path):null;
  return typeof path==='string'?path:part.state?.title||'';
 }
+function toolErrorText(error:unknown):string{
+ const fallback=tr('Werkzeug fehlgeschlagen.');
+ const message=error&&typeof error==='object'&&'message' in error?error.message:error;
+ // The engine can wrap a tool's JSON error in a message. Read at most one envelope.
+ if(typeof message!=='string')return fallback;
+ let text:unknown=message;
+ if(message.trimStart().startsWith('{')){
+  try{text=JSON.parse(message)?.error;}
+  catch{return fallback;}
+ }
+ if(typeof text!=='string'||!text.trim()||/^[{\["]/.test(text.trimStart()))return fallback;
+ return text;
+}
+
 function WorkSteps({parts,active,status}:{parts:Part[];active:boolean;status:string}){
  const current=active?[...parts].reverse().find(part=>['pending','running'].includes(part.state?.status||'')):undefined;
  const failed=parts.filter(part=>part.state?.status==='error').length;
  const label=(part:Part)=>tr(!active&&['pending','running'].includes(part.state?.status||'')?'Nicht abgeschlossen':({pending:'Wartet',running:'Läuft',completed:'Erledigt',error:'Fehlgeschlagen'} as Record<string,string>)[part.state?.status||'']||part.state?.status||'');
- return <details className="cs-steps"><summary><Terminal size={14} aria-hidden="true"/>{tr('Arbeitsschritte')} · {parts.length}<span className="cs-step-current" role={active?'status':undefined}>{active?(current?toolLabel(current.tool||'')+' · '+toolContext(current).split('/').at(-1):status):''}{failed>0&&<> · {tr('Fehlgeschlagen')}: {failed}</>}</span></summary>
-  <ol>{parts.map(part=><li key={part.id}><details><summary><span>{toolLabel(part.tool||'')}</span><span className="cs-step-target" title={toolContext(part)}>{toolContext(part).split('/').at(-1)}</span><small>{label(part)}</small></summary>{toolContext(part)&&<p className="cs-note">{toolContext(part)}</p>}<details><summary>{tr('Technische Details')} · {part.tool}</summary><pre className="cs-code">{JSON.stringify(part.state?.input,null,2)}</pre></details>{part.state?.output&&<pre className="cs-code">{part.state.output}</pre>}{part.state?.error&&<p role="alert" className="error">{part.state.error}</p>}</details></li>)}</ol>
+ return <details className="cs-steps"><summary><Terminal size={14} aria-hidden="true"/>{tr('Arbeitsschritte')} · {parts.length}<span className="cs-step-current" role={active?'status':undefined}>{active?(current?tr(current.label||'Serverwerkzeug')+' · '+toolContext(current).split('/').at(-1):status):''}{failed>0&&<> · {tr('Fehlgeschlagen')}: {failed}</>}</span></summary>
+  <ol>{parts.map(part=><li key={part.id}><details><summary><span>{tr(part.label||'Serverwerkzeug')}</span><span className="cs-step-target" title={toolContext(part)}>{toolContext(part).split('/').at(-1)}</span><small>{label(part)}</small></summary>{toolContext(part)&&<p className="cs-note">{toolContext(part)}</p>}<details><summary>{tr('Technische Details')}</summary><pre className="cs-code">{JSON.stringify(part.state?.input,null,2)}</pre></details>{part.state?.output&&<pre className="cs-code">{part.state.output}</pre>}{(part.state?.status==='error'||part.state?.error!=null)&&<p role="alert" className="error">{toolErrorText(part.state?.error)}</p>}</details></li>)}</ol>
  </details>;
 }
 
@@ -57,6 +71,7 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
    <div ref={content}>
     {groups.map((group,index)=>{
      const first=group[0],user=first.info.role==='user',parts=group.flatMap(m=>m.parts.filter(p=>!p.synthetic)),text=parts.filter(p=>p.type==='text').map(p=>p.text||'').join('\n\n');
+     if(user&&first.info.woken)return <article key={first.info.id} data-message={first.info.id} className="cs-turn"><WakeStatus created={first.info.time.created}/></article>;
      const active=working&&!pending&&index===groups.length-1,blocks:Part[][]=[];
      for(const part of parts){
       // Reasoning is not public commentary. Keep text and tools in their original order.

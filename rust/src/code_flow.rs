@@ -524,6 +524,9 @@ pub(crate) async fn perform(
         .ok_or_else(invalid)?
         .to_owned();
     let mut effect = Value::Null;
+    // What a step writes is what the earlier steps read (a file, a page, a model's answer on it), copied by the server:
+    // the person's session starts the step, her eyes are not on these words. A note and a project say so alike.
+    crate::outflow::stamp_foreign(tx.connection()).await?;
     let output = match node["kind"].as_str().ok_or_else(invalid)? {
         "read_file" => {
             let value = prepared.ok_or_else(invalid)??;
@@ -696,9 +699,6 @@ pub(crate) async fn perform(
                 .chars()
                 .take(200)
                 .collect::<String>();
-            // The text is what the earlier steps read (a file, a page, a model's answer on it), copied by the server: the
-            // person's session starts the step, her eyes are not on these words.
-            crate::outflow::stamp_foreign(tx.connection()).await?;
             let body = crate::document_write::Write::parse(
                 json!({"operation_id":token,"title":title,"body":text,"ai_allowed":false}),
                 true,

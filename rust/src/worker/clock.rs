@@ -152,12 +152,10 @@ async fn receipt(
 // output; giving the place back while the rendering waits for its turn is the way if that is felt.
 pub(super) fn job_of(
     kind: &str,
-    actor: Uuid,
     spoken: bool,
     operation: Option<&str>,
 ) -> (&'static str, Option<String>) {
     match kind {
-        "memory_learning" => ("lumen.memory.learn", Some(format!("memory:{actor}"))),
         "transcription" => ("lumen.execute", Some("speech-recognition".to_owned())),
         "speech" => ("lumen.execute", Some("speech-synthesis".to_owned())),
         "photo_edit" if crate::photo_recipe::loads_model(operation) => {
@@ -169,12 +167,11 @@ pub(super) fn job_of(
 }
 
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
     let kind: String = row.try_get("kind")?;
-    let actor: Uuid = row.try_get("actor_id")?;
     let queue = if row.try_get::<bool, _>("photo_background")? {
         "photo-previews"
     } else {
@@ -185,9 +182,9 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
         Some("audio" | "podcast" | "debate_audio" | "video")
     );
     let operation: Option<String> = row.try_get("operation")?;
-    let (name, lock) = job_of(&kind, actor, spoken, operation.as_deref());
+    let (name, lock) = job_of(&kind, spoken, operation.as_deref());
     // One rule of the one queue, for every run: what a person began, or started by hand, goes before what Lumen began on
-    // its own (routines, wakes, learning). A part of a run goes as its main run does.
+    // its own (routines, wakes). A part of a run goes as its main run does.
     // no ageing: while people keep asking, Lumen's own work waits.
     let priority = i32::from(row.try_get::<bool, _>("awaited_by_person")?);
     let mut queued = receipt(tx, task, generation, queue, name).await?;
@@ -237,17 +234,47 @@ pub(crate) async fn dispatch_outbox(db: &Database) -> Result<usize, ApiError> {
     Ok(count)
 }
 
-/// Expired leases become visible interruptions; the scratch of Python bodies is removed after.
+/// Probe without taking row locks on healthy tasks. A prior generation's folder
+/// can be free while its successor is still starting up and importing history.
+async fn released_runs(tx: &mut Tx) -> Result<(Vec<Uuid>, Vec<i32>), ApiError> {
+    let active: Vec<(Uuid, Uuid, i32, String)> = sqlx::query_as(
+        "SELECT id,actor_id,generation,engine_trace#>>'{checkpoint,folder}' FROM tasks
+         WHERE state='running' AND target='server' AND lease_until>=now()
+         AND engine_session IS NOT NULL AND engine_trace#>>'{checkpoint,folder}' IS NOT NULL
+         AND engine_trace#>>'{checkpoint,generation}'=generation::text
+         AND (engine_trace->'resume'->>'count')::int<$1",
+    )
+    .bind(crate::taskexec_resume::RESTARTS)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(active
+        .into_iter()
+        .filter_map(|(id, actor, generation, expected)| {
+            let path = crate::engine_process::run_folder(actor, id)?;
+            crate::engine_process::released(&path, &expected).then_some((id, generation))
+        })
+        .unzip())
+}
+
+/// Either the worker released the current run's lock or the lease expired.
+/// Both use the same generation fence, receipts and transactional outbox.
 pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    sqlx::query("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
-        .execute(&mut *tx).await?;
+    let (released, generations) = released_runs(&mut tx).await?;
     // A run with tools whose worker died continues in its engine session and folder: the next
     // generation is queued like the answer to a request is. It is held after three restarts in a
     // row (`crate::taskexec_resume::RESTARTS`); a run that cannot continue is interrupted below.
-    let continuing: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as("SELECT id,actor_id,data_owner::text,(engine_trace->'resume'->>'count')::int FROM tasks
-      WHERE state='running' AND lease_until<now() AND (engine_trace->'resume'->>'count')::int<$1 FOR UPDATE")
-        .bind(crate::taskexec_resume::RESTARTS).fetch_all(&mut *tx).await?;
+    let continuing: Vec<(Uuid, Uuid, String, i32)> = sqlx::query_as(
+        "SELECT id,actor_id,data_owner::text,(engine_trace->'resume'->>'count')::int FROM tasks
+      WHERE state='running' AND (lease_until<now() OR (id,generation) IN
+         (SELECT * FROM unnest($2::uuid[], $3::int[])))
+      AND (engine_trace->'resume'->>'count')::int<$1 FOR UPDATE",
+    )
+    .bind(crate::taskexec_resume::RESTARTS)
+    .bind(released)
+    .bind(generations)
+    .fetch_all(&mut *tx)
+    .await?;
     for (id, actor, owner, count) in continuing {
         if !crate::engine_process::run_folder(actor, id).is_some_and(|folder| folder.is_dir()) {
             continue;
@@ -367,8 +394,9 @@ async fn housekeeping(db: &Database) -> Result<(), ApiError> {
 /// The kinds of event that only say that something happened: once the routines that wait for them have seen them,
 /// nothing reads them again. Every other kind is read later (the history of a file or a run, the device sync of files
 /// and memory, the trail of a project) and stays.
-const PASSING: [&str; 8] = [
+const PASSING: [&str; 9] = [
     "chat.message",
+    "meeting.ended",
     "chat.changed",
     "mail.received",
     "inbox.changed",
@@ -391,7 +419,7 @@ async fn forget_events(db: &Database, after: i64) -> Result<(i64, i64), ApiError
           AND (SELECT n.id FROM events n WHERE n.data_owner=e.data_owner ORDER BY n.id DESC LIMIT 1)>e.id
           AND NOT EXISTS(SELECT 1 FROM routines r WHERE r.enabled AND r.ended IS NULL AND r.last_event<e.id
             AND (r.trigger=e.kind OR r.only_new AND r.trigger IN ('interval','schedule') AND e.kind=ANY($4))
-            AND (e.kind<>'chat.message' OR e.payload->>'routine'=r.id::text)
+            AND (e.kind NOT IN ('chat.message','meeting.ended') OR e.payload->>'routine'=r.id::text)
             AND (r.user_id=e.owner_user_id OR e.owner_project_id IS NOT NULL AND lumen_data_actor_role(e.data_owner,r.user_id) IS NOT NULL))
           RETURNING 1)
         SELECT CASE WHEN count(*)=$2 AND bool_or(old) THEN max(id) ELSE 0 END,(SELECT count(*) FROM gone) FROM page")
@@ -829,42 +857,6 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .await
                 .map_err(failed)?;
             json!({"ran": "native"})
-        }
-        // taskexec: the queue body `lumen.memory.learn` without its queue job.
-        #[cfg(debug_assertions)]
-        step if step.starts_with("learn-job:") => {
-            let mut parts = step[10..].split(':');
-            let task = parts
-                .next()
-                .and_then(|v| Uuid::parse_str(v).ok())
-                .ok_or("Invalid task step")?;
-            let generation = parts
-                .next()
-                .and_then(|v| v.parse().ok())
-                .ok_or("Invalid task step")?;
-            crate::taskexec_learning::job(db, task, generation, ())
-                .await
-                .map_err(failed)?;
-            json!({"ran": "native"})
-        }
-        // taskexec: the learning pass of one completed task, as its task body starts it.
-        #[cfg(debug_assertions)]
-        step if step.starts_with("learn:") => {
-            let task = Uuid::parse_str(&step[6..]).map_err(|_| "Invalid task step")?;
-            let mut tx = db
-                .worker_transaction()
-                .await
-                .map_err(ApiError::from)
-                .map_err(failed)?;
-            let row: Option<sqlx::types::Json<Value>> =
-                sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
-                    .bind(task)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            drop(tx);
-            let row = row.ok_or("Unknown task")?.0;
-            let learned = crate::taskexec_learning::learn(db, &row).await;
-            json!({"learned": learned.map_err(failed).is_ok()})
         }
         "photos" => json!({"created": photo_tick(db).await.map_err(failed)?}),
         step if step.starts_with("events:") => {

@@ -286,29 +286,24 @@ impl Guard for Speaker<'_> {
     }
 }
 
-/// Short-lived audio in a private folder, never a stored file or a model prompt.
-pub(crate) async fn dictate(
-    State(db): State<Database>,
+/// Speech recognitions of this process take turns in the order their recordings arrived, dictations and what is
+/// said in meetings alike; the worker's recordings are not waited for. A dropped request leaves the line.
+// one recognizer per API process, which is what its memory limit holds (1 GiB in Compose);
+// a second place once the waiting is felt.
+pub(crate) static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The WAV of a request of at most `seconds` of speech as `audio.wav` in a private folder that goes with its value.
+pub(crate) async fn recording(
     request: Request,
-) -> Result<Json<Value>, ApiError> {
+    seconds: usize,
+    too_long: &'static str,
+) -> Result<tempfile::TempDir, ApiError> {
     const FAILED: ApiError = ApiError(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Das Diktat konnte nicht erkannt werden. Bitte erneut versuchen.",
+        "Die Aufnahme konnte nicht gelesen werden. Bitte erneut versuchen.",
     );
-    let headers = request.headers().clone();
-    let speaker = Speaker {
-        db: &db,
-        headers: &headers,
-        ended: Default::default(),
-    };
-    speaker.current().await?;
-    if !media_catalog::speech_ready() {
-        return Err(ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Die lokale Spracherkennung ist noch nicht eingerichtet.",
-        ));
-    }
-    let kind = headers
+    let kind = request
+        .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
@@ -335,11 +330,8 @@ pub(crate) async fn dictate(
         while let Some(block) = body.next().await {
             let block = block.map_err(|_| FAILED)?;
             size += block.len();
-            if size > 16000 * 2 * 90 + 4096 {
-                return Err(ApiError(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "Ein Diktat darf höchstens 90 Sekunden dauern.",
-                ));
+            if size > 16000 * 2 * seconds + 4096 {
+                return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, too_long));
             }
             file.write_all(&block).await.map_err(|_| FAILED)?;
         }
@@ -353,16 +345,37 @@ pub(crate) async fn dictate(
                 "Die Aufnahme wurde nicht rechtzeitig übertragen.",
             )
         })??;
+    Ok(folder)
+}
+
+/// Short-lived audio in a private folder, never a stored file or a model prompt.
+pub(crate) async fn dictate(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    const FAILED: ApiError = ApiError(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Das Diktat konnte nicht erkannt werden. Bitte erneut versuchen.",
+    );
+    let headers = request.headers().clone();
+    let speaker = Speaker {
+        db: &db,
+        headers: &headers,
+        ended: Default::default(),
+    };
+    speaker.current().await?;
+    if !media_catalog::speech_ready() {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die lokale Spracherkennung ist noch nicht eingerichtet.",
+        ));
+    }
+    let folder = recording(request, 90, "Ein Diktat darf höchstens 90 Sekunden dauern.").await?;
     let bounds = crate::taskexec_audio::Recognition {
         seconds: 90,
         timeout: 120,
         timestamps: false,
     };
-    // Dictations take turns in the order their recordings arrived; the worker's recordings are not waited
-    // for. A dropped request leaves the line.
-    // one recognizer per API process, which is what its memory limit holds (1 GiB in Compose);
-    // a second place once the waiting is felt.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _turn = TURN.lock().await;
     // A dropped request drops this future: the recognizer ends with it, then its folder.
     let text = crate::taskexec_audio::recognize(folder.path(), "auto", &speaker, bounds)

@@ -1,67 +1,17 @@
-"""Payload contract of the native engine orchestration (`rust/src/taskexec_engine.rs`).
-
-The Rust unit tests build the same payloads from `tests/fixtures/taskexec/payloads.json` and
-compare them with the values captured here from the Python body. While `server/engine.py` still
-serves `lumen.execute`, this file proves the capture is current; `LUMEN_TASKEXEC_CAPTURE=1`
-rewrites the captured files after an intended contract change.
-"""
-from contextlib import contextmanager
-from datetime import datetime, timezone
+"""Request shapes checked in full by the Rust payload contract test."""
 import json
-import os
 from pathlib import Path
-from uuid import UUID
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
-CONTRACT = ROOT / "server/engine_contract.json"
-PAYLOADS = ROOT / "tests/fixtures/taskexec/payloads.json"
-ACTIVITY = ROOT / "tests/fixtures/taskexec/activity.json"
-MESSAGES = [
-    {"info": {"role": "user", "id": "u"}, "parts": [{"type": "tool", "id": "x", "tool": "skill", "state": {"status": "completed"}}]},
-    {"info": {"role": "assistant", "id": "msg_\u00e4", "tokens": {"input": 3, "output": 1}}, "parts": [
-        {"type": "text", "text": "private"},
-        {"type": "tool", "id": "p1", "tool": "skill", "state": {"status": "completed", "input": {"name": "lumen-notes"}}},
-        {"type": "tool", "callID": "c2", "tool": "m_0123456789ab_search.items", "state": {"status": "running"}},
-        {"type": "tool", "id": "p3", "tool": "lumen_notes_read", "state": {"status": "completed"}},
-        {"type": "tool", "id": "p4", "tool": "m_0123456789AB_upper", "state": {"status": "error"}},
-        {"type": "tool", "id": "p1", "tool": "skill", "state": {"status": "unknown"}}]},
-    {"info": {"role": "assistant"}, "parts": [{"type": "tool", "tool": "skill", "state": {"status": "pending"}}]},
-]
-NOW = datetime(2026, 11, 13, 9, 30, 15, 250000, tzinfo=timezone.utc)
-STYLE = {"preset": "companion", "name": "  Miél​ ", "user_name": "Åsa 東", "address": "sie", "humor": "none"}
-CASES = [
-    dict(name="plain", task=dict(prompt="Fasse zusammen."), context="Quelle A"),
-    dict(name="persona", task=dict(prompt="Hallo", persona_choice="kate"), context="", profile=STYLE),
-    dict(name="stored-style", task=dict(prompt="Hallo", model="other/model-x"), context="K", profile=STYLE),
-    dict(name="native", task=dict(prompt="Suche die Datei."), context="Kontext", native=dict(learning=False, remote_mcp={})),
-    dict(name="native-remote-routine", task=dict(prompt="Prüfe.", routine_id="r"), context="",
-         native=dict(learning=False, remote_mcp={"m_0123456789ab": {}})),
-    dict(name="learning", task=dict(prompt="Load the skill.", _memory_learning=True), context="",
-         native=dict(learning=True, remote_mcp={}), profile=STYLE),
-    dict(name="schema_free", task=dict(prompt="Extrahiere.", routine_id="r"), context="Text"),
-    dict(name="routine", task=dict(prompt="Prüfe Fristen.", routine_id="r"), context="Quelle"),
-]
+PAYLOADS = Path(__file__).parent / "fixtures/taskexec/payloads.json"
 
 
-
-
-
-
-
-
-
-
-
-
-@pytest.mark.parametrize("name", ["plain", "native", "learning", "routine", "schema_free"])
+@pytest.mark.parametrize("name", ["plain", "native", "routine", "schema_free", "explicit-memory"])
 def test_capture_covers_each_run_shape(name):
-    assert name in {row["name"] for row in json.loads(PAYLOADS.read_text())}
-
-
-# Restored after the R26 cleanup: these tests exercise the native owner.
-
-
-
-
+    row, = [item for item in json.loads(PAYLOADS.read_text()) if item["name"] == name]
+    assert row["payload"]["parts"][-1] == {"type": "text", "text": row["task"]["prompt"]}
+    if name == "explicit-memory":
+        assert row["payload"]["agent"] == "lumen-native"
+        assert row["payload"]["model"] == {"providerID": "fixture", "modelID": "organization/model"}
+        assert "This person allows learning" not in row["payload"]["system"]

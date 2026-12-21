@@ -158,10 +158,16 @@ pub(crate) async fn start(
     ))
 }
 
+/// The recovery codes are handed out once, in the answer: with no caller to receive them the second factor stays
+/// off and no code is made (`telemetry::with_the_page`).
 pub(crate) async fn activate(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Response, ApiError> {
+    crate::telemetry::with_the_page(activate_run(db, request)).await
+}
+
+async fn activate_run(db: Database, request: Request) -> Result<Response, ApiError> {
     let (headers, peer) = (request.headers().clone(), peer(&request));
     let (id, _) = browser(&db, &headers, &Method::POST).await?;
     let body = object(request, false).await?;

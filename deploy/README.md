@@ -47,7 +47,7 @@ keinen zweiten ungeschützten API-Eingang veröffentlichen.
 4. Weitere Benutzer einladen. Persönliche Inhalte bleiben kontogebunden; Materialien werden gezielt über Projekte und ihre Zugriffsrechte geteilt.
 5. Geräte koppeln und eine Sicherung/Restore-Probe mit Testdaten durchführen.
 
-Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich mit `LUMEN_PROVIDER_ORIGINS` freigeben (kommagetrennte reine HTTPS-Ursprünge). Keine lokalen Metadaten-/Adminadressen freigeben.
+Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich freigeben: mit `LUMEN_PROVIDER_ORIGINS` (kommagetrennte reine Ursprünge, `https://…`, für ein lokales Modell im eigenen Netz auch `http://10.0.0.5:11434`) oder in der Serververwaltung unter Einstellungen → KI und Modelle → Erweitert. Eine `http://`-Adresse wird dort nur nach einem ausdrücklichen Hinweis auf die fehlende Verschlüsselung freigegeben; Loopback-, Link-Local- und Multicast-Adressen bleiben gesperrt. Keine lokalen Metadaten-/Adminadressen freigeben.
 
 ## Update-Verwaltung
 

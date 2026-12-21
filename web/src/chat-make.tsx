@@ -8,12 +8,12 @@ import { cardTitle, openPage, type Card } from "./chat-links";
 import type { InboxAccount } from "./inbox-accounts";
 import { tr } from "./i18n";
 
-export function Modal({ title, close, action, children, dismissible = true }: { title: string; close: () => void; action?: ReactNode; children: ReactNode; dismissible?: boolean }) {
+export function Modal({ title, close, action, children, dismissible = true, done }: { title: string; close: () => void; action?: ReactNode; children: ReactNode; dismissible?: boolean; done?: string }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} className="ch-dialog" aria-labelledby="ch-dialog-title" onClose={close} onCancel={event => { if (!dismissible) event.preventDefault(); }}>
     <h2 id="ch-dialog-title">{title}</h2>{children}
-    <div className="ch-actions">{action}<button type="button" className="secondary" disabled={!dismissible} onClick={event => event.currentTarget.closest("dialog")?.close()}>{tr("Abbrechen")}</button></div>
+    <div className="ch-actions">{action}<button type="button" className="secondary" disabled={!dismissible} onClick={event => event.currentTarget.closest("dialog")?.close()}>{done ?? tr("Abbrechen")}</button></div>
   </dialog>;
 }
 
@@ -122,7 +122,7 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
         thing = { kind: "household", id: saved.current.household! }; app = "Geräte & Verträge";
       } else if (choice === "bookmark") {
         saved.current.bookmark ??= (await api<{ tiles: { id: string }[] }>("/bookmarks", { tiles: [{ url: address, name: title.slice(0, 80) }] })).tiles[0].id;
-        thing = { kind: "bookmark", id: saved.current.bookmark! }; app = "Bookmarks";
+        thing = { kind: "bookmark", id: saved.current.bookmark! }; app = "Lesezeichen";
       } else if (choice === "event") {
         const start = String(data.get("start"));
         const end = calendarInput(new Date(+new Date(start) + Number(data.get("minutes")) * 60000).toISOString());
@@ -151,7 +151,7 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
     : choice === "mail_draft" ? tr(accounts?.length === 0 ? "Verbinde zuerst ein Mailkonto in Inbox." : "Der Nachrichtentext wird als Entwurf ohne Empfänger gespeichert.")
     : choice === "code" ? tr("Der Nachrichtentext wird als Auftrag im neuen Code-Projekt gespeichert.")
     : choice === "household" ? tr("Entsteht in Geräte & Verträge. Nur du siehst es.")
-    : choice === "bookmark" ? say("Entsteht als deine Kachel in Bookmarks für {0}.", address ?? "")
+    : choice === "bookmark" ? say("Entsteht als dein Lesezeichen auf deiner Startseite für {0}.", address ?? "")
     : choice === "reference" ? say("Wird Material im Projekt {0}. Keine Kopie, niemand bekommt dadurch neue Rechte.", owner?.title ?? "")
     : calendars && !calendars.length ? tr("Es gibt keinen Kalender, in den du schreiben darfst. Lege in Kalender einen an.")
     : say("Entsteht im Kalender „{0}“. Wer den Kalender sieht, sieht den Termin.", calendars?.find(row => row.id === calendar)?.title ?? "");
@@ -163,14 +163,14 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
         <option value="task">{tr("Aufgabe")}</option>
         <option value="event">{tr("Termin")}</option>
         <option value="note">{tr("Notiz")}</option>
-        <option value="memory">{tr("Erinnerung")}</option>
+        <option value="memory">{tr("Gedächtnis")}</option>
         <option value="contact">{tr("Kontakt")}</option>
         <option value="mail_draft">{tr("Mail-Entwurf")}</option>
         <option value="vault">{tr("Tresor-Eintrag")}</option>
         <option value="incident">{tr("Störfall")}</option>
         <option value="code">{tr("Code-Projekt")}</option>
         <option value="household">{tr("Eintrag in Geräte & Verträge")}</option>
-        {address && <option value="bookmark">{tr("Kachel")}</option>}
+        {address && <option value="bookmark">{tr("Lesezeichen auf der Startseite")}</option>}
         {owner && things.length > 0 && <option value="reference">{tr("Projektbezug")}</option>}
       </select></label>
       {choice === "reference" ? <label className="ch-field">{tr("Anhang")}<select name="thing">

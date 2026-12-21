@@ -23,3 +23,6 @@
   .answer-cards .answer-table td { display: block; padding: 3px 0; border: 0; text-align: start !important; }
   .answer-cards .answer-table td::before { content: attr(data-label) " · "; color: var(--muted); font-size: 13px; }
 }
+/* A source of an answer: a small numbered mark that opens the message. */
+.answer .answer-source { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; margin: 0 2px; padding: 0 4px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); font-size: 11px; line-height: 1; text-decoration: none; vertical-align: text-top; }
+.answer .answer-source:hover, .answer .answer-source:focus-visible { border-color: var(--accent); }

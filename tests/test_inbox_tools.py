@@ -44,16 +44,19 @@ def test_normal_tools_search_thread_labels_and_exact_reply(imap_server, monkeypa
     assert 'favorite' not in str(tools.TOOLS['lumen_inbox_organize']['inputSchema'])
     args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=['Angebot']))
     changed = tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
+    # The run has read mail: the change waits for her permission.
+    assert changed['done'] is False
+    assert client.post(f"/api/acts/{changed['act']}/decision", json=dict(allow=True)).json()['state'] == 'done'
+    changed = client.get(f'/api/inbox/messages/{reference}/reference').json()
     assert changed['labels'] == ['Angebot']
     assert changed['wait_for_reply'] and changed['followup_at'] == original['followup_at']
     labels = invoke(task, 'lumen_inbox_labels', dict(account_id=cfg['id']))
     assert labels['items'] == [dict(name='Angebot', count=1)]
     selected = invoke(task, 'lumen_inbox_organized', dict(view='label', label='Angebot'))
     assert str(selected['items'][0]['reference_id']) == str(reference)
-    with pytest.raises(HTTPException) as stale:
-        args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=[]))
-        tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
-    assert stale.value.status_code == 409
+    args = dict(message_id=reference, changes=dict(revision=row['reference_revision'], labels=[]))
+    stale = tools.invoke(task, 'lumen_inbox_organize', args, receipt(task, 'lumen_inbox_organize', args))
+    assert client.post(f"/api/acts/{stale['act']}/decision", json=dict(allow=True)).json()['state'] == 'failed'
     arguments = dict(account_id=cfg['id'], recipients=['sender@example.test'],
         cc=['cc@example.test'], bcc=['bcc@example.test'], source_id=reference, subject='Re: Nachricht', body='Noch nicht gesendet')
     draft = tools.invoke(task, 'lumen_inbox_draft', arguments, receipt(task, 'lumen_inbox_draft', arguments))

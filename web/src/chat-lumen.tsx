@@ -1,17 +1,30 @@
 // "@Lumen" in a chat: the text of the task her page makes of her words, and how her own runs show among the messages.
 // A run is an ordinary task; nobody else is shown it.
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { api, stateLabel } from "./api";
 import { Answer } from "./answer";
 import { openPage } from "./chat-links";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
 import { ToolApprovals } from "./tool-approval";
+import { TaskSteps } from "./task-steps";
+import { isDesktopPresentation } from "./app-routes";
 import "./conversations.css";
 
+export type Marked = { chat: string; message: string };
 export type Run = {
-  task: string; key: string; message: string | null; created: string; state: string; waits_for_part?: boolean;
-  error?: string | null; result?: string | null; question?: string | null; sent?: boolean;
+  task: string; key: string; message: string | null; /** The number of the message the question was about („Mach das“). */ about?: number | null; created: string; state: string; waits_for_part?: boolean;
+  error?: string | null; result?: string | null; question?: string | null; sent?: boolean; steps?: number; waiting?: number;
+  /** Lumen continued its own answer after her yes (`wake::allowed`): the turn has no question of hers. */
+  woken?: boolean;
+  /** The messages the yes of this run marked and that still carry that mark, each with its chat: not always the one
+      the question stands in. */
+  marked?: Marked[] | null;
+  /** The cards of this run that wait for her yes (their question) or that her yes carried out (a message sent, messages marked,
+      a guest let in): `effect.line` says what was done; `effect.marked` are the messages it marked, `sent` the message it sent while it
+      stands: the ways back. Missing in a session that cannot read her conversations. */
+  cards?: { id: string; state: "proposed" | "done" | "undone"; created: string; title: string | null; sent?: { chat: string; message: string } | null;
+    effect: { line?: { what: string; subject: string }; marked?: string[] } | null }[] | null;
 };
 
 export const asksLumen = (text: string) => /(?<![\p{L}\p{N}_])@lumen(?![\p{L}\p{N}_-])/iu.test(text);
@@ -19,10 +32,12 @@ const fill = (text: string, ...values: string[]) => tr(text).replace(/\{(\d)\}/g
 const where = /\n\n\([^\n]*\)$/;
 
 /** The text of the task: her words, and under them, for her to see and Lumen to use, from where she asked. */
-export function lumenPrompt(words: string, title: string, chat: string, alone: boolean, quoted?: number) {
+export function lumenPrompt(words: string, title: string, chat: string, alone: boolean, quoted?: number, since?: number, meeting?: string) {
   const from = [
     fill("Gefragt im Chat „{0}“ (Chat-Kennung {1}).", title, chat),
     quoted ? fill("Es geht um Nachricht Nummer {0}.", String(quoted)) : "",
+    since ? fill("Neu sind für mich die Nachrichten ab Nummer {0}.", String(since)) : "",
+    meeting === undefined ? "" : fill("Gemeint ist die laufende Besprechung dieses Chats{0}. Ihre Mitschrift sind die gesprochenen Zeilen (spoken) des Chats seit ihrem Beginn.", meeting ? fill(" (begonnen {0})", meeting) : ""),
     tr(alone ? "Die Antwort sehe nur ich." : "Alle dort sehen die Frage. Schick die Antwort als Nachricht in diesen Chat."),
   ];
   return `${words}\n\n(${from.filter(Boolean).join(" ")})`;
@@ -34,12 +49,14 @@ export const active = (run: Run) => !["completed", "failed", "cancelled", "inter
 /** Its answer stands in the chat as a message: the box has nothing more to say. */
 export const settled = (run: Run) => !!run.message && run.state === "completed" && !!run.sent;
 
-export function LumenRun({ run, newest, take, changed, failed }: {
-  run: Run; newest: boolean; take?: (words: string) => void; changed?: () => void; failed?: (error: unknown) => void;
+/** `turn`: one turn of the conversation in the panel; otherwise the folding box among the messages. */
+export function LumenRun({ run, newest, turn, take, unmark, changed, failed }: {
+  run: Run; newest: boolean; turn?: boolean; take?: (words: string) => void; unmark?: (marked: Marked[]) => void;
+  changed?: () => void; failed?: (error: unknown) => void;
 }) {
   const asks = run.state === "waiting_approval" && !run.waits_for_part;
   const question = run.question?.replace(where, "");
-  const box = useRef<HTMLDetailsElement>(null);
+  const box = useRef<HTMLElement>(null);
   // What it holds arrives after it (the question for her Yes, the answer): whoever was at the end sees it come.
   useEffect(() => {
     const element = box.current;
@@ -53,18 +70,27 @@ export function LumenRun({ run, newest, take, changed, failed }: {
     watch.observe(element);
     return () => watch.disconnect();
   }, [newest]);
-  // Older ones that are done fold away.
-  return <details ref={box} className="ch-lumen" open={newest || active(run)}>
-    <summary><LumenHalo active={works(run)} size={20} /><b>Lumen</b>{question && <span className="ch-lumenq">{question}</span>}<small>{tr("Das siehst nur du")}</small></summary>
+  const body = <>
     {question && <p className="ch-asked">{question}</p>}
+    {run.woken && <p className="muted">{tr("Automatisch fortgesetzt")}</p>}
     {works(run) && <p role="status">{tr("Lumen arbeitet …")}</p>}
-    {asks && <ToolApprovals task={run.task} writable />}
     {run.result && <Answer text={run.result} headings={3} />}
-    {!works(run) && !asks && !run.result && <p role="status">{tr(run.error || stateLabel(run))}</p>}
+    {run.marked && unmark && <p className="ch-marked">{tr("Markiert.")} <button type="button" className="secondary" onClick={() => unmark(run.marked!)}>{tr("Zurücknehmen")}</button></p>}
+    {run.steps ? <TaskSteps task={run.task} state={run.waits_for_part ? "running" : run.state} waiting={run.waiting}>{asks && <ToolApprovals task={run.task} writable />}</TaskSteps>
+      : asks && <ToolApprovals task={run.task} writable />}
+    {/* A device with the right "chat" alone cannot read the steps: it learns only that some wait for her yes. */}
+    {!run.steps && !!run.waiting && <p role="status">{tr("Wartet auf dein Ja im Browser oder am Handy")}</p>}
+    {!works(run) && !asks && !run.result && !run.steps && !run.waiting && <p role="status">{tr(run.error || stateLabel(run))}</p>}
     {run.task && <div className="ch-lumenacts">
       {active(run) && <button type="button" className="ch-quiet" onClick={() => void api(`/tasks/${run.task}/cancel`, {}).then(changed, failed)}>{tr("Stoppen")}</button>}
       {run.result && take && <button type="button" className="secondary" onClick={() => take(run.result!)}>{tr("Übernehmen")}</button>}
-      <button type="button" className="ch-quiet" onClick={() => openPage("conversations", { kind: "conversation", id: run.task })}>{tr("Gespräch öffnen")}</button>
+      {!isDesktopPresentation() && <button type="button" className="ch-quiet" onClick={() => openPage("conversations", { kind: "conversation", id: run.task })}>{tr("Gespräch öffnen")}</button>}
     </div>}
+  </>;
+  if (turn) return <article ref={box} className="ch-turn">{body}</article>;
+  // Older ones that are done fold away.
+  return <details ref={box as RefObject<HTMLDetailsElement>} className="ch-lumen" open={newest || active(run)}>
+    <summary><LumenHalo active={works(run)} size={20} /><b>Lumen</b>{question && <span className="ch-lumenq">{question}</span>}<small>{tr("Das siehst nur du")}</small></summary>
+    {body}
   </details>;
 }

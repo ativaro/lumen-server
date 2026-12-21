@@ -1183,7 +1183,7 @@ Vermerk). Für diese Aufträge erzwingt der Server:
    Verbindungen bekommt er seine Systeme und keine anderen. Nur die selbst getippte Frage ist ein Lauf mit
    Zuschauer; jeder Knopf der App ist es nicht, und auch ihm bleiben die Notizen in der Sammlung der Systeme
    (`records_in` im Vertrag, `note_scope`). Das freie Lesen am Lesezugang und das Einrichten von Messwerten
-   gehen in jedem Lauf gleich, auch ohne Zuschauer und nach gelesenem Privatem (Erinnerung, Notiz) und
+   gehen in jedem Lauf gleich, auch ohne Zuschauer und nach gelesenem Privatem (Gedächtnis-Eintrag, Notiz) und
    Fremdem (Entscheidung der Person vom 09.12.2026, Restgrenzen unten). Stellt ein Mitglied die Frage,
    bekommt der Lauf nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.
 6. **Daten bleiben Daten.** Der Regeltext des Laufs (`infrastructure::instruction`) verweist auf

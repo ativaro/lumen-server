@@ -1,6 +1,6 @@
 # Gedächtnis-Werkzeuge
 
-Desktop und Server können berechtigte Erinnerungen suchen/auflisten, aktuell lesen,
+Desktop und Server können berechtigte Gedächtnis-Einträge suchen/auflisten, aktuell lesen,
 neue Einträge oder Korrekturen vorschlagen und Vergessen zur Prüfung vorlegen.
 Korrekturen verwenden dieselbe ID und die gelesene Revision; Vergessen wird erst
 in der lokalen Gedächtnis- bzw. Web-Auftragsvorschau angewendet. Werkzeuge können weder
@@ -9,7 +9,7 @@ das Gedächtnis aktivieren noch ihre eigenen Vorschläge bestätigen.
 Desktop-Projektgrenzen stammen vom Arbeitsverzeichnis des gestarteten MCP-Prozesses.
 Der frühere `directory`-Parameter ist nur noch als identischer Kompatibilitätswert
 zulässig; das Modell kann damit kein anderes Projekt auswählen. Ein Engineprozess
-für ein anderes Arbeitsverzeichnis muss dort gestartet werden. Globale Erinnerungen
+für ein anderes Arbeitsverzeichnis muss dort gestartet werden. Globale Gedächtnis-Einträge
 bleiben verfügbar. Stabile projektübergreifende Zuordnungen sind ein eigener Schritt.
 
 Server bindet Konto und internes Speicherziel an den Auftrag. Werkzeugquellen speichern zusätzlich
@@ -37,14 +37,14 @@ Modellkonfiguration ist damit für diesen Ablauf qualifiziert. Das war eine Mode
 Quellvertrag nutzt den oben beschriebenen nativen Standardpfad. Dies ist keine
 erneute Bestätigung einer installierten Version.
 
-Freigegebene Servernotizen verwenden nun denselben Unicode-/Hybrid-Suchkern wie
-Erinnerungen. Vor dem Ranking werden aktuelle Ressourcenrechte, Empfängerkreis, Löschstatus und KI-Freigabe
+Freigegebene Servernotizen verwenden nun denselben Unicode-/Hybrid-Suchkern wie die
+Gedächtnis-Einträge. Vor dem Ranking werden aktuelle Ressourcenrechte, Empfängerkreis, Löschstatus und KI-Freigabe
 gefiltert, danach Freigabe und Revision erneut geprüft. Notiz- und Gedächtnisindex
 sind getrennt; auf dem Server teilen sie den dauerhaft geladenen Suchdienst,
 am Desktop den lokalen Modellprozess. Beide Wege halten die Berechtigungsgrenzen ein. Änderungen
 oder Widerruf entfernen auch Notizvektoren. Ohne installiertes Modell bleibt die
 gemeinsame Textsuche verfügbar. Notizwerkzeuge benötigen keine zusätzliche Freigabe
-persönlicher Erinnerungen; die vorhandene explizite Notizfreigabe bleibt maßgeblich.
+persönlicher Gedächtnis-Einträge; die vorhandene explizite Notizfreigabe bleibt maßgeblich.
 
 ## Kontextquellen im Gespräch
 
@@ -60,7 +60,7 @@ am Auftrag. Native Werkzeugquellen ergänzen diese Liste aus den vorhandenen
 Werkzeugquittungen. `GET /api/tasks/{id}/sources` prüft aktuellen Zugriff,
 Freigabe und Version; vergessene/widerrufene Quellen behalten keinen zusätzlichen
 Titel-/Textcache. Die Liste beweist keine tatsächliche Verwendung in der Antwort.
-Automatischer Kontext umfasst höchstens sechs Erinnerungen und vier freigegebene
+Automatischer Kontext umfasst höchstens sechs Gedächtnis-Einträge und vier freigegebene
 Notizen, jeweils begrenzte Ausschnitte; explizite Anhänge bleiben separat.
 Änderung oder Entzug einer Kontextquelle stoppt auch die Wiederverwendung einer
 vorherigen Antwort im Folgeauftrag. Eine neue Anfrage liest den aktuellen Stand.

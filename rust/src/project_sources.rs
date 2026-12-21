@@ -515,6 +515,11 @@ pub(crate) async fn resolve(
             "SELECT d.id,jsonb_build_object('id',d.id,'title',d.subject) FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id WHERE d.id=ANY($1) AND NOT a.revoked AND d.state<>'declined'",
         ),
         (
+            "reminder",
+            "notifications",
+            "SELECT reminder_key,jsonb_build_object('id',reminder_key,'title',left(title,300),'due',snoozed_until,'done',resolved,'archived',archived) FROM notifications WHERE reminder_key=ANY($1) AND user_id=lumen_uid()",
+        ),
+        (
             "mail",
             "inbox",
             "SELECT m.id,jsonb_build_object('id',m.id,'title',coalesce(m.metadata->>'subject',''),'sender',m.metadata->>'sender') FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked WHERE m.id=ANY($1)",

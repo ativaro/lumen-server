@@ -33,6 +33,16 @@ def test_capture_interoperates_with_existing_receipt_and_keeps_one_change(rust_s
     assert owner.get('/api/files/'+str(original['id'])+'/content').content==b'Never rewrite original'
 
 
+def test_captured_material_makes_the_project_foreign_also_from_her_browser(rust_server):
+    owner,user,device,native,app,project,note=environment(('projects',))
+    with connection() as db:
+        assert db.execute('SELECT holds_foreign FROM project_collections WHERE id=%s',(project['id'],)).fetchone()['holds_foreign'] is False
+    response=owner.post('/api/project-collections/'+project['id']+'/capture',json=body(project))
+    assert response.status_code==200,response.text
+    with connection() as db:
+        assert db.execute('SELECT holds_foreign FROM project_collections WHERE id=%s',(project['id'],)).fetchone()['holds_foreign'] is True
+
+
 def test_capture_rejection_is_atomic_and_uses_current_grants(rust_server):
     owner,user,device,native,app,project,note=environment(('projects','drive'))
     original=immutable_file(uuid4(),DataOwner(user['id']),user,'Exact.txt',b'Pinned','text/plain')

@@ -20,7 +20,8 @@ from test_rust_provider import allow
 
 
 @pytest.fixture
-def peer(monkeypatch, tmp_path):
+def peer(request, monkeypatch, tmp_path):
+    scheme = getattr(request, "param", "https")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic provider")])
     now = datetime.now(timezone.utc)
@@ -74,8 +75,9 @@ def peer(monkeypatch, tmp_path):
                 pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    server.socket = ctx.wrap_socket(server.socket, server_side=True)
-    state["origin"] = f"https://127.0.0.1:{server.server_port}"
+    if scheme == "https":
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    state["origin"] = f"{scheme}://127.0.0.1:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -89,6 +91,25 @@ def peer(monkeypatch, tmp_path):
 
 def body(peer):
     return {"provider": "private-models", "base_url": peer["origin"] + "/v1", "api_key": "synthetic-provider-key"}
+
+
+@pytest.mark.parametrize("peer", ["http"], indirect=True)
+def test_native_custom_catalogue_over_an_approved_http_address(peer, rust_server):
+    owner, user = account()
+    assert peer["origin"].startswith("http://")
+    # The scheme belongs to the grant: the same host and port approved as https is no approval of http.
+    allow(user, peer["origin"].replace("http://", "https://"))
+    assert rust_server.post("/api/provider/models", headers=auth(owner), json=body(peer)).status_code == 400
+    assert peer["requests"] == []
+    allow(user, peer["origin"])
+    result = rust_server.post("/api/provider/models", headers=auth(owner), json=body(peer))
+    assert result.status_code == 200, result.text
+    assert {m["id"] for m in result.json()} == {"private-models/custom-one", "private-models/another-model"}
+    assert peer["requests"] == ["/v1/models"]
+    with connection() as db:
+        db.execute("DELETE FROM service_origins WHERE origin=%s AND purpose='provider'", (peer["origin"],))
+    assert rust_server.post("/api/provider/models", headers=auth(owner), json=body(peer)).status_code == 400
+    assert peer["requests"] == ["/v1/models"]
 
 
 def test_native_custom_catalogue_uses_tls_and_current_grant(peer, rust_server):

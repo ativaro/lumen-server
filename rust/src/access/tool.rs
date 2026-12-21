@@ -22,6 +22,21 @@ pub(crate) struct ToolCall {
     /// Whether the person watches this run (`tasks.watched`). A call outside any task is hers only from a
     /// phone: the token of any other device is held by every program on that computer.
     watched: bool,
+    /// Her yes stands for exactly this call (`step_call`): the run it belongs to has ended, and it is not held again.
+    allowed: bool,
+    /// Her yes to the plan this call asked with (`on_yes`): the call is made once more, as the tool, in her answer.
+    yes: Option<Yes>,
+    /// Whether the tool asked her again instead (`asked_again`): her answer then commits what it wrote and is refused.
+    asked_again: bool,
+}
+
+/// What a tool needs of her yes to carry out its plan (`tool_approval::reply`, `tool::carry`): the plan exactly as she was
+/// shown it, the receipt that holds it, and the sign of the card she saw where a card was asked again.
+#[derive(Clone)]
+pub(crate) struct Yes {
+    pub plan: Value,
+    pub receipt: Uuid,
+    pub renewed: Option<String>,
 }
 
 impl Database {
@@ -250,6 +265,9 @@ impl Database {
             task: None,
             generation: None,
             watched,
+            allowed: false,
+            yes: None,
+            asked_again: false,
         };
         crate::acts::offered(&mut call.request, &call.name, call.watched, None).await?;
         Ok(call)
@@ -323,36 +341,88 @@ impl Database {
         if !live {
             return Err(INACTIVE);
         }
-        // Every tool of every run writes as its run reads: what a run that has read nothing foreign writes is its own,
-        // what any other writes is foreign (`outflow::stamp`).
-        crate::outflow::stamp(&mut tx, task).await?;
         let Json(arguments) = row.try_get("arguments")?;
-        let Json(automation_origin): Json<Vec<String>> = row.try_get("automation_origin")?;
-        if automation_origin.len() > 32
-            || automation_origin
-                .iter()
-                .any(|v| v.len() != 24 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
-            return Err(crate::api::invalid());
-        }
-        let mut call = ToolCall {
-            request: RequestTransaction {
-                session,
-                transaction: tx,
-                automation_origin,
-                tool_scope: None,
-            },
-            name: tool,
+        assembled(
+            tx,
+            &row,
+            session,
+            tool,
             arguments,
             destination,
-            task: Some(task),
-            generation: Some(generation),
+            task,
+            generation,
             watched,
+            false,
+        )
+        .await
+    }
+}
+
+impl Database {
+    /// The call of a held step that she allowed (`acts_tool`): the same call as the run made, under the rights of the run it
+    /// belongs to as they stand now (`confirmation_authority`: the run may be over, its routine, device and
+    /// destination must still hold). Only a step in state `executing` opens it, so it is made once.
+    pub(crate) async fn step_call(&self, act: Uuid) -> Result<ToolCall, ApiError> {
+        let mut tx = self.transaction().await?;
+        // Only identity is resolved before RLS, never what the step says it may do.
+        let (actor, task): (Uuid, Uuid) = sqlx::query_as("SELECT user_id,task_id FROM acts WHERE id=$1 AND kind='tool' AND state='executing' AND task_id IS NOT NULL")
+            .bind(act)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(INACTIVE)?;
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM users WHERE id=$1 AND active FOR SHARE")
+                .bind(actor)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(INACTIVE)?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('lumen.user_id',$1,true)")
+            .bind(actor.to_string())
+            .execute(&mut *tx)
+            .await?;
+        let Json(step): Json<Value> =
+            sqlx::query_scalar("SELECT step FROM acts WHERE id=$1 AND user_id=lumen_uid()")
+                .bind(act)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(INACTIVE)?;
+        let tool = step["tool"].as_str().ok_or(INACTIVE)?.to_owned();
+        let generation: i32 =
+            sqlx::query_scalar("SELECT generation FROM tasks WHERE id=$1 AND actor_id=lumen_uid()")
+                .bind(task)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(INACTIVE)?;
+        let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
+            .bind(task).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
+        let mut session = Session {
+            id: actor,
+            name,
+            email: String::new(),
+            admin: false,
+            csrf: String::new(),
+            device: Device::Worker,
+            capabilities: vec![],
         };
-        if row.try_get::<bool, _>("shared_member")? {
-            crate::infrastructure_shares::run_reader(&mut call.request, task).await?;
-        }
-        Ok(call)
+        task_authority(&mut tx, &row, &mut session, &tool).await?;
+        let destination: String = row.try_get("destination")?;
+        // A step exists only for a call that was watched.
+        assembled(
+            tx,
+            &row,
+            session,
+            tool,
+            step["arguments"].clone(),
+            destination,
+            task,
+            generation,
+            true,
+            true,
+        )
+        .await
     }
 }
 
@@ -370,14 +440,6 @@ impl ToolCall {
                     .bind(id)
                     .fetch_one(self.request.connection())
                     .await?;
-            // A conversation others read is answered only by tools that carry nothing private.
-            if !crate::tool_contract::shared(&self.name)
-                && !crate::project_chat::readers(&mut self.request, id)
-                    .await?
-                    .allows(&self.name)
-            {
-                return Err(Error::Scope.into());
-            }
             crate::code_workflow::local_tool(db, &mut self.request, &task.0, &self.name).await?;
         }
         Ok(())
@@ -402,9 +464,57 @@ impl ToolCall {
     pub(crate) fn watched(&self) -> bool {
         self.watched
     }
+    /// Whether her yes stands for exactly this call (`Database::step_call`): it is not held again.
+    pub(crate) fn allowed(&self) -> bool {
+        self.allowed
+    }
     /// The exact task run a proposal made through this call belongs to.
     pub(crate) fn run(&self) -> Option<(Uuid, i32)> {
         self.task.zip(self.generation)
+    }
+    /// The call a receipt holds, made once more on her yes, in the transaction and the session of her answer and with the plan
+    /// she was shown (`tool::carry`). The run it belongs to still waits for this answer.
+    pub(crate) async fn on_yes(
+        mut request: RequestTransaction,
+        name: String,
+        arguments: Value,
+        (task, generation): (Uuid, i32),
+        yes: Yes,
+    ) -> Result<ToolCall, ApiError> {
+        let (destination, watched): (String, bool) = sqlx::query_as(
+            "SELECT data_owner::text,watched FROM tasks WHERE id=$1 AND actor_id=lumen_uid()",
+        )
+        .bind(task)
+        .fetch_optional(request.connection())
+        .await?
+        .ok_or(INACTIVE)?;
+        Ok(ToolCall {
+            request,
+            name,
+            arguments,
+            destination,
+            task: Some(task),
+            generation: Some(generation),
+            watched,
+            allowed: true,
+            yes: Some(yes),
+            asked_again: false,
+        })
+    }
+    /// Her yes to the plan this call was made for, if it is made on her yes.
+    pub(crate) fn yes(&self) -> Option<&Yes> {
+        self.yes.as_ref()
+    }
+    /// The tool asked her again instead of carrying out her yes (`tool_approval::ask_again`).
+    pub(crate) fn asked_again(&mut self) {
+        self.asked_again = true;
+    }
+    pub(crate) fn was_asked_again(&self) -> bool {
+        self.asked_again
+    }
+    /// What the call worked in: the transaction of her answer, once the tool is through.
+    pub(crate) fn into_request(self) -> RequestTransaction {
+        self.request
     }
     pub(crate) async fn document_attachment(
         &mut self,
@@ -456,7 +566,8 @@ impl ToolCall {
         Ok(result)
     }
     pub(crate) async fn finish(mut self) -> Result<(), ApiError> {
-        if let Some(task) = self.task {
+        // The run of an allowed step is over: its lease is no part of her yes.
+        if let Some(task) = self.task.filter(|_| !self.allowed) {
             let live: bool =
                 sqlx::query_scalar("SELECT lease_until>clock_timestamp() FROM tasks WHERE id=$1")
                     .bind(task)
@@ -515,12 +626,11 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         "lumen_about" => ("tasks", false, &["tasks"]),
         "lumen_news_since" => ("tasks", true, &["tasks"]),
         "lumen_bookmarks_read" | "lumen_bookmarks_save" => ("tasks", true, &["tasks"]),
-        // Chat is a page of the browser (`chat::begin`): no device has this grant yet.
-        "lumen_chat_read" | "lumen_chat_write" => ("chat", true, &[]),
-        "lumen_act" => ("tasks", true, &["tasks"]),
-        "lumen_house_read" | "lumen_service_read" | "lumen_service_propose" => {
-            ("services", true, &["services"])
-        }
+        "lumen_chat_read" | "lumen_chat_write" => ("chat", true, &["chat"]),
+        "lumen_house_read"
+        | "lumen_house_call"
+        | "lumen_service_read"
+        | "lumen_service_propose" => ("services", true, &["services"]),
         "lumen_backups_status" => ("backup", true, &[]),
         "lumen_devices_list" | "lumen_desktop_wake" => ("desktop", true, &["device_control"]),
         "lumen_web_search"
@@ -632,6 +742,64 @@ fn specification(tool: &str) -> Result<(&'static str, bool, &'static [&'static s
         | "lumen_infrastructure_propose" => ("services", true, &["services"]),
         _ => return Err(crate::api::invalid()),
     })
+}
+
+/// What every call of a tool ends with, whoever made it (the run: `tool_call`, her yes to a held step: `step_call`):
+/// every tool of every run writes as its run reads (what a run that has read nothing foreign writes is its own, what
+/// any other writes is foreign: `outflow::stamp`), the run's automation origin, and the readers of the place.
+#[allow(clippy::too_many_arguments)]
+async fn assembled(
+    mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    row: &sqlx::postgres::PgRow,
+    session: Session,
+    name: String,
+    arguments: Value,
+    destination: String,
+    task: Uuid,
+    generation: i32,
+    watched: bool,
+    allowed: bool,
+) -> Result<ToolCall, ApiError> {
+    crate::outflow::stamp(&mut tx, task).await?;
+    let Json(automation_origin): Json<Vec<String>> = row.try_get("automation_origin")?;
+    if automation_origin.len() > 32
+        || automation_origin
+            .iter()
+            .any(|v| v.len() != 24 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(crate::api::invalid());
+    }
+    let mut call = ToolCall {
+        request: RequestTransaction {
+            session,
+            transaction: tx,
+            automation_origin,
+            tool_scope: None,
+        },
+        name,
+        arguments,
+        destination,
+        task: Some(task),
+        generation: Some(generation),
+        watched,
+        allowed,
+        yes: None,
+        asked_again: false,
+    };
+    if row.try_get::<bool, _>("shared_member")? {
+        crate::infrastructure_shares::run_reader(&mut call.request, task).await?;
+    }
+    // Where others read, every call of a run is asked here, whatever executes it.
+    if !crate::project_chat::readers(&mut call.request, task)
+        .await?
+        .allows(&call.name)
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Hier lesen andere mit (Projekt oder Chat). Was Persönliches der Person liest oder ändert, gibt es hier nicht; sie kann dich mit „Nur ich“ fragen.",
+        ));
+    }
+    Ok(call)
 }
 
 /// What a task run must still hold to use `tool`: an open routine (that of its root: a subtask holds what its run

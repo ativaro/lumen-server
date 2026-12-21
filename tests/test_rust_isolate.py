@@ -130,6 +130,22 @@ denied(lambda: socket.create_connection(('127.0.0.1', foreign), timeout=1))
 ''', *ports, root=tmp_path))
 
 
+def test_engine_scope_reaches_the_one_port_of_an_approved_own_provider_only_when_it_says_so(tmp_path):
+    """`provider_port`, for an address such as http://10.0.0.5:11434: the sandbox names ports, not hosts."""
+    with socket.socket() as provider, socket.socket() as foreign:
+        for listener in (provider, foreign):
+            listener.bind(("127.0.0.1", 0)); listener.listen()
+        ports = [s.getsockname()[1] for s in (provider, foreign)]
+        passed(run("rust", dict(port=19283, provider_port=ports[0]), '''
+provider, foreign = map(int, sys.argv[1:])
+socket.create_connection(('127.0.0.1', provider), timeout=1).close()
+denied(lambda: socket.create_connection(('127.0.0.1', foreign), timeout=1))
+''', *ports, root=tmp_path))
+        passed(run("rust", dict(port=19283), '''
+denied(lambda: socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=1))
+''', ports[0], root=tmp_path))
+
+
 def test_only_a_scope_that_says_so_also_gets_packet_pairs(tmp_path):
     own = tmp_path / "own"; own.mkdir()
     passed(run("rust", dict(port=19283, native_pipes=True, packet_pairs=True), '''

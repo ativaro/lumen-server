@@ -1,7 +1,7 @@
 //! The original transfer and current grant must agree before I/O.
 use super::{Transfer, principal};
 use crate::{
-    access::{Device, RequestTransaction},
+    access::{Device, RequestTransaction, Session},
     api::ApiError,
     file_upload::{filename, fingerprint_fields, is_photo, mobile_lock, photo_mime},
 };
@@ -33,6 +33,15 @@ pub(super) fn optional_uuid(value: &Value, name: &str) -> Result<Option<Uuid>, A
     string(value, name)?.parse().map(Some).map_err(|_| CHANGED)
 }
 
+/// A phone or a chat window with the right "chat" but not "drive": it may add the attachment of a message, a new file
+/// in the person's own Drive, and nothing else. `check` holds that limit for every part of a transfer.
+pub(crate) fn attaching(session: &Session) -> bool {
+    let has = |right: &str| session.capabilities.iter().any(|value| value == right);
+    matches!(session.device, Device::Mobile(_) | Device::Desktop { .. })
+        && !has("drive")
+        && has("chat")
+}
+
 async fn mobile_authority(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
     let csrf = tx.session.csrf.clone();
     sqlx::query("SELECT lumen_lock_mobile_upload($1,$2)")
@@ -45,6 +54,10 @@ async fn mobile_authority(tx: &mut RequestTransaction, id: Uuid) -> Result<(), A
 }
 
 pub(super) async fn lock_area(tx: &mut RequestTransaction, photo: bool) -> Result<(), ApiError> {
+    // The grant of an attachment is locked with its transfer (`mobile_authority`, `lumen_drive_migration_upload`).
+    if attaching(&tx.session) {
+        return Ok(());
+    }
     if let Device::Desktop { id, ref app } = tx.session.device {
         if app != "code" {
             return Err(DENIED);
@@ -76,6 +89,10 @@ pub(crate) async fn check(
     let folder = optional_uuid(meta, "folder")?;
     let replaces = optional_uuid(meta, "replaces")?;
     let request = Uuid::parse_str(string(meta, "request_id")?).map_err(|_| CHANGED)?;
+    let attaching = attaching(&tx.session);
+    if attaching && (folder.is_some() || replaces.is_some()) {
+        return Err(DENIED);
+    }
     let expected = Uuid::new_v5(
         &principal(&tx.session),
         format!("{}:{request}", transfer.owner.key()).as_bytes(),
@@ -209,7 +226,7 @@ pub(crate) async fn check(
     {
         return Err(ApiError(StatusCode::NOT_FOUND, "Ordner nicht gefunden."));
     }
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if matches!(tx.session.device, Device::Mobile(_)) && !attaching {
         let photo = is_photo(tx, &transfer.owner, saved_folder).await?;
         mobile_lock(tx, photo).await?;
     }

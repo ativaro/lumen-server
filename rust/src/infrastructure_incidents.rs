@@ -267,14 +267,8 @@ pub(crate) async fn wake(db: &Database) -> Result<(), ApiError> {
             Mode::Immediate,
         )
         .await?;
-        // The quiet hours do not hold it back: out at once.
-        sqlx::query("UPDATE notifications SET push_pending=true,push_after=visible_after,push_mode='immediate' WHERE id=$1")
-            .bind(notice)
-            .execute(tx.connection())
-            .await?;
-        sqlx::query("SELECT pg_notify('lumen_push','')")
-            .execute(tx.connection())
-            .await?;
+        // Neither the quiet hours nor a quiet time holds it back: out at once.
+        delivery::past_quiet(&mut tx, notice).await?;
         entry(
             &mut tx,
             id,

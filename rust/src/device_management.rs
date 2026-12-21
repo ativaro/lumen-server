@@ -466,7 +466,7 @@ pub(crate) async fn save_schedule(
         Value::Null if body.get("interval_minutes").is_none() => 1440,
         value => value
             .as_i64()
-            .filter(|v| (15..=525_600).contains(v))
+            .filter(|v| (1..=525_600).contains(v))
             .ok_or_else(invalid)?,
     };
     // Pydantic validated the whole body first; duplicate targets are rejected after the clock check.

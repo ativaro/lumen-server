@@ -1,7 +1,7 @@
-//! Lumen Bookmarks: a person's start page of tiles. The server asks a tile's address only while the page
-//! is open or while Lumen reads the tiles: one `GET` without a login, for whether it answers and what the
-//! page calls itself, and for a tile without a logo the image the service itself offers (`logos`). There is
-//! no timer. For the administration every tile may be asked, for every other account only one at an approved
+//! Lumen Bookmarks: a person's start page of bookmarks. The server asks a bookmark's address only while the page
+//! is open or while Lumen reads the bookmarks: one `GET` without a login, for whether it answers and what the
+//! page calls itself, and for a bookmark without a logo the image the service itself offers (`logos`). There is
+//! no timer. For the administration every bookmark may be asked, for every other account only one at an approved
 //! service target (`reach`).
 
 use crate::{
@@ -29,7 +29,7 @@ use sqlx::types::Json as SqlJson;
 use std::{cell::RefCell, cmp::Reverse, collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
-/// Tiles one call may save.
+/// Bookmarks one call may save.
 const MOST: usize = 50;
 /// How long one address may take, and how much of its page is read for the title.
 const WAIT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -41,17 +41,17 @@ const NAMED: usize = 3;
 
 const ADDRESS: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
-    "Eine Kachel braucht eine Adresse mit http oder https, ohne Benutzername und Kennwort.",
+    "Ein Lesezeichen braucht eine Adresse mit http oder https, ohne Benutzername und Kennwort.",
 );
-const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel gibt es nicht.");
-const NO_LOGO: ApiError = ApiError(StatusCode::NOT_FOUND, "Diese Kachel hat kein Logo.");
+const GONE: ApiError = ApiError(StatusCode::NOT_FOUND, "Dieses Lesezeichen gibt es nicht.");
+const NO_LOGO: ApiError = ApiError(StatusCode::NOT_FOUND, "Dieses Lesezeichen hat kein Logo.");
 const NO_SYSTEM: ApiError = ApiError(
     StatusCode::BAD_REQUEST,
     "Dieses System gibt es in deiner Infrastruktur nicht.",
 );
 const SENTENCES: ApiError = ApiError(
     StatusCode::FORBIDDEN,
-    "In einem Lauf, dem niemand zuschaut, schreibt Lumen auf Kacheln nur Sätze. Kacheln anlegen, ändern oder in den Papierkorb legen geht im Gespräch.",
+    "In einem Lauf, dem niemand zuschaut, schreibt Lumen auf Lesezeichen nur Sätze. Lesezeichen anlegen, ändern oder in den Papierkorb legen geht im Gespräch.",
 );
 
 #[derive(Deserialize)]
@@ -60,7 +60,7 @@ struct Changes {
     tiles: Vec<Change>,
 }
 
-/// Without an id a new tile; with one, only what is named changes.
+/// Without an id a new bookmark; with one, only what is named changes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -71,7 +71,7 @@ struct Change {
     note: Option<String>,
     position: Option<i32>,
     trashed: Option<bool>,
-    /// The id of one of the person's Infrastructure systems the tile stands for; empty takes it off.
+    /// The id of one of the person's Infrastructure systems the bookmark stands for; empty takes it off.
     system: Option<String>,
 }
 
@@ -92,7 +92,7 @@ fn changes(value: Value) -> Result<Vec<Change>, ApiError> {
     Ok(tiles)
 }
 
-/// An address a tile may carry.
+/// An address a bookmark may carry.
 fn address(value: &str) -> Result<reqwest::Url, ApiError> {
     let url = reqwest::Url::parse(value.trim()).map_err(|_| ADDRESS)?;
     if !matches!(url.scheme(), "http" | "https")
@@ -116,7 +116,7 @@ fn line(value: &str, most: usize) -> Result<String, ApiError> {
     Ok(text)
 }
 
-/// A tile without a name is named after its address: the first label of the host, or the whole IP address.
+/// A bookmark without a name is named after its address: the first label of the host, or the whole IP address.
 fn named(url: &reqwest::Url) -> String {
     let host = url.host_str().unwrap_or_default();
     if host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok() {
@@ -136,7 +136,7 @@ fn tile(SqlJson(row): SqlJson<Value>) -> Value {
         "system": row["system_id"], "trashed": !row["deleted"].is_null()})
 }
 
-/// The person's tiles, or the ones in the trash.
+/// The person's bookmarks, or the ones in the trash.
 async fn rows(tx: &mut RequestTransaction, trashed: bool) -> Result<Vec<Value>, ApiError> {
     let rows = sqlx::query_scalar::<_, SqlJson<Value>>(
         "SELECT to_jsonb(b)-'icon' FROM bookmarks b WHERE (deleted IS NOT NULL)=$1 ORDER BY position,created,id",
@@ -222,7 +222,7 @@ async fn apply(
 }
 
 /// The origins the server may ask for this account; `None` is any, and only the administration has that:
-/// what its person puts on a tile may be checked. Every other account keeps the rule of its services, the
+/// what its person puts on a bookmark may be checked. Every other account keeps the rule of its services, the
 /// approved targets with the ones the host manages.
 async fn reach(tx: &mut RequestTransaction) -> Result<Option<HashSet<String>>, ApiError> {
     sqlx::query("RESET ROLE").execute(tx.connection()).await?;
@@ -556,7 +556,7 @@ async fn targets(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     Ok(rows.into_iter().map(|r| r.0).collect())
 }
 
-/// What each tile's address says now, asked side by side; one outside `reach` is not asked.
+/// What each bookmark's address says now, asked side by side; one outside `reach` is not asked.
 // 64 at a time and no memory of fresh answers or of a service without a logo, which is asked for
 // it again each time; with some hundred silent addresses Lumen's read runs into the 20 seconds of a tool
 // call. Then keep answers for a minute.
@@ -651,8 +651,8 @@ pub(crate) struct Purged {
     id: Option<Uuid>,
 }
 
-/// Deletes for good what is in the trash: the one tile named, else all of it. This is the person's own act on
-/// the page; Lumen's tool only moves tiles into the trash and back.
+/// Deletes for good what is in the trash: the one bookmark named, else all of it. This is the person's own act on
+/// the page; Lumen's tool only moves bookmarks into the trash and back.
 pub(crate) async fn purge(
     State(db): State<Database>,
     Query(wanted): Query<Purged>,
@@ -675,7 +675,7 @@ pub(crate) async fn purge(
     Ok(Json(json!({"removed": removed})))
 }
 
-/// A tile's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.
+/// A bookmark's logo for its person, as an image only: opened by itself it runs nothing and loads nothing.
 pub(crate) async fn logo_image(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
@@ -699,7 +699,7 @@ pub(crate) async fn logo_image(
         .map_err(|_| NO_LOGO)
 }
 
-/// The open page asks: every tile outside the trash, with no transaction held while the addresses answer.
+/// The open page asks: every bookmark outside the trash, with no transaction held while the addresses answer.
 pub(crate) async fn check(
     State(db): State<Database>,
     headers: HeaderMap,

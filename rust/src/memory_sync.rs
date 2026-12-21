@@ -87,7 +87,7 @@ pub(crate) async fn read(
     let owner = Owner(tx.session.id, None);
     let row = current(&mut tx, &owner, id, false).await?.ok_or(ApiError(
         StatusCode::NOT_FOUND,
-        "Erinnerung nicht gefunden.",
+        "Gedächtnis-Eintrag nicht gefunden.",
     ))?;
     tx.commit().await?;
     Ok(Json(row))
@@ -227,7 +227,7 @@ pub(crate) async fn change(
         if count >= 5000 {
             return Err(ApiError(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "Maximal 5000 Erinnerungskennungen pro Konto.",
+                "Maximal 5000 Kennungen von Gedächtnis-Einträgen pro Konto.",
             ));
         }
         let metadata = if body.deleted {
@@ -240,12 +240,12 @@ pub(crate) async fn change(
         applied = true;
         crate::drive::public_row(row.ok_or(ApiError(
             StatusCode::CONFLICT,
-            "Erinnerungskennung ist nicht verfügbar.",
+            "Die Kennung des Gedächtnis-Eintrags ist nicht verfügbar.",
         ))?)
     } else {
         return Err(ApiError(
             StatusCode::CONFLICT,
-            "Erinnerung fehlt. Vollständigen Abgleich prüfen.",
+            "Gedächtnis-Eintrag fehlt. Vollständigen Abgleich prüfen.",
         ));
     };
     if applied {

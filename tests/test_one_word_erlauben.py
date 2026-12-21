@@ -63,6 +63,7 @@ OLD = {
     "server/skills/lumen-acts/SKILL.md": ["person's yes", "without a yes", "for the yes", "her yes", "wait for the yes"],
     "server/skills/lumen-infrastructure/SKILL.md": ["says yes", "can say yes", "that one yes", "the user's yes", "without the user's yes", "to give a yes"],
     "server/skills/lumen-overview/SKILL.md": ["person's yes", "a step with yes", "wait for their yes"],
+    "server/skills/lumen-chat/SKILL.md": ["person's yes", "without a yes", "wait for her yes", "wait for their yes"],
     # Where the single yes is named in one or two places only: the exact old phrases.
     "web/src/chat.tsx": ["Lumen sendet erst nach deinem Ja"],
     "web/src/note-discuss.tsx": ["Lumen ändert nichts ohne dein Ja"],
@@ -97,7 +98,8 @@ LEVEL = re.compile(r"Ja, so bauen|\(\?:deinem Ja\|deiner Erlaubnis\)")
 # English text the model reads: the person allows, she does not "say yes". The one `yes` left in the tool descriptions is the
 # stored kind of an entry of an incident's Zeitleiste (a value of `infrastructure_incident_events.kind`, not a word of the text).
 NO_YES = ["server/skills/lumen-acts/SKILL.md", "server/skills/lumen-infrastructure/SKILL.md",
-          "server/skills/lumen-overview/SKILL.md", "server/skills/lumen-project-tasks/SKILL.md", "server/tool_contract.json"]
+          "server/skills/lumen-overview/SKILL.md", "server/skills/lumen-project-tasks/SKILL.md", "server/skills/lumen-chat/SKILL.md",
+          "server/tool_contract.json"]
 STORED_KIND = "limits, changes, yes, check, notice"
 
 # The name of the level, in every text the person or the model reads (whitespace ignored: the name wraps in the docs). Left

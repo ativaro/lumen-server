@@ -1,5 +1,8 @@
 //! Recheck current source authority without rewriting stored notification history.
-use crate::{access::RequestTransaction, api::ApiError};
+use crate::{
+    access::{Device, RequestTransaction},
+    api::ApiError,
+};
 use jiff::{SignedDuration, Span, Timestamp, civil::Date, tz::TimeZone};
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -141,7 +144,7 @@ pub(crate) async fn calendar_unread(tx: &mut RequestTransaction) -> Result<i64, 
         "SELECT n.origin,to_jsonb(e) FROM notifications n JOIN inbox_calendar_events e
          ON e.id=CASE WHEN pg_input_is_valid(n.origin->>'item_id','uuid') THEN (n.origin->>'item_id')::uuid END
          WHERE n.user_id=lumen_uid() AND n.origin->>'kind'='calendar_event'
-         AND n.visible_after<=now() AND NOT n.read AND NOT n.archived AND NOT n.resolved
+         AND n.visible_after<=now() AND lumen_quiet_until(n.origin) IS NULL AND NOT n.read AND NOT n.archived AND NOT n.resolved
          AND (n.snoozed_until IS NULL OR n.snoozed_until<=now())"
     ).fetch(tx.connection());
     let mut count = 0;
@@ -156,7 +159,46 @@ pub(crate) async fn calendar_unread(tx: &mut RequestTransaction) -> Result<i64, 
 pub(crate) async fn decorate(
     tx: &mut RequestTransaction,
     rows: &mut [Value],
+    origin: &str,
 ) -> Result<(), ApiError> {
+    // A stored outcome never grants a device or a later reader access to the underlying task.
+    let outcomes = rows
+        .iter_mut()
+        .filter(|r| r["origin"]["evidence"].is_array())
+        .collect::<Vec<_>>();
+    if !outcomes.is_empty() {
+        let mut allowed = HashSet::new();
+        if matches!(tx.session.device, Device::Browser | Device::Worker)
+            || tx.session.capabilities.iter().any(|v| v == "tasks")
+        {
+            let mut ids = outcomes
+                .iter()
+                .filter_map(|r| id(&r["task_id"]))
+                .collect::<Vec<_>>();
+            ids.sort_unstable();
+            ids.dedup();
+            let checked =
+                crate::task_api::page(tx, &ids, origin, crate::task_read::Columns::Id).await?;
+            allowed.extend(
+                ids.into_iter()
+                    .zip(checked)
+                    .filter_map(|(task, row)| row.map(|_| task)),
+            );
+        }
+        for row in outcomes {
+            if !id(&row["task_id"]).is_some_and(|task| allowed.contains(&task)) {
+                row["task_id"] = Value::Null;
+                row["title"] = json!("");
+                row["body"] = json!("");
+                row["origin"] = json!({});
+                row["resolved"] = json!(true);
+                row["source_current"] = json!(false);
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("source_key");
+                }
+            }
+        }
+    }
     let active = calendar_active(tx, rows).await?;
     for row in rows
         .iter_mut()

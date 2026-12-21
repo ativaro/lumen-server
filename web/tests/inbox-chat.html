@@ -128,7 +128,7 @@ window.fetch=async(url,options={})=>{
  }
  if(path.startsWith('/api/tasks/')){
   if(path.endsWith('/history'))return response(tasks.slice(0,-1));
-  if(path.endsWith('/tools'))return response([{id,name:'lumen_inbox_read',state:'completed',error:null}]);
+  if(path.endsWith('/tools'))return response([{id,name:'lumen_inbox_read',label:'Mail lesen',state:'completed',error:null}]);
   if(path.endsWith('/proposals'))return response([]);
   const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';task.revision=2;}return response(task);}
  }

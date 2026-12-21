@@ -66,7 +66,7 @@ async page => {
  sources.push(folderSource);await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));
  const fromFolder=sidebar.getByRole('checkbox',{name:'Lumen darf lesen: Messreihe 2025.csv',exact:true});await fromFolder.waitFor();await sidebar.getByText('Datei · Version 1 · aus Ordner „Messreihen“',{exact:true}).waitFor();
  await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Messreihe 2025.csv',exact:true}).click();await sidebar.getByRole('alertdialog').getByRole('button',{name:'Entfernen',exact:true}).click();await fromFolder.waitFor({state:'detached'});
- await sidebar.getByRole('button',{name:'Rückgängig',exact:true}).click();await fromFolder.waitFor();
+ await sidebar.getByRole('button',{name:'Zurücknehmen',exact:true}).click();await fromFolder.waitFor();
  const excluded=writes.filter(w=>w.path.endsWith('/folder-exclusions'));assert(excluded.map(w=>w.method).join()==='POST,DELETE'&&!writes.some(w=>w.path.endsWith('/links')),'Folder file was not left out and taken back by its folder');
  sources.splice(sources.indexOf(folderSource),1);await page.evaluate(()=>dispatchEvent(new Event('lumen-project-files')));await fromFolder.waitFor({state:'detached'});writes.length=0;
  await sidebar.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();assert(await sidebar.locator('.lpn-add-kinds button').count()===5,'Not all five source kinds are offered');
@@ -75,7 +75,7 @@ async page => {
  await sidebar.getByRole('button',{name:'Aus dem Projekt entfernen: Zusätzliche Projektquelle',exact:true}).click();
  const question=sidebar.getByRole('alertdialog');await question.getByText('Die Notiz bleibt in Notes.').waitFor();assert(!writes.some(w=>w.method==='DELETE'),'Source was removed without confirmation');
  await question.getByRole('button',{name:'Entfernen',exact:true}).click();await added.waitFor({state:'detached'});
- await sidebar.getByRole('button',{name:'Rückgängig',exact:true}).click();await added.waitFor();
+ await sidebar.getByRole('button',{name:'Zurücknehmen',exact:true}).click();await added.waitFor();
  const changes=writes.filter(w=>w.path.endsWith('/links'));assert(changes.map(w=>w.method).join()==='POST,DELETE,POST'&&changes.every(w=>w.body.kind==='note'&&w.body.resource_id===changes[0].body.resource_id)&&changes.map(w=>w.body.revision).join()==='3,4,5','Remove and undo did not unlink and relink the same source');
  await sidebar.getByRole('button',{name:'Quelle hinzufügen',exact:true}).click();await sidebar.locator('.lpn-add-kinds').getByRole('button',{name:/^Datei Vom Gerät oder aus Lumen Drive/}).click();
  await sidebar.locator('.lpn-upload input[type=file]').setInputFiles([{name:'Messprotokoll.txt',mimeType:'text/plain',buffer:Buffer.from('Messwert 37')},{name:'Bestand.txt',mimeType:'text/plain',buffer:Buffer.from('Neue Fassung')}]);

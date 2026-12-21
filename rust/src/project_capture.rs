@@ -110,6 +110,8 @@ pub(crate) async fn capture(
             }
             sqlx::query("SELECT lumen_lock_project_source($1,'file',$2,$3)").bind(project).bind(id).bind(revision as i32).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Die bestätigte Drive-Datei ist nicht mehr freigegeben."))?;
         }
+        // Material a program copied, not words she typed: her confirming does not make it hers (354).
+        crate::outflow::stamp_foreign(tx.connection()).await?;
         let result=crate::project_edit::apply(&mut tx,project,revision,current["title"].as_str().ok_or_else(invalid)?,&notes,false).await?;
         sqlx::query("INSERT INTO events(project_id,kind,payload) VALUES($1,'project.capture',$2)").bind(project).bind(SqlJson(json!({"operation_id":body.operation_id,"sha256":fingerprint}))).execute(tx.connection()).await?;
         tx.commit().await?;Ok(json!({"project":result,"operation_id":body.operation_id}))

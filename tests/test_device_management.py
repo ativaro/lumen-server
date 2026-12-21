@@ -165,3 +165,21 @@ def test_service_progress_is_scoped_monotonic_and_requires_complete_results():
     assert len(owner.get('/api/desktop-actions/'+identity).json()['progress']['checks']) == 3
     owner.put('/api/devices/'+device['id']+'/permissions',json={'capabilities':[]})
     assert native.post(route+'/progress',json=payload).status_code == 403
+
+
+def test_a_schedule_of_devices_may_start_every_minute_and_not_less_nor_beyond_a_year(isolated_database):
+    from datetime import datetime, timedelta, timezone
+
+    owner, _ = account()
+    device = owner.post("/api/devices", json=dict(name="Minutely", capabilities=["desktop", "manage"])).json()
+
+    def save(minutes):
+        return owner.put("/api/device-schedules/" + str(uuid4()), json=dict(
+            name="Often", request=dict(request_id=str(uuid4()), devices=[device["id"]], operation="services"),
+            first_run=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(), interval_minutes=minutes))
+
+    for minutes in (1, 2, 14, 15, 525600):
+        result = save(minutes)
+        assert result.status_code == 200 and result.json()["interval_minutes"] == minutes, (minutes, result.text)
+    for minutes in (0, -1, 525601):
+        assert save(minutes).status_code == 422, minutes

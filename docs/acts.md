@@ -28,7 +28,7 @@ oder Wiederholen den Text eines Mitglieds, ist das seine eigene Handlung mit sei
 und ein gekoppelter Rechner kann zugleich Programme tragen (ein MCP-Client, die lokale Engine), die mit demselben
 Gerätezugang einen Auftrag senden. Der Gerätezugang (`devices.token_hash`) gibt darum nie „schaut zu“: Ein
 Auftrag über ihn gilt als gekoppeltes Gerät ohne Person (`Device::Paired`, `access.rs`, `begin_paired`) und
-bekommt ohne Zuschauer `lumen_act` und Vorschläge statt der direkt ändernden Werkzeuge. Für das Gespräch der
+bekommt ohne Zuschauer die ändernden Werkzeuge nach der Stufe ihres Bereichs und Vorschläge. Für das Gespräch der
 Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_hash`, nur der Hash wird gespeichert):
 
 - **Entstehen:** nur beim Koppeln oder Neukoppeln, das die Person im Browser (oder am Handy) gestartet hat und
@@ -59,7 +59,8 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   - die Fenster der Desktop-Anwendung (`Device::Desktop`): Vorschläge der Code-App (`POST /api/proposals/{id}/approve`,
     `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), das Freigeben eines Mailentwurfs zum Versand
     (`POST /api/inbox/drafts/{id}/approve`) und das Genehmigen einer Kalenderänderung
-    (`POST /api/calendar/proposals/{id}/approve`), beides in der Inbox-App.
+    (`POST /api/calendar/proposals/{id}/approve`), beides in der Inbox-App, und im Chatfenster das Erlauben
+    einer gehaltenen Änderung von Lumen sowie ihr Zurücknehmen (`POST /api/acts/{id}/decision`, `…/undo` für einen Schritt, `POST /api/acts/decision` und `/api/acts/undo` für eine Karte; siehe unten).
 
   Lesen und gewöhnliches Bearbeiten in den Fenstern bleibt, ebenso alles, was nichts freigibt: Entwurf ablehnen,
   wiederherstellen oder den Versand abbrechen, Kalenderänderung ablehnen. Bestehende Freigaben bleiben stehen und
@@ -67,9 +68,18 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   Desktop-Anwendung sendet ihre Bestätigungen über den Dienst mit dem Schlüssel, und ihre Fenster holen Sitzungen mit
   ihm. Davor galt: Ein Programm mit nur dem Gerätezugang konnte einen ungeschauten Auftrag anlegen und dessen
   Vorschläge selbst bestätigen, oder sich eine App-Sitzung holen und mit ihr Vorschläge bestätigen, Entwürfe zum
-  Versand freigeben und Kalenderänderungen genehmigen. Die übrigen Bestätigungen (Dienstaufrufe, `lumen_act`,
-  Infrastruktur-Pläne, Mitteilungen) liegen in Bereichen, die eine App-Sitzung nie hat: Sie bekommt genau den Bereich
-  ihrer App (`desktop_area`). Bewusst nicht erfasst bleiben die Freigaben aus dem Tresor (`vault_use::approve`,
+  Versand freigeben und Kalenderänderungen genehmigen. Die übrigen Bestätigungen (Dienstaufrufe, Infrastruktur-Pläne,
+  Mitteilungen) liegen in Bereichen, die eine App-Sitzung nie hat: Sie bekommt genau den Bereich ihrer App
+  (`desktop_area`). Ausnahme sind die Schritte nach Stufe („Änderung von Lumen“, `/api/acts`): Das Chatfenster zeigt sie
+  unter der Nachricht des Laufs und beantwortet sie (Erlauben, Nicht jetzt, Zurücknehmen) mit dem Recht `tasks`, das sein
+  Gerät hält (`Scope::Held` in `acts::begin_steps`, `acts::decide`, `acts_house::begin`), nicht mit einem eigenen Bereich der Sitzung. Die Sitzung bleibt die des Chats allein
+  (`/api/me` sagt `chat`, denn der ausgelieferte Desktop schließt das Fenster bei mehr); das Gerät wird bei jeder Anfrage
+  gelesen, ein genommenes Recht endet es sofort. Auch das Wecken des Gesprächs nach ihrer Antwort (`acts::woken`) läuft in
+  dieser Sitzung. Eine Datei nimmt das Fenster nur zurück, wenn das Gerät auch `drive` (bei Photos `photos`) hält, wie das
+  Handy (`file_upload::mobile_lock`). Die Stufen selbst (`/api/acts/levels`) bleiben der Person im Browser und am Handy,
+  das Fenster einer anderen App liest und entscheidet hier nichts. **Das ist ein bewusster, kleiner Übergangs-Sonderfall
+  der Sitzungsklasse des Chatfensters (kein Lauf-Weg, keine Frist, keine Werkzeugliste); er entfällt, sobald jeder Desktop
+  Rechte des Geräts in der Sitzung trägt.** Bewusst nicht erfasst bleiben die Freigaben aus dem Tresor (`vault_use::approve`,
   `mcp_vault::approve`, Bereich `vault_sync`): Ihr Rumpf trägt das entschlüsselte Geheimnis des Tresors, das ein
   Programm mit dem Gerätezugang allein nicht hat.
 - **Ohne Schlüssel sagt der Lauf es selbst (Migration 265):** `task_create::mark` schreibt bei einem Auftrag, den die
@@ -83,16 +93,16 @@ Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_has
   der Gerätezugang allein ist dann ein Programm, und sein Lauf gilt nicht als „Schlüssel fehlt“. Hat der Desktop
   noch keinen, kann der Server beide nicht unterscheiden, und auch der Lauf der Kommandozeile bekommt den Hinweis.
   Das ändert nur die Begründung im Lauf, keine Rechte. Ein
-  direkt änderndes Werkzeug (`effect: changes`), das in einem solchen Lauf verweigert wird, antwortet dem Modell mit
-  genau diesem Grund und dem Weg („Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist
+  änderndes Werkzeug (`effect: changes`) folgt in einem solchen Lauf wie in jedem Lauf ohne Zuschauer der Stufe seines
+  Bereichs. Den Grund und den Weg („Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist
   noch nicht neu verbunden …, Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte
-  ‚Verbindung wiederherstellen‘“), und derselbe Satz steht in den Regeln, die ein Lauf ohne Zuschauer bekommt, damit
-  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis, MCP) behalten den alten Text.
+  ‚Verbindung wiederherstellen‘“) nennen die Regeln, die ein Lauf ohne Zuschauer bekommt (`acts::KEY_MISSING`), damit
+  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis, MCP) bekommen diesen Satz nicht.
   **Was die Code-App ohne Schlüssel noch kann:** Ihre Fenster arbeiten, und der Code-Zug liest, plant und bearbeitet
   mit den eigenen Werkzeugen der Engine (Dateien, Shell im Profil des Projekts; sie laufen nicht über den
-  Werkzeugkatalog). Verweigert werden dem Modell die Werkzeuge des Katalogs, die sofort ändern: `lumen_code_git`,
-  `lumen_code_ports`, ebenso `lumen_notes_create`, `lumen_drive_edit` und `lumen_project_*`; Lesen
-  (`lumen_code_material_read`, `lumen_code_result`) und `lumen_act`-Schritte nach Stufe des Bereichs bleiben.
+  Werkzeugkatalog). Nicht angeboten werden dem Modell die Werkzeuge des Katalogs, die sofort ändern und keinen Bereich
+  haben: `lumen_code_git` und `lumen_code_ports`. Die übrigen ändernden Werkzeuge (`lumen_notes_create`, `lumen_drive_edit`,
+  `lumen_project_*`) folgen der Stufe ihres Bereichs, Lesen (`lumen_code_material_read`, `lumen_code_result`) bleibt.
   Befehle im Projektordner (`lumen_computer_run`) gelten wie in jedem Lauf ohne Zuschauer: nach Privatem und
   Fremdem ohne Netz. Bis zum Neuverbinden ändert das Modell also weder Git noch Ports; die Knöpfe der
   Oberfläche bleiben davon unberührt.
@@ -161,7 +171,7 @@ Browser. Ihr Gespräch und ihre App-Sitzungen arbeiten, gelten aber als „schau
 Ein Werkzeugaufruf über `/mcp/` mit dem Gerätezugang gehört zu keinem Auftrag (`access::Database::reader_tool`; auch
 `lumen_server_read`, `lumen_service_call` und `lumen_server_translate` laufen dort hindurch). Bis zum 01.12.2026 zählte er als zugeschaut
 („ein Aufruf ohne Auftrag ist ihrer“), obwohl der Gerätezugang jedes Programm auf dem Rechner halten kann: die lokale
-Engine, jeder MCP-Client. Darum liefen dort die Pforte `acts::offered`, die Schritte mit `lumen_act` und alles, was
+Engine, jeder MCP-Client. Darum liefen dort die Pforte `acts::offered`, die Stufen der Bereiche (`acts::hold`) und alles, was
 „niemand schaut zu“ voraussetzt, nicht, und Werkzeuge, die etwas ändern, wirkten sofort, nur durch die Gerätefähigkeiten
 begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugang zählt als „niemand schaut zu“.
 
@@ -177,7 +187,7 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
 - **Der Text** (`acts::OUTSIDE_TASK`) sagt, dass über den Gerätezugang niemand zuschaut, dass nichts geändert wurde und
   nennt die zwei Wege: die Person lässt es in einem Gespräch auf dem Lumen Server tun, oder das Programm gibt die
   Bitte mit `lumen_server_submit` als Serverauftrag an den Server. Dieser Auftrag läuft ebenfalls ohne Zuschauer: Dort
-  ist eine Änderung ein Schritt mit `lumen_act` und folgt der Stufe ihres Bereichs. Der MCP-Endpunkt hält sonst jeden
+  folgt eine Änderung der Stufe ihres Bereichs: Sie wartet auf die Erlaubnis der Person oder läuft mit Weg zurück (`acts::hold`). Der MCP-Endpunkt hält sonst jeden
   Fehler undurchsichtig („Error executing tool …“); diesen Text und den „nur lesen“ einer Vorbereitung gibt er
   weiter (`acts::refusal`), denn das Modell braucht den Weg.
 - **Dienste:** `lumen_service_call` liest weiter (GET). Eine ändernde Operation legt nicht mehr die Browser-Freigabe an,
@@ -189,7 +199,7 @@ begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugan
   (`notification_tool::send`).
 - **Was nicht gilt:** Die Abfluss-Leitplanke (`outflow::guard`) und `acts::exposed` lesen die Belege eines Laufs. Ein
   Aufruf ohne Auftrag hat keinen: Sie greifen hier nicht, und das Programm hat die Daten ohnehin selbst in der Hand,
-  die es über diesen Zugang liest. `lumen_act`, `lumen_house_read`, die Werkzeuge der Dienste eines Auftrags und die
+  die es über diesen Zugang liest. `lumen_house_read`, `lumen_house_call`, die Werkzeuge der Dienste eines Auftrags und die
   der Infrastruktur-App gibt es an diesem Zugang nicht.
 
 | MCP-Name | Wirkung | Geprüftes Werkzeug oder Grund für den eigenen Zugang | Bisher | Gekoppelter Rechner jetzt |
@@ -298,20 +308,45 @@ ihrer Sitzung, kein Werkzeug). Ist er aus oder nie gesetzt, gilt jeder Bereich h
 überall „mit Erlaubnis ändern“. Beide Werte ändern nur die Person.
 
 Auch mit Schalter an und „ohne Rückfrage“ gilt: Hat der Lauf fremden Inhalt gelesen, wirkt für seine
-Schritte höchstens „mit Erlaubnis ändern“ (`acts::execute`). Maßgeblich ist dieselbe Feststellung wie bei der
+Änderungen höchstens „mit Erlaubnis ändern“ (`acts::hold`). Maßgeblich ist dieselbe Feststellung wie bei der
 Abfluss-Leitplanke (`outflow::foreign`, die SQL-Funktion `lumen_run_foreign`): ein abgeschlossener Beleg eines
 Werkzeugs mit `reads_foreign: true` im Gespräch, oder eines Werkzeugs mit `reads_foreign: "content"`, dessen
-Antwort Fremdes meldete (`holds_foreign`: Notizen und Gedächtnis, frühere Züge, die Bereiche Notizen und Läufe von
+Antwort Fremdes meldete (`holds_foreign`: Notizen und Gedächtnis, Projektliste und Projekt, frühere Züge, die Bereiche Notizen und Läufe von
 `lumen_news_since`; was die Person oder ein sauberer Lauf selbst schrieb, zählt nicht; die Liste der Aufträge und der
 Verlauf einer Routine zählen immer), die Antwort eines entfernten Dienstes oder ein
 externer Auslöser (`routine_events`), dazu mitgegebene Anhänge und Quellen sowie fremde Inhalte im Auftrag der
 Infrastruktur-App. Bei ungeklärter Herkunft gilt dort weiter der Schutz ab dem ersten Schritt. Es gibt nur diese eine Feststellung (siehe [Werkzeuge](assistant-tools.md), Abschnitte „Outflow
 guard“ und „Where content comes from“). Ein Schritt, den die Person erlaubt, schreibt, was der Lauf las:
-Die Erlaubnis macht nichts eigen (`acts::perform`). Es
+Die Erlaubnis macht nichts eigen (`acts_tool`). Es
 entsteht ein Vorschlag, nichts ändert sich vor der Erlaubnis, und die Antwort an das Modell sagt warum
-(`held`). Sonst könnte eine Anweisung in einer Mail einen Lauf etwas ohne Erlaubnis ändern lassen. Das Haus (`lumen_house_read`, eine
-Dienstantwort) und ein Ereignis wie „Haustür offen“ zählen mit: Ein Schritt im Haus ohne Rückfrage
-gibt es danach in diesem Lauf nicht.
+(`held`). Sonst könnte eine Anweisung in einer Mail einen Lauf etwas ohne Erlaubnis ändern lassen. Das gilt für jedes
+Werkzeug, das im Vertrag etwas ändert (`effect: changes`, mit Bereich und ohne `needs`; Lesezeichen durch `holds_after_foreign`
+im Vertrag, `lumen_drive_pdf_export` über seinen eigenen Weg). Jede dieser Änderungen wartet als Schritt der Art `tool` mit dem Aufruf genau so, wie Lumen ihn machte (`acts::tool_step`). Die Erlaubnis führt dann dasselbe
+Werkzeug aus (`acts_tool`, auch wenn der Lauf schon endete). Ob es sich zurücknehmen lässt, sagt der Vertrag und mit ihm
+die Karte schon vorher: die Eigenschaft `undo` jeder `changes`-Zeile nennt die Umkehr-Operation (`acts::WAYS`) oder `false`,
+`tool_step` schreibt sie als `back` in den Schritt. Ein Werkzeug mit Umkehr legt, wenn es auf die Erlaubnis läuft
+(`ToolCall::allowed`), `_undo` mit der Operation und dem, was sie braucht (Revision danach, Werte davor), in sein Ergebnis
+(`acts::way_back`); `acts_tool` nimmt es heraus und hält es in `acts.undo`, nie in `acts.result`, so erreicht es das Modell
+nicht. Ändert das Werkzeug die Revision eines Projekts oder einer Mail, legt es `target`, `from` und `to` dazu: Mehrere Schritte einer Karte auf demselben Projekt oder derselben Mail rechnen so beim Erlauben die Revision von „beim Halten“ auf „jetzt“ um (`acts::chain`, nur über die erledigten Schritte derselben Karte; was jemand anderes dazwischen änderte, bleibt ein Konflikt), und das Zurücknehmen läuft in umgekehrter Reihenfolge über dieselbe Kette (`acts::chain_back`). „Zurücknehmen“ geht dann über `undo.op` (`acts::reverse`), die Liste meldet `can_undo` nur für Schritte mit
+`undo.op`; ohne `op` bleibt es bei „Das lässt sich nicht zurücknehmen.“ (Migration 400). Dieselbe Erlaubnis gilt nicht zweimal, derselbe Aufruf zweimal wartet nur einmal. Das Haus (`lumen_house_read`, eine
+Dienstantwort) und ein Ereignis wie „Haustür offen“ zählen mit.
+
+**Eine Karte mit mehreren Schritten ist eine Anfrage.** Das Erlauben, das Ablehnen und das Zurücknehmen einer Karte schickt die Seite als `POST /api/acts/decision` (`{ids, allow}`) und `POST /api/acts/undo` (`{ids}`) mit den Schritten, die sie gesehen hat, in der Reihenfolge der Karte (zurücknehmen: der neueste zuerst, `acts::chain_back`). Der Server beantwortet sie nacheinander, jeden wie die Einzelroute (`acts::answer`, `take_back`: dieselben Rechte, derselbe Beleg), in einer Anfrage, die ihr gehört und nicht der Verbindung (`telemetry::owned_request`): Ist die Seite gleich nach dem Tippen weg, sind trotzdem alle Schritte beantwortet und das Gespräch erfährt davon einmal. Wird ein Schritt abgelehnt (409, nicht mehr offen, nicht mehr zurücknehmbar) oder bekommt er keinen Arbeitsplatz (503), hält die Karte dort an: die Schritte davor bleiben beantwortet, der Rest bleibt auf der Karte, und die Antwort nennt den Grund wie bei der Einzelroute. Eine leere Liste oder ein doppelt genannter Schritt ist keine Karte (422): dafür wird nichts beantwortet. Gleichzeitig dürfen die Schritte einer Karte nicht laufen: ihre Reihenfolge trägt die Kette. Jeder Schritt nimmt sich beim Erlauben und Ablehnen seinen eigenen Arbeitsplatz (`notes::work_slot`, einer von zwei für alle Schreibwege) für die Dauer seines Werkzeugs und gibt ihn zurück, wenn er beantwortet ist, wie eine Anfrage für sich: die Karte hält keinen Platz über alle Schritte, und Schreiben anderer Personen kommt zwischen ihren Schritten an die Reihe. Das Zurücknehmen hält wie `undo` keinen. Ihre Nachricht (`tool_approval::reply`) geht weiter danach, als eigene Anfrage.
+
+**Nach ihrer Antwort erfährt das Gespräch, wie es ausging.** Ein Lauf, der eine Änderung hält, beendet seine Antwort mit „wartet auf die Erlaubnis“
+(`acts::hold`); bei ihrer Antwort ist er längst fertig. Darum weckt `acts::decide` das Gespräch einmal (`wake::allowed`), sobald der letzte Schritt
+der Karte beantwortet ist und sie mindestens einen erlaubt oder abgelehnt hat: ein Zug nach dem letzten, den niemand beobachtet, mit dem Ausgang jedes
+entschiedenen Schritts als Daten (erledigt mit der Antwort des Werkzeugs, nicht gelungen mit dem Fehler, unklar ohne Wiederholung, abgelehnt: nicht ausgeführt und nicht von sich aus
+noch einmal vorgeschlagen). Der Text sagt dem Modell auch, dass sie selbst in diesem Gespräch entschieden hat und die Antwort dort liest. Es ist derselbe Weg wie jedes
+Wecken (`wake::publish`, eine Zeile `routines` mit `origin='lumen'`, die im selben Augenblick endet), und der Zug gilt in der Oberfläche als
+„Automatisch fortgesetzt“; seinen Text sieht die Person nicht als ihren (`engine_trace.woken`, auch im Verlauf). Auf der Seite steht bei diesem Zug auch die Zeile der
+erledigten Schritte des Zuges davor mit „Zurücknehmen“ (`TaskSteps`, `from`). Nichts weckt, was sofort lief
+(„ohne Rückfrage“, die Antwort des Laufs sagte es schon), ein Gespräch, das nicht von ihr begann (Routine, Uhr), ein Projekt- oder Code-Gespräch, ein Lauf, dessen Frage im Chat steht (andere lesen mit,
+`project_chat::Readers`), einen Chat, den sie verlassen hat, ein beendetes oder noch arbeitendes Gespräch, und keinen Schritt, der nur abläuft (`expires`; dabei geschieht in `acts` nichts, es gibt keinen Zeitpunkt, an dem das Gespräch erfährt).
+Fragt sie Lumen aus einem Chat „Nur ich“ (nichts davon im Chat), ist der Zug ein Zug desselben Lumen-Fensters (`wake::publish` legt die Zeile in `chat_runs` an, wie `chat::ask` es für ihre Frage tut):
+Er steht nach der Antwort „wartet“, ohne eine Frage von ihr, und ihre nächste Frage dort setzt bei ihm fort; die anderen im Chat lesen weder den Zug noch seinen Text. Hat ihre Frage eine Nachricht des Chats betroffen (`about`) und legt ein Schritt des Zuges etwas an, steht unter dieser Nachricht wie beim Ursprungslauf nur der gesperrte Verweis „angelegt“, ohne Titel und Inhalt (`chat_announce`; Beleg `test_the_woken_turn_of_her_lumen_window_is_read_by_nobody_else_of_the_chat` in `tests/test_woken_after_allowed.py`). Das Budget für automatische Läufe hält ihn wie jeden (`automation_policy::admitted`; ohne Platz wartet die Zeile und die Uhr startet ihn
+später über `wake::gate`). Ihre Ruhezeit und der Wecken-Anteil des Budgets halten ihn nicht auf: Er folgt ihrer eigenen Antwort. Die Zeile zählt
+bei `lumen_wake` zu den 100 Zeilen der letzten zwei Tage. Hält der geweckte Lauf wieder eine Änderung, wartet sie auf die Erlaubnis wie jede; ein Zug folgt nur ihrer Antwort, nie von selbst.
 
 Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperre in Läufen ohne Zuschauer:
 
@@ -322,11 +357,11 @@ Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperr
   Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug und keine andere
   Nachricht als Handschlag und Auflistungen (`resources/read`, `prompts/get`, auch ohne Kennung, tragen Text wie ein Aufruf); die drei
   Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten, und Lumens eigener Rechner läuft
-  ohne Netz. Die Antwort sagt warum. Die Erinnerungen, die jeder Lauf beim Start zu seinem Auftrag bekommt
+  ohne Netz. Die Antwort sagt warum. Das Lesen des Hauses (`lumen_house_read`) bleibt offen ([Haus](#haus)). Die Gedächtnis-Einträge, die jeder Lauf beim Start zu seinem Auftrag bekommt
   (`tasks.context_sources`), zählen dabei nicht als Privates (Entscheidung der Person vom 12.12.2026): Ein Lauf ohne
   Zuschauer, der nur sie und Fremdes las, behält seine Dienste und das Netz von Lumens Rechner. Was ein Lauf selbst
-  aus dem Gedächtnis liest (`lumen_memory_read`, `lumen_memory_list`), eine Erinnerung, die die Person als
-  Quelle wählte, und eine, die selbst Fremdes enthält (`documents.holds_foreign`), zählen weiter. Wo ein Lauf
+  aus dem Gedächtnis liest (`lumen_memory_read`, `lumen_memory_list`), ein Gedächtnis-Eintrag, den die Person als
+  Quelle wählte, und einer, der selbst Fremdes enthält (`documents.holds_foreign`), zählen weiter. Wo ein Lauf
   nichts Privates gelesen und nichts davon mitbekommen hat (etwa eine Routine mit ihrem Dienst), bleibt alles
   wie bisher. Das freie Lesen über einen Lesezugang
   (`lumen_infrastructure_run`) und das Einrichten von Messwerten (`lumen_infrastructure_measure`) gehören
@@ -343,44 +378,57 @@ Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperr
 | mit Erlaubnis ändern | Der Schritt wird genau so gespeichert und läuft erst nach der Erlaubnis der Person. |
 | ohne Rückfrage | Der Schritt läuft sofort; „Zurücknehmen“ stellt den alten Stand wieder her. |
 
-Bereiche: Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Ohne eigene Zeile gilt überall „mit
+Bereiche: Mail, Kalender, Aufgaben, Notizen, Dateien, Haus ([Haus](#haus)). Ohne eigene Zeile gilt überall „mit
 Erlaubnis ändern“; nichts wird ohne Zutun der Person lockerer. Der Kalender kennt kein „ohne Rückfrage“:
-Termine bleiben Vorschläge.
+Termine bleiben Vorschläge; im Haus lässt sich nichts zurücknehmen, darum wartet es immer auf die Erlaubnis.
 
-Was ein Schritt sein kann (`lumen_act`), ist fest: eine Notiz in der Sammlung „Von Lumen“, eine
-Erinnerung, eine Aufgabe der Inbox (Bereich Aufgaben, mit der Mail, aus der sie kommt; „Zurücknehmen“ legt sie
+Was ein Schritt sein kann, sagt der Vertrag: jedes Werkzeug, das in einem Bereich der Person etwas ändert
+(`effect: changes` mit `area`), und es gibt kein zweites Werkzeug dafür. Der Schritt ist der Aufruf genau so, wie Lumen ihn
+machte (Art `tool`), mit dem Weg zurück, den der Vertrag nennt: eine Notiz (Bereich Notizen; „Zurücknehmen“ legt sie in den
+Papierkorb), eine Erinnerung, eine Aufgabe der Inbox (Bereich Aufgaben, mit der Mail, aus der sie kommt; „Zurücknehmen“ legt sie
 in den Papierkorb), das Sortieren einer Mail (Labels, Nachfassen, Zurückstellen, Warten auf
 Antwort: Lumens eigene Ordnung, das Postfach beim Anbieter bleibt, wie es ist), die Änderung der Mail im
-Postfach selbst (`mail_change`: gelesen, ungelesen, Favorit-Stern setzen oder aufheben, in einen anderen Ordner
+Postfach selbst (`lumen_inbox_change`: gelesen, ungelesen, Favorit-Stern setzen oder aufheben, in einen anderen Ordner
 verschieben; Bereich Mail; „Zurücknehmen“ stellt den vorherigen Stand her, solange die Mail nicht inzwischen
-anders geändert wurde), ein Verweis in einem Projekt (`project_link`, auch eine Mail als Link auf sie;
-Bereich Aufgaben; „Zurücknehmen“ löst den Verweis), eine Häkchen-Aufgabe in einem Projekt (`project_task`;
-„Zurücknehmen“ archiviert sie), Titel und Notizen eines Projekts, in voller Fassung gesetzt (`project_update`; „Zurücknehmen“
-stellt Titel, Notizen und Archivmarke von vorher her, solange das Projekt nicht inzwischen anders geändert wurde), die Kopie einer Drive-Datei in einen Ordner, ein Aufruf
-eines Werkzeugs des Hauses. Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie.
+anders geändert wurde), ein Verweis in einem Projekt (`lumen_project_link`, auch eine Mail als Link auf sie;
+Bereich Aufgaben; „Zurücknehmen“ löst den Verweis), eine Häkchen-Aufgabe in einem Projekt (`lumen_project_task_create`;
+„Zurücknehmen“ archiviert sie), Titel und Notizen eines Projekts, in voller Fassung gesetzt (`lumen_project_update`; „Zurücknehmen“
+stellt Titel, Notizen und Archivmarke von vorher her, solange das Projekt nicht inzwischen anders geändert wurde) und die Kopie einer
+Drive-Datei in einen Ordner. Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie. Eine Änderung ohne Weg
+zurück läuft nie ohne Rückfrage.
 
-`mail_change` und der Haus-Schritt sind die zwei Schritte, die außerhalb der Datenbank etwas tun: Der Beleg
+Ein gespeicherter Schritt einer Art, die es nicht mehr gibt (`note`, `reminder`, `task`, `mail_sort`, `mail_change`,
+`project_link`, `project_task`, `project_update`, `file`, `household`: sie stammen von dem früheren Sammelwerkzeug für Schritte),
+wird nicht mehr ausgeführt und bricht nichts. Er wartet nur auf sein Ablaufen (sieben Tage); die Liste zeigt ihn mit seinen
+gespeicherten Angaben, „Ablehnen“ geht, „Erlauben“ antwortet mit 409 („Diesen Vorschlag kann Lumen nicht mehr ausführen.
+Nichts wurde geändert.“, `acts::GONE`), und ein anderer Schritt bleibt davon unberührt. Die Einschränkung der Spalte `kind`
+(`acts_kind_check`) bleibt wie sie ist.
+
+Die Änderung der Mail im Postfach (`lumen_inbox_change`) tut außerhalb der Datenbank etwas: Der Beleg
 wird vor der Anfrage an das Postfach geschrieben (Zustand „wird ausgeführt“); ein unklarer Ausgang wird nie
-wiederholt. In einem Gespräch tut dasselbe das Werkzeug `lumen_inbox_change` sofort, mit demselben Beleg
+wiederholt. In einem Gespräch, dem die Person zuschaut, tut dasselbe Werkzeug es sofort, mit demselben Beleg
 des Postfachs (`inbox_mail_operations`). Ob ein Ordner der Papierkorb ist, weiß der Server nicht: Eine Mail in
 einen Ordner zu verschieben, den die Person „Papierkorb“ nennt, ist ein Verschieben wie jedes andere.
 
 ## Was ein Lauf ohne Zuschauer angeboten bekommt
 
 Jedes Werkzeug im Vertrag (`server/tool_contract.json`) nennt für Änderungen `effect` und `area`.
+Bei Werkzeugen mit `watched_effect` gilt diese Wirkung nur im begleiteten Auftrag.
+Ohne Zuschauer zählt immer `effect`. Bei Gedächtnis-Einträgen entsteht dann ein Vorschlag,
+auch beim Korrigieren und Vergessen. Die Lesestufe unterbindet auch den Vorschlag.
+
 Ein Lauf ohne Zuschauer ändert nichts auf einen Schlag, mit einer Ausnahme ([Neues in Drive](#neues-in-drive)):
 
 | `effect` | Bedeutung | Ohne Zuschauer |
 |---|---|---|
-| `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nicht angeboten; die Änderung ist ein Schritt mit `lumen_act` und folgt der Stufe des Bereichs. Ausnahme: Werkzeuge mit `only_adds` ([Neues in Drive](#neues-in-drive)) |
+| `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nach der Stufe des Bereichs angeboten: „nur lesen“ nimmt es weg, sonst wartet der Aufruf genau so auf die Erlaubnis oder läuft mit seinem Weg zurück (`acts::hold`). Ausnahme: Werkzeuge mit `only_adds` ([Neues in Drive](#neues-in-drive)) |
 | `proposes` | bereitet etwas vor, das erst mit der Erlaubnis der Person gilt (Mail- und Terminentwurf, Vorschlag zu Notiz oder Gedächtnis, pausierte Routine oder Automation, Plan, Vault-Anfrage) | wird angeboten, außer die Stufe seines Bereichs ist „nur lesen“ |
 | `records` | Lumens eigener Befund oder eine Meldung an die Person (Aufzeichnungen der Infrastruktur-App, `lumen_notification_send`) | unverändert |
 | `sets_up` | richtet etwas ein, das der Server danach dauerhaft von sich aus tut (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) oder in Lumens eigenem Rechner tut (`lumen_computer_run`, `lumen_computer_stop`; ohne Netz nach Privatem und Fremdem ohne Zuschauer; mit `computer` am Rechner der Person, auch aus ihren Routinen und Wecken, aber ohne Zuschauer nicht nach Fremdem: [Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person)) oder eine Datei dorthin oder von dort bringt (`lumen_files_transfer`; nach Drive ohne Zuschauer nur wie [Neues in Drive](#neues-in-drive): [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) | angeboten; `lumen_infrastructure_measure` bleibt auch nach Privatem und Fremdem offen (s. o.), `lumen_wake` bleibt offen, markiert das Wecken aber nach gelesenem Fremdem und meldet es der Person ([Wecken](code-automation.md#von-lumen-gesetzte-wecken-01122026)); `lumen_subtask` bleibt offen; der Teil wird nie beobachtet (er liest und denkt, der Lauf handelt, `parent_only`), und beide sind für den Abfluss und für „Privates und Fremdes gelesen“ eine Familie ([Teilaufträge](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
-| `steps` | `lumen_act` | nur in einem Lauf ohne Zuschauer |
 
-Bereich je Werkzeug (`area`): Haus, Mail, Kalender, Aufgaben, Notizen, Dateien. Wo es keinen passenden
+Bereich je Werkzeug (`area`): Mail, Kalender, Aufgaben, Notizen, Dateien, Haus. Wo es keinen passenden
 gibt, steht `null`: Vorbereitungen bleiben dort bei „mit Erlaubnis ändern“ (sie warten ohnehin auf die Erlaubnis), alles
-andere wird ohne Zuschauer nicht angeboten (Browser, Code, Geräte). Das Haus liest `lumen_house_read`,
+andere wird ohne Zuschauer nicht angeboten (Browser, Code, Geräte). Das Haus liest `lumen_house_read` und ändert `lumen_house_call`,
 solange eine Verbindung als Haus gilt. Was die Person selbst für einen Schritt gespeichert hat
 (Richtlinie eines Automationsschritts), ersetzt die Stufe: Der Schritt bekommt genau die Werkzeuge, die
 sie erlaubt hat.
@@ -391,7 +439,7 @@ der Dienst das Werkzeug in einer Werkzeugliste als lesend ausgewiesen hat, die d
 lehnt die Leitplanke ab, ohne etwas zu senden, und der Beleg hält den Versuch fest. Dasselbe gilt für die
 Dienste, die die Person einem Auftrag übergeben hat (`lumen_service_read`, [Dienstzugänge](service-access.md)):
 Ohne Zuschauer wird nur gelesen, `lumen_service_propose` (die Änderung, die die Person erlauben muss, `effect: changes`) wird
-nicht angeboten. Eine Änderung am Haus ist ein Schritt mit `lumen_act`.
+nicht angeboten. Eine Änderung am Haus ist `lumen_house_call`: ein Aufruf, der immer auf die Erlaubnis der Person wartet ([Haus](#haus)).
 
 ## Neues in Drive
 
@@ -415,6 +463,12 @@ Weg zurück läuft nie ohne Rückfrage. Zurücknehmen prüft, dass sich das Ziel
 hat (Revision der Notiz, Mail oder Datei); sonst bleibt der neuere Stand, und die Person erfährt
 warum. Eine unklare Antwort bleibt unklar und wird nie wiederholt.
 
+Ändernde Anfragen (POST, PUT, PATCH, DELETE) laufen zu Ende, auch wenn die Seite weg ist: Erlauben und Zurücknehmen gehen nie
+halb verloren (`telemetry::owned_writes`, eine Regel am Router, kein Name einer Route). Wer beim Weggang seines Aufrufers
+etwas zurückziehen oder nicht herausgeben muss, sagt es selbst: `telemetry::with_the_page` lässt den Weg mit dem Aufrufer
+gehen (Fragen der Desktops und Außenposten, Aufrufe der Läufe an Programme auf dem Rechner der Person, Einmal-Herausgaben,
+Weg mit ausdrücklichem „Abbrechen“ der Seite).
+
 Jeder Schritt hat genau eine Meldung (`source_key` `act:<id>`, Herkunft `act`) und steht unter
 Heute → Lumen bleibt dran → Schritte: ein Vorschlag zum Erlauben oder Ablehnen, „Selbst erledigt“ mit
 Zurücknehmen, danach „Zurückgenommen“ oder ein Problem.
@@ -422,12 +476,20 @@ Zurücknehmen, danach „Zurückgenommen“ oder ein Problem.
 ## Haus
 
 Das Haus ist die eine Verbindung (Remote-MCP), die die Person unter „Lumen bleibt dran“ als Haus
-wählt. Lumen liest ihre Werkzeuge und Zustände (`lumen_house_read`). Ein Hausschritt nennt den
-Aufruf und den Aufruf, der ihn zurücknimmt; beide sind an Verbindung und Revision gebunden. Ein
-Werkzeug, das sein Dienst als zerstörend kennzeichnet (`destructiveHint`), ist nie ein Schritt.
-Hausaufrufe laufen im API-Prozess, der die Vault-Freigaben hält. Eine entfernte, ausgeschaltete oder
-werkzeuglose Verbindung ist kein Haus: Lumen bietet dann weder `lumen_house_read` noch einen Hausschritt
-an; die gespeicherte Wahl bleibt unverändert stehen.
+wählt. Lumen liest ihre Werkzeuge und Zustände mit `lumen_house_read` und ändert mit `lumen_house_call` (`effect: changes`,
+`undo: false`, Bereich `household`): ein Werkzeug des Hauses mit seinen Angaben, in einem Lauf, dem niemand zuschaut. Das Haus
+hat eine Stufe wie jeder Bereich (nur lesen, mit Erlaubnis ändern); „ohne Rückfrage“ gibt es dort nicht, weil nichts im Haus zurückzunehmen ist.
+Ein Werkzeug ohne Weg zurück wartet immer auf die Erlaubnis der Person (`acts::hold`, auch bei einer gespeicherten Stufe „ohne Rückfrage“):
+Der Schritt (`kind: tool`) wird genau so gespeichert, wie Lumen ihn aufrief, die Karte sagt „Das lässt sich nicht zurücknehmen.“,
+und erst nach „Erlauben“ ruft Lumen dieses eine Werkzeug mit diesen Angaben auf (`acts_house::call`, über
+`acts_tool::run`). „Ablehnen“ ruft nichts auf; ein Werkzeug, das sein Dienst als zerstörend kennzeichnet, lehnt der Aufruf ab; ein
+Fehler nach dem Absenden gilt als unklar und wird nie wiederholt. Die Erlaubnis gilt dem Haus, das beim Ausführen gewählt ist (der
+Schritt trägt keine Verbindung und keine Revision). Hausaufrufe laufen im API-Prozess, der die Vault-Freigaben hält. Eine entfernte,
+ausgeschaltete oder werkzeuglose Verbindung ist kein Haus: Lumen bietet dann beide Werkzeuge nicht an; die gespeicherte
+Wahl bleibt unverändert stehen. Das Lesen des Hauses ist offen (Entscheidung der Person vom 19.12.2026), so oft der Lauf es braucht (erst die Werkzeuge, dann der Zustand
+eines lesenden Werkzeugs, später wieder), auch nach Privatem und Fremdem: `acts::offered` schließt es nicht. Die Antwort des Hauses
+zählt selbst als Privates und Fremdes; danach schließen wie immer die ausgehenden Werkzeuge anderer Art, und `lumen_house_call` wartet
+wie immer auf die Erlaubnis.
 
 Auch für das Haus gelten die Dienstgrenzen des Hauptauftrags. Bei übergebenen Diensten,
 fehlender Zustimmung für die Routine oder einem nicht zugelassenen System erscheint das

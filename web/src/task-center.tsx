@@ -12,9 +12,9 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale, order } from "./i18n";
-import { api, states, stateLabel, waitsForPart, type Task } from "./api";
+import { api, isWoken, states, stateLabel, waitsForPart, type Task } from "./api";
 import { PageTitle, Empty } from "./ui";
-import { Answer, ConversationHistory, ProviderNote } from "./conversations";
+import { Answer, ConversationHistory, ProviderNote, WakeStatus } from "./conversations";
 import { TaskHandoff } from "./handoffs";
 import { ToolApprovals } from "./tool-approval";
 import { TaskChanges } from "./proposals";
@@ -254,7 +254,7 @@ export function TaskCenter({
         </strong>
         <span>
           {tr(
-            "Ausführungen, Fehler und Freigaben prüfen.",
+            "Ausführungen, Fehler und offene Entscheidungen prüfen.",
           )}
         </span>
       </div>
@@ -408,14 +408,6 @@ export function TaskCenter({
                   )}
                 </button>
               )}
-              {selected.waits_for_service && writable && (
-                <button
-                  className="primary"
-                  onClick={() => openSource("settings")}
-                >
-                  {tr("Dienstanfrage prüfen")}
-                </button>
-              )}
             </div>
             {error && (
               <p role="alert" className="error">
@@ -505,7 +497,7 @@ export function TaskCenter({
             <details className="task-input">
               <summary>{tr("Auftrag und verwendeter Kontext")}</summary>
               <ConversationHistory task={selected} />
-              <div className="user-message">{order(selected.prompt)}</div>
+              {isWoken(selected) ? <WakeStatus created={selected.created}/> : <div className="user-message">{order(selected.prompt)}</div>}
               {selected.attachments?.map((a, i) => (
                 <p key={i} className="muted">
                   {a.title} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}{" "}
@@ -549,7 +541,7 @@ export function TaskCenter({
                 {writable && <DesktopSend fileId={selected.artifact_id} />}
               </div>
             )}
-          {selected.state === "waiting_approval" && !waitsForPart(selected) && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable}/>}
+          {selected.state === "waiting_approval" && !waitsForPart(selected) && <ToolApprovals key={"approvals-"+selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
             <TaskChanges taskId={selected.id} writable={writable} />
             {writable && <TaskHandoff task={selected} refresh={refresh} />}
             <details className="task-events">

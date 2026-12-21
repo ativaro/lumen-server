@@ -85,10 +85,15 @@ def test_native_clock_preview_matches_scheduler_rules(rust_server):
     assert len(weekly) == 3 and all(v.endswith("+00:00") for v in weekly)
     assert rust_server.post(path, headers=auth(owner), json={"clock": {**clock, "kind": "manual"}}).json()["next_runs"] == []
     for body in ({"clock": {**clock, "days": []}}, {"clock": {**clock, "time": "8:00"}}, {"timezone": "Not/AZone"},
-                 {"trigger": "schedule", "cron": "* * * * *"}, {"clock": {**clock, "extra": 1}}):
+                 {"trigger": "schedule", "cron": "0 0 30 2 *"}, {"clock": {**clock, "extra": 1}}):
         response = rust_server.post(path, headers=auth(owner), json=body)
         assert response.status_code == 422 and response.json()["detail"] == "Zeitplan oder Zeitzone ungültig.", body
-    assert rust_server.post(path, headers=auth(owner), json={"minutes": 1}).status_code == 422
+    # Every minute is a plan; nothing below it is.
+    for body in ({"minutes": 1}, {"trigger": "schedule", "cron": "* * * * *"}, {"clock": {**clock, "minutes": 1}}):
+        every = rust_server.post(path, headers=auth(owner), json=body)
+        assert every.status_code == 200 and len(every.json()["next_runs"]) == 3, (body, every.text)
+    for body in ({"minutes": 0}, {"clock": {**clock, "minutes": 0}}):
+        assert rust_server.post(path, headers=auth(owner), json=body).status_code == 422, body
     assert rust_server.post(path, headers={**auth(owner), "Origin": "https://evil.test"}, json={}).status_code == 403
 
 

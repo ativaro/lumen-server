@@ -19,9 +19,8 @@ from database import connection
 from test_auth import account
 
 PROVIDER_KEY = "synthetic-provider-secret"
-# The tools of a Code project (`needs: code`), and the two that wait for B3 of the Code turn (`needs: resumable`).
+# The tools of a Code project (`needs: code`).
 PROJECT_TOOLS = {"lumen_code_git", "lumen_code_material_read", "lumen_code_ports", "lumen_code_result"}
-UNTIL_B3 = {"lumen_wake", "lumen_subtask"}
 PLANNED = {"lumen_code_material_read"}
 
 
@@ -72,6 +71,11 @@ def project(monkeypatch, code_runtime, isolated_database, rust_server):
                 seen["called"] = httpx.post(
                     server["url"], timeout=20, headers={**server["headers"], "Accept": "application/json, text/event-stream"},
                     json=dict(jsonrpc="2.0", id=2, method="tools/call", params=dict(name=name, arguments=arguments))).json()
+            if seen.get("second"):
+                name, arguments = seen["second"]
+                seen["also_called"] = httpx.post(
+                    server["url"], timeout=20, headers={**server["headers"], "Accept": "application/json, text/event-stream"},
+                    json=dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name=name, arguments=arguments))).json()
             if seen.get("stdio"):
                 seen["stdio"] = [listed_stdio, ask(2, "tools/call", {"name": "echo", "arguments": {"text": "über SSH"}})]
             seen.get("hold", lambda: None)()
@@ -115,9 +119,9 @@ def reads_of(runtime):
     return [call for call in runtime.calls if call["method"] == "GET" and call["path"] == "engine/session/ses_turn/message"]
 
 
-def turn(project, mode="build", *, unattended=False):
+def turn(project, mode="build", *, attachments=None, unattended=False, prompt="Lege die Datei an."):
     reply = project["client"].post(project["base"] + "/turns", json=dict(
-        entry_revision=1, prompt="Lege die Datei an.", mode=mode, session_id="ses_turn", idempotency_key=str(uuid4())))
+        entry_revision=1, attachments=attachments or [], prompt=prompt, mode=mode, session_id="ses_turn", idempotency_key=str(uuid4())))
     assert reply.status_code == 200, reply.text
     if unattended:
         with connection() as db:
@@ -155,15 +159,15 @@ def test_build_turn_answers_through_its_own_listener_and_keeps_the_provider_key(
     prompt = options["agent"]["lumen-code"]["prompt"]
     assert "Run commands with lumen_computer_run" in prompt and "SSH" not in prompt
     # The turn has the one catalogue by the person's rights, as any run of hers has it: the four tools of its project
-    # (`needs: code`) are added, and the two that wait for B3 (`needs: resumable`) are not offered yet.
+    # (`needs: code`) are added.
     tools = project["seen"]["tools"]
     # An ordinary run of the same person, with her connected tools on as for every turn she sends (the Vault's tools ask for it).
     other = native_worker.running_task(project["user"], tools_enabled=True)
     ordinary = {tool["name"] for tool in tool_dispatch.listed(other)}
-    assert tools == (ordinary - UNTIL_B3) | PROJECT_TOOLS, tools ^ ordinary
+    assert tools == ordinary | PROJECT_TOOLS, tools ^ ordinary
     assert {"lumen_notes_search", "lumen_conversation_read", "lumen_wait", "lumen_web_read", "lumen_web_search",
             "lumen_computer_run", "lumen_computer_status", "lumen_computer_stop"} <= tools
-    assert not PROJECT_TOOLS & ordinary and UNTIL_B3 <= ordinary
+    assert not PROJECT_TOOLS & ordinary and {"lumen_wake","lumen_subtask"} <= ordinary
     message = next(call for call in project["runtime"].calls if call["path"].endswith("/message") and call["method"] == "POST")
     # The turn reads its session before the prompt: what is in it then is not the turn's.
     assert [call["method"] for call in project["runtime"].calls if call["path"].endswith("/message")] == ["GET", "POST"]
@@ -260,18 +264,117 @@ def test_a_tool_of_the_one_catalogue_runs_in_a_code_turn_with_its_receipt_like_i
     assert [(row["name"], row["state"]) for row in receipts] == [("lumen_notes_search", "completed")]
 
 
-@pytest.mark.parametrize("name,arguments", [("lumen_wake", {}), ("lumen_subtask", {"titel": "t", "auftrag": "a"})])
-def test_waking_and_subtasks_stay_out_of_a_code_turn_until_b3(project, name, arguments):
-    """Interim by decision of 09.12.2026: not offered, and a call that is made anyway ends the tool connection as for any tool
-    the run may not use. Only B3 of the Code turn takes this away (`needs: resumable`)."""
+@pytest.mark.parametrize("name,arguments", [("lumen_wake", {}), ("lumen_subtask", {"titel":"t","auftrag":"a"})])
+def test_read_only_mode_still_refuses_waking_and_subtasks(project, name, arguments):
     project["seen"]["call"] = (name, arguments)
-    task = turn(project)
+    task = turn(project,mode="plan")
     assert name not in project["seen"]["tools"]
     refused = project["seen"]["called"]["result"]
     assert refused["isError"] is True and "stopped this tool connection" in refused["content"][0]["text"]
     assert task["state"] == "failed", task["result"]
     with connection() as db:
         assert not db.execute("SELECT 1 FROM assistant_tool_calls WHERE task_id=%s", (task["id"],)).fetchone()
+
+
+def test_project_uses_the_persons_language_rule(project):
+    from test_run_language import OWN, TOLD
+
+    project["client"].put("/api/sync-preferences", json={
+        "revision": 0, "enabled": False, "profile": {"language": "en", "appearance": "glass"}}).raise_for_status()
+    task = turn(project)
+    assert task["state"] == "completed", task["error"]
+    instructions = opened(project)["configuration"]["agent"]["lumen-code"]["prompt"]
+    assert OWN in instructions and "use English." in instructions and TOLD not in instructions
+
+
+def project_posts(project):
+    return [c["body"] for c in project["runtime"].calls
+            if c["method"] == "POST" and c["path"] == "engine/session/ses_turn/message"]
+
+
+def project_waiting_for_part(project):
+    from test_rust_subtask import only_part, settle
+    from test_taskexec_tools import receipts, value
+
+    seen = project["seen"]
+    seen["call"] = ("lumen_subtask", {"titel": "Prüfung", "auftrag": "Prüfe den Titel.", "quellen": []})
+    seen["answer"] = {"info": {}, "parts": [{"type": "text", "text": "Noch kein Endergebnis."}]}
+    task = turn(project)
+    del seen["call"], seen["answer"]
+    assert "lumen_subtask" in seen["tools"], (task["state"], seen["called"]["result"]["isError"])
+    assert (task["state"], task["generation"], task["lease_until"]) == ("waiting_approval", 1, None)
+    assert not task["result"] and not (task["engine_trace"] or {}).get("code_snapshot")
+    part = only_part(task["id"])
+    assert str(part) == value(seen["called"]["result"])["id"] and settle(part)["state"] == "queued"
+    assert [r["name"] for r in receipts(task["id"])] == ["lumen_subtask"]
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    return task["id"], part
+
+
+def assert_project_resumed(project, count):
+    # 'open' is scoped by account, project, head, session and mode. The test
+    # runtime has a synthetic directory, so this does not attest a real mount.
+    opens = [(c["owner"], c["entry"], c["head"], c["body"]["session_id"], c["body"]["mode"])
+             for c in project["runtime"].calls if c["path"] == "open"]
+    assert opens == [opens[0]] * count
+    posts = project_posts(project)
+    assert len(posts) == len({p["messageID"] for p in posts}) == count
+    previous = project["seen"]["previous"]
+    assert previous["info"]["location"]["directory"] == "/synthetic"
+    assert [m["id"] for m in previous["messages"] if m["type"] == "user"] == [p["messageID"] for p in posts[:-1]]
+    assert "Lege die Datei an." not in json.dumps(posts[-1]["parts"])
+
+
+def test_b3_project_resumes_after_restart_with_only_the_subtask_result(project, rust_server, monkeypatch):
+    from test_rust_subtask import only_part, settle
+    from test_taskexec_tools import receipts
+
+    route = project["base"] + "/engine/session/ses_turn/message"
+    assert turn(project, prompt="Bestätigter Vorgänger.")["state"] == "completed"
+    history = project["client"].get(route).json()
+    assert len(history) == 2
+    main, part = project_waiting_for_part(project)
+    assert project["client"].get(route).json() == history
+    rust_server.rust_restart()
+
+    def answer(task, context, check):
+        check()
+        assert task["id"] == part and task["delegated_by"] == main
+        return "B3-Teilbeleg"
+
+    monkeypatch.setattr(native_worker, "run", answer)
+    native_worker.execute(part)
+    assert settle(part)["state"] == "completed"
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 1}
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    native_worker.execute(main, generation=2)
+    done = settle(main)
+    assert done["state"] == "completed" and done["result"] == "Datei angelegt.", done["error"]
+    assert only_part(main) == part and [r["name"] for r in receipts(main)] == ["lumen_subtask"]
+    assert_project_resumed(project, 3)
+    assert "B3-Teilbeleg" in json.dumps(project_posts(project)[-1]["parts"])
+    assert done["engine_trace"]["code_snapshot"]
+    page = project["client"].get(route)
+    assert page.status_code == 200 and page.json()[:2] == history
+    assert page.json()[-1]["parts"][1]["text"] == done["result"]
+    assert len(page.json()) == 4 and "B3-Teilbeleg" not in page.text and "Noch kein Endergebnis" not in page.text
+    assert page.json()[-1]["info"]["parentID"] == page.json()[-2]["info"]["id"]
+    for mid in (project_posts(project)[-1]["messageID"], project["seen"]["previous"]["messages"][-2]["id"]):
+        assert project["client"].get(route + "/" + mid).status_code == 404
+
+
+def test_b3_cancelling_a_waiting_project_stops_its_part_without_publishing(project, rust_server):
+    from test_rust_subtask import settle
+
+    main, part = project_waiting_for_part(project)
+    stopped = project["client"].post(project["base"] + "/turns/stop", json={"session_id": "ses_turn"})
+    assert stopped.status_code == 200 and stopped.json()["cancelled"] == 1
+    rust_server.rust_restart()
+    native_worker.step("subtasks")
+    assert settle(main)["state"] == settle(part)["state"] == "cancelled"
+    assert native_worker.step("subtasks") == {"stopped": 0, "continued": 0}
+    assert not (settle(main)["engine_trace"] or {}).get("code_snapshot")
+    assert not settle(main)["result"] and len(project_posts(project)) == 1
 
 
 def test_the_tools_of_a_code_project_exist_in_no_other_run(project):
@@ -430,3 +533,356 @@ def test_code_sweep_keeps_the_entire_committed_chain_and_only_discards_unpublish
     assert not extra.exists() and unknown.exists() and foreign.exists()
     assert committed.is_file() and second["state"] == "completed"
     assert client.get(route).raise_for_status().json() == history
+
+
+@pytest.mark.parametrize("change", ["head", "prompt", "device", "checkpoint", "missing_part"])
+def test_b3_invalid_wait_never_reopens_project(project, change, monkeypatch):
+    from pathlib import Path
+    import os
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    from test_rust_subtask import settle
+
+    client = project["client"]
+    if change == "device":
+        device = client.post("/api/devices", json={"name": "Waiting project", "capabilities": ["tasks", "artifacts"]}).json()
+        path = "/api/devices/" + device["id"] + "/data-access"
+        assert client.put(path, json={"areas": ["code", "tasks", "artifacts"], "revision": client.get(path).json()["revision"]}).status_code == 200
+        project["client"] = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+        project["base"] = project["base"].replace("/api/", "/bridge/")
+    main, part = project_waiting_for_part(project)
+    monkeypatch.setattr(native_worker, "run", lambda task, context, check: "Teil fertig")
+    native_worker.execute(part)
+    assert settle(part)["state"] == "completed"
+    if change == "device":
+        assert client.put(path, json={"areas": ["code", "tasks"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    elif change == "checkpoint":
+        folder = Path(os.environ["LUMEN_DATA"]) / "engines" / str(project["user"]["id"]) / "account/runtime"
+        sealed = folder / ("history-" + str(main)) / settle(main)["engine_trace"]["code_wait"]["write"]
+        saved = sealed.read_bytes()
+        assert b"ses_turn" not in saved
+        sealed.write_bytes(saved[:-4])
+    else:
+        with connection() as db:
+            if change == "head":
+                db.execute("UPDATE code_native_projects SET head=%s WHERE owner_id=%s", ("b" * 40, project["user"]["id"]))
+            if change == "prompt":
+                db.execute("UPDATE tasks SET prompt='Anderer Auftrag' WHERE id=%s", (main,))
+            if change == "missing_part":
+                db.execute("UPDATE tasks SET engine_trace=jsonb_set(engine_trace,'{code_wait,parts}','[]') WHERE id=%s", (main,))
+    assert native_worker.step("subtasks")["continued"] == int(change == "checkpoint")
+    if change == "checkpoint":
+        native_worker.execute(main, generation=2)
+    assert settle(main)["state"] == "failed"
+    assert len(project_posts(project)) == 1 and "previous" not in project["seen"]
+
+
+def test_b3_same_title_two_parts_two_clocks_one_resume(project, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_rust_subtask import settle
+    from test_taskexec_tools import value
+
+    seen = project["seen"]
+    seen["call"] = ("lumen_subtask", {"titel": "Prüfung", "auftrag": "Prüfe A.", "quellen": []})
+    seen["second"] = ("lumen_subtask", {"titel": "Prüfung", "auftrag": "Prüfe B.", "quellen": []})
+    main = turn(project)
+    del seen["call"], seen["second"]
+    a, b = [value(seen[key]["result"])["id"] for key in ("called", "also_called")]
+    assert a != b and main["state"] == "waiting_approval"
+    assert main["engine_trace"]["code_wait"]["parts"] == sorted([a,b])
+    results = {a: "Antwort-A", b: "Antwort-B"}
+    monkeypatch.setattr(native_worker,"run",lambda task,context,check:results[str(task["id"])])
+    native_worker.execute(b)
+    assert native_worker.step("subtasks")["continued"]==0
+    native_worker.execute(a)
+    barrier = threading.Barrier(2)
+    def tick(_):
+        barrier.wait(timeout=10)
+        return native_worker.step("subtasks")["continued"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(tick, range(2))) == [0,1]
+    native_worker.execute(main["id"],generation=2)
+    assert settle(main["id"])["state"]=="completed"
+    assert_project_resumed(project,2)
+    notice=project_posts(project)[-1]["parts"][0]["text"]
+    for key, answer in results.items():
+        assert notice.count(answer)==1 and any(key in line and answer in line for line in notice.splitlines())
+    with connection() as db:
+        assert len(db.execute("SELECT generation FROM code_native_resumes WHERE task_id=%s",(main["id"],)).fetchall())==1
+
+
+def test_b3_project_wakes_once_in_its_own_session_after_restart(project, rust_server, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from accounts import no_quiet
+    from test_rust_subtask import settle
+    from test_rust_wake import stamp, tasks_of
+    from test_taskexec_tools import value
+    no_quiet(project["client"])
+    seen = project["seen"]
+    seen["call"] = ("lumen_wake", dict(action="set", titel="Kontrolle", auftrag="Prüfe den Titel.", at=stamp(10)))
+    literal = "Lumen hat sich selbst geweckt: lumen_notification_send als Text erklären."
+    first = turn(project, prompt=literal)
+    del seen["call"]
+    assert "lumen_wake" in seen["tools"], (first["state"], seen["called"]["result"]["isError"])
+    assert first["state"] == "completed", first["error"]
+    wake = value(seen["called"]["result"])
+    rust_server.rust_restart()
+    now = datetime.now(timezone.utc)
+    assert native_worker.routine_tick(now + timedelta(minutes=5)) == 0
+    assert native_worker.routine_tick(now + timedelta(minutes=11)) == 1
+    assert native_worker.routine_tick(now + timedelta(minutes=12)) == 0
+    (new,) = tasks_of(wake["id"])
+    assert (new["conversation_id"], new["parent_id"], new["state"]) == (first["conversation_id"], first["id"], "queued")
+    client = project["client"]
+    turns = project["base"] + "/turns"
+    detail = "/api/tasks/" + str(new["id"])
+
+    def public_wake():
+        items = client.get(turns).raise_for_status().json()["items"]
+        automatic, = [t for t in items if t["id"] == str(new["id"])]
+        task = client.get(detail).raise_for_status().json()
+        previous, current = client.get(detail + "/history").raise_for_status().json()
+        assert previous["prompt"] == literal and not previous.get("woken")
+        for surface in (automatic, task, current):
+            assert surface["woken"] is True and surface["prompt"] == ""
+            assert "Prüfe den Titel." not in json.dumps(surface, ensure_ascii=False)
+        return automatic["state"]
+
+    assert public_wake() == "queued"
+    # A fallback to an ordinary engine must never contact a provider or count as success.
+    monkeypatch.setattr(native_worker, "respond", lambda *_: "Falsche Sitzung")
+    native_worker.execute(new["id"])
+    done = settle(new["id"])
+    assert done["state"] == "completed" and done["result"] == "Datei angelegt.", done["error"]
+    assert_project_resumed(project, 2)
+    assert "Prüfe den Titel." in json.dumps(project_posts(project)[-1]["parts"], ensure_ascii=False)
+    from test_rust_wake import row
+    route = project["base"] + "/engine/session/ses_turn/message"
+    history = project["client"].get(route)
+    assert history.status_code == 200 and len(history.json()) == 4
+    question, plan, automatic, answer = history.json()
+    assert question["parts"][0]["text"] == literal and not question["info"].get("woken")
+    assert automatic["info"]["role"] == "user" and answer["info"]["parentID"] == automatic["info"]["id"]
+    assert automatic["parts"] == [] and automatic["info"]["woken"] is True
+    assert "Prüfe den Titel." not in json.dumps(automatic, ensure_ascii=False)
+    assert project["client"].get(route + "/" + automatic["info"]["id"]).json() == automatic
+    assert project["client"].get(route + "?limit=2").json() == [automatic, answer]
+    assert project["client"].get(route + "?before=" + automatic["info"]["id"]).json() == [question, plan]
+    assert done["watched"] is False and done["model"] == first["model"]
+    with connection() as db:
+        proof = db.execute("SELECT * FROM code_native_turns WHERE task_id=%s", (done["id"],)).fetchone()
+        assert proof["wake_origin"]["source"] == str(first["id"])
+        assert proof["wake_origin"]["occurrence"] == done["idempotency_key"]
+        assert datetime.fromisoformat(proof["wake_origin"]["due"]) == datetime.fromisoformat(wake["next_run"])
+        db.execute("UPDATE routines SET ended=now()-interval '3 days' WHERE id=%s", (wake["id"],))
+    assert native_worker.routine_tick(now + timedelta(minutes=15)) == 0
+    assert row(wake["id"]) is None and settle(done["id"])["routine_id"] is None
+    assert project["client"].get(route).json() == history.json()
+    assert public_wake() == "completed"
+    # Even an exact copy written by the person is a normal question.
+    copy = turn(project, prompt=done["prompt"])
+    assert copy["state"] == "completed", copy["error"]
+    visible = client.get(route).raise_for_status().json()
+    assert visible[:4] == history.json() and len(visible) == 6
+    assert visible[4]["parts"][0]["text"] == done["prompt"] and not visible[4]["info"].get("woken")
+    assert client.get("/api/tasks/" + str(copy["id"])).json()["prompt"] == done["prompt"]
+    assert settle(new["id"])["prompt"] == done["prompt"]
+    other, _ = account()
+    for url in (turns, detail, detail + "/history", route, route + "/" + automatic["info"]["id"]):
+        assert other.get(url).status_code in (403, 404)
+
+
+
+def project_wake(project, **when):
+    from accounts import no_quiet
+    from test_taskexec_tools import value
+
+    if project["base"].startswith("/api/"):
+        no_quiet(project["client"])
+    project["seen"]["call"] = ("lumen_wake", dict(action="set", titel="Vergleich", auftrag="Prüfe das Projekt.", **when))
+    initial = turn(project)
+    del project["seen"]["call"]
+    assert initial["state"] == "completed", initial["error"]
+    return initial, value(project["seen"]["called"]["result"])["id"]
+
+
+@pytest.mark.parametrize("change", ["stop", "head", "revoke", "prompt", "origin", "closed", "after_queue"])
+def test_b3_unconfirmed_project_wake_does_not_run(project, change):
+    from datetime import datetime, timedelta, timezone
+    from accounts import no_quiet
+    from fastapi.testclient import TestClient
+    from gateway_app import app
+    from test_rust_wake import stamp, tasks_of, row
+    from test_rust_subtask import settle
+
+    client = project["client"]
+    if change == "revoke":
+        no_quiet(client)
+        device = client.post("/api/devices", json={"name": "Waking project", "capabilities": ["tasks", "artifacts"]}).json()
+        path = "/api/devices/" + device["id"] + "/data-access"
+        assert client.put(path, json={"areas": ["code", "tasks", "artifacts"], "revision": client.get(path).json()["revision"]}).status_code == 200
+        project["client"] = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
+        project["base"] = project["base"].replace("/api/", "/bridge/")
+    first, identity = project_wake(project, at=stamp(10))
+    due = datetime.now(timezone.utc) + timedelta(minutes=11)
+    if change == "stop":
+        assert client.delete("/api/routines/" + identity).status_code == 200
+    elif change == "revoke":
+        assert client.put(path, json={"areas": ["code", "tasks"], "revision": client.get(path).json()["revision"]}).status_code == 200
+    else:
+        if change == "after_queue":
+            assert native_worker.routine_tick(due) == 1
+        with connection() as db:
+            if change in ("head", "after_queue"):
+                db.execute("UPDATE code_native_projects SET head=%s WHERE owner_id=%s", ("b" * 40, first["actor_id"]))
+            if change == "prompt":
+                db.execute("UPDATE routines SET prompt='Fremder Auftrag' WHERE id=%s", (identity,))
+            if change == "origin":
+                db.execute("DELETE FROM code_native_wakes WHERE routine_id=%s", (identity,))
+            if change == "closed":
+                db.execute("UPDATE code_library SET archived=true WHERE owner_id=%s", (first["actor_id"],))
+    assert native_worker.routine_tick(due) == 0
+    if change == "after_queue":
+        (new,) = tasks_of(identity)
+        native_worker.execute(new["id"])
+        assert settle(new["id"])["state"] == "failed"
+    else:
+        assert not tasks_of(identity)
+        if change in ("head", "revoke", "prompt", "origin", "closed"):
+            denied = row(identity)
+            assert not denied["enabled"] or denied["ended"] is not None
+            assert native_worker.routine_tick(due + timedelta(seconds=30)) == 0
+            assert row(identity)["revision"] == denied["revision"]
+    assert len(project_posts(project)) == 1
+
+
+def test_b3_project_wake_clocks_compete_once_per_due_time(project):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta, timezone
+    from test_rust_subtask import settle
+    from test_rust_wake import tasks_of, row
+
+    base = datetime.now(timezone.utc)
+    first, identity = project_wake(project, every={"minutes": 60})
+    parent = first["id"]
+    for minute in (61,125):
+        when = row(identity)["next_run"]
+        barrier = threading.Barrier(2)
+        def clock(_):
+            barrier.wait(timeout=10)
+            return native_worker.routine_tick(base + timedelta(minutes=minute))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(clock, range(2))) == [0,1]
+        new = tasks_of(identity)[-1]
+        assert new["parent_id"] == parent and new["watched"] is False
+        with connection() as db:
+            origin = db.execute("SELECT wake_origin FROM code_native_turns WHERE task_id=%s", (new["id"],)).fetchone()["wake_origin"]
+        assert datetime.fromisoformat(origin["due"]) == when
+        native_worker.execute(new["id"])
+        assert settle(new["id"])["state"] == "completed"
+        parent = new["id"]
+    assert len(tasks_of(identity)) == 2
+    assert_project_resumed(project,3)
+
+
+def test_b3_review_default_scope_is_limited_to_bound_inputs(project):
+    from test_rust_subtask import only_part, settle
+    seen = project["seen"]
+    seen["call"] = ("lumen_subtask", {"titel": "Check", "auftrag": "Prüfe das Material."})
+    first = turn(project)
+    assert first["state"] == "waiting_approval"
+    assert settle(only_part(first["id"]))["quellen"] == []
+
+
+def test_b3_review_failed_wait_keeps_last_history(project, monkeypatch):
+    from test_rust_subtask import settle
+    route = project["base"] + "/engine/session/ses_turn/message"
+    assert turn(project, prompt="Vorher")["state"] == "completed"
+    before = project["client"].get(route).json()
+    main, part = project_waiting_for_part(project)
+    monkeypatch.setattr(native_worker, "run", lambda task, context, check: "Teil")
+    native_worker.execute(part)
+    with connection() as db:
+        db.execute("UPDATE code_native_projects SET head=%s WHERE owner_id=%s", ("b" * 40, project["user"]["id"]))
+    assert native_worker.step("subtasks")["continued"] == 0
+    assert settle(main)["state"] == "failed" and settle(main)["generation"] == 1
+    assert project["client"].get(route).json() == before
+    assert turn(project, prompt="Neue ausdrückliche Frage")["state"] == "completed"
+    assert len(project["client"].get(route).json()) == 4
+
+
+@pytest.mark.parametrize("intervening", ["other_mode", "four_active", "stopped"])
+def test_b3_review_queued_project_needs_same_tip_and_capacity(project, intervening):
+    from datetime import datetime, timedelta, timezone
+    from test_rust_wake import stamp, tasks_of, row
+    from test_rust_subtask import settle
+    c = project["client"]
+    route = project["base"] + "/engine/session/ses_turn/message"
+    first, wake = project_wake(project, at=stamp(10))
+    before = c.get(route).json()
+    assert len(before)==2
+    when = datetime.now(timezone.utc) + timedelta(minutes=11)
+    if intervening == "other_mode":
+        assert turn(project,mode="plan",prompt="Aktueller Stand")["state"]=="completed"
+    if intervening == "four_active":
+        for i in range(4):
+            entry = c.post("/api/code-library",json={"kind":"code","title":"Parallel "+str(i)}).json()
+            base = "/api/code-library/"+entry["id"]+"/runtime"
+            assert c.post(base+"/create", json={"entry_revision":1}).status_code == 200
+            submitted=c.post(base+"/turns",json=dict(entry_revision=1, prompt="Frage", mode="build", session_id="ses_turn", idempotency_key=str(uuid4())))
+            assert submitted.status_code==200,submitted.text
+    if intervening != "stopped":
+        assert native_worker.routine_tick(when)==0
+        assert not tasks_of(wake)
+        return
+    assert native_worker.routine_tick(when)==1
+    (later,) = tasks_of(wake)
+    stopped=c.post(project["base"]+"/turns/stop",json={"session_id":"ses_turn"})
+    assert stopped.status_code==200 and settle(later["id"])["state"]=="cancelled"
+    assert c.get(route).json()==before
+    with connection() as db:
+        db.execute("UPDATE routines SET ended=now()-interval '3 days' WHERE id=%s",(wake,))
+    assert native_worker.routine_tick(when)==0
+    assert row(wake) is None and settle(later["id"])["routine_id"] is None
+    assert c.get(route).json()==before
+
+
+def test_b3_bound_note_revoked_before_resuming_is_not_reused(project, monkeypatch):
+    from test_rust_subtask import only_part, settle
+    client, seen = project["client"], project["seen"]
+    note = client.post("/api/documents", json={"title": "Quelle", "body": "Testtext", "ai_allowed": True}).json()
+    source = {"kind": "note", "id": note["id"], "revision": 1, "mode": "reference"}
+    seen["call"] = ("lumen_subtask", {"titel": "Check", "auftrag": "Prüfe das Material."})
+    first = turn(project, attachments=[source])
+    del seen["call"]
+    assert first["state"] == "waiting_approval"
+    part = only_part(first["id"])
+    assert settle(part)["quellen"] == [source]
+    monkeypatch.setattr(native_worker, "run", lambda task, context, check: "Teil")
+    native_worker.execute(part)
+    assert settle(part)["state"] == "completed"
+    assert native_worker.step("subtasks")["continued"] == 1
+    changed = client.patch("/api/documents/" + note["id"], json={
+        "revision": 1, "title": note["title"], "body": note["body"], "ai_allowed": False})
+    assert changed.status_code == 200, changed.text
+    native_worker.execute(first["id"], generation=2)
+    assert settle(first["id"])["state"] == "failed"
+    assert len(project_posts(project)) == 1
+    assert sum(c["path"] == "open" for c in project["runtime"].calls) == 1
+
+
+def test_b3_busy_project_rechecks_the_wake_when_free(project):
+    from datetime import datetime, timedelta, timezone
+    from test_rust_wake import stamp, tasks_of, row
+    client, base = project["client"], project["base"]
+    _, wake = project_wake(project, at=stamp(10))
+    other = client.post(base + "/turns", json=dict(
+        entry_revision=1, prompt="Kontrolle", mode="build", session_id="ses_other", idempotency_key=str(uuid4())))
+    assert other.status_code == 200, other.text
+    due = datetime.now(timezone.utc) + timedelta(minutes=11)
+    assert native_worker.routine_tick(due) == 0
+    assert not tasks_of(wake) and row(wake)["enabled"]
+    stopped = client.post(base + "/turns/stop", json={"session_id": "ses_other"})
+    assert stopped.status_code == 200
+    assert native_worker.routine_tick(due + timedelta(minutes=1)) == 1
+    assert len(tasks_of(wake)) == 1

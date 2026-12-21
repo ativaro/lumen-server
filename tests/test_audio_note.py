@@ -1,4 +1,5 @@
 """Audio Studio round 3: a recording becomes a note in Notes and material of a project; synthetic data only."""
+import re
 from uuid import uuid4
 
 import native_worker
@@ -60,6 +61,22 @@ def test_note_from_a_recording_links_back_to_it_and_its_places(audio):
     assert note(stranger, saved).status_code == 404
     assert stranger.get("/api/media/records/" + saved["id"] + "/links").status_code == 404
     assert note(audio.owner, {**saved, "revision": saved["revision"] + 1}).status_code == 409
+
+
+def test_note_of_an_english_person_names_the_day_the_english_way(audio):
+    """The note is written in her language (`english.rs`): „vom 30.11.2026“ is „of 30 Nov 2026“, not „of 30.11.2026“."""
+    saved = record(audio)
+    set_language = audio.owner.put("/api/sync-preferences", json={"revision": 0, "enabled": False, "profile": {"language": "en", "appearance": "glass"}})
+    assert set_language.status_code == 200, set_language.text
+    created = note(audio.owner, saved, marks=True)
+    assert created.status_code == 200, created.text
+    link = "?app=media&record=" + saved["id"]
+    day = saved["created"][:10]
+    months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec"]
+    said = f"{int(day[8:10])} {months[int(day[5:7]) - 1]} {day[:4]}"
+    body = stored(created.json()["id"])["body"]
+    assert body.startswith(f"From the recording [“Planung Küche”]({link}) of {said}\n\n"), body
+    assert not re.search(r"\d\d\.\d\d\.\d{4}", body), body
 
 
 def test_note_takes_lumens_summary_as_written(audio):

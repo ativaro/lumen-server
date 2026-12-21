@@ -39,6 +39,10 @@ pub(crate) async fn apply(
         .bind(format!("project:{id}"))
         .execute(tx.connection())
         .await?;
+    let before: String = sqlx::query_scalar("SELECT notes FROM project_collections WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await?;
     let has_items: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM project_items WHERE project_id=$1)")
             .bind(id)
@@ -51,6 +55,7 @@ pub(crate) async fn apply(
     sqlx::query("UPDATE project_collections SET title=$2,notes=$3,archived=$4,revision=revision+1,updated=now() WHERE id=$1")
             .bind(id).bind(&title).bind(notes).bind(archived).execute(tx.connection()).await?;
     project_collections::changed(tx, id, id).await?;
+    crate::chat_links::noted(tx, id, &before, notes).await?;
     let result:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'notes',notes,'archived',archived,'revision',revision,'created',created,'updated',updated,'role',lumen_collection_role(id)) FROM project_collections WHERE id=$1")
             .bind(id).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(result))

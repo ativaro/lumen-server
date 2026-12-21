@@ -164,7 +164,8 @@ pub(crate) async fn change_delivery(
     .await?;
     let mut after = 0i64;
     loop {
-        let rows: Vec<(i64,String,bool,String)>=sqlx::query_as("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text FROM notifications WHERE user_id=lumen_uid() AND push_pending AND id>$1 ORDER BY id LIMIT 500 FOR UPDATE")
+        // The last column: a chat message to the person (`chat::notify`), which keeps its own default.
+        let rows: Vec<(i64,String,bool,String,bool)>=sqlx::query_as("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text,coalesce(source_key LIKE 'chat:%:mention' OR EXISTS(SELECT 1 FROM chats c WHERE c.kind='direct' AND notifications.source_key='chat:'||c.id::text),false) FROM notifications WHERE user_id=lumen_uid() AND push_pending AND id>$1 ORDER BY id LIMIT 500 FOR UPDATE")
             .bind(after).fetch_all(tx.connection()).await?;
         if rows.is_empty() {
             break;
@@ -173,9 +174,11 @@ pub(crate) async fn change_delivery(
         let mut pending = Vec::with_capacity(rows.len());
         let mut times = Vec::with_capacity(rows.len());
         let mut modes = Vec::with_capacity(rows.len());
-        for (id, kind, is_proactive, stamp) in rows {
+        for (id, kind, is_proactive, stamp, to_her) in rows {
             let prefs = if is_proactive {
                 body.clone().proactive(&kind, proactive)
+            } else if to_her {
+                body.clone().for_her()
             } else {
                 body.clone()
             };

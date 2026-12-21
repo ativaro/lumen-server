@@ -75,6 +75,13 @@ async (page, screenshot) => {
   const view = page.locator(".infra-view"), dialog = page.locator("dialog.infra-dialog");
 
   await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(origin + "/?app=infrastructure&plan=" + ran.id);
+  await page.getByText("Dieser Plan ist nicht mehr offen.").waitFor();
+  assert(await dialog.count() === 0, "A closed plan is not a pending decision");
+  await page.goto(origin + "/?app=infrastructure&plan=" + open.id);
+  await dialog.getByRole("heading", {name: "Plan ausführen?"}).waitFor();
+  assert((await dialog.innerText()).includes(long) && !new URL(page.url()).searchParams.has("plan"), "Only the linked pending plan opens");
+  assert(!calls.some(c => /\/approve/.test(c.path)), "A link never approves a plan");
   await page.goto(origin + "/?app=infrastructure");
   await page.evaluate(() => { document.documentElement.dataset.theme = "atelier"; });
   // „Braucht dich“: the two plans, named as Lumen's, and no task of the system that can only be read.

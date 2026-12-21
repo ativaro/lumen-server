@@ -327,6 +327,9 @@ def restore(args):
             "ON_ERROR_STOP=1",
             "-c",
             "CREATE ROLE lumen_app NOLOGIN NOSUPERUSER NOBYPASSRLS",
+            "-c",
+            # A guest's requests (migration 360); harmless before a package that knows it.
+            "CREATE ROLE lumen_guest NOLOGIN NOSUPERUSER NOBYPASSRLS",
         )
         with (bundle / "database.dump").open("rb") as source:
             dc(

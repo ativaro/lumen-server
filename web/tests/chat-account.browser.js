@@ -36,12 +36,14 @@ async page => {
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'glass'},enabled:false,revision:0});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
+    if(path==='/api/acts')return send([]);
     if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions'].includes(path))return send([]);
     return send({});
   });
   await page.setViewportSize({width:1440,height:1000});await page.goto(origin+'/?app=chat');
   const main=page.locator('#main-content'),field=main.getByRole('textbox',{name:'Nachricht',exact:true});
-  const write=async text=>{await field.fill(text);await field.press('Enter');};
+  // The button sends with a mouse and with a finger alike; Enter only sends with a keyboard (on a touch screen it breaks the line).
+  const write=async text=>{await field.fill(text);await main.getByRole('button',{name:'Senden',exact:true}).click();};
   const open=()=>main.getByRole('button',{name:/Küche/}).first().click();
   const signIn=async next=>{
     await page.getByLabel('E-Mail').fill(next.email);

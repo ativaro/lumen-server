@@ -185,7 +185,15 @@ def test_a_routine_learns_from_other_conversations_and_goes_on(model):
     done = run(due(client, dict(name="Rückschau", kind="assistant", prompt="Sieh die Gespräche durch.")))
     assert done["state"] == "completed", done["error"]
     assert "erst der Bon" in seen["read"]["text"]
-    assert allow(client, seen["first"])["memory_meta"]["kind"] == "solution"
+    pending = client.get("/api/memory/review").json()["proposals"]
+    assert {item["id"] for item in pending} == {seen["first"]["id"], seen["second"]["id"]}
+    assert client.get("/api/documents", params=dict(kind="memory")).json() == []
+    assert seen["first"]["id"] != seen["second"]["id"]
+    for name, body in (("first", "Erst der Bon, dann die Lade."), ("second", "Danach den Bon pruefen.")):
+        assert seen[name]["state"] == "pending"
+        saved = allow(client, seen[name])
+        assert saved["memory_meta"]["kind"] == "solution"
+        assert saved["body"] == body
     # The person goes on in the conversation of the Rückschau: what it read of the other one is rechecked and holds.
     follow = executed(submit(client, "Danke", parent_id=str(done["id"]), tools=True))
     assert follow["state"] == "completed", follow["error"]

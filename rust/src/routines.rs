@@ -8,7 +8,7 @@ use axum::{
     extract::{Path, Request, State},
     http::{HeaderMap, Method, StatusCode},
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
@@ -37,6 +37,10 @@ struct Routine {
     /// the field a saved routine keeps its list; an empty one takes it away.
     #[serde(skip_serializing_if = "Option::is_none")]
     senders: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mail_account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mail_folder: Option<String>,
     /// „Wenn in einem Chat geschrieben wird“ (`chat.message`): the one chat the start watches. Saving checks that the
     /// person is in it (`chat_checked`). Without the field a saved routine keeps its chat.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +48,9 @@ struct Routine {
     /// Words of the message a start on `chat.message` is narrowed to, any of them, any letter case; none: every message.
     #[serde(skip_serializing_if = "Option::is_none")]
     words: Option<Vec<String>>,
+    /// „Nur beim nächsten Mal“: a start on news that ends with its first run. Set when the routine is made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    once: Option<bool>,
 }
 impl Default for Routine {
     fn default() -> Self {
@@ -59,8 +66,11 @@ impl Default for Routine {
             source_ids: vec![],
             only_new: None,
             senders: None,
+            mail_account: None,
+            mail_folder: None,
             chat_id: None,
             words: None,
+            once: None,
         }
     }
 }
@@ -110,14 +120,18 @@ pub(crate) fn senders_fit(list: &[String], trigger: &str) -> Result<(), ApiError
         "Absender gehören nur zu den Starts „Wenn neue Mail kommt“ (mail.received) und „Wenn in einem Chat geschrieben wird“ (chat.message).",
     ))
 }
-/// Words and the chat belong to the start on a chat message and to no other.
+/// The starts that watch one chat: something written there, a meeting with a transcript that ended there.
+pub(crate) fn of_a_chat(trigger: &str) -> bool {
+    matches!(trigger, "chat.message" | "meeting.ended")
+}
+/// The chat belongs to the starts that watch one, words to the start on a chat message alone.
 pub(crate) fn chat_fit(words: &[String], chat: bool, trigger: &str) -> Result<(), ApiError> {
-    if (words.is_empty() && !chat) || trigger == "chat.message" {
+    if trigger == "chat.message" || words.is_empty() && (!chat || of_a_chat(trigger)) {
         return Ok(());
     }
     Err(ApiError(
         StatusCode::UNPROCESSABLE_ENTITY,
-        "Chat und Stichworte gehören nur zum Start „Wenn in einem Chat geschrieben wird“ (chat.message).",
+        "Ein Chat gehört nur zu den Starts chat.message und meeting.ended, Stichworte nur zu chat.message.",
     ))
 }
 /// The chat a start on `chat.message` watches: the person has to be in it, the rule of every way into a chat. The chat the
@@ -152,13 +166,19 @@ impl Routine {
             body.chat_id.is_some(),
             &body.trigger,
         )?;
+        // A time has its next one anyway: only a start on news can be for the next time alone.
+        if body.once == Some(true)
+            && !crate::routine_jobs::ARRIVALS.contains(&body.trigger.as_str())
+        {
+            return Err(invalid());
+        }
         if body.name.is_empty()
             || body.name.chars().count() > 100
             || body.prompt.chars().count() > 20000
             || body.kind != "assistant"
             || !(matches!(body.trigger.as_str(), "interval" | "schedule" | "external")
                 || crate::routine_jobs::ARRIVALS.contains(&body.trigger.as_str()))
-            || !(15..=525600).contains(&body.interval_minutes)
+            || !(1..=525600).contains(&body.interval_minutes)
             || body.cron.chars().count() > 100
             || body.timezone.chars().count() > 80
             || body.source_ids.len() > 20
@@ -169,30 +189,9 @@ impl Routine {
         let zone = jiff::tz::TimeZone::get(&body.timezone).map_err(|_| invalid())?;
         let cron = crate::routine_clock::cron(&body.cron)?;
         if body.trigger == "schedule" {
-            // Every distance of the starts of the next year counts, not only the first: `0,15,16 * * * *` has
-            // one of a minute. The end of the computable starts is no error: a plan like `0 9 29 2 *` has few.
-            let horizon = now + SignedDuration::from_secs(366 * 86400);
-            let mut at = cron
-                .find_next_occurrence(&now.to_zoned_datetime(zone), false)
+            // A plan that never happens (`0 0 30 2 *`) is no plan. A plan with few starts (`0 9 29 2 *`) is one.
+            cron.find_next_occurrence(&now.to_zoned_datetime(zone), false)
                 .map_err(|_| invalid())?;
-            for step in 0..2000 {
-                let next = match cron.find_next_occurrence(&at, false) {
-                    Ok(next) => next,
-                    Err(_) if step > 0 => break,
-                    Err(_) => return Err(invalid()),
-                };
-                if at.timestamp().duration_until(next.timestamp()) < SignedDuration::from_secs(900)
-                {
-                    return Err(ApiError(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Mindestens 15 Minuten Abstand wählen.",
-                    ));
-                }
-                at = next;
-                if step > 0 && at.timestamp() > horizon {
-                    break;
-                }
-            }
         }
         Ok(body)
     }
@@ -340,6 +339,31 @@ pub(crate) async fn writable(
     Ok((row.0, owner))
 }
 
+/// Only INBOX currently produces arrival events. An omitted selection keeps the existing
+/// filter. An explicit empty selection removes it. Disconnecting the account never does.
+pub(crate) async fn mail_scope(
+    tx: &mut RequestTransaction,
+    trigger: &str,
+    account: Option<&str>,
+    folder: Option<&str>,
+    previous: Option<Uuid>,
+) -> Result<Option<Uuid>, ApiError> {
+    let selected = match account {
+        None if trigger == "mail.received" => previous,
+        None | Some("") => None,
+        Some(value) => Some(value.parse().map_err(|_| invalid())?),
+    };
+    if selected.is_some() && trigger != "mail.received"
+        || folder.is_some_and(|f| !f.is_empty() && (f != "INBOX" || selected.is_none()))
+    {
+        return Err(invalid());
+    }
+    if let Some(id) = selected {
+        crate::inbox_messages::account(tx, id).await?;
+    }
+    Ok(selected)
+}
+
 async fn save_value(
     tx: &mut RequestTransaction,
     id: Option<Uuid>,
@@ -348,9 +372,11 @@ async fn save_value(
     creation: Option<Uuid>,
 ) -> Result<Value, ApiError> {
     let mut watched = None;
+    let mut prior_mail = None;
     let owner = if let Some(id) = id {
         let (old, owner) = writable(tx, id).await?;
         crate::wake::not_here(&old)?;
+        prior_mail = old["mail_account"].as_str().and_then(|s| s.parse().ok());
         watched = old["chat_id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
         if old["revision"].as_i64() != revision {
             return Err(changed());
@@ -361,12 +387,20 @@ async fn save_value(
     };
     let refs = sources(tx, &body, &owner).await?;
     // Only a chat the person is in can be watched, and only by the start that watches a chat.
-    let chat = if body.trigger == "chat.message" {
+    let chat = if of_a_chat(&body.trigger) {
         Some(chat_checked(tx, body.chat_id.or(watched), watched).await?)
     } else {
         None
     };
     let user = tx.session.id;
+    let mail = mail_scope(
+        tx,
+        &body.trigger,
+        body.mail_account.as_deref(),
+        body.mail_folder.as_deref(),
+        prior_mail,
+    )
+    .await?;
     if let Some(creation) = creation.filter(|_| id.is_none()) {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
             .bind(format!("routine-create:{creation}"))
@@ -385,6 +419,11 @@ async fn save_value(
                 .ok_or_else(invalid)?
                 .remove("service_ids");
             expected["service_refs"] = refs;
+            expected["mail_account"] = json!(mail);
+            expected
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("mail_folder");
             if expected
                 .as_object()
                 .ok_or_else(invalid)?
@@ -398,14 +437,19 @@ async fn save_value(
             return Ok(row);
         }
     }
+    // Set when the routine is made; an edit to a start by the clock takes it back.
+    let once = match id {
+        Some(_) => Some(crate::routine_jobs::ARRIVALS.contains(&body.trigger.as_str())),
+        None => body.once,
+    };
     let (sql, id) = if let Some(id) = id {
         (
-            "UPDATE routines SET name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
+            "UPDATE routines SET once=once AND $18,name=$4,kind=$5,prompt=$6,trigger=$7,interval_minutes=$8,cron=$9,timezone=$10,source_ids=$11,service_refs=$12,revision=revision+1,enabled=false,only_new=coalesce($13,only_new),senders=CASE WHEN $7 NOT IN ('mail.received','chat.message') THEN '{}'::text[] WHEN $7<>trigger THEN coalesce($14,'{}'::text[]) ELSE coalesce($14,senders) END,chat_id=$15,words=CASE WHEN $7<>'chat.message' THEN '{}'::text[] ELSE coalesce($16,words) END,mail_account=$17 WHERE id=$1 AND lumen_uid()=$2 AND data_owner=$3::text::lumen_data_owner RETURNING to_jsonb(routines)",
             id,
         )
     } else {
         (
-            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[])) RETURNING to_jsonb(routines)",
+            "INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,only_new,senders,chat_id,words,mail_account,once) VALUES($1,$2,$3::text::lumen_data_owner,$4,$5,$6,$7,$8,$9,$10,$11,$12,coalesce($13,false),coalesce($14,'{}'::text[]),$15,coalesce($16,'{}'::text[]),$17,coalesce($18,false)) RETURNING to_jsonb(routines)",
             creation.unwrap_or_else(Uuid::new_v4),
         )
     };
@@ -426,6 +470,8 @@ async fn save_value(
         .bind(&body.senders)
         .bind(chat)
         .bind(&body.words)
+        .bind(mail)
+        .bind(once)
         .fetch_optional(tx.connection())
         .await?
         .ok_or_else(changed)?;
@@ -709,6 +755,11 @@ pub(crate) async fn begin(
     Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
 }
 fn public(mut value: Value) -> Value {
+    if value["mail_account"].is_string() {
+        value["mail_folder"] = json!("INBOX");
+    } else if let Some(obj) = value.as_object_mut() {
+        obj.remove("mail_account");
+    }
     // A wake that waits for a computer or a command has no next run: its next_run only paces the looking.
     if !value["awaits"].is_null() {
         value["next_run"] = Value::Null;
@@ -815,7 +866,7 @@ pub(crate) async fn tool(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
     let owners = call.file_owners().await?;
     if call.name == "lumen_routines_list" {
         crate::code_source::fields(&call.arguments, &[])?;
-        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id,'senders',senders,'words',words) END FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
+        let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'trigger',trigger,'enabled',enabled,'next_run',next_run,'revision',revision,'origin',origin,'conversation_id',wake_conversation)||CASE WHEN awaits IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('awaits',awaits) END||CASE WHEN mail_account IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('mail_account',mail_account) END||CASE WHEN chat_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('chat_id',chat_id,'senders',senders,'words',words) END||coalesce((SELECT jsonb_build_object('quiet',jsonb_build_object('until',a.step->>'until','through',a.step->'except','allowed',a.state='done')) FROM acts a WHERE a.user_id=lumen_uid() AND a.kind='quiet' AND a.state IN ('done','proposed') AND a.step->>'wake'=routines.id::text ORDER BY a.created DESC LIMIT 1),'{}'::jsonb) FROM routines WHERE ended IS NULL AND ($1::text[] IS NULL OR data_owner::text=ANY($1)) ORDER BY created,id LIMIT 100")
             .bind(owners).fetch_all(call.request.connection()).await?;
         return Ok(json!(
             rows.into_iter().map(|v| public(v.0)).collect::<Vec<_>>()

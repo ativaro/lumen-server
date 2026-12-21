@@ -802,8 +802,9 @@ def test_a_read_source_that_changes_before_the_answer_is_not_published(monkeypat
     identity = submit(client, tools=True)
     _, task = run(identity)
     assert task["state"] == "failed" and task["result"] in (None, "")
-    # A source a tool receipt names counts as a failed check, not as a reselectable context.
-    assert task["error"] == "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
+    # A source a tool receipt names counts as a failed check, not as a reselectable context: the text says it is gone and
+    # that a new conversation is the way on, and does not ask to select it again (the owner's choice, text22).
+    assert task["error"] == "Eine Quelle, die Lumen in diesem Gespräch gelesen hat, wurde gelöscht, geändert oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch."
 
 
 def test_a_followup_after_reading_an_attached_file_without_a_revision_runs(monkeypatch, isolated_database, rust_server):
@@ -928,3 +929,89 @@ def test_closed_selection_has_no_history_or_services(monkeypatch, isolated_datab
     (context, tools, services), = seen
     assert not tools and not services
     assert all(marker not in context for marker in ("SECRET-993", "PRIOR-994", "OLD-995", "House:"))
+
+
+def test_worker_reports_each_completed_result_once_and_keeps_working(monkeypatch, isolated_database, rust_server):
+    owner, _ = account()
+    reported = []
+    notes = []
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        for n, title in enumerate(("Ablage", "Bericht")):
+            start = 2 + n * 4
+            note = value(call(native, "lumen_notes_create", dict(title=title, body=title + " erledigt"), start))
+            notes.append(note["id"])
+            records = value(call(native, "lumen_conversation_read", {"view": "calls"}, start + 1))["items"]
+            changes = [r for r in records if r["state"]=="completed" and r["name"]=="lumen_notes_create"]
+            assert len(changes) == n + 1
+            ids = {r["id"] for r in changes}
+            ids.difference_update(key for key, _ in reported)
+            assert len(ids) == 1
+            args = dict(kind="result", title=title, body=title + " gespeichert.", evidence=sorted(ids), next_step="Bericht erstellen." if n == 0 else "")
+            msg = value(call(native, "lumen_notification_send", args, start + 2))
+            assert value(call(native, "lumen_notification_send", args, start + 2))["id"] == msg["id"]
+            reported.append((args["evidence"][0],msg["id"]))
+            check()
+        return "Ablage und Bericht gespeichert."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(owner, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+    assert len(set(notes)) == len(reported) == 2
+    result = owner.get("/api/tasks/" + str(identity)).raise_for_status().json()
+    assert [r["id"] for r in result["outcomes"]] == [item[1] for item in reported]
+    assert [r["final"] for r in result["outcomes"]] == [False, True]
+    assert [owner.get("/api/documents/" + item).raise_for_status().json()["title"] for item in notes] == ["Ablage", "Bericht"]
+    assert [r["name"] for r in receipts(identity)] == ["lumen_notes_create", "lumen_conversation_read", "lumen_notification_send"] * 2
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s", (identity,)).fetchone()["n"] == 2
+
+
+# What `answer()` (rust/src/taskexec_engine.rs, NO_ANSWER) makes of a final model message without text. The scripted model
+# has no engine to end a run that way, so it ends the run with that failure.
+NO_ANSWER = "Das Modell hat keine Antwort geliefert."
+
+
+@pytest.mark.parametrize("did, state", [
+    ("write", "completed"),
+    ("read", "failed"),
+    ("refused write", "failed"),
+    ("nothing", "failed"),
+])
+def test_a_run_that_ends_without_words_is_done_when_it_wrote_and_failed_otherwise(monkeypatch, isolated_database, rust_server, did, state):
+    # The person may ask for silence ("Sonst nichts"): a run that did what it was asked and has nothing to add is done,
+    # not failed. Without a completed write there is no answer at all, and that stays a failure.
+    client, user = account()
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        if did == "write":
+            value(call(native, "lumen_notification_send", NOTICE, 2))
+        elif did == "read":
+            value(call(native, "lumen_notes_search", {"query": "Plan"}, 2))
+        elif did == "refused write":
+            assert call(native, "lumen_notification_send", dict(NOTICE, kind="nope"), 2)["isError"]
+        raise RuntimeError(NO_ANSWER)
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    identity = submit(client, tools=True)
+    step, task = run(identity)
+    assert step == {"ran": "native"} and task["state"] == state, task["error"]
+    if state == "completed":
+        # No words, no result file: an empty one would only be offered for download.
+        assert task["result"] == "" and not task["error"] and task["artifact_id"] is None
+        # The next turn of the conversation reads it as a finished turn without answer text, and works on.
+        seen = {}
+        monkeypatch.setattr(native_worker, "respond", lambda task, context, check, progress: seen.update(context=context) or "Next answer")
+        step, later = run(submit(client, "Und jetzt?", tools=True, parent_id=identity))
+        assert later["state"] == "completed", later["error"]
+        assert f"Turn {identity}; state=completed\nUser: Synthetic question\nAssistant: " in seen["context"]
+    else:
+        assert task["error"] == NO_ANSWER
+    # The notice was sent once and is not sent again, whatever the run settles as.
+    assert stored(identity)[1] == (1 if did == "write" else 0)
+    with connection() as db:
+        problems = db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s AND kind='problem'", (identity,)).fetchone()["n"]
+    assert problems == (state == "failed")

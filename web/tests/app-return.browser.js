@@ -9,7 +9,7 @@ async page => {
  const now='2026-12-08T12:00:00Z',delay=300;
  const apps={
   drive:{label:'Drive',root:'main',marker:'Datei',list:/^\/drive\/browse$/},
-  bookmarks:{label:'Bookmarks',root:'main',marker:'Kachel',list:/^\/bookmarks$/},
+  bookmarks:{label:'Lesezeichen',root:'main',marker:'Lesezeichen',list:/^\/bookmarks$/},
   notes:{label:'Notes',root:'main',marker:'Notiz',list:/^\/documents$/},
   projects:{label:'Projekte',root:'main',marker:'Projekt',list:/^\/project-collections$/},
   code:{label:'Code & Automation',root:'main',marker:'Automation',list:/^\/code-library$/},
@@ -24,7 +24,7 @@ async page => {
   if(path==='/drive/browse')return {items:rows(x=>({id:x+'file',family:x+'file',name:x+'Datei-'+who+'.md',mime:'text/markdown',size:80,version:1,revision:1,current:true,trashed:false,folder_id:null,can_write:true,created:now,updated:now})),folders:[],next_offset:null,matches:[],trash_count:0};
   if(path==='/files-storage')return {used:80,limit:10000,files:80,application:0};
   if(path==='/photos/settings')return {supported_mimes:[],libraries:[],can_create:true};
-  if(path==='/bookmarks')return {tiles:rows(x=>({id:x+'tile',url:'https://example.invalid/'+x,name:x+'Kachel-'+who,group:'',note:'',noted:null,state:'unchecked',title:'',checked:null,logo:false})),trash:[]};
+  if(path==='/bookmarks')return {tiles:rows(x=>({id:x+'tile',url:'https://example.invalid/'+x,name:x+'Lesezeichen-'+who,group:'',note:'',noted:null,state:'unchecked',title:'',checked:null,logo:false})),trash:[]};
   if(path==='/bookmarks/check')return {tiles:[]};
   if(path==='/documents')return rows(x=>({id:x+'note',kind:'note',title:x+'Notiz-'+who,body:'Text',collection:'',revision:1,can_write:true,updated:now,created:now,tags:[]}));
   if(path==='/note-collections')return [];
@@ -83,7 +83,7 @@ async page => {
  // Every text that appears from now on, searched for one of the first account.
  const watch=p=>p.evaluate(()=>{
   window.__leaks=[];
-  const look=()=>{const found=document.body.innerText.match(/(Datei|Kachel|Notiz|Projekt|Automation|Gespraech|Auftrag|Person)[- ]A\b/);if(found)window.__leaks.push(found[0]);};
+  const look=()=>{const found=document.body.innerText.match(/(Datei|Lesezeichen|Notiz|Projekt|Automation|Gespraech|Auftrag|Person)[- ]A\b/);if(found)window.__leaks.push(found[0]);};
   new MutationObserver(look).observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});
  });
  // Whether a text appears anywhere from now on.
@@ -129,11 +129,11 @@ async page => {
  for(const how of ['a write in this browser','an event'])await step('removal by '+how,async()=>{
   const {p,server,context}=await world();
   for(const id of ['drive','notes','projects','code']){await visit(p,apps[id],'weg-'+apps[id].marker);await settle();}
-  await visit(p,apps.bookmarks,'weg-Kachel');await settle();
+  await visit(p,apps.bookmarks,'weg-Lesezeichen');await settle();
   if(how==='an event'){await away(p);server.removed=true;await p.evaluate(()=>window.__stream.onmessage({data:JSON.stringify({kind:'file.trashed',payload:{}})}));}
   else{
    server.removed=true;
-   await p.getByRole('button',{name:'Details zu weg-Kachel-A',exact:true}).click();
+   await p.getByRole('button',{name:'Details zu weg-Lesezeichen-A',exact:true}).click();
    await p.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
    await settle();await away(p);
   }

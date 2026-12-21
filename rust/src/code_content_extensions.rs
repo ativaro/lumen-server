@@ -139,14 +139,7 @@ pub(crate) async fn inventory(
     // The ordinary account setup profile has no delegated service credentials or remote MCPs.
     let (_, cfg) = provider::config(&mut tx, false).await?;
     let url = provider::text(&cfg, "base_url");
-    let allowed = match url.split_once("://") {
-        _ if url.is_empty() => true,
-        Some((_, address)) => {
-            let authority = address.split('/').next().unwrap_or("");
-            provider::origin_allowed(&mut tx, &format!("https://{authority}")).await?
-        }
-        None => false,
-    };
+    let allowed = url.is_empty() || provider::address_allowed(&mut tx, url).await?;
     tx.commit().await?;
     let mut skills = skills()?;
     let mut issues = Vec::new();

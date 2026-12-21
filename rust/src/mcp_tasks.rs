@@ -203,6 +203,16 @@ async fn bound(
     {
         return Err(no(PERSONAL));
     }
+    // What a connected service of hers holds is hers: a question others in a chat read along reaches none. A project
+    // conversation has her release per project (`tool_remote::context_allowed`).
+    match crate::project_chat::readers(tx, id).await? {
+        crate::project_chat::Readers::Nobody | crate::project_chat::Readers::Project => {}
+        crate::project_chat::Readers::Chat(_) | crate::project_chat::Readers::Guests(_) => {
+            return Err(no(
+                "Hier lesen andere im Chat mit: Verbundene Dienste gibt es hier nicht. Die Person kann dich mit „Nur ich“ fragen.",
+            ));
+        }
+    }
     sqlx::query("SELECT lumen_lock_data_owner($1::text::lumen_data_owner,true)")
         .bind(crate::file_upload::Owner(user, None).sql())
         .execute(tx.connection())
@@ -758,13 +768,15 @@ async fn proxy(
         authority,
         program,
     };
-    crate::mcp_transport::relay(
+    // The run's call goes with the run: a request for a program on her computer that no desktop has taken yet is
+    // taken back when the run has gone (`telemetry::with_the_page`), and is never handed out after it.
+    crate::telemetry::with_the_page(crate::mcp_transport::relay(
         method,
         headers,
         body,
         credential,
         grants::hub().sessions.clone(),
-    )
+    ))
     .await
 }
 

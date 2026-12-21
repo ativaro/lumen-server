@@ -158,7 +158,7 @@ impl RequestTransaction {
             .collect()
     }
     pub(crate) async fn cancel_transfer(&mut self, id: Uuid) -> Result<bool, ApiError> {
-        if matches!(self.session.device, super::Device::Desktop { .. }) {
+        if matches!(&self.session.device, super::Device::Desktop { app, .. } if app != "chat") {
             return Err(super::Error::Scope.into());
         }
         let completed = self.transfer(id).await?.completed;

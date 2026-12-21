@@ -55,7 +55,11 @@
   file_server
  }
  # Meetings: LiveKit's signalling under the same name. Sound and picture go to LiveKit's own ports, not through here.
+ # The native owner is asked first: a chat guest whose access ended does not come back with the pass they still hold.
  handle /rtc* {
+  forward_auth {$LUMEN_API_UPSTREAM:lumen-proxy-api:8090} {
+   uri /api/internal/meeting-gate?
+  }
   reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}
  }
  handle /assets/* {

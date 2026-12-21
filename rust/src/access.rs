@@ -23,10 +23,11 @@ mod compose_pdf;
 // devices: registry reads and capability-free paired routes.
 mod devices;
 mod document_index;
+mod guests;
 mod inbox_oauth;
 mod inbox_sync;
 mod mcp_paired;
-pub(crate) mod meetings; // chat_meetings: guests and ended meetings
+pub(crate) mod meetings; // chat_meetings: guests and ended meetings // chat_guests: a guest's requests under their own role
 pub(crate) use mcp_paired::{McpIdentity, PROGRAM_PREFIX};
 mod photo_import;
 mod photo_locked;
@@ -37,7 +38,7 @@ mod push;
 mod routine_jobs;
 mod share;
 mod tool;
-pub(crate) use tool::{ToolCall, confirmation_authority};
+pub(crate) use tool::{ToolCall, Yes, confirmation_authority};
 mod transfer;
 mod upload;
 // vault: privileged Vault storage metadata
@@ -138,6 +139,16 @@ pub struct Session {
 pub enum Scope<'a> {
     Profile,
     Area(&'a str),
+    /// As `Area`, and the chat window of a desktop whose device holds the right. That window is the session of the chat app
+    /// alone (`desktop_area`, and `/api/me` says `chat`): what it shows of her own runs in a chat (the changes Lumen holds
+    /// for her yes) it answers with the right its device holds, as her phone does with its own. Only a route that says
+    /// `Held` takes the device's right; the device is read at each request, so a right taken away ends it at once.
+    /// A deliberate, small transitional special case of the session class of the chat window, not a way of running anything:
+    /// the installed desktop closes the window as soon as `/api/me` says more than `chat`. Its whole extent is this variant,
+    /// the arm `app == "chat"` below, `acts::begin_steps` (the steps, her yes, her way back, `seen`, the wake after her answer)
+    /// with the `Held` of `acts::decide` and of `acts_house::begin`, and the `drive` check of `file_upload::mobile_lock`. It
+    /// ends, with no rest, once every desktop carries the rights of its device in the session: `Held` then becomes `Area`.
+    Held(&'a str),
     /// The file reader applies its object-specific Mobile/Inbox grant before returning data.
     File {
         inbox_copy: bool,
@@ -438,20 +449,6 @@ enum PairedCredential {
 }
 
 impl Database {
-    /// Settle only the old learner's bookkeeping, even after its user/device was revoked.
-    pub(crate) async fn settle_learning(
-        &self,
-        task: Uuid,
-        generation: i32,
-        state: &str,
-    ) -> Result<(), Error> {
-        if generation < 1 || !matches!(state, "completed" | "failed") {
-            return Err(Error::Scope);
-        }
-        sqlx::query("UPDATE tasks SET memory_learning=$1 WHERE id=$2 AND generation=$3 AND kind IN ('assistant','memory_learning') AND memory_learning='running'")
-            .bind(state).bind(task).bind(generation).execute(&self.pool).await?;
-        Ok(())
-    }
     /// Settle only an already reserved action, including after its receiving device was revoked.
     ///
     /// The service has been written to by now. A settlement that fails for the database being
@@ -788,7 +785,8 @@ impl Database {
             .acquire_timeout(Duration::from_secs(2))
             .after_connect(|connection, _| Box::pin(crate::telemetry::uncounted(async move {
                 reset(connection).await?;
-                let safe: bool = sqlx::query_scalar("SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relowner=r.oid AND n.nspname='public') FROM pg_roles r WHERE rolname='lumen_app'")
+                // A guest's role that existed before migration 360 must be as narrow as the one it creates.
+                let safe: bool = sqlx::query_scalar("SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relowner=r.oid AND n.nspname='public') AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.rolname='lumen_guest' AND (g.rolsuper OR g.rolbypassrls OR g.rolcanlogin OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=g.oid))) FROM pg_roles r WHERE rolname='lumen_app'")
                     .fetch_one(connection).await?;
                 if !safe {
                     return Err(sqlx::Error::Protocol("lumen_app must be a non-owner RLS role".into()));
@@ -1053,6 +1051,8 @@ impl Database {
         // An app session of a desktop issued with the person's own key of it (`auth_desktop::ticket`): its mark,
         // judged by her last confirmation of that desktop at each use, not when the session was issued.
         let mut seated = None;
+        // What the device of a chat window holds, for the routes that say `Scope::Held`.
+        let mut held: Vec<String> = Vec::new();
         // Fail closed: a browser session whose clock check failed after the lock is not scoped.
         if device_id.is_none() && !browser_scoped {
             return Err(Error::Login);
@@ -1086,16 +1086,21 @@ impl Database {
                             return Err(Error::DeviceCapability);
                         }
                     }
+                    if app == "chat" {
+                        held = std::mem::take(&mut session.capabilities);
+                    }
                     session.capabilities = vec![area.to_owned()];
                     session.device = Device::Desktop { id: device_id, app };
                 }
                 _ => return Err(Error::Device),
             }
         }
-        if let Scope::Area(area) = scope
+        if let Scope::Area(area) | Scope::Held(area) = scope
             && (!AREAS.contains(&area)
                 || (session.device != Device::Browser
-                    && !session.capabilities.iter().any(|value| value == area)))
+                    && !session.capabilities.iter().any(|value| value == area)
+                    && !(matches!(scope, Scope::Held(_))
+                        && held.iter().any(|value| value == area))))
         {
             return Err(Error::Scope);
         }
@@ -1208,11 +1213,12 @@ const AREAS: &[&str] = &[
     "household",
     "backup",
     "device_control",
+    "chat",
 ];
 
 fn desktop_area(app: &str) -> Option<&str> {
     match app {
-        "notes" | "projects" | "code" | "inbox" | "photos" => Some(app),
+        "notes" | "projects" | "code" | "inbox" | "photos" | "chat" => Some(app),
         "compose" => Some("translate"),
         "audio" => Some("media"),
         "vault" => Some("vault_sync"),

@@ -147,16 +147,15 @@ Web und Änderungen in Lumen behalten `outflow::foreign`. Je Werkzeug steht es i
   Inbox Übernommenes (Notiz, Projektaufgabe, Verknüpfung, gespeicherter Anhang: am Übergabebeleg
   oder am Link zurück in die Inbox erkannt); keine kopierten oder übertragenen Dateien; andere Läufe nur, wenn sie
   selbst nichts Fremdes gelesen haben. Ohne Vermerk ist der Aufruf fremd, auch bei Werkzeugen ohne
-  `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, ein Hausschritt
-  mit `lumen_act`).
+  `reads_foreign`, die Texte anderer zeigen können (Projekt, Gedächtnis, Haushalt, die Antwort des Hauses).
 
 Ohne Werkzeug zählen fremde oder ungeklärte Inhalte eines Infrastruktur-Auftrags, Anhänge, eine übergebene Mail oder Mitteilung, der
 Text eines externen Ereignisses (auch nach der Ruhezeit), eine übernommene Wiederholung, Antworten
-entfernter Dienste; mitgegebene Notizen und Erinnerungen, sobald eine davon nicht ihre ist. Belege
+entfernter Dienste; mitgegebene Notizen und Gedächtnis-Einträge, sobald eine davon nicht ihre ist. Belege
 von vor dieser Fassung tragen keinen Vermerk und zählen als fremd.
 
 Nicht erkennbar und darum als ihres gezählt: Text aus Web oder Mail, den sie selbst abgetippt oder
-eingefügt hat, und was Lumen selbst geschrieben hat (`lumen_notes_create`, `lumen_act` „note“,
+eingefügt hat, und was Lumen selbst geschrieben hat (`lumen_notes_create`,
 Gedächtnis, Projektaufgabe), auch wenn der schreibende Lauf Mail oder Web gelesen hatte; die Namen
 verknüpfter Gespräche eines Projekts; und Dateien auf ihrem Rechner.
 

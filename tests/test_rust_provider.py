@@ -1,5 +1,7 @@
 """Native provider settings preserve explicit provider choices and encrypted keys."""
 
+from pathlib import Path
+
 import pytest
 
 import service_keys as engine
@@ -130,9 +132,72 @@ def test_native_provider_changes_require_browser_and_csrf(rust_server):
 
 
 
+LOCAL = "http://10.0.0.5:11434"
+NOT_APPROVED = "Diese Anbieteradresse ist nicht von der Serververwaltung freigegeben."
+
+
+def test_native_provider_takes_an_http_address_only_where_that_address_is_approved(rust_server):
+    owner, user = account()
+    allow(user, LOCAL)
+    allow(user, "https://model.test")
+    engine.store_provider(user["id"], dict(provider="local", model="local/old", base_url="", api_key=""))
+    body = dict(provider="local", base_url=LOCAL + "/v1", model="llama")
+    assert rust_server.post("/api/provider", json=body, headers=auth(owner)).status_code == 200
+    assert engine.load_config(user["id"]) == {**body, "api_key": "", "model": "local/llama"}
+    assert rust_server.get("/api/provider", headers=auth(owner)).json()["base_url"] == LOCAL + "/v1"
+    saved = engine.load_config(user["id"])
+    # Another address, and the scheme of an approved one: not approved. The person is told who approves.
+    for address in ("http://10.0.0.6:11434/v1", "http://model.test/v1", "http://10.0.0.5/v1"):
+        response = rust_server.post("/api/provider", json={**body, "base_url": address}, headers=auth(owner))
+        assert response.status_code == 400 and response.json()["detail"] == NOT_APPROVED, address
+    assert engine.load_config(user["id"]) == saved
+
+
+@pytest.mark.parametrize("address", ["ftp://10.0.0.5/v1", "http://u:p@10.0.0.5:11434/v1", "http://10.0.0.5:11434/v1?x=1", "http://10.0.0.5:11434/v1#x", "http:\\\\10.0.0.5", "model.test/v1"])
+def test_native_provider_names_the_usable_address_forms(rust_server, address):
+    owner, user = account()
+    allow(user, LOCAL)
+    response = rust_server.post("/api/provider", json=dict(provider="local", base_url=address, model="llama"), headers=auth(owner))
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("Bitte eine Adresse wie https://") and "http://-Adresse" in detail and "Serververwaltung" in detail
+    assert engine.load_config(user["id"]) == {}
+
+
+def test_native_provider_withdrawal_of_an_http_address_blocks_the_saved_connection(rust_server):
+    owner, user = account()
+    allow(user, LOCAL)
+    engine.store_provider(user["id"], dict(provider="local", model="local/llama", base_url=LOCAL + "/v1", api_key=""))
+    # The page shows a saved address as working only while the administration holds it; an address of its own or none: always.
+    assert rust_server.get("/api/provider", headers=auth(owner)).json()["address_approved"] is True
+    with connection() as db:
+        db.execute("DELETE FROM service_origins WHERE origin=%s AND purpose='provider'", (LOCAL,))
+    assert rust_server.get("/api/provider", headers=auth(owner)).json()["address_approved"] is False
+    engine.store_provider(user["id"], dict(provider="local", model="local/llama", base_url="", api_key=""))
+    assert rust_server.get("/api/provider", headers=auth(owner)).json()["address_approved"] is True
+    engine.store_provider(user["id"], dict(provider="local", model="local/llama", base_url=LOCAL + "/v1", api_key=""))
+    response = rust_server.get("/api/provider/models", headers=auth(owner))
+    assert response.status_code == 403 and response.json()["detail"] == NOT_APPROVED, response.text
+
+
 @pytest.mark.parametrize("value", [None, [], ["provider"], 42, "provider"])
 def test_native_provider_non_object_body_is_rejected(rust_server, value):
     owner, user = account()
     response = rust_server.post("/api/provider", json=value, headers=auth(owner))
     assert response.status_code == 422, response.text
     assert engine.load_config(user["id"]) == {}
+
+
+OLD_WORDINGS = ("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben", "Diese Anbieteradresse ist nicht mehr freigegeben",
+                "Die Modelladresse ist nicht mehr freigegeben")
+
+
+def test_a_provider_address_that_is_not_approved_has_one_sentence_everywhere():
+    """Not approved, and no longer approved: the same state, the same sentence, in the server, the page and the English list."""
+    root = Path(__file__).resolve().parents[1]
+    files = [path for folder in ("rust/src", "web/src", "web/tests", "tests", "docs", "server") for path in (root / folder).rglob("*")
+             if path.suffix in {".rs", ".ts", ".tsx", ".js", ".json", ".md", ".py"} and path.is_file() and "node_modules" not in path.parts
+             and "migrations" not in path.parts and path != Path(__file__).resolve()]
+    back = [f"{path.relative_to(root)}: {old}" for path in files for old in OLD_WORDINGS if old in path.read_text(encoding="utf-8")]
+    assert not back, "One sentence (" + NOT_APPROVED + "), not:\n" + "\n".join(back)
+    assert NOT_APPROVED in (root / "rust/src/provider.rs").read_text(encoding="utf-8")

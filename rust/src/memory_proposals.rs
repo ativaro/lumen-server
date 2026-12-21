@@ -1,4 +1,4 @@
-//! One proposal writer for tools and the learner; callers retain the original task grant.
+//! Validate and lock a document change before applying it or storing a review.
 use crate::{
     access::RequestTransaction,
     api::{ApiError, invalid},
@@ -32,11 +32,19 @@ fn remember() -> String {
     "remember".into()
 }
 
-pub(crate) async fn create(
+pub(crate) struct Prepared {
+    pub target: Owner,
+    destination: Owner,
+    pub before: Value,
+    pub metadata: Value,
+    pub shown_foreign: bool,
+}
+
+pub(crate) async fn prepare(
     tx: &mut RequestTransaction,
     task: Uuid,
-    body: Proposal,
-) -> Result<Value, ApiError> {
+    body: &Proposal,
+) -> Result<Prepared, ApiError> {
     if !matches!(body.operation.as_str(), "remember" | "forget")
         || body.title.is_empty()
         || body.title.chars().count() > 200
@@ -96,18 +104,9 @@ pub(crate) async fn create(
             .await
             .map_err(|e| crate::task_read::policy(e, "Dieser Bereich ist nicht freigegeben."))?;
     }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM proposals WHERE task_id=$1")
-        .bind(task)
-        .fetch_one(tx.connection())
-        .await?;
-    if count >= 10 {
-        return Err(ApiError(
-            StatusCode::CONFLICT,
-            "Maximal zehn Änderungsvorschläge pro Auftrag.",
-        ));
-    }
     let metadata = body
         .memory_meta
+        .as_ref()
         .map(|m| serde_json::to_value(m).map_err(|_| invalid()))
         .transpose()?
         .unwrap_or_else(|| json!({}));
@@ -127,7 +126,7 @@ pub(crate) async fn create(
         if forgotten {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Diese Erinnerung wurde vergessen.",
+                "Dieser Gedächtnis-Eintrag wurde vergessen.",
             ));
         }
         if body.document_id.is_none() {
@@ -135,7 +134,7 @@ pub(crate) async fn create(
             if duplicate {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Erinnerung bereits vorhanden.",
+                    "Gedächtnis-Eintrag bereits vorhanden.",
                 ));
             }
         }
@@ -143,7 +142,7 @@ pub(crate) async fn create(
     if body.operation == "forget" && body.document_id.is_none() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "Erinnerung zuerst lesen.",
+            "Gedächtnis-Eintrag zuerst lesen.",
         ));
     }
     // The answer shows the entry the change is for as it is now (`before`) and the titles of the notes it links: it holds
@@ -173,7 +172,7 @@ pub(crate) async fn create(
         if body.operation == "forget" && row["kind"] != "memory" {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Nur Erinnerungen können hier vergessen werden.",
+                "Nur Gedächtnis-Einträge können hier vergessen werden.",
             ));
         }
         row
@@ -181,7 +180,7 @@ pub(crate) async fn create(
         if body.document_revision != 0 {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                "Eine neue Erinnerung hat noch keine Revision.",
+                "Ein neuer Gedächtnis-Eintrag hat noch keine Revision.",
             ));
         }
         json!({})
@@ -189,7 +188,7 @@ pub(crate) async fn create(
     if body.manual_review || !body.related_notes.is_empty() || !body.reason.is_empty() || expanded {
         let mut targets = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for id in body.related_notes {
+        for &id in &body.related_notes {
             if !seen.insert(id) {
                 continue;
             }
@@ -208,6 +207,37 @@ pub(crate) async fn create(
             targets.push(json!({"id":id,"title":row.0["title"],"revision":row.0["revision"]}));
         }
         before["review"] = json!({"reason":body.reason,"manual":body.manual_review || !targets.is_empty() || expanded,"targets":targets,"audience_expanded":expanded});
+    }
+    Ok(Prepared {
+        target,
+        destination,
+        before,
+        metadata,
+        shown_foreign,
+    })
+}
+
+pub(crate) async fn create(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    body: Proposal,
+) -> Result<Value, ApiError> {
+    let Prepared {
+        destination,
+        before,
+        metadata,
+        shown_foreign,
+        ..
+    } = prepare(tx, task, &body).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM proposals WHERE task_id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?;
+    if count >= 10 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Maximal zehn Änderungsvorschläge pro Auftrag.",
+        ));
     }
     let actor = tx.session.id;
     let id = Uuid::new_v4();

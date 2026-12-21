@@ -149,7 +149,7 @@ export function Bookmarks({ jump }: { jump?: string }) {
   }
   // Puts the beginning of a request into the line, for the person to finish.
   const begin = (text: string) => { setWish(text); requestAnimationFrame(() => wishField.current?.focus()); };
-  const why = (tile: Tile) => void ask(say("Warum antwortet die Kachel „{0}“ in Bookmarks nicht?", tile.name));
+  const why = (tile: Tile) => void ask(say("Warum antwortet das Lesezeichen „{0}“ nicht?", tile.name));
 
   const all = tiles ?? [];
   const wanted = search.trim().toLowerCase();
@@ -160,7 +160,7 @@ export function Bookmarks({ jump }: { jump?: string }) {
   const current = all.find(tile => tile.id === open?.id);
   const metrics = infra?.metrics ?? [], systems = infra?.systems ?? [];
   const count = [
-    all.length === 1 ? tr("1 Kachel") : say("{0} Kacheln", all.length),
+    all.length === 1 ? tr("1 Lesezeichen") : say("{0} Lesezeichen", all.length),
     checking ? tr("Adressen werden geprüft …")
       : silent ? say(silent === 1 ? "{0} antwortet nicht" : "{0} antworten nicht", silent)
       : all.some(tile => tile.state === "answers") ? tr("alle geprüften antworten") : "",
@@ -180,12 +180,12 @@ export function Bookmarks({ jump }: { jump?: string }) {
   }, [jump, tiles]);
 
   return <div className="bm-page">
-    <PageTitle eyebrow={tr("Deine Startseite")} title="Bookmarks">
-      <button className="primary" onClick={() => show(true)}><Plus size={16} aria-hidden="true" />{tr("Kachel hinzufügen")}</button>
+    <PageTitle eyebrow={tr("Deine Startseite")} title={tr("Lesezeichen")}>
+      <button className="primary" onClick={() => show(true)}><Plus size={16} aria-hidden="true" />{tr("Lesezeichen hinzufügen")}</button>
     </PageTitle>
     {all.length > 0 && <p className="bm-count">{count}</p>}
     {tiles && <div className="bm-bar">
-      {all.length > 0 && <input ref={field} className="bm-search" type="search" aria-label={tr("Kacheln suchen")} placeholder={tr("Kacheln suchen (Taste /)")} value={search} onChange={e => setSearch(e.target.value)}
+      {all.length > 0 && <input ref={field} className="bm-search" type="search" aria-label={tr("Lesezeichen suchen")} placeholder={tr("Lesezeichen suchen (Taste /)")} value={search} onChange={e => setSearch(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter" && wanted && shown[0]) window.open(shown[0].url, "_blank", "noopener,noreferrer"); }} />}
       <form className="bm-ask" onSubmit={e => { e.preventDefault(); if (wish.trim()) void ask(wish.trim()); }}>
         <input ref={wishField} aria-label={tr("Lumen um etwas bitten")} placeholder={tr("Bitte Lumen um etwas …")} value={wish} onChange={e => setWish(e.target.value)} />
@@ -195,11 +195,11 @@ export function Bookmarks({ jump }: { jump?: string }) {
     <p className="bm-status" role="status">{status}</p>
     {error && !open && <p className="error" role="alert">{error}</p>}
     {tiles && !all.length && <>
-      <Empty icon={Bookmark} title={tr("Noch keine Kacheln")} text={tr("Lumen sammelt die Adressen deiner Dienste und legt die Kacheln an. Oder lege selbst eine Kachel an.")} />
+      <Empty icon={Bookmark} title={tr("Noch keine Lesezeichen")} text={tr("Lumen sammelt die Adressen deiner Dienste und legt die Lesezeichen an. Oder lege selbst ein Lesezeichen an.")} />
       <p className="bm-offer"><button className="secondary" disabled={busy} onClick={() => void ask(tr("Richte meine Startseite ein") + ".")}><LumenHalo size={16} />{tr("Richte meine Startseite ein")}</button></p>
     </>}
     {all.length > 0 && !shown.length && <div className="bm-offer">
-      <p className="muted">{tr("Keine Kachel passt zu deiner Suche.")}</p>
+      <p className="muted">{tr("Kein Lesezeichen passt zu deiner Suche.")}</p>
       <button className="secondary" onClick={() => begin(say("Ich suche: {0}", search.trim()))}>{tr("Lumen danach fragen")}</button>
     </div>}
 
@@ -230,12 +230,12 @@ export function Bookmarks({ jump }: { jump?: string }) {
           <button className="secondary bm-forever" disabled={busy} onClick={() => void purge(say("„{0}“ endgültig löschen? Das lässt sich nicht zurückholen.", tile.name), "?id=" + tile.id)}>{tr("Endgültig löschen")}</button>
         </span>
       </li>)}</ul>
-      {trash.length > 1 && <button className="secondary bm-forever" disabled={busy} onClick={() => void purge(say("{0} Kacheln im Papierkorb endgültig löschen? Das lässt sich nicht zurückholen.", trash.length))}>{tr("Papierkorb leeren")}</button>}
+      {trash.length > 1 && <button className="secondary bm-forever" disabled={busy} onClick={() => void purge(say("{0} Lesezeichen im Papierkorb endgültig löschen? Das lässt sich nicht zurückholen.", trash.length))}>{tr("Papierkorb leeren")}</button>}
     </details>}
 
     {open?.edit && <Modal key={"edit" + open.id} close={() => setOpen(null)}>
       <form onSubmit={event => void submit(event)}>
-        <h2 id="bm-dialog-title">{tr(current ? "Kachel ändern" : "Kachel hinzufügen")}</h2>
+        <h2 id="bm-dialog-title">{tr(current ? "Lesezeichen ändern" : "Lesezeichen hinzufügen")}</h2>
         <label>{tr("Adresse")}<input name="url" type="url" required maxLength={2000} placeholder={tr("https://dienst.example")} defaultValue={current?.url} /></label>
         <label>{tr("Name (leer: aus der Adresse)")}<input name="name" maxLength={80} defaultValue={current?.name} /></label>
         <label>{tr("Gruppe")}<input name="group" maxLength={40} list="bm-groups" defaultValue={current?.group} /></label>
@@ -270,7 +270,7 @@ export function Bookmarks({ jump }: { jump?: string }) {
       <div className="bm-actions">
         {current.state === "silent"
           ? <button className="primary" disabled={busy} onClick={() => why(current)}>{tr("Lumen: Warum?")}</button>
-          : <button className="primary" onClick={e => { const name = current.name; shut(e.currentTarget); begin(say("Zur Kachel „{0}“ in Bookmarks:", name) + " "); }}>{tr("Lumen dazu fragen")}</button>}
+          : <button className="primary" onClick={e => { const name = current.name; shut(e.currentTarget); begin(say("Zum Lesezeichen „{0}“:", name) + " "); }}>{tr("Lumen dazu fragen")}</button>}
         <button className="secondary" onClick={() => show(true, current.id)}>{tr("Ändern")}</button>
         <button className="secondary" disabled={busy} onClick={e => { const button = e.currentTarget; void save({ id: current.id, trashed: true }, "In den Papierkorb gelegt.").then(ok => { if (ok) shut(button); }); }}>{tr("In den Papierkorb")}</button>
         {current.note && <button className="secondary" disabled={busy} onClick={() => void save({ id: current.id, note: "" }, "Satz entfernt.")}>{tr("Satz entfernen")}</button>}

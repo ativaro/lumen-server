@@ -58,7 +58,7 @@ einem früheren Prototyp (lokaler Entwurf, nicht im Repository):
   Modellidentität unterscheiden; Providerinformationen nicht erfinden.
 
 Die Anpassung übernimmt den Charakter, keine privaten Identitätsdateien,
-Erinnerungen, Gefühlszustände, Nutzerprofile oder Berechtigungen von Kate.
+Gedächtnis-Einträge, Gefühlszustände, Nutzerprofile oder Berechtigungen von Kate.
 Pauschale Modell-/Lizenzurteile aus Kates Meinungsmodul werden nicht als Fakten
 übernommen. Die bestehende Lumen-Promptreihenfolge bleibt maßgeblich.
 Der eingestellte Assistenzname bleibt erhalten; wer „Kate“ als Namen möchte,

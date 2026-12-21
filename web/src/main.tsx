@@ -13,6 +13,7 @@ import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
 import { clearCodeDrafts } from "./code-drafts";
 import { NotificationBell, Notifications, type NoticeDraft } from "./notifications";
+import { ChatRing } from "./chat-ring";
 import { ConversationPage, isConversation } from "./conversation-page";
 import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
@@ -94,8 +95,15 @@ const SettingsPage = app(() => import("./settings").then(module => ({default: mo
 const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = app(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 const Bookmarks = app(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
-const Chat = app(() => import("./chat").then(module => ({default: module.Chat})));
+// Before the first chat shows: what the app around the page kept over its restart is back (nothing for a browser).
+const Chat = app(() => import("./chat").then(async module => { await module.fromApp(); return {default: module.Chat}; }));
 const Guest = React.lazy(() => import("./meeting-guest").then(module => ({default: module.Guest})));
+// Work that no first screen waits for runs once the browser has nothing else to do; the returned function cancels it.
+function idle(run: () => void, within = 3000) {
+  if (window.requestIdleCallback) { const id = window.requestIdleCallback(run, { timeout: within }); return () => window.cancelIdleCallback(id); }
+  const id = setTimeout(run, 300);
+  return () => clearTimeout(id);
+}
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -285,6 +293,13 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
 function App() {
   const [desktop] = useState(isDesktopPresentation);
   const [mobile] = useState(isMobilePresentation);
+  // Unread chat messages, as the last read of the chat list said (`chat.tsx`).
+  const [unreadChats, setUnreadChats] = useState(0);
+  useEffect(() => {
+    const told = (event: Event) => setUnreadChats((event as CustomEvent<number>).detail);
+    window.addEventListener("lumen-unread", told);
+    return () => window.removeEventListener("lumen-unread", told);
+  }, []);
   const [ownerSetup, setOwnerSetup] = useState(() => desktop ? "" : setupToken(location.hash));
   useEffect(() => {
     if (desktop) return;
@@ -343,7 +358,7 @@ function App() {
     >([]),
     // Opening the Infrastruktur app anew, e.g. at a Mitteilung of a Bestand someone shares.
     [infraVisit, setInfraVisit] = useState(0),
-    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;revision?:number;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;meeting?:string;revision?:number;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
@@ -416,7 +431,6 @@ function App() {
   useEffect(() => {
     if (!signedIn || desktop || mobile) return;
     let stopped = false;
-    const idle = (run: () => void) => window.requestIdleCallback ? window.requestIdleCallback(run, { timeout: 3000 }) : setTimeout(run, 300);
     const rest = [Documents, Files, ProjectCollections, Inbox, CodeLibrary, Bookmarks, Photos, Chat, Infrastructure, Backups, SettingsPage];
     const next = () => { const view = rest.shift(); if (view && !stopped && navigator.onLine) void view.preload().then(() => idle(next), () => {}); };
     idle(next);
@@ -478,7 +492,10 @@ function App() {
   }
   useEffect(()=>{lockInboxOffline();},[profile?.user.id]);
   // What was written in Chat without a connection goes once Lumen is open again, whichever app shows.
-  useEffect(()=>{if(profile&&!desktop&&!mobile)void import("./chat").then(chat=>chat.resume(profile.user.id));},[profile?.user.id]);
+  useEffect(() => {
+    if (!profile || desktop || mobile) return;
+    return idle(() => void import("./chat").then(chat => chat.resume(profile.user.id)), 1000);
+  }, [profile?.user.id]);
   const [inboxOfflineFallback,setInboxOfflineFallback]=useState(false);
   // The server says this person is not signed in here any more: what was kept to open without a connection goes.
   async function dropKept(owner = remembered()?.user.id) {
@@ -488,6 +505,9 @@ function App() {
     forgetSignIn(owner);
   }
   const loadVersion = useRef(0);
+  // The profile the page has just read from the server (not one it kept) until its live connection has first answered:
+  // see the first two checks below.
+  const justRead = useRef<Profile>(undefined);
   async function load() {
     const version = ++loadVersion.current;
     // Only a browser opens without a connection; the desktop and the phone host this page their own way.
@@ -504,6 +524,7 @@ function App() {
       setCsrf(p.user.csrf);
       if (profile && profile.user.id !== p.user.id) setSelected(null);
       setPerson(p.user.id);
+      justRead.current = p;
       setProfile(p);
       if (keeps && !p.installation_pending) remember(p);
       if (desktop) return;
@@ -669,14 +690,20 @@ function App() {
         ).then(rows => { if (active) setTasks(rows); }).catch(failed);
     });
     let revision = 0;
+    // A profile just read from the server is not read again by the first two checks, the one when the page opens and the
+    // one when its live connection opens a moment later. Every later one reads it: a change of app, coming back to the tab.
+    let skips = justRead.current === profile ? 2 : 0;
+    const opened = () => { if (justRead.current === profile) justRead.current = undefined; };
     const clearRole = () => setProfile(current => current && unconfirmed(current));
     const statusUpdates = refreshQueue(() => {
       const started = revision;
+      const reading = skips === 0;
+      if (!reading) skips--;
       const requests = [
         api<{ worker: boolean }>("/health", undefined, undefined, controller.signal)
           .then(health => { if (active) setWorkerReady(health.worker); })
           .catch(e => { failed(e); throw e; }),
-        api<Profile>("/me", undefined, undefined, controller.signal)
+        ...(reading ? [api<Profile>("/me", undefined, undefined, controller.signal)
           .then(updatedProfile => {
             if (!active || started !== revision) return;
             if (updatedProfile.user.id !== profile.user.id || updatedProfile.user.csrf !== profile.user.csrf ||
@@ -690,7 +717,7 @@ function App() {
             if (e.status === 401) ended();
             else clearRole();
             throw e;
-          }),
+          })] : []),
       ];
       return Promise.all(requests).then(() => { if (active) setConnected(true); }).catch(failed)
         // A failed request must not release the queue while its siblings still run.
@@ -698,7 +725,7 @@ function App() {
     });
     // A read begun before a denial or before returning to this tab must not restore old access.
     const recheck = () => {
-      revision++;
+      revision++; skips = 0;
       statusUpdates.request(true);
     };
     const visible = () => { if (!document.hidden) recheck(); };
@@ -755,10 +782,11 @@ function App() {
         live = true; liveChanged(true);
         window.dispatchEvent(new Event('lumen-project-files'));
         updates.request(); selectionUpdates.request(); statusUpdates.request();
+        opened();
         if (photoReady.current === profile.user.id) refreshPhotos();
         else initialPhotos();
       };
-      events.onerror = () => { live = false; liveChanged(false); initialPhotos(); };
+      events.onerror = () => { live = false; liveChanged(false); opened(); initialPhotos(); };
       events.addEventListener("revoked", ended);
       const timer = setInterval(() => { if (!live) { updates.request(); selectionUpdates.request(); statusUpdates.request(); } }, 4000);
       // Changes to a part or its sources need not change its parent's revision.
@@ -794,16 +822,21 @@ function App() {
     return () => window.removeEventListener("lumen-open", show);
   });
   // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“). The open Chat
-  // page reads the list itself.
+  // page reads the list itself. The phone's app says it too, with the right "chat", and keeps no copy.
   const chatting = page === "chat";
+  const receiving = !desktop && (!mobile || profile?.user.capabilities?.includes("chat") === true);
   useEffect(() => {
-    if (desktop || mobile || !profile || chatting) return;
+    if (!receiving || !profile || chatting) return;
     // One read for what comes together: the first at once, then at most two a second.
-    const receive = refreshQueue(() => import("./chat").then(chat => chat.receive(profile.user.id)).catch(() => undefined), 500);
+    // Every read waits for the page to have shown what it was opened for: the first one, the one that the opening of the
+    // live stream asks for, too. Later ones go at once.
+    let shown = () => {};
+    const quiet = new Promise<void>(resolve => { shown = idle(resolve, 1000); });
+    const receive = refreshQueue(() => quiet.then(() => mobile ? api("/chats") : import("./chat").then(chat => chat.receive(profile.user.id))).catch(() => undefined), 500);
     receive.request();
     const stop = liveRefresh(receive.request, 60000, kind => kind.startsWith("chat."));
-    return () => { stop(); receive.dispose(); };
-  }, [desktop, mobile, profile?.user.id, chatting]);
+    return () => { shown(); stop(); receive.dispose(); };
+  }, [receiving, mobile, profile?.user.id, chatting]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -912,7 +945,7 @@ function App() {
             requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
             return true;
           };
-  const notificationCenter = (today=false) => (<Notifications today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
+  const notificationCenter = (today=false) => (<Notifications today={today} view={!today&&jump?.kind==='reminder'?jump.task:undefined} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
             const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
           }} openTask={async(id)=>{
             const task=await api<Task>('/tasks/'+id);
@@ -926,7 +959,7 @@ function App() {
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='routine'){go('routines');}
             else if(origin.kind==='act'){go('home');}
-            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.item_id});}
+            else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.item_id,meeting:origin.meeting});}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_ref==='targets'?'settings':'infrastructure');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -962,7 +995,8 @@ function App() {
     <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" || page === "devices" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       {/* Also without the header (iPhone presentation): the chat's own "Suchen" opens it there. */}
-      {!desktop && <Search key={"search:" + profile.user.id} me={profile.user.id} />}
+      {(!desktop || page === "chat") && <Search key={"search:" + profile.user.id} me={profile.user.id} />}
+      {receiving && <ChatRing key={"ring:" + profile.user.id} />}
       {conversationToDelete && <ConversationDelete key={profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
@@ -985,7 +1019,7 @@ function App() {
           select={id => {
             if (id === "conversations" && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page)) { setPage(id); return true; }
             return go(id);
-          }} catalog={() => go("apps")}>
+          }} catalog={() => go("apps")} counts={{ chat: unreadChats }}>
           {["conversations", "translate"].includes(page) && <RecentConversations key={profile.user.id+":"+conversationListVersion} remove={setConversationToDelete} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
             open={task => { if (openConversation(task)) document.querySelector<HTMLElement>(".app-navigation-popover")?.hidePopover(); }}/>}
         </AppNavigation>
@@ -1161,7 +1195,7 @@ function App() {
                           {m.kind === "file"
                             ? "Drive"
                             : m.kind === "memory"
-                              ? tr("Erinnerung")
+                              ? tr("Gedächtnis")
                               : tr("Notiz")}
                         </small>
                       </span>

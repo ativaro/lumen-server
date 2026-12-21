@@ -5,7 +5,9 @@ import { tr } from "./i18n";
 import { DeviceRights, deviceRights } from "./device-rights";
 import { dataAreas } from "./device-data";
 type Pairing = { id: string; url: string; state: string; device_id?: string };
-const initialRights = Object.keys(deviceRights).filter(key => !(key in dataAreas));
+// The data areas start unchosen. "Chat & Meet" is the app itself and starts chosen, as the desktop asks for it,
+// and so does "Benachrichtigungen": without it the computer reports no chat message.
+const initialRights = Object.keys(deviceRights).filter(key => key === "chat" || key === "notifications" || !(key in dataAreas));
 
 export function DevicePairing({
   onClose,

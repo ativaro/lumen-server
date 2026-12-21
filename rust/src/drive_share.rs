@@ -1,6 +1,6 @@
 //! Personal, revision-bound Drive grants; paired clients cannot manage other users' access.
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
+    access::{Database, Device, RequestTransaction, Scope, Session},
     api::{ApiError, invalid},
     drive::public_row,
     drive_edit::{event, id, mobile, revision, row},
@@ -32,6 +32,13 @@ async fn actor(
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
     let mut tx = db.begin(headers, method, Scope::Area("drive")).await?;
+    gate(&mut tx, method).await?;
+    Ok(tx)
+}
+
+/// Drive's sharing is hers in the browser, and on a phone with the rights for it; no desktop and no paired computer
+/// changes it. Chat's „Zum Lesen freigeben“ passes the same gate.
+pub(crate) async fn gate(tx: &mut RequestTransaction, method: &Method) -> Result<(), ApiError> {
     if matches!(
         tx.session.device,
         Device::Desktop { .. } | Device::Paired(_)
@@ -52,7 +59,18 @@ async fn actor(
                 .map_err(|_| ApiError::from(crate::access::Error::Device))?;
         }
     }
-    Ok(tx)
+    Ok(())
+}
+
+/// Whether this session passes the gate for a change: then it is offered one.
+pub(crate) fn changes(session: &Session) -> bool {
+    match session.device {
+        Device::Browser => true,
+        Device::Mobile(_) => ["drive", "drive_sharing"]
+            .iter()
+            .all(|right| session.capabilities.iter().any(|v| v == right)),
+        _ => false,
+    }
 }
 async fn target(
     tx: &mut RequestTransaction,
@@ -244,9 +262,7 @@ pub(crate) async fn handle(
                 .expect("database grant")
                 .remove("recipient_id");
         }
-        let personal = tx.session.device == Device::Browser
-            || tx.session.capabilities.iter().any(|v| v == "drive_sharing");
-        json!({"owner":owner,"can_manage":can_manage&&personal,"revision":value["revision"],"members":direct.into_iter().map(public_row).collect::<Vec<_>>(),"inherited":inherited.into_iter().map(public_row).collect::<Vec<_>>()})
+        json!({"owner":owner,"can_manage":can_manage&&changes(&tx.session),"revision":value["revision"],"members":direct.into_iter().map(public_row).collect::<Vec<_>>(),"inherited":inherited.into_iter().map(public_row).collect::<Vec<_>>()})
     } else {
         if !can_manage {
             return Err(NOT_OWNER);

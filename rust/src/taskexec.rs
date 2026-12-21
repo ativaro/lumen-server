@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use uuid::Uuid;
@@ -27,8 +27,15 @@ const GENERIC: &str = "Verarbeitung fehlgeschlagen. Bitte erneut versuchen.";
 const MEMORY_CHARS: usize = 12_000;
 const REVOKED: &str = "Auftrag abgebrochen oder Berechtigung entzogen.";
 const CONTEXT_GONE: &str = "Frühere Quelle geändert oder nicht mehr freigegeben. Die aktuelle Fassung ausdrücklich erneut auswählen; andere Quellenrechte bleiben erforderlich.";
+/// A source a tool read cannot be selected again either (`CONTEXT_GONE` asks for that): a new conversation is the way on.
+/// It names neither the source nor its content.
+const SOURCE_GONE: &str = "Eine Quelle, die Lumen in diesem Gespräch gelesen hat, wurde gelöscht, geändert oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.";
 /// A memory cannot be selected again: a new conversation is the way on.
-const MEMORY_GONE: &str = "Eine Erinnerung, die Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.";
+const MEMORY_GONE: &str = "Ein Gedächtnis-Eintrag, den Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.";
+/// The Mitteilung of a run that waits for a request of a service: not a plan, so its words stand here; like the `notice` of
+/// a plan it has `{more}` and `{until}` for the server to fill in, and `{operation}` and `{service}` for the row.
+const SERVICE_TITLE: &str = "Eine Dienstanfrage wartet auf deine Erlaubnis";
+const SERVICE_BODY: &str = "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Ausgeführt wird erst, wenn du es ausdrücklich erlaubst.";
 
 /// Errors of guards are hidden unless the body shows a fixed text for them.
 mod code;
@@ -71,6 +78,8 @@ struct Body {
     phone: Mutex<Option<i32>>,
     /// A proposed service operation waits for the user's approval; nothing is published yet.
     waiting: AtomicBool,
+    /// Retain the engine's existing folder lock until this generation settles.
+    run_lock: Arc<OnceLock<std::fs::File>>,
     /// The audio of a rendering; it becomes the task's result file.
     audio: Mutex<Option<Vec<u8>>>,
 }
@@ -188,7 +197,7 @@ impl Body {
     async fn explained(&self, failure: Failure) -> Failure {
         let source = match &failure {
             Failure::Other => true,
-            Failure::Shown(text) => text == CONTEXT_GONE,
+            Failure::Shown(text) => text == CONTEXT_GONE || text == SOURCE_GONE,
             Failure::Denied => false,
         };
         if source && self.memory_gone().await.unwrap_or(false) {
@@ -323,9 +332,21 @@ impl Body {
             let receipts = AtomicBool::new(false);
             crate::proposal_sources::staged(&self.db, &mut tx, &task, &turns, &receipts)
                 .await
-                .map_err(|error| match hidden(error) {
-                    Failure::Other if !receipts.load(Ordering::Relaxed) => shown(CONTEXT_GONE),
-                    failure => failure,
+                .map_err(|error| {
+                    // Only a refusal (gone, withdrawn, changed) says a source is gone; a failure of the server does not.
+                    let refused = matches!(error.0, StatusCode::FORBIDDEN | StatusCode::CONFLICT);
+                    match hidden(error) {
+                        Failure::Other if !receipts.load(Ordering::Relaxed) => shown(CONTEXT_GONE),
+                        // The person's own conversation; a routine run has none to begin anew.
+                        Failure::Other
+                            if refused
+                                && task["kind"] == "assistant"
+                                && task["routine_id"].is_null() =>
+                        {
+                            shown(SOURCE_GONE)
+                        }
+                        failure => failure,
+                    }
                 })?;
         }
         if task["kind"] == "assistant" {
@@ -405,6 +426,19 @@ impl Body {
             None
         };
         if let Some(scope) = project.as_mut() {
+            // Its name and notes stand in the prompt: with others' words in it (354) the run, and so its
+            // conversation, has read them.
+            let others: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM project_collections WHERE id=($1::text)::uuid AND holds_foreign)",
+            )
+            .bind(scope["project_id"].as_str().unwrap_or(""))
+            .fetch_one(tx.connection())
+            .await?;
+            if others {
+                crate::outflow::stated(&mut tx, self.id, json!({"foreign":true}))
+                    .await
+                    .map_err(hidden)?;
+            }
             crate::project_outputs::living_baseline(&mut tx, self.db.origin(), scope)
                 .await
                 .map_err(hidden)?;
@@ -774,6 +808,13 @@ impl Body {
         let restarted = task["engine_trace"]["resume"]["count"]
             .as_i64()
             .is_some_and(|count| count > 0);
+        Ok(Some((
+            session.to_owned(),
+            self.resume_notice(restarted).await?,
+        )))
+    }
+
+    async fn resume_notice(&self, restarted: bool) -> Result<String, Failure> {
         let notice = crate::taskexec_resume::notice(
             &self.db,
             self.actor,
@@ -784,7 +825,7 @@ impl Body {
         .await
         .map_err(hidden)?;
         let notice = format!("{notice}\n\n{}", self.clock().await?);
-        Ok(Some((session.to_owned(), notice)))
+        Ok(notice)
     }
 
     /// The moment a run begins or goes on, in the person's time zone (her one zone of the
@@ -908,8 +949,13 @@ impl Body {
         let binding = Binding {
             id: tools.identity,
             checkpoint: Some(Arc::new(
-                engine::checkpoint::Journal::new(tools.clone(), &self.row(), &connection)
-                    .map_err(engine::shown)?,
+                engine::checkpoint::Journal::new(
+                    tools.clone(),
+                    &self.row(),
+                    &connection,
+                    self.run_lock.clone(),
+                )
+                .map_err(engine::shown)?,
             )),
             relay: Some((listener.host.clone(), connection)),
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
@@ -1001,7 +1047,8 @@ impl Body {
         crate::infrastructure_settings::checked(&mut tx, self.id)
             .await
             .map_err(hidden)?;
-        if !quiet {
+        // A run that ended without words has no result file: an empty one would only be offered for download.
+        if !quiet && !result.is_empty() {
             sqlx::query("SAVEPOINT task_artifact")
                 .execute(tx.connection())
                 .await?;
@@ -1090,7 +1137,9 @@ impl Body {
                 .execute(tx.connection())
                 .await?;
         }
-        self.answered(&mut tx, &task).await.map_err(hidden)?;
+        self.answered(&mut tx, &task, result)
+            .await
+            .map_err(hidden)?;
         crate::drive_edit::event(
             &mut tx,
             &self.owner,
@@ -1108,8 +1157,14 @@ impl Body {
 
     /// The answer to what the person asked is announced where she asked from, if that device can receive hints:
     /// the ordinary result notice, by her delivery choice and quiet time. A start of Lumen's own (clock, wake,
-    /// routine, subtask) stays quiet, and a run that told her something itself says it once.
-    async fn answered(&self, tx: &mut RequestTransaction, task: &Value) -> Result<(), ApiError> {
+    /// routine, subtask) stays quiet, and a run that told her something itself says it once. A run that ended without words
+    /// (it did what she asked and had nothing to add) left no answer in the conversation: it says what the conversation shows.
+    async fn answered(
+        &self,
+        tx: &mut RequestTransaction,
+        task: &Value,
+        result: &str,
+    ) -> Result<(), ApiError> {
         if task["kind"] != "assistant"
             || task["asked"] != true
             || !task["routine_id"].is_null()
@@ -1117,9 +1172,10 @@ impl Body {
         {
             return Ok(());
         }
-        let announce: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=$1::text::uuid) AND NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND source_key=$2)")
+        let announce: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=$1::text::uuid) AND NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND (source_key=$2 OR (task_id=$3 AND origin->'final'='true'::jsonb AND jsonb_exists(origin,'evidence'))))")
             .bind(task["tool_device_id"].as_str())
             .bind(format!("task-message:{}", self.id))
+            .bind(self.id)
             .fetch_one(tx.connection())
             .await?;
         if !announce {
@@ -1139,7 +1195,11 @@ impl Body {
             Notice {
                 task_id: Some(self.id),
                 title: &title,
-                body: "Die Antwort steht im Gespräch.",
+                body: if result.is_empty() {
+                    "Erledigt"
+                } else {
+                    "Die Antwort steht im Gespräch."
+                },
                 kind: "result",
                 key: &format!("task-result:{}", self.id),
                 origin: json!({"kind":"task","id":self.id}),
@@ -1157,21 +1217,20 @@ impl Body {
     /// Pause for what the run waits for: the user's approval of a proposed service operation (said once), or a
     /// subtask. A wait without a request of the person announces nothing: nothing is asked of her.
     async fn wait(&self) -> Result<(), Failure> {
-        let mut tx = self.actor().await?;
+        self.wait_in(self.actor().await?).await
+    }
+
+    async fn wait_in(&self, mut tx: RequestTransaction) -> Result<(), Failure> {
         // The person answers next: what a restart did to the run before is behind it.
         let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now(),engine_trace=CASE WHEN engine_trace->'resume' IS NOT NULL THEN jsonb_set(engine_trace,'{resume,count}','0') ELSE engine_trace END WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
-            // What the run waits for: its open requests, the one that lapses first named.
-            let open: Vec<(Uuid, String, String, String, String)> = sqlx::query_as("SELECT id,operation,title,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),kind FROM (SELECT c.id,c.operation,s.title,c.expires,c.created,'service_call' AS kind FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->>'title',confirmation->>'name',decision_expires,created,CASE WHEN jsonb_exists(confirmation,'chat') THEN 'chat_message' WHEN jsonb_exists(confirmation,'repeat') THEN 'repeat' ELSE 'tool_approval' END FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending') q ORDER BY expires,created,id")
-                .bind(self.id).fetch_all(tx.connection()).await?;
-            if let Some((call, operation, service, until, kind)) = open.first() {
-                // Clients that only know service approvals can navigate via the task instead.
-                let origin = if kind != "service_call" {
-                    json!({})
-                } else {
-                    json!({"kind":kind,"id":call})
-                };
+            // What the run waits for: its open requests, the one that lapses first named. A request of a service says its
+            // Mitteilung here; every other one says it itself (`notice` of its plan; a plan that says none announces nothing), and `{more}` and
+            // `{until}` in it stand for the others still open and the time this one lapses.
+            let open: Vec<(SqlJson<Value>, String, SqlJson<Value>)> = sqlx::query_as("SELECT notice,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),origin FROM (SELECT c.id,jsonb_build_object('title',$2::text,'body',replace(replace($3::text,'{operation}',c.operation),'{service}',s.title)) AS notice,c.expires,c.created,jsonb_build_object('kind','service_call','id',c.id) AS origin FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->'notice',decision_expires,created,'{}'::jsonb FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND confirmation->'notice' IS NOT NULL) q ORDER BY expires,created,id")
+                .bind(self.id).bind(SERVICE_TITLE).bind(SERVICE_BODY).fetch_all(tx.connection()).await?;
+            if let Some((SqlJson(notice), until, SqlJson(origin))) = open.first() {
                 let prefs = crate::notification_delivery::settings(&mut tx)
                     .await
                     .map_err(hidden)?;
@@ -1192,39 +1251,20 @@ impl Body {
                     1 => String::new(),
                     count => format!(" und {} weitere", count - 1),
                 };
-                // Her yes to a message for a chat, or the one yes of a run for her computer (`tool_approval`).
-                let body = if kind == "repeat" {
-                    format!(
-                        "Nach einer Unterbrechung könnte eine Änderung doppelt erfolgen. Prüfe sie im Browser im Auftrag. Ohne deine Erlaubnis bleibt sie aus. Offen bis {until}."
-                    )
-                } else if kind == "chat_message" {
-                    format!(
-                        "Lumen möchte eine Nachricht in „{service}“ senden{more}. Offen bis {until}; ohne deine Erlaubnis wird nichts gesendet. Sieh dir den Text im Chat oder im Auftrag an."
-                    )
-                } else if kind == "tool_approval" {
-                    format!(
-                        "Lumen möchte in diesem Auftrag Befehle auf „{service}“ ausführen oder Dateien dorthin oder von dort übertragen. Offen bis {until}; ohne deine Erlaubnis startet dort nichts. Sieh dir im Auftrag an, womit es beginnt: in Lumen im Browser oder am iPhone unter Einstellungen → Technische Aufträge."
-                    )
-                } else {
-                    format!(
-                        "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Ausgeführt wird erst, wenn du es ausdrücklich erlaubst."
-                    )
-                };
+                let body = notice["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace("{more}", &more)
+                    .replace("{until}", &until);
                 crate::notification_delivery::publish_in(
                     &mut tx,
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
-                        title: if kind == "chat_message" {
-                            "Eine Nachricht wartet auf deine Erlaubnis"
-                        } else if kind == "tool_approval" || kind == "repeat" {
-                            "Der Auftrag wartet auf deine Erlaubnis"
-                        } else {
-                            "Eine Dienstanfrage wartet auf deine Erlaubnis"
-                        },
+                        title: notice["title"].as_str().unwrap_or_default(),
                         body: &body,
                         kind: "decision",
                         key: &format!("task-approval:{}", self.id),
-                        origin,
+                        origin: origin.clone(),
                         attention: true,
                         proactive: false,
                         visible: jiff::Timestamp::now(),
@@ -1251,7 +1291,7 @@ impl Body {
         }
         let finished = async {
             let mut tx = self.db.task_context(self.id).await?;
-            let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('lumens_text',lumen_wrote_text(t)) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND NOT dismissed FOR SHARE")
+            let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1 AND actor_id=lumen_uid() AND generation=$2 AND NOT dismissed FOR SHARE")
                 .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
             let Some(SqlJson(row)) = row else {
                 return Ok(());
@@ -1259,32 +1299,6 @@ impl Body {
             crate::task_control::original(&self.db, &mut tx, self.id, &row, self.db.origin(), false).await?;
             crate::proposal_decision::finish(&self.db, &mut tx, &row).await?;
             tx.commit().await?;
-            // Only personal conversations get the additional learning pass. In-run suggestions
-            // follow the person's settings and tool rights in every run.
-            if row["kind"] != "assistant" || !row["routine_id"].is_null() || row["lumens_text"] == true
-                || crate::tool_dispatch::asked_by_member(&row, self.actor)
-            {
-                return Ok(());
-            }
-            // A project conversation teaches the personal memory nothing, and nobody whose learning is off is queued for.
-            let mut scope = self.db.task_context(self.id).await?;
-            let project = crate::project_chat::lookup(&mut scope, self.id).await?.is_some();
-            let settings = crate::memory_preferences::load(&mut scope).await?;
-            scope.commit().await?;
-            if project || settings["enabled"] != true || settings["learn"] != true {
-                return Ok(());
-            }
-            let learns = match crate::taskexec_device::phone(&self.db, &row, &Mutex::default()).await {
-                Ok(Some((_, granted))) => granted.contains("memory"),
-                Ok(None) => true,
-                Err(_) => false,
-            };
-            if !learns {
-                return Ok(());
-            }
-            if crate::taskexec_learning::queue(&self.db, &row).await.is_err() {
-                crate::worker::log("memory.learning.failed", "");
-            }
             Ok::<_, ApiError>(())
         }
         .await;
@@ -1436,8 +1450,7 @@ fn photo(task: &Value) -> bool {
     )
 }
 
-/// The server task kinds this body runs. A learning-only task has its own queue body and a
-/// device task is never the server's to run; neither is claimed here.
+/// Server task kinds this body runs. A device task is never claimed here.
 fn native(task: &Value) -> bool {
     matches!(
         task["kind"].as_str(),
@@ -1585,6 +1598,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
         waiting: AtomicBool::new(false),
+        run_lock: Arc::default(),
         audio: Mutex::default(),
     });
     let ran = async {
@@ -1732,6 +1746,7 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         bound: AtomicBool::new(false),
         phone: Mutex::default(),
         waiting: AtomicBool::new(false),
+        run_lock: Arc::default(),
         audio: Mutex::default(),
     });
     let remote = if request["remote"] == true {

@@ -341,7 +341,6 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
         native_worker.apply_schema(db)
 
     def taught(task):
-        """The learning passes queued for the answer of this task."""
         with connection() as db:
             return db.execute("SELECT count(*) n FROM procrastinate_jobs WHERE task_name='lumen.memory.learn' AND args->>'task_id'=%s", (str(task["id"]),)).fetchone()["n"]
 
@@ -359,7 +358,7 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
         return "Der Code der Tür ist Zitronenfalter."
 
     private = finished(start(owner, "ask", prompt="Merke dir Zitronenfalter."), record)
-    assert taught(private) == 1, "the owner's own question teaches: the control for what follows"
+    assert taught(private) == 0
     finding, = owner.get("/api/infrastructure").json()["findings"]
 
     def asking(client, **fields):
@@ -388,6 +387,7 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
     def look(task, context, check, progress):
         native = task["_native"]
         seen["names"] = offered(native)
+        seen["system"] = task["_system"]
         read = lambda number, **arguments: call(native, "lumen_conversation_read", arguments, number)  # noqa: E731
         seen["search"] = refusal(read(20, view="search", query="Zitronenfalter"))
         seen["other"] = refusal(read(21, view="turns", conversation=str(private["conversation_id"])))
@@ -399,6 +399,8 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
     assert "durchsucht und öffnet keine anderen Gespräche" in seen["search"] and "durchsucht und öffnet keine anderen Gespräche" in seen["other"]
     assert {"lumen_infrastructure_read", "lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
     assert not seen["names"] & {"lumen_inbox_search", "lumen_notes_search", "lumen_memory_list"}
+    assert "lumen_memory_propose" not in seen["names"]
+    assert "save lasting facts, preferences and decisions" not in seen["system"]
     assert asked["engine_trace"]["foreign"] is True and asked["engine_trace"]["words"] == ""
     assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], True, 0)
     followed = changer.get(f"/api/infrastructure/runs/{asked['id']}{at}")
@@ -503,4 +505,3 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
     assert started.status_code == 200, started.text
     _, task = run(started.json()["id"])
     assert task["state"] == "completed" and mine["read"]["body"] == "Zitronenfalter", task["error"]
-

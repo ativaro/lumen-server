@@ -382,9 +382,18 @@ pub(crate) async fn approve(
     Ok(Json(json!({"ok": true})))
 }
 
+/// The approved answer is handed out once: with no caller to receive it, it stays (`telemetry::with_the_page`).
 pub(crate) async fn consume(
     State(db): State<Database>,
     Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    crate::telemetry::with_the_page(consume_run(db, id, headers)).await
+}
+
+async fn consume_run(
+    db: Database,
+    id: String,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::POST, NO_MOBILE).await?;

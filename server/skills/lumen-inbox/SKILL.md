@@ -38,7 +38,7 @@ current server tools first; do not substitute local mailbox or shell access.
   follow-up). Nothing is sent or deleted. If the answer says the outcome is unclear, it is not repeated: read the
   mail again before you say what happened. File a mail in a project with `lumen_project_link`
   (kind `mail`): the project gets a link with its subject, never its text. In a run nobody watches the same
-  changes are the steps `mail_change` and `project_link` of `lumen_act`.
+  tools follow the level of their area (`lumen-acts`).
 - Notes, project materials/tasks and reminders use the existing corresponding
   Lumen tools. Preserve source attribution and return links. Do not create an
   execution job when the user asked for a checkbox task. Use the conversation's

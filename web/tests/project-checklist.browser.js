@@ -94,7 +94,7 @@ async page=>{
   assert(await detail.getByRole('textbox',{name:'Notiz',exact:true}).inputValue()==='Nicht verlieren','Conflict discarded draft');
   await page.getByRole('button',{name:'Aktuelle Fassung laden',exact:true}).click();
   await detail.getByRole('button',{name:'In Papierkorb',exact:true}).click();
-  await page.getByRole('button',{name:'Rückgängig',exact:true}).click();
+  await page.getByRole('button',{name:'Zurücknehmen',exact:true}).click();
   assert(rows.find(t=>t.title==='Arbeitsplatte auswählen')?.archived===false,'Trash undo failed');
   for(const width of [1024,736,390,320]){
     await page.setViewportSize({width,height:1100});

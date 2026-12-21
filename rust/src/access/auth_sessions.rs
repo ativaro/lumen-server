@@ -490,11 +490,17 @@ async fn second_factor(
     Ok(row.is_some())
 }
 
-/// Password and second factor; on success the session is committed before any device binding.
+/// Password and second factor; on success the session is committed before any device binding. The session
+/// is only in the answer and a recovery code is used up with it: with no caller to receive it nothing is used
+/// (`telemetry::with_the_page`).
 pub(super) async fn sign_in(
     db: &Database,
     request: Request,
 ) -> Result<(Uuid, String, String), ApiError> {
+    crate::telemetry::with_the_page(sign_in_run(db, request)).await
+}
+
+async fn sign_in_run(db: &Database, request: Request) -> Result<(Uuid, String, String), ApiError> {
     let peer = anonymous(db, &request)?;
     let body = credentials(&object(request, false).await?)?;
     let [window, _] = limit(db, &peer, &body.email).await?;
@@ -908,6 +914,9 @@ async fn change(
             .await?,
     )?;
     tx.commit().await?;
+    if disable {
+        crate::chat_meetings::host_gone(&db, person).await;
+    }
     Ok(reply(StatusCode::OK, json!({"ok":true}), None))
 }
 
@@ -957,6 +966,8 @@ const APPS: &[(&str, &str)] = &[
     ("inbox", "inbox"),
     ("calendar", "inbox"),
     ("household", "household"),
+    // Last: clients that know only the first nine take that slice.
+    ("chat", "chat"),
 ];
 
 /// Navigation hints never widen grants; each app route still checks its own area.

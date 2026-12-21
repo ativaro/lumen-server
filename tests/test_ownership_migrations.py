@@ -233,6 +233,7 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         # 235 with the two of the runs asked from a chat (297).
         # 322 dropped project_runs (2), code_flow_receipts (1) and the two project rules of the routines (230).
         # 315 added two restrictive reads when a conversation was deleted.
+        # 370 added the three of the marks and the one that takes a project's record at a message back.
         extra=db.execute("SELECT tablename,cmd,permissive FROM pg_policies WHERE schemaname='public' AND policyname='conversation_visible'").fetchall()
         assert set(extra)=={('notifications','SELECT','RESTRICTIVE'),('project_collection_links','SELECT','RESTRICTIVE')}
         # Migration 319 adds thirteen read restrictions for shared infrastructure runs.
@@ -255,7 +256,7 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         candidates = db.execute("""SELECT tablename,cmd,permissive,roles::text FROM pg_policies
             WHERE schemaname='public' AND policyname='event_candidates'""").fetchall()
         assert candidates == [('events', 'SELECT', 'RESTRICTIVE', '{lumen_app}')]
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1 + 1 + 3 + 4 + 1  # 360: chat guests; 370: marks and the unlink rule; 410: taking back what a step made
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

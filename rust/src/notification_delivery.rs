@@ -60,6 +60,14 @@ impl Delivery {
             .or_insert(if push { Mode::Immediate } else { Mode::Inbox });
         self
     }
+    /// A chat message to the person, one to one or naming her, goes to the phone at once unless she chose a mode
+    /// for "message" herself. Nothing is stored: without a choice this default holds, with one the choice.
+    pub(crate) fn for_her(mut self) -> Self {
+        self.modes
+            .entry("message".into())
+            .or_insert(Mode::Immediate);
+        self
+    }
     /// The quiet hours and zone: the one quiet time.
     pub(crate) fn quiet(&self) -> (i8, i8, &str) {
         (self.quiet_from, self.quiet_until, &self.timezone)
@@ -196,6 +204,34 @@ pub(crate) async fn schedule(
             .execute(tx.connection())
             .await?;
     }
+    Ok(())
+}
+
+/// Past the quiet: out at once, also in the quiet hours and during a quiet time (the mark, migration 390). The one way
+/// a published notice passes either of them.
+pub(crate) async fn past_quiet(tx: &mut RequestTransaction, id: i64) -> Result<(), ApiError> {
+    sqlx::query("UPDATE notifications SET push_pending=true,push_after=visible_after,push_mode='immediate',origin=coalesce(origin,'{}')||'{\"past_quiet\":true}' WHERE id=$1")
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("SELECT pg_notify('lumen_push','')")
+        .execute(tx.connection())
+        .await?;
+    Ok(())
+}
+
+/// The task has left the decision step. Keep its history and its other
+/// notices intact. A later request gets attention again through publish_in.
+pub(crate) async fn settle_approval(
+    tx: &mut RequestTransaction,
+    task: uuid::Uuid,
+) -> Result<(), ApiError> {
+    sqlx::query("UPDATE notifications SET resolved=true,attention=false,push_pending=false
+        WHERE user_id=lumen_uid() AND task_id=$1 AND source_key=$2 AND kind='decision' AND NOT resolved")
+        .bind(task)
+        .bind(format!("task-approval:{task}"))
+        .execute(tx.connection())
+        .await?;
     Ok(())
 }
 

@@ -43,7 +43,13 @@
 /* A message to be sent: as it will read, and more of it at once. */
 .approval-card pre.words { max-height: min(20rem, 35dvh); font: inherit; }
 .approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.approval-card button { min-height: 44px; }
+/* The Panorama button of the reference (its Speichern, Abbrechen, Senden: 14 px, line 1.3, padding 8px 11px, at least 36 px);
+   where the finger is the pointer, its hit area stays 44 px. */
+.panel.approval-card button { min-height: 36px; padding: 8px 11px; font-size: 14px; line-height: 1.3; }
+.panel.approval-card button.secondary { background: var(--button); }
+@media (pointer: coarse) { .panel.approval-card button { min-height: 44px; } }
+/* What is done: the button names the steps it takes back, so it breaks inside the line instead of running out of its card. */
+.task-done button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
 .conversation-latest { align-self: center; flex: none; margin: 4px 0; max-width: calc(100% - 24px); white-space: nowrap; border-radius: 24px; box-shadow: 0 4px 16px #0002; background: var(--surface); }
 .conversation-transcript { overflow-anchor: none; flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 20px; overscroll-behavior: contain; overflow-wrap: anywhere; container-type: inline-size; }
 .conversation-transcript > div { max-width: 800px; margin-inline: auto; }
@@ -67,6 +73,9 @@
 .conversation-message .answer-checklist > ul { padding: 0; }
 .conversation-message .answer-checklist li.task-list-item { padding: 4px 0; }
 .conversation-message .answer-checklist > small { padding: 4px 0 0; font-size: 10px; }
+.conversation-outcomes { display: grid; gap: 12px; padding-inline-start: 1.4em; margin: 0 0 16px; overflow-wrap: anywhere; }
+.conversation-outcomes li::marker { color: var(--muted); }
+.conversation-outcomes p { white-space: pre-line; margin: 2px 0 0; }
 .conversation-speaker { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
 .conversation-speaker strong { font-weight: 500; color: var(--text); }
 .conversation-speaker .lumen-halo { width: 20px; height: 20px; }
@@ -76,6 +85,8 @@
 .conversation-actions summary::-webkit-details-marker { display: none; }
 .conversation-actions > button:hover, .conversation-actions > details > summary:hover { background: var(--soft); color: var(--text); }
 .conversation-actions summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.conversation-memory { display: flex; flex: 1 0 100%; min-width: 0; align-items: center; flex-wrap: wrap; gap: 8px; order: 1; font-size: 13px; overflow-wrap: anywhere; }
+.conversation-memory a { min-width: 0; }
 .conversation-materials { display: contents; }
 .conversation-materials[open] { display: block; flex: 1 0 100%; }
 .conversation-materials > section, .conversation-materials > .tool-activity { padding: 12px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }

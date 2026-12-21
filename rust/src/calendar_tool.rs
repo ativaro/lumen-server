@@ -121,6 +121,15 @@ pub(crate) async fn execute(
     Ok(result)
 }
 
+/// Gives every listed appointment the address that opens it, for the sources of an answer.
+fn linked(result: &mut Value) {
+    for item in result["items"].as_array_mut().into_iter().flatten() {
+        if let (Some(calendar), Some(id)) = (item["calendar_id"].as_str(), item["id"].as_str()) {
+            item["link"] = json!(format!("/?app=inbox&calendar={calendar}&event={id}"));
+        }
+    }
+}
+
 /// The tools that ask a calendar's server; every transaction of theirs proves the call again.
 async fn remote(
     db: &Database,
@@ -150,7 +159,7 @@ async fn remote(
         }
         "lumen_inbox_calendar_events" => {
             let args: Window = serde_json::from_value(args).map_err(|_| invalid())?;
-            crate::calendar_view::read(
+            let mut result = crate::calendar_view::read(
                 db,
                 principal,
                 args.calendar_id,
@@ -162,12 +171,16 @@ async fn remote(
                     fresh: Some("true".into()),
                 },
             )
-            .await
+            .await?;
+            linked(&mut result);
+            Ok(result)
         }
         "lumen_inbox_calendar_search" => {
             let args: Filters<crate::calendar_search::Search> =
                 serde_json::from_value(args).map_err(|_| invalid())?;
-            crate::calendar_search::search_in(db, principal, args.filters).await
+            let mut result = crate::calendar_search::search_in(db, principal, args.filters).await?;
+            linked(&mut result);
+            Ok(result)
         }
         "lumen_inbox_calendar_availability" => {
             let args: Filters<crate::calendar_search::Availability> =

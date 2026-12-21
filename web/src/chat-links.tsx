@@ -9,10 +9,10 @@ import { locale, tr } from "./i18n";
 import "./chat-links.css";
 
 export type Kind = "note" | "file" | "folder" | "project" | "project_task" | "inbox_task" | "event"
-  | "vault_entry" | "contact" | "mail_draft" | "mail" | "conversation" | "recording" | "code" | "system" | "incident" | "bookmark" | "household" | "memory";
+  | "vault_entry" | "contact" | "mail_draft" | "reminder" | "mail" | "conversation" | "recording" | "code" | "system" | "incident" | "bookmark" | "household" | "memory";
 /** A thing as the server lets this person see it; of one they may not see there is only `locked`. */
 export type Card = {
-  locked?: boolean; kind?: Kind; id?: string; title?: string; size?: number; done?: boolean; due?: string;
+  locked?: boolean; kind?: Kind; id?: string; title?: string; size?: number; done?: boolean; archived?: boolean; due?: string;
   start?: string; calendar?: string; calendar_id?: string; project_id?: string;
   owner?: string; sender?: string; url?: string; location?: string; type?: string;
   /** Of a conversation: its newest turn, which opens it. */
@@ -26,11 +26,12 @@ const apps = [
   { name: "Kalender", icon: "inbox", kinds: ["event"] },
   { name: "Projekte", icon: "workbench", kinds: ["project", "project_task"] },
   { name: "Inbox", icon: "inbox", kinds: ["inbox_task", "mail", "contact", "mail_draft"] },
+  { name: "Mitteilungen", icon: "notification", kinds: ["reminder"] },
   { name: "Gespräche", icon: "search", kinds: ["conversation"] },
   { name: "Audio Studio", icon: "meetings", kinds: ["recording"] },
   { name: "Code & Automation", icon: "code", kinds: ["code"] },
   { name: "Infrastruktur", icon: "server", kinds: ["system", "incident"] },
-  { name: "Bookmarks", icon: "bookmarks", kinds: ["bookmark"] },
+  { name: "Lesezeichen", icon: "bookmarks", kinds: ["bookmark"] },
   { name: "Geräte & Verträge", icon: "household", kinds: ["household"] },
   { name: "Gedächtnis", icon: "wissen", kinds: ["memory"] },
 ] as const;
@@ -58,6 +59,7 @@ function about(card: Card) {
     case "event": return [card.start && when(card.start), card.calendar].filter(Boolean).join(", ");
     case "contact": return tr("Kontakt");
     case "mail_draft": return tr("Mail-Entwurf");
+    case "reminder": return card.due ? when(card.due) : "";
     case "mail": return [tr("E-Mail"), card.sender].filter(Boolean).join(", ");
     case "conversation": return tr("Gespräch");
     case "recording": return tr("Aufnahme");
@@ -66,7 +68,8 @@ function about(card: Card) {
     case "incident": return [tr("Störfall"), tr(card.done ? "geschlossen" : "noch offen")].join(", ");
     case "bookmark": return card.url?.replace(/^[a-z]+:\/\//i, "").split("/")[0] ?? "";
     case "household": return [tr(householdTypes[card.type!] ?? "Vertrag"), card.due && when(card.due)].filter(Boolean).join(", ");
-    case "memory": return tr("Erinnerung");
+    // The app already says Gedächtnis: the line does not say it twice (and „Erinnerung“ is the word of the reminder).
+    case "memory": return "";
   }
 }
 // A Störfall's title is the server's own sentence. A draft can lose its subject when edited in Inbox.
@@ -75,7 +78,8 @@ const titleSaid = (card: Card) => card.kind === "vault_entry" ? tr("Tresor-Eintr
 export const cardTitle = (card: Card) => card.locked ? tr("Gesperrter Inhalt") : titleSaid(card);
 export const cardLabel = (card: Card) => {
   if (card.kind === "vault_entry") return titleSaid(card);
-  const label = card.kind === "contact" || card.kind === "mail_draft" ? about(card) : tr(appOf(card.kind!).name);
+  // A contact, a draft and a reminder say what they are (like the page of a reminder does), the others the app they live in.
+  const label = card.kind === "contact" || card.kind === "mail_draft" ? about(card) : card.kind === "reminder" ? tr("Erinnerung") : tr(appOf(card.kind!).name);
   return `${label}: ${titleSaid(card)}`;
 };
 export const AppSign = ({ kind, size = 26 }: { kind: Kind; size?: number }) => <AppIcon name={appOf(kind).icon} size={size} />;
@@ -97,6 +101,8 @@ export function openThing(card: Card) {
     case "event": return openPage("inbox", { kind: "calendar_event", id: card.calendar_id!, task: id });
     case "contact": return openPage("inbox", { kind: "inbox_contact", id });
     case "mail_draft": return openPage("inbox", { kind: "inbox_draft", id });
+    // One that is not due yet stands under „Später“, a closed one in the history: the page opens where it is.
+    case "reminder": return openPage("notifications", { kind: "reminder", id, task: card.archived ? "history" : card.done ? "done" : card.due && Date.parse(card.due) > Date.now() ? "later" : "open" });
     case "mail": return openPage("inbox", { kind: "inbox_message", id });
     case "conversation": return openPage("conversations", { kind: "conversation", id: card.task ?? id });
     case "recording": return openPage("media", { kind: "record", id });
@@ -109,21 +115,53 @@ export function openThing(card: Card) {
   }
 }
 
-export function LinkCard({ card, onClick, drag }: { card: Card; onClick?: () => void; drag?: boolean }) {
-  if (card.locked) return <div className="lk-card locked"><Lock size={20} aria-hidden="true" />
-    <span><b>{tr("Inhalt, den du nicht sehen darfst")}</b><small>{tr("Kein Titel, keine Vorschau. Oder es gibt ihn nicht mehr.")}</small></span>
-  </div>;
-  return <button type="button" className="lk-card" onClick={onClick ?? (() => openThing(card))} draggable={drag}
-    onDragStart={drag ? event => event.dataTransfer.setData("text/lumen", JSON.stringify(card)) : undefined}>
+/** The same thing as an address of this Server, as `readAppRoute` reads it. An app that takes no address of a single
+ * thing opens at its start. */
+function address(card: Card) {
+  const id = card.id!;
+  const query: Record<string, string | undefined> = ({
+    vault_entry: { app: "vault" }, note: { app: "note", note: id }, file: { app: "files", file: id }, folder: { app: "files", folder: id },
+    project: { app: "projects", project: id }, project_task: { app: "projects", project: card.project_id, project_task: id },
+    inbox_task: { app: "inbox", inbox_task: id }, event: { app: "inbox", calendar: card.calendar_id, event: id },
+    contact: { app: "inbox", contact: id }, mail_draft: { app: "inbox", draft: id }, reminder: { app: "notifications" }, mail: { app: "inbox", mail: id },
+    conversation: { app: "conversations", task: card.task ?? id }, recording: { app: "media", record: id }, code: { app: "code", entry: id },
+    system: { app: "infrastructure" }, incident: { app: "infrastructure", owner: card.owner },
+    bookmark: { app: "bookmarks" }, household: { app: "household" }, memory: { app: "memory", document: id },
+  } satisfies Record<Kind, Record<string, string | undefined>>)[card.kind!];
+  return "/?" + new URLSearchParams(Object.entries(query).filter((pair): pair is [string, string] => !!pair[1]));
+}
+
+/** What leads to a thing. A window of Lumen Desktop shows its own app only: there it is a link, which the desktop
+ * app opens in the person's browser. */
+function Way({ card, className, drag, onClick, children }: { card: Card; className?: string; drag?: boolean; onClick?: () => void; children: ReactNode }) {
+  if (!onClick && isDesktopPresentation()) return <a className={className} href={address(card)} target="_blank" rel="noopener noreferrer">{children}</a>;
+  return <button type="button" className={className} onClick={onClick ?? (() => openThing(card))} draggable={drag}
+    onDragStart={drag ? event => event.dataTransfer.setData("text/lumen", JSON.stringify(card)) : undefined}>{children}</button>;
+}
+
+// A window of Lumen Desktop may lack the right for another app's thing and gets it locked: `at`, the address of the
+// place where the card stands, then leads the browser to it, which shows the card with the person's own rights.
+export function LinkCard({ card, onClick, drag, at }: { card: Card; onClick?: () => void; drag?: boolean; at?: string }) {
+  if (card.locked) return at && isDesktopPresentation()
+    ? <a className="lk-card locked" href={at} target="_blank" rel="noopener noreferrer"><Lock size={20} aria-hidden="true" />
+      <span><b>{tr("In diesem Fenster nicht zu sehen")}</b><small>{tr("Im Browser öffnen")}</small></span>
+    </a>
+    : <div className="lk-card locked"><Lock size={20} aria-hidden="true" />
+      <span><b>{tr("Inhalt, den du nicht sehen darfst")}</b><small>{tr("Kein Titel, keine Vorschau. Oder es gibt ihn nicht mehr.")}</small></span>
+    </div>;
+  return <Way card={card} className="lk-card" onClick={onClick} drag={drag}>
     <AppSign kind={card.kind!} />
-    <span><b>{titleSaid(card)}</b><small>{tr(appOf(card.kind!).name)} · {about(card)}</small></span>
-  </button>;
+    <span><b>{titleSaid(card)}</b><small>{[tr(appOf(card.kind!).name), about(card)].filter(Boolean).join(" · ")}</small></span>
+  </Way>;
 }
 
 /** What was made from a message, as a chip that leads to it; of one the reader may not see only that there is one. */
-export function MadeChip({ card }: { card: Card }) {
-  if (card.locked) return <span className="locked"><Lock size={14} aria-hidden="true" />{tr("Daraus wurde etwas angelegt")}</span>;
-  return <button type="button" onClick={() => openThing(card)}><AppSign kind={card.kind!} size={16} /><span>{cardLabel(card)}</span></button>;
+export function MadeChip({ card, at }: { card: Card; at: string }) {
+  if (card.locked) {
+    const said = <><Lock size={14} aria-hidden="true" />{tr("Daraus wurde etwas angelegt")}</>;
+    return isDesktopPresentation() ? <a className="locked" href={at} target="_blank" rel="noopener noreferrer">{said}</a> : <span className="locked">{said}</span>;
+  }
+  return <Way card={card}><AppSign kind={card.kind!} size={16} /><span>{cardLabel(card)}</span></Way>;
 }
 
 /** "Aus Lumen": search everything this person can see and pick it for the message being written. */
@@ -164,13 +202,23 @@ const hows = { shared: "dort geteilt", made: "daraus entstanden", group: "Gruppe
 
 /** What was chosen with "In Chat teilen"; the chat takes it over when it opens. */
 export const offered: { chat?: string; card?: Card } = {};
+/** A sentence for Lumen about a chat that is not open yet (the ringing): the chat asks it when it opens, once. */
+export const forLumen: { chat?: string; words?: string } = {};
+/** Opens the chat with Lumen's panel beside it and asks `words` there. */
+export function askLumenIn(chat: string, words: string) {
+  forLumen.chat = chat; forLumen.words = words;
+  openPage("chat", { kind: "chat", id: chat });
+  // The page may not have followed (the person kept unsaved changes there): the sentence is not kept for a later visit.
+  setTimeout(() => { if (forLumen.words === words) forLumen.chat = forLumen.words = undefined; }, 30000);
+}
 
 /** "In Chat & Meet" next to a thing in its own app; `closed` where it sits above the content itself, so that it
  * takes one line there. With `share` off the thing is not offered to a chat, and without a place there is no block.
- * Chat is a page of the browser, so apps shown inside Lumen Desktop or the phone leave it out. */
+ * A window of Lumen Desktop knows its own app only, so it leaves this out, and so does a phone without the right
+ * "chat". */
 export function InChat({ kind, id, title, closed, share: offer = true }: { kind: Kind; id: string; title: string; closed?: boolean; share?: boolean }) {
   const [data, setData] = useState<Places | null>(null), [picking, setPicking] = useState(false), [error, setError] = useState("");
-  const away = isDesktopPresentation() || isMobilePresentation();
+  const away = isDesktopPresentation();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     setData(null); setError(""); setPicking(false);
@@ -180,7 +228,8 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
       // A block that only adds a way to Chat never takes its page down: an answer without places shows nothing.
       .then(found => { if (!controller.signal.aborted && Array.isArray(found?.places) && Array.isArray(found.chats)) setData(found); })
       // Nothing to link to (not saved yet, in a trash): no block.
-      .catch(e => { if (!controller.signal.aborted && (e as { status?: number }).status !== 404) setError((e as Error).message); });
+      .catch(e => { const status = (e as { status?: number }).status;
+        if (!controller.signal.aborted && status !== 404 && !(status === 403 && isMobilePresentation())) setError((e as Error).message); });
     return () => controller.abort();
   }, [kind, id, away]);
   useEffect(() => { if (picking) dialog.current?.showModal(); }, [picking]);
@@ -221,15 +270,17 @@ export function InChat({ kind, id, title, closed, share: offer = true }: { kind:
   </section>;
 }
 
-// Where a thing is shared that Chat itself cannot open up: only files and folders have a button here.
+// Where a thing is shared that Chat itself cannot open up: only files and folders have a button here, and that one
+// only in a session that may change shares.
 const elsewhere: Partial<Record<Kind, string>> = {
+  file: "Freigeben geht in Drive im Browser.", folder: "Freigeben geht in Drive im Browser.",
   note: "Notes kann man heute nicht einzeln teilen.", inbox_task: "Inbox kann man heute nicht einzeln teilen.",
   project: "Freigeben geht in Projekte, für das ganze Projekt.", project_task: "Freigeben geht in Projekte, für das ganze Projekt.",
   event: "Freigeben geht in Kalender, für den ganzen Kalender.",
   mail: "Inbox kann man heute nicht einzeln teilen.", conversation: "Gespräche kann man heute nicht einzeln teilen.",
   recording: "Aufnahmen kann man heute nicht einzeln teilen.", code: "Code & Automation kann man heute nicht einzeln teilen.",
   system: "Infrastruktur kann man heute nicht einzeln teilen.", incident: "Infrastruktur kann man heute nicht einzeln teilen.",
-  bookmark: "Bookmarks kann man heute nicht einzeln teilen.", household: "Geräte & Verträge kann man heute nicht einzeln teilen.",
+  bookmark: "Lesezeichen kann man heute nicht einzeln teilen.", household: "Geräte & Verträge kann man heute nicht einzeln teilen.",
   memory: "Das Gedächtnis kann man heute nicht teilen.",
 };
 

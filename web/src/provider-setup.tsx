@@ -4,11 +4,13 @@ import {
   Check,
   ChevronDown,
   LoaderCircle,
+  ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
 import { api } from "./api";
 import {VisionSetup, type ImageConnection} from "./vision-setup";
 import {providers} from "./provider-options";
+import {ApprovalHint, notApproved} from "./provider-approval-hint";
 
 type Connection = {
   provider: string;
@@ -16,11 +18,15 @@ type Connection = {
   vision: ImageConnection;
   model_name: string;
   base_url: string;
+  /** False once the administration withdrew the saved address: the connection no longer works. */
+  address_approved?: boolean;
   has_key: boolean;
   configured: boolean;
   verified_at: string | null;
 };
 type Model = { id: string; name: string };
+/** Saved, answered once and still usable: the address is one the administration has not withdrawn. */
+const works = (connection: Connection) => Boolean(connection.configured && connection.verified_at && connection.address_approved !== false);
 export function ProviderSetup({
   admin = false,
   onVerified,
@@ -51,7 +57,16 @@ export function ProviderSetup({
     [checking, setChecking] = useState(false),
     [cancelled, setCancelled] = useState(false),
     [error, setError] = useState(""),
-    [message, setMessage] = useState("");
+    [message, setMessage] = useState(""),
+    // The unencrypted address the administration is asked to confirm, and whether "Erweitert" is open.
+    [plain, setPlain] = useState<string | null>(null),
+    [advanced, setAdvanced] = useState(false),
+    // The address to approve: the one of the form above until the administration types another (null) or the
+    // image setup names its own.
+    [approveFor, setApproveFor] = useState<string | null>(null);
+  const advancedBox = useRef<HTMLDetailsElement>(null);
+  // The address approved on this page and the message that said so: the message goes when that address is withdrawn.
+  const granted = useRef<{ origin: string; text: string } | null>(null);
   const modelRequest = useRef<AbortController | null>(null);
   // The check on saving has no clock in the browser: the server ends it, or the person with "Abbrechen".
   const setupRequest = useRef<AbortController | null>(null);
@@ -71,7 +86,7 @@ export function ProviderSetup({
       .then((cfg) => {
         if (!active) return;
         setSaved(cfg);
-        onVerified?.(Boolean(cfg.configured && cfg.verified_at));
+        onVerified?.(works(cfg));
         const known = providers.find(
           (p) => p.id === cfg.provider && p.url === cfg.base_url,
         );
@@ -92,9 +107,30 @@ export function ProviderSetup({
       request?.abort();
     };
   }, []);
+  // What the administration withdraws or approves elsewhere shows when she comes back to this page and within half a minute, not only after a reload.
+  // Not while the page itself is saving or checking: that answer is the newer one.
+  const again = useRef(() => {});
+  again.current = () => {
+    if (!busy && !checking) void reread().catch(() => {});
+  };
+  useEffect(() => {
+    const back = () => {
+      if (!document.hidden) again.current();
+    };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    // A withdrawal sends the page nothing, and a window that never loses the focus gets no event: look again now and then.
+    const timer = setInterval(back, 30_000);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, []);
   const provider = choice === "custom" ? custom : choice;
   const address = base;
-  const verified = Boolean(saved?.configured && saved.verified_at);
+  const approved = saved?.address_approved !== false;
+  const verified = Boolean(saved && works(saved));
   const retained =
     saved?.has_key &&
     provider === saved.provider &&
@@ -136,21 +172,66 @@ export function ProviderSetup({
       setSaved(connection);
       setKey("");
       setModel(connection.model);
-      onVerified?.(Boolean(connection.configured && connection.verified_at));
+      onVerified?.(works(connection));
       setMessage(tr("Bereit. ") + (connection.model_name || connection.model) + tr(" hat geantwortet."));
     } catch (e) {
       setError((e as Error).message);
     }
   }
+  // The administration approved or withdrew an address on this page: the saved connection shows it at once.
+  async function reread() {
+    const connection = await api<Connection>("/provider");
+    // The same as what the page shows: nothing to say, and the forms below keep what she is typing (a new object resets them).
+    if (JSON.stringify(connection) === JSON.stringify(saved)) return;
+    setSaved(connection);
+    onVerified?.(works(connection));
+    // What was said of a working or just approved address is out of date once it is withdrawn.
+    if (connection.address_approved === false) setMessage("");
+  }
+  const target = approveFor ?? address;
+  function showApproval(candidate?: string) {
+    setApproveFor(candidate ?? null);
+    setPlain(null);
+    setAdvanced(true);
+    advancedBox.current?.scrollIntoView({ block: "center" });
+  }
+  async function approve(origin: string, allowPlaintext: boolean) {
+    setError("");
+    setBusy(true);
+    try {
+      await api("/services/origins", {
+        origin,
+        purpose: "provider",
+        ...(allowPlaintext && { allow_plaintext: true }),
+      });
+      setOrigins(await api("/services/origins?purpose=provider"));
+      await reread();
+      // What the model list said before the approval is out of date.
+      setModelError("");
+      setPlain(null);
+      const text = tr("Anbieteradresse erlaubt. Du kannst die Verbindung jetzt prüfen.");
+      granted.current = { origin, text };
+      setMessage(text);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   function changeAddress(value: string) {
     clearModels();
+    setPlain(null);
+    setApproveFor(null);
     setBase(value);
     setKey("");
     setModel("");
     setMessage("");
+    setError("");
   }
   function choose(next: string) {
     clearModels();
+    setPlain(null);
+    setApproveFor(null);
     setChoice(next);
     setCustom("custom");
     setBase(providers.find((p) => p.id === next)?.url ?? "");
@@ -178,6 +259,8 @@ export function ProviderSetup({
           <ShieldCheck size={16} />
           {verified
             ? tr("Antwort geprüft")
+            : saved?.configured && !approved
+              ? tr("Adresse nicht freigegeben")
             : saved?.configured
               ? tr("Gespeichert")
               : saved?.provider ? tr("Nicht verbunden") : tr("Noch nicht eingerichtet")}
@@ -203,6 +286,12 @@ export function ProviderSetup({
         </div>
       )}
       {saved?.provider && !saved.configured && <p role="status">{tr("Verbinde deinen Anbieter, um dieses Modell zu verwenden.")}</p>}
+      {/* A saved address the administration withdrew: said in words, not only by the colour of the dot. When the model
+          list or a check already says it below, that is the one place. */}
+      {saved?.configured && !approved && ![modelError, error].includes(notApproved()) && <>
+        <p role="status">{notApproved()}</p>
+        <ApprovalHint error={notApproved()} admin={admin} showApproval={() => showApproval(saved.base_url)} />
+      </>}
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -235,7 +324,7 @@ export function ProviderSetup({
             setModel(result.model.id);
             const connection = await api<Connection>("/provider");
             setSaved(connection);
-            onVerified?.(Boolean(connection.configured && connection.verified_at));
+            onVerified?.(works(connection));
             setMessage(
               tr("Bereit. ") + result.model.name + tr(" hat geantwortet."),
             );
@@ -335,6 +424,7 @@ export function ProviderSetup({
                 {modelsLoading ? tr("Modelle werden geladen …") : tr("Modelle laden")}
               </button>
               {modelError && <p role="status">{modelError}</p>}
+              <ApprovalHint error={modelError} admin={admin} showApproval={() => showApproval(address)} />
             </div>
           </div>
           <div className="connection-submit">
@@ -353,7 +443,12 @@ export function ProviderSetup({
               {tr("Es gelten die Kosten deines Anbieters.")}
             </p>
           </div>
-          <details className="connection-advanced">
+          <details
+            className="connection-advanced"
+            ref={advancedBox}
+            open={advanced}
+            onToggle={(e) => setAdvanced(e.currentTarget.open)}
+          >
             <summary>
               <ChevronDown size={15} />
               {tr("Erweitert")}
@@ -392,52 +487,84 @@ export function ProviderSetup({
               <div className="connection-origin">
                 <p>
                   {tr(
-                    "Eigene HTTPS-Anbieteradresse für diesen Server erlauben. Schlüssel werden dabei nicht übertragen.",
+                    "Eigene Anbieteradresse für diesen Server erlauben, mit https:// oder, im eigenen Netz, mit http://. Schlüssel werden dabei nicht übertragen.",
                   )}
                 </p>
+                <div className="provider-fields">
+                  <label className="full">
+                    {tr("Adresse, die erlaubt wird")}
+                    <input
+                      type="url"
+                      value={target}
+                      onChange={(e) => {
+                        setApproveFor(e.target.value);
+                        setPlain(null);
+                      }}
+                      placeholder={tr("https://dein-anbieter.example/v1")}
+                    />
+                  </label>
+                </div>
                 <button
                   type="button"
                   className="secondary"
-                  disabled={busy || !address}
-                  onClick={async () => {
+                  disabled={busy || !target}
+                  onClick={() => {
                     setError("");
-                    setBusy(true);
+                    let parsed: URL | null = null;
                     try {
-                      const parsed = new URL(address);
-                      if (
-                        parsed.username ||
-                        parsed.password ||
-                        parsed.protocol !== "https:"
-                      )
-                        throw new Error(
-                          tr(
-                            "Bitte eine HTTPS-Adresse ohne Zugangsdaten eingeben.",
-                          ),
-                        );
-                      await api("/services/origins", {
-                        origin: parsed.origin,
-                        purpose: "provider",
-                      });
-                      setOrigins(
-                        await api("/services/origins?purpose=provider"),
-                      );
-                      setMessage(
-                        tr(
-                          "Anbieteradresse erlaubt. Du kannst die Verbindung jetzt prüfen.",
-                        ),
-                      );
-                    } catch (e) {
-                      setError((e as Error).message);
-                    } finally {
-                      setBusy(false);
+                      parsed = new URL(target);
+                    } catch {
+                      // Said below, like every other address that cannot be approved.
                     }
+                    if (
+                      !parsed ||
+                      parsed.username ||
+                      parsed.password ||
+                      !["https:", "http:"].includes(parsed.protocol)
+                    )
+                      return setError(
+                        tr("Bitte eine Adresse mit https:// oder http:// ohne Zugangsdaten eingeben."),
+                      );
+                    // An unencrypted address needs a second, deliberate step.
+                    if (parsed.protocol === "http:") return setPlain(parsed.origin);
+                    setPlain(null);
+                    void approve(parsed.origin, false);
                   }}
                 >
                   {tr("Diese Anbieteradresse erlauben")}
                 </button>
+                {plain && (
+                  <div role="note" className="connection-note">
+                    <ShieldAlert size={16} aria-hidden="true" />
+                    <div>
+                      <strong>
+                        {tr("Diese Verbindung ist unverschlüsselt:")} <code>{plain}</code>
+                      </strong>
+                      <p>
+                        {tr(
+                          "Nutze sie nur in deinem eigenen Netz: Anfragen, Antworten und ein Schlüssel können dort mitgelesen werden.",
+                        )}
+                      </p>
+                      <div className="inline-actions">
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => void approve(plain, true)}
+                        >
+                          {tr("Unverschlüsselt erlauben")}
+                        </button>
+                        <button type="button" className="text-button" onClick={() => setPlain(null)}>
+                          {tr("Abbrechen")}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {origins.map((item) => (
                   <div className="list-row" key={item.origin}>
                     <code>{item.origin}</code>
+                    {item.origin.startsWith("http://") && <small>{tr("unverschlüsselt")}</small>}
                     {!item.host_managed && (
                       <button
                         className="text-button"
@@ -463,6 +590,13 @@ export function ProviderSetup({
                             setOrigins(
                               origins.filter((o) => o.origin !== item.origin),
                             );
+                            await reread();
+                            // An address that was never saved leaves its message behind: it goes with the address.
+                            if (granted.current?.origin === item.origin) {
+                              const { text } = granted.current;
+                              granted.current = null;
+                              setMessage((now) => (now === text ? "" : now));
+                            }
                           } catch (e) {
                             setError((e as Error).message);
                           } finally {
@@ -470,7 +604,7 @@ export function ProviderSetup({
                           }
                         }}
                       >
-                        {tr("Sperren")}
+                        {tr("Adresse sperren")}
                       </button>
                     )}
                   </div>
@@ -504,6 +638,7 @@ export function ProviderSetup({
             {error}
           </p>
         )}
+        <ApprovalHint error={error} admin={admin} showApproval={() => showApproval(address)} />
         {message && (
           <p role="status" className="connection-feedback healthy">
             <Check size={17} />
@@ -516,7 +651,7 @@ export function ProviderSetup({
           )}
         </small>
       </form>
-      {saved&&<VisionSetup connection={saved} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>}
+      {saved&&<VisionSetup connection={saved} admin={admin} showApproval={showApproval} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>}
     </section>
   );
 }

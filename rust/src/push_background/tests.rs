@@ -1,6 +1,47 @@
 use super::*;
 use std::{env, sync::Arc};
 
+#[test]
+fn only_a_meeting_that_still_rings_is_marked_for_the_phone() {
+    let marked = |origin: Value| {
+        payload(&json!({"origin": origin}), 7, "Neu", "https://lumen", 0)["aps"]["category"].clone()
+    };
+    let at = |seconds: i64| {
+        let now = jiff::Timestamp::now().as_second();
+        jiff::Timestamp::from_second(now + seconds)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(marked(json!({"kind":"chat","ring":at(40)})), "lumen_ring");
+    assert_eq!(marked(json!({"kind":"chat","ring":at(-1)})), Value::Null);
+    assert_eq!(marked(json!({"kind":"chat"})), Value::Null);
+}
+
+#[test]
+fn the_hint_carries_the_unread_number_for_the_icon_and_nothing_else_of_the_notice() {
+    let notice = json!({"title":"Private subject","body":"Private message","origin":{"kind":"chat","sender":"Mira"}});
+    // 0 is sent as 0: it is what empties the icon.
+    for unread in [0_i64, 1, 7] {
+        assert_eq!(
+            payload(&notice, 7, "Neu", "https://lumen", unread),
+            json!({"aps":{"alert":"Neu","sound":"default","badge":unread},"lumen_notification_id":"7","lumen_origin":"https://lumen"})
+        );
+    }
+}
+
+#[test]
+fn a_name_is_shown_on_one_line_and_cut_cleanly() {
+    assert_eq!(shown("Umzug Büro"), "Umzug Büro");
+    assert_eq!(shown("  Mira \n\t\u{7}Weber  "), "Mira Weber");
+    let long = format!("{} {}", "Ö".repeat(30), "🙂".repeat(40));
+    let cut = shown(&long);
+    assert_eq!(cut.chars().count(), NAME);
+    assert!(cut.ends_with('…') && !cut.contains(" …"));
+    assert_eq!(shown(&"x".repeat(NAME)), "x".repeat(NAME));
+    assert_eq!(shown(&"x".repeat(NAME + 1)).chars().count(), NAME);
+    assert_eq!(shown("\u{7}"), "");
+}
+
 #[tokio::test]
 #[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
 async fn database_delivery_contract() {
@@ -8,6 +49,13 @@ async fn database_delivery_contract() {
     let device: Uuid = env::var("LUMEN_TEST_PUSH_DEVICE").unwrap().parse().unwrap();
     let id: i64 = env::var("LUMEN_TEST_PUSH_NOTICE").unwrap().parse().unwrap();
     let case = env::var("LUMEN_TEST_PUSH_CASE").unwrap();
+    // The number of unread Mitteilungen the app itself counts (`/api/notifications/count`), taken by the test.
+    let badge = || -> i64 { env::var("LUMEN_TEST_PUSH_BADGE").unwrap().parse().unwrap() };
+    // The words the hint must carry (the fixed sentence unless the test names others) and a piece of the written
+    // message that must be nowhere in what Apple is given.
+    let alert = env::var("LUMEN_TEST_PUSH_ALERT")
+        .unwrap_or_else(|_| "Lumen: Neue Mitteilungen warten auf dich.".into());
+    let absent = env::var("LUMEN_TEST_PUSH_ABSENT").ok();
     let db = Database::connect(
         &env::var("LUMEN_DATABASE_URL").unwrap(),
         "http://testserver",
@@ -89,6 +137,66 @@ async fn database_delivery_contract() {
         db.close().await;
         return;
     }
+    if case.starts_with("call") {
+        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        let (headers, path, body) = captured.try_recv().unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        if case == "call" {
+            assert_eq!(headers["apns-push-type"], "voip");
+            assert!(path.ends_with(&env::var("LUMEN_TEST_PUSH_VOIP").unwrap()));
+            assert_eq!(
+                payload["meeting"],
+                env::var("LUMEN_TEST_PUSH_MEETING").unwrap()
+            );
+            assert_eq!(payload["caller"], "Mira");
+            assert_eq!(payload["title"], "Umzug Büro");
+            assert_eq!(payload["lumen_notification_id"], id.to_string());
+            assert!((1..=600).contains(&payload["seconds"].as_i64().unwrap()));
+            // PushKit hands the app this payload as it is: Apple does not read an `aps` number there.
+            assert!(payload["aps"].is_null());
+        } else {
+            // Without the right "chat" the phone cannot enter the meeting: it gets the hint.
+            assert_eq!(headers["apns-push-type"], "alert");
+            assert_eq!(payload["aps"]["category"], "lumen_ring");
+            assert_eq!(payload["aps"]["badge"], json!(badge()));
+            assert_eq!(payload["aps"]["alert"], alert);
+        }
+        assert!(!String::from_utf8(body).unwrap().contains("Private"));
+        assert!(captured.try_recv().is_err(), "A call replaces the hint");
+        let mut tx = db.mcp_actor(user).await.unwrap();
+        let pending: bool =
+            sqlx::query_scalar("SELECT push_pending FROM notifications WHERE id=$1")
+                .bind(id)
+                .fetch_one(tx.connection())
+                .await
+                .unwrap();
+        assert!(!pending);
+        tx.commit().await.unwrap();
+        server.abort();
+        db.close().await;
+        return;
+    }
+    if case == "badge" {
+        // Every phone of the person gets the same number, and the hint is nothing but the fixed sentence.
+        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        let mut paths = Vec::new();
+        for _ in 0..2 {
+            let (_, path, body) = captured.try_recv().unwrap();
+            let sent: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(sent["aps"]["badge"], json!(badge()));
+            assert_eq!(
+                sent["aps"]["alert"],
+                "Lumen: Neue Mitteilungen warten auf dich."
+            );
+            assert!(!String::from_utf8(body).unwrap().contains("Private"));
+            paths.push(path);
+        }
+        assert_ne!(paths[0], paths[1]);
+        assert!(captured.try_recv().is_err());
+        server.abort();
+        db.close().await;
+        return;
+    }
     if matches!(case.as_str(), "new_revision" | "digest_new_revision") {
         let sending = notify(&db, &mut transport, user, id);
         tokio::pin!(sending);
@@ -112,7 +220,13 @@ async fn database_delivery_contract() {
             let payload: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(payload["lumen_notification_id"], id.to_string());
             assert_eq!(payload["aps"]["sound"], "default");
-            assert!(!String::from_utf8(body).unwrap().contains("Private"));
+            assert_eq!(payload["aps"]["alert"], alert);
+            assert_eq!(payload["aps"]["badge"], json!(badge()));
+            let text = String::from_utf8(body).unwrap();
+            assert!(!text.contains("Private"));
+            assert!(absent.iter().all(|word| !text.contains(word.as_str())));
+            // What Apple is given is the sentence and numbers; the hint stays far below its 4 KB limit.
+            assert!(text.len() < 1024, "{text}");
             if case == "digest" {
                 assert!(
                     headers["apns-collapse-id"]

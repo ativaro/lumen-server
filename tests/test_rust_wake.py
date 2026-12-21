@@ -1,8 +1,8 @@
 """Selbst-Wecken: ein Werkzeug für alle Läufe, ein Wecken ist eine Routinen-Zeile von Lumen.
 
 Das Werkzeug setzt, ändert und beendet; die Uhr startet den geweckten Lauf als neuen Zug im Gespräch;
-die Leitplanken gelten für jedes von Lumen gesetzte Wecken gleich (Ruhezeit, Budget, Mindestabstand,
-Obergrenze, Leerlauf, Kette) und nicht für die Routinen der Person."""
+die Leitplanken gelten für jedes von Lumen gesetzte Wecken gleich (Ruhezeit, Budget,
+Obergrenze, Leerlauf, Kette, ein Zug je Gespräch) und nicht für die Routinen der Person."""
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -96,9 +96,10 @@ def test_a_wake_needs_one_start_a_future_time_and_a_valid_plan():
         {"at": "morgen um sieben"},
         {"at": stamp(60 * 24 * 400)},
         {"at": soon, "bis": stamp(5)},
-        {"every": {"minutes": 5}},
-        {"every": {"cron": "* * * * *"}},
-        {"every": {"cron": "0,15,16 * * * *"}},
+        {"every": {"minutes": 0}},
+        {"every": {"minutes": -1}},
+        {"every": {"minutes": 525601}},
+        {"every": {"cron": "0 0 30 2 *"}},
         {"every": {"minutes": 60, "cron": "0 9 * * *"}},
         {"on": "mail.arrived"},
     ):
@@ -236,6 +237,9 @@ def test_the_answer_names_the_real_start_when_the_quiet_time_moves_it():
     # An end date inside the same quiet time: this wake ends before it may start.
     never = wake(turn, at=wanted.isoformat(), bis=(wanted + timedelta(minutes=10)).isoformat(), auftrag="Nie.")
     assert "startet so nicht" in never["text"] and "meldet sich wieder" not in never["text"] and never["next_run"] is None
+    # The wake of a quiet time is only its carrier: it says that, and does not ask for another end date or time.
+    carrier = wake(turn, at=wanted.isoformat(), bis=(wanted + timedelta(minutes=10)).isoformat(), ruhe_durch=[], auftrag="Träger.")
+    assert "Es trägt nur die Ruhe" in carrier["text"] and "startet so nicht" not in carrier["text"] and carrier["next_run"] is None
 
 
 def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns():
@@ -263,7 +267,7 @@ def test_a_spent_budget_holds_a_wake_back_and_it_stays_until_the_budget_returns(
     assert len(tasks_of(made["id"])) == 1
 
 
-def test_two_starts_in_one_conversation_keep_fifteen_minutes_and_wait_for_a_running_turn():
+def test_two_wakes_of_one_conversation_wait_for_a_running_turn_and_start_when_it_ends():
     client, user = account()
     turn = conversation(client, user)
     base = datetime.now(timezone.utc)
@@ -273,12 +277,14 @@ def test_two_starts_in_one_conversation_keep_fifteen_minutes_and_wait_for_a_runn
     started = tasks_of(first["id"]) + tasks_of(second["id"])
     assert len(started) == 1
     waiting = row(second["id"] if tasks_of(first["id"]) else first["id"])
-    assert waiting["ended"] is None and waiting["next_run"] >= started[0]["created"] + timedelta(minutes=15) - timedelta(seconds=1)
-    # The turn is still running: even after fifteen minutes nothing is appended to it.
-    assert tick(base + timedelta(minutes=20)) == 0
-    assert row(waiting["id"])["next_run"] < base + timedelta(minutes=25)
+    # One turn at a time: the other asks again a minute later, with no distance between two starts.
+    assert waiting["ended"] is None and base + timedelta(minutes=2) < waiting["next_run"] <= base + timedelta(minutes=3, seconds=1)
+    # The turn is still running: nothing is appended to it.
+    assert tick(base + timedelta(minutes=3, seconds=30)) == 0
+    assert base + timedelta(minutes=4) <= row(waiting["id"])["next_run"] <= base + timedelta(minutes=4, seconds=31)
     finish(started[0]["id"])
-    assert tick(base + timedelta(minutes=22)) == 1
+    # It ended: the wake starts at its next look, five minutes after the first and not a quarter of an hour.
+    assert tick(base + timedelta(minutes=5)) == 1
     chain = [t["parent_id"] for t in tasks_of(first["id"]) + tasks_of(second["id"])]
     assert sorted(map(str, chain)) == sorted(map(str, [turn["id"], started[0]["id"]]))
 
@@ -369,6 +375,29 @@ def test_a_woken_turn_answers_in_the_conversation_and_stays_quiet(monkeypatch, t
         assert db.execute("SELECT count(*) AS n FROM notifications").fetchone()["n"] == 0
     assert row(made["id"])["enabled"]
     assert client.get("/api/conversations/" + str(turn["conversation_id"])).json()["result"] == "Alle Pakete sind da."
+
+
+def test_a_woken_turn_that_cites_the_changes_of_the_turn_before_is_told_which_field_and_what_holds():
+    """N12-2, N14-1d, N15-1: the turn after her yes reads view=calls, finds the changes of the turn before and cites them as
+    evidence. They are receipts of another turn, so the notice was refused with "Bitte prüfe deine Eingaben." Now the rows say
+    whose they are, the refusal names the field and the rule, and the plain notice goes through (the same in any run)."""
+    from test_rust_notification_tools import saved_note
+    client, user = account()
+    turn = conversation(client, user)
+    before = saved_note(client, turn, "Ablage")
+    made = wake(turn, at=stamp(10))
+    finish(turn["id"])
+    assert tick(datetime.now(timezone.utc) + timedelta(minutes=11)) == 1
+    woken = run_now(tasks_of(made["id"])[0]["id"])
+    news = dict(kind="result", title="Ablage", body="Die Notiz ist angelegt.")
+    with pytest.raises(HTTPException) as refused:
+        invoke(woken, "lumen_notification_send", {**news, "evidence": [before], "next_step": ""})
+    assert refused.value.status_code == 422 and refused.value.detail != "Bitte prüfe deine Eingaben."
+    assert "Feld „evidence“" in refused.value.detail and "dieses Laufs" in refused.value.detail and "this_run" in refused.value.detail
+    notice = invoke(woken, "lumen_notification_send", news)
+    assert notice["task_id"] == str(woken["id"]) and notice["origin"] == {"kind": "task", "id": str(woken["id"])}
+    rows = {r["id"]: r for r in invoke(woken, "lumen_conversation_read", {"view": "calls"})["items"]}
+    assert (rows[before]["task_id"], rows[before]["this_run"]) == (str(turn["id"]), False)
 
 
 def test_a_wake_set_by_a_woken_run_carries_the_chain_and_the_chain_rule_holds():
@@ -805,12 +834,20 @@ def test_low_a_changed_start_on_an_event_counts_events_from_now_on():
     assert written > before and row(made["id"])["last_event"] >= written
 
 
-def test_a_schedule_below_fifteen_minutes_anywhere_is_refused():
+def test_a_schedule_every_minute_is_taken_anywhere_and_only_nothing_or_never_is_refused():
     client, user = account()
-    for pattern in ("0,15,16 * * * *", "0,10 0 1 1 *", "*/14 * * * *"):
-        refused = client.post("/api/routines", json={"name": "Dicht", "kind": "assistant", "trigger": "schedule", "cron": pattern})
-        assert refused.status_code == 422, (pattern, refused.text)
-    assert client.post("/api/routines", json={"name": "Ok", "kind": "assistant", "trigger": "schedule", "cron": "0,15,30,45 * * * *"}).status_code == 200
+    for pattern in ("* * * * *", "0,15,16 * * * *", "0,10 0 1 1 *", "*/14 * * * *", "0,15,30,45 * * * *"):
+        saved = client.post("/api/routines", json={"name": "Dicht", "kind": "assistant", "trigger": "schedule", "cron": pattern})
+        assert saved.status_code == 200, (pattern, saved.text)
+    for every in (1, 2, 14, 15):
+        saved = client.post("/api/routines", json={"name": "Takt", "kind": "assistant", "trigger": "interval", "interval_minutes": every})
+        assert saved.status_code == 200, (every, saved.text)
+        assert saved.json()["interval_minutes"] == every
+    # Nothing below one minute, and a plan that never happens is no plan.
+    for refused in ({"trigger": "interval", "interval_minutes": 0}, {"trigger": "interval", "interval_minutes": -15},
+                    {"trigger": "schedule", "cron": "0 0 30 2 *"}):
+        answer = client.post("/api/routines", json={"name": "Nie", "kind": "assistant", **refused})
+        assert answer.status_code == 422, (refused, answer.text)
     # Rare but valid plans are not refused, for a wake and for a routine of the person alike; saving again works.
     turn = conversation(client, user)
     for pattern in ("0 9 29 2 *", "0 0 1 1 *", "30 6 * * 1", "0 9 31 * *"):
@@ -819,6 +856,25 @@ def test_a_schedule_below_fifteen_minutes_anywhere_is_refused():
         again = client.put("/api/routines/" + saved.json()["id"], json={"name": "Selten", "kind": "assistant", "trigger": "schedule", "cron": pattern, "revision": saved.json()["revision"]})
         assert again.status_code == 200, (pattern, again.text)
     assert wake(turn, every={"cron": "0 9 29 2 *"})["id"]
+
+
+@pytest.mark.parametrize("start", [{"minutes": 1}, {"cron": "* * * * *"}])
+def test_a_wake_may_start_every_minute(start):
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, every=start)
+    finish(turn["id"])
+    saved = row(made["id"])
+    assert (saved["trigger"], saved["interval_minutes"]) == (("interval", 1) if "minutes" in start else ("schedule", 1440))
+    assert ("jede Minute" if "minutes" in start else "* * * * *") in made["text"]
+    base = datetime.now(timezone.utc)
+    if "minutes" in start:
+        assert tick(base + timedelta(seconds=20)) == 0
+    # One start in each minute, as soon as the turn before has ended.
+    for number in range(1, 4):
+        assert tick(base + timedelta(seconds=61 * number)) == 1, number
+        finish_idle(tasks_of(made["id"])[-1]["id"])
+    assert len(tasks_of(made["id"])) == 3 and row(made["id"])["enabled"]
 
 
 def test_the_twenty_wakes_hold_when_many_are_set_at_the_same_time():
@@ -840,7 +896,7 @@ def test_the_twenty_wakes_hold_when_many_are_set_at_the_same_time():
     assert sum(isinstance(r, str) for r in results) == 20 and results.count(409) == 4, results
 
 
-def test_the_distance_of_fifteen_minutes_holds_at_the_second_and_two_conversations_do_not_wait_for_each_other():
+def test_two_wakes_of_one_conversation_start_one_after_the_other_and_two_conversations_do_not_wait_for_each_other():
     client, user = account()
     turn = conversation(client, user)
     first, second = wake(turn, at=stamp(1)), wake(turn, at=stamp(1))
@@ -849,13 +905,14 @@ def test_the_distance_of_fifteen_minutes_holds_at_the_second_and_two_conversatio
     finish(turn["id"])
     finish(other["id"])
     base = datetime.now(timezone.utc)
-    # Two conversations start in one tick; the second wake of the first conversation waits.
+    # Two conversations start in one tick; the second wake of the first conversation waits for its turn.
     assert tick(base + timedelta(minutes=2)) == 2
     started = [t for made in (first, second) for t in tasks_of(made["id"])][0]
     waiting = second if tasks_of(first["id"]) else first
+    assert tasks_of(waiting["id"]) == []
+    # Its turn ends: the wake starts at its next look a minute later, not after a distance between two starts.
     finish(started["id"])
-    assert tick(started["created"] + timedelta(minutes=14, seconds=59)) == 0
-    assert tick(started["created"] + timedelta(minutes=15, seconds=1)) == 1
+    assert tick(base + timedelta(minutes=3, seconds=1)) == 1
     assert len(tasks_of(waiting["id"])) == 1 and len(tasks_of(elsewhere["id"])) == 1
 
 
@@ -963,20 +1020,6 @@ def test_n3_a_daily_budget_of_one_leaves_nothing_to_the_wakes_and_the_list_says_
     assert tick(datetime.now(timezone.utc) + timedelta(minutes=5)) == 1
 
 
-def test_n4_a_woken_turn_teaches_the_memory_nothing_also_when_its_wake_row_is_gone(monkeypatch):
-    import native_worker
-    from native_worker import learn
-
-    client, user = account()
-    calls = []
-    monkeypatch.setattr(native_worker, "respond", lambda task, context, check: calls.append(task) or "Erledigt.")
-    settings = client.get("/api/memory/preferences").json()
-    client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
-    response = client.post("/api/tasks", json=dict(kind="assistant", prompt="Merke dir: ich esse keinen Fisch.", idempotency_key=str(uuid4())))
-    with connection() as db:
-        woken = db.execute("UPDATE tasks SET state='completed',result='Antwort',routine_id=NULL,engine_trace='{\"woken\":true}' WHERE id=%s RETURNING *", (response.json()["id"],)).fetchone()
-    learn(woken)
-    assert calls == []
 
 
 def test_n5_the_paired_desktop_cannot_resume_a_wake_either(monkeypatch):
@@ -1082,3 +1125,12 @@ def test_a_wake_has_the_name_lumen_gave_it_and_an_older_one_keeps_what_it_has():
     # The tool says so: `titel` is in its input, at most 80 characters, and its description asks for it.
     contract = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]["lumen_wake"]
     assert contract["inputSchema"]["properties"]["titel"]["maxLength"] == 80 and "titel" in contract["description"]
+
+
+def test_the_tool_says_when_the_lines_of_a_meeting_wake():
+    """What the code does (`access::share::watchers`, `meeting_hearing`): a line said in a meeting reaches only a wake on
+    `chat.message` that has words, and only while the transcript is on. The description of the tool says it."""
+    import json
+    from pathlib import Path
+    contract = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]["lumen_wake"]
+    assert "Lines spoken in a meeting wake only a chat.message wake that has words, and only while the transcript is on." in contract["description"]

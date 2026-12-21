@@ -49,7 +49,7 @@ const code = String.raw`async page => {
      const task=rows.find(t=>t.id===match[1]);
      if(!match[2]) data=task;
      else if(match[2]==='history')data=[parent,task];
-     else if(match[2]==='tools')data=Array.from({length:7},(_,i)=>({id:'tool-'+i,name:i<4?'lumen_notes_search':'lumen_notes_read',state:i===6?'failed':task.state==='running'&&i===5?'started':'completed',error:i===6?'Synthetic tool failure':null}));
+     else if(match[2]==='tools')data=Array.from({length:7},(_,i)=>({id:'tool-'+i,name:i<4?'lumen_notes_search':'lumen_notes_read',label:i<4?'Notizen und Projekte suchen':'Notiz lesen',state:i===6?'failed':task.state==='running'&&i===5?'started':'completed',error:i===6?'Synthetic tool failure':null}));
      else if(match[2]==='sources')data={items:[],unavailable:0};
      else if(match[2]==='cancel'){cancelled=true;task.state='cancelled';data=task;}
      else if(match[2]==='rerun'){rerun=true;data={...task,id:'00000000-0000-0000-0000-888888888888',state:'running',rerun_of:task.id};rows.unshift(data);}

@@ -3,17 +3,20 @@ import about from "../../server/lumen_about.json";
 
 // Every page is an app or place of the shared description of Lumen (`lumen_about`).
 const pages = new Set(about.apps.map(app => app.id));
-export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
-const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos" };
+export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;meeting?:string;revision?:number;occurrence?:string;page?:number;offset?:number } | null };
+const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox", photos:"photos", chat:"chat" };
+// A chat message is named by its UUID, or by its running number in the chat (a notice's `origin.item_ref`).
+const chatMessage = /^(?:[1-9]\d{0,17}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const ref = value as Record<string, unknown>;
-  const hasTask = Object.hasOwn(ref, "item_id"), keys = Object.keys(ref).sort().join(",");
+  const hasTask = Object.hasOwn(ref, "item_id"), hasMeeting = app === "chat" && Object.hasOwn(ref, "meeting"), keys = Object.keys(ref).sort().join(",");
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-  if (keys !== (hasTask && ["projects","inbox"].includes(app) ? "app,id,item_id" : "app,id") ||
+  if (keys !== (hasMeeting ? "app,id,meeting" : hasTask && ["projects","inbox","chat"].includes(app) ? "app,id,item_id" : "app,id") ||
+      hasMeeting && (typeof ref.meeting !== "string" || !uuid.test(ref.meeting)) ||
       ref.app !== referenceApps[app] || typeof ref.id !== "string" || !uuid.test(ref.id) ||
-      hasTask && (typeof ref.item_id !== "string" || !uuid.test(ref.item_id))) return null;
-  return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : app === "photos" ? "photo" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
+      hasTask && (typeof ref.item_id !== "string" || !(app === "chat" ? chatMessage : uuid).test(ref.item_id))) return null;
+  return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "chat" ? "chat" : app === "notes" ? "note" : app === "audio" ? "record" : app === "photos" ? "photo" : "code", ...(hasTask ? {task:ref.item_id as string} : {}), ...(hasMeeting ? {meeting:ref.meeting as string} : {}) } };
 }
 
 declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown } }
@@ -37,7 +40,7 @@ export function desktopSessionApp(page: string): string | undefined {
   if (page === "note") return "notes";
   if (page === "translate") return "compose";
   if (page === "media") return "audio";
-  if (["projects", "code", "vault", "inbox", "photos"].includes(page)) return page;
+  if (["projects", "code", "vault", "inbox", "photos", "chat"].includes(page)) return page;
 }
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;
@@ -48,6 +51,13 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   if (page === "settings") {
     const section = settingsHash ?? query.get("section");
     return {page, jump: section ? {kind: "settings", id: section} : null};
+  }
+  if (page === "chat") {
+    const chat = query.get("chat")?.toLowerCase(), message = query.get("message")?.toLowerCase(), meeting = query.get("meeting")?.toLowerCase();
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+    // `meeting` opens the entrance of a meeting of that chat.
+    if (chat && uuid.test(chat))
+      return {page, jump:{kind:"chat", id:chat, ...(message && chatMessage.test(message) ? {task:message} : {}), ...(meeting && uuid.test(meeting) ? {meeting} : {})}};
   }
   const id = query.get("file");
   const position: {page?:number;offset?:number}={};
@@ -72,6 +82,11 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const occurrence=query.get('occurrence'),selectedOccurrence=occurrence&&occurrence.length<=100&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(occurrence)&&!Number.isNaN(Date.parse(occurrence))?occurrence:null;
   return { page, jump: inboxTask?{id:inboxTask,kind:"inbox_task"}:memory?{id:memory,kind:"memory"}:contact?{id:contact,kind:"inbox_contact"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record",...place} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
+let replaceUntil = 0;
+/** The next change of the route takes the place of the entry she is on instead of a new one: a turn that continues the one she
+ *  reads, so that "back" leaves the conversation and does not return to the turn before its answer. */
+export const replaceRoute = () => { replaceUntil = Date.now() + 1000; };
+
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
   const latest = useRef({ route, restore, canLeave }); latest.current = { route, restore, canLeave };
@@ -89,6 +104,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const serialized = JSON.stringify(route);
     if (restoring.current) { restoring.current = false; previous.current = serialized; return; }
     if (previous.current === serialized) return;
+    const replace = Date.now() < replaceUntil;
+    replaceUntil = 0;
     const url = new URL(location.href);
     const fromConversation = url.searchParams.get("app") === "conversations";
     url.searchParams.set("app", route.page);
@@ -127,6 +144,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if(route.page==="inbox"&&route.jump?.kind==="inbox_contact")url.searchParams.set("contact",route.jump.id);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_message")url.searchParams.set("mail",route.jump.id);
     if(route.page==="inbox"&&["calendar","calendar_event"].includes(route.jump?.kind||"")&&route.jump){url.searchParams.set("calendar",route.jump.id);if(route.jump.task)url.searchParams.set("event",route.jump.task);if(route.jump.occurrence)url.searchParams.set("occurrence",route.jump.occurrence);}
+    if (route.page !== "chat") { url.searchParams.delete("chat"); url.searchParams.delete("message"); url.searchParams.delete("meeting"); }
     url.searchParams.delete("project");
     url.searchParams.delete('project_task');
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);
@@ -142,8 +160,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     // A Bestand someone shares belongs to the Infrastruktur app only.
     if (route.page !== "infrastructure") url.searchParams.delete("owner");
     if (route.jump && ["reader", "file"].includes(route.jump.kind)) url.searchParams.set("file", route.jump.id);
-    const state = { lumenRoute: route, position: previous.current ? ++position.current : position.current };
-    if (previous.current) history.pushState(state, "", url);
+    const push = !!previous.current && !replace;
+    const state = { lumenRoute: route, position: push ? ++position.current : position.current };
+    if (push) history.pushState(state, "", url);
     else history.replaceState(state, "", url);
     previous.current = serialized;
   }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.task,route.jump?.revision,route.jump?.page,route.jump?.offset, enabled]);

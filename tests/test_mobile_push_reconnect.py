@@ -56,7 +56,7 @@ def test_reconnected_session_registers_only_with_fresh_optin_and_current_rights(
     owner, user, fresh, device = reconnected(['notifications'] + (['vault_sync'] if vault else []))
     outsider, other = account()
     assert recipients(user) == ([], [])
-    assert fresh.get(PUSH).json() == {'available': True, 'enabled': False, 'revision': 0}
+    assert fresh.get(PUSH).json() == {'available': True, 'enabled': False, 'revision': 0, 'voip': True}
     assert fresh.put(PUSH, json={'token': '12345678' * 8, 'revision': 0}).status_code == 200
     assert fresh.get(PUSH).json()['enabled']
     assert recipients(user) == ([device], [device] if vault else [])

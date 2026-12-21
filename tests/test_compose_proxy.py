@@ -37,7 +37,8 @@ def test_compose_runs_one_native_owner_behind_the_gateway(name):
     # Previews and the API both reach the one native owner; beside them only meetings' signalling goes to LiveKit.
     native = "reverse_proxy {$LUMEN_API_UPSTREAM:lumen-proxy-api:8090}"
     assert caddy.count(native) == 2 and caddy.count("reverse_proxy") == 3
-    assert "handle /rtc* {\n  reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}\n }" in caddy
+    assert ("handle /rtc* {\n  forward_auth {$LUMEN_API_UPSTREAM:lumen-proxy-api:8090} {\n   uri /api/internal/meeting-gate?"
+            "\n  }\n  reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}\n }") in caddy
     assert ":8000" not in (ROOT / name).read_text().replace("http://rest:8000", "")
 
 

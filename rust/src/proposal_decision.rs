@@ -28,7 +28,7 @@ fn changed() -> ApiError {
         "Notiz inzwischen geändert. Dieser Vorschlag kann nicht mehr angewendet werden.",
     )
 }
-const STALE: &str = "Die Erinnerung wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.";
+const STALE: &str = "Der Gedächtnis-Eintrag wurde seit diesem Vorschlag geändert, gelöscht oder Lumen entzogen. Er lässt sich nicht mehr erlauben. Lehne ihn ab und bitte Lumen bei Bedarf um einen neuen.";
 /// The state the proposal was made for is gone, in the words of what it proposed to change.
 fn outdated(proposal: &Value) -> ApiError {
     if proposal["before"]["kind"] == "note" {
@@ -151,9 +151,20 @@ pub(crate) async fn authorize(
         && task_row["idempotency_key"]
             .as_str()
             .is_some_and(|k| k.starts_with("block:"));
-    // Only a saved assistant tool or a block agent may author proposals; a bound pure job may
-    // not, whichever session asks.
-    if writing && (bound || controlled) && !tool && !block {
+    // Only an owner-bound memory from the tool or an existing Inbox change.
+    // The public creation preview has neither actor nor task. The original
+    // Inbox context and device are checked again by result_area and bound.
+    let inbox_memory = controlled
+        && !bound
+        && (!recovery || visible["before"].get("direct_memory").is_some())
+        && visible["task_id"] == task_row["id"]
+        && visible["author_id"] == tx.session.id.to_string()
+        && task_row["actor_id"] == visible["author_id"]
+        && (visible["before"]["kind"].is_null() || visible["before"]["kind"] == "memory")
+        && crate::task_control::inbox_reference(tx, &task_row)
+            .await?
+            .is_some();
+    if writing && (bound || controlled) && !tool && !block && !inbox_memory {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.",
@@ -340,22 +351,37 @@ pub(crate) async fn apply(
         if forgotten {
             return Err(ApiError(
                 StatusCode::CONFLICT,
-                "Diese Erinnerung wurde vergessen.",
+                "Dieser Gedächtnis-Eintrag wurde vergessen.",
             ));
         }
     }
+    let row = write(tx, task, &target, document, &saved).await?;
+    let result_id = row["id"]
+        .as_str()
+        .and_then(|v| v.parse::<Uuid>().ok())
+        .ok_or_else(invalid)?;
+    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=$4 WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).bind(automatic_note_generation.is_some()).execute(tx.connection()).await?;
+    Ok(row)
+}
+
+/// One document write for a checked tool call or an accepted proposal, under the same owner locks.
+pub(crate) async fn write(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    target: &Owner,
+    document: Option<Uuid>,
+    saved: &Value,
+) -> Result<Value, ApiError> {
     let revision = saved["document_revision"].as_i64().ok_or_else(invalid)?;
-    // The person's yes, or the end of a run that takes a proposal over, writes what the run proposed: it holds what the
-    // run had read, never more and never less than hers. A yes does not make content that is not hers her own.
     crate::outflow::stamp(tx.connection(), task).await?;
     let row = if saved["operation"] == "forget" {
-        let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(&saved))?;
+        let old:SqlJson<Value>=sqlx::query_scalar("SELECT to_jsonb(d) FROM documents d WHERE id=$1 AND data_owner=$2::text::lumen_data_owner AND revision=$3 AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE").bind(document).bind(target.sql()).bind(revision as i32).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(saved))?;
         let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=$1 RETURNING to_jsonb(documents)").bind(document).fetch_one(tx.connection()).await?;
-        crate::memory_lifecycle::forget(tx, &target, &old.0).await?;
+        crate::memory_lifecycle::forget(tx, target, &old.0).await?;
         row.0
     } else if document.is_some() {
         let kind = saved["before"]["kind"].as_str().unwrap_or("note");
-        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now(),source_task=CASE WHEN kind='memory' THEN $3 ELSE source_task END,memory_meta=CASE WHEN kind='memory' AND $4::jsonb!='{}'::jsonb THEN $4 ELSE memory_meta END WHERE id=$5 AND data_owner=$6::text::lumen_data_owner AND revision=$7 AND NOT deleted AND kind=$8 AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed)) AND (NOT $9 OR memory_meta->>'automatic'='true') RETURNING to_jsonb(documents)").bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).bind(document).bind(target.sql()).bind(revision as i32).bind(kind).bind(saved["memory_meta"]["automatic"]==true).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(&saved))?;
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE documents SET title=$1,body=$2,revision=revision+1,updated=now(),source_task=CASE WHEN kind='memory' THEN $3 ELSE source_task END,memory_meta=CASE WHEN kind='memory' AND $4::jsonb!='{}'::jsonb THEN $4 ELSE memory_meta END WHERE id=$5 AND data_owner=$6::text::lumen_data_owner AND revision=$7 AND NOT deleted AND kind=$8 AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed)) AND (NOT $9 OR memory_meta->>'automatic'='true') RETURNING to_jsonb(documents)").bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).bind(document).bind(target.sql()).bind(revision as i32).bind(kind).bind(saved["memory_meta"]["automatic"]==true).fetch_optional(tx.connection()).await?.ok_or_else(|| outdated(saved))?;
         row.0
     } else {
         let row:SqlJson<Value>=sqlx::query_scalar("INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,source_task,memory_meta) VALUES($1,$2::text::lumen_data_owner,$3,'memory',$4,$5,true,$6,$7) RETURNING to_jsonb(documents)").bind(Uuid::new_v4()).bind(target.sql()).bind(tx.session.id).bind(saved["title"].as_str().ok_or_else(invalid)?).bind(saved["body"].as_str().ok_or_else(invalid)?).bind(task).bind(SqlJson(saved["memory_meta"].clone())).fetch_one(tx.connection()).await?;
@@ -365,10 +391,9 @@ pub(crate) async fn apply(
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
         .ok_or_else(invalid)?;
-    sqlx::query("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=$1,document_id=$2,applied_automatically=$4 WHERE id=$3").bind(tx.session.id).bind(result_id).bind(id).bind(automatic_note_generation.is_some()).execute(tx.connection()).await?;
     crate::drive_edit::event(
         tx,
-        &target,
+        target,
         if row["deleted"] == true {
             "document.deleted"
         } else {

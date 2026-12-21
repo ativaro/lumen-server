@@ -208,7 +208,7 @@ pub(crate) async fn read(
         let mut row = file_read::public(row.0);
         if export {
             let label = if row["kind"] == "memory" {
-                "Erinnerung-"
+                "Gedaechtnis-Eintrag-"
             } else {
                 "Notiz-"
             };

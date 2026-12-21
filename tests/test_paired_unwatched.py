@@ -19,7 +19,7 @@ from test_auth import account
 from test_tool_rights import levels, names
 
 CAPABILITIES = ["tasks", "projects", "notifications", "inbox", "household", "artifacts"]
-WAY = ("Gerätezugang", "niemand zu", "Nichts wurde geändert", "Gespräch auf dem Lumen Server", "lumen_server_submit", "Serverauftrag", "lumen_act")
+WAY = ("Gerätezugang", "niemand zu", "Nichts wurde geändert", "Gespräch auf dem Lumen Server", "lumen_server_submit", "Serverauftrag", "Stufe ihres Bereichs")
 ROUTINE = dict(name="Morgens", prompt="Fasse den Tag zusammen.", kind="assistant", trigger="schedule", cron="0 8 * * *", timezone="Europe/Berlin")
 
 
@@ -152,9 +152,15 @@ def test_paired_computer_and_signed_in_mobile_reader_have_distinct_authority(iso
 def test_a_conversation_she_watches_is_offered_the_tools_that_change_as_before(isolated_database):
     """The browser (and the phone's and the desktop's conversation with her key) has no tool call outside a task: its
     changes are those of a run she watches, which `acts::offered` leaves alone."""
-    _, user = account()
-    assert {"lumen_project_create", "lumen_notification_remind", "lumen_inbox_organize"} <= names(native_worker.running_task(user))
-    assert not {"lumen_project_create", "lumen_notification_remind", "lumen_inbox_organize"} & names(native_worker.running_task(user, watched=False))
+    owner, user = account()
+    changing = {"lumen_project_create", "lumen_notification_remind", "lumen_inbox_organize"}
+    assert changing <= names(native_worker.running_task(user))
+    # A run nobody watches is offered them at the level of their area: „mit Erlaubnis ändern“ (the start) holds each for her yes,
+    # „nur lesen“ takes them away.
+    assert changing <= names(native_worker.running_task(user, watched=False))
+    levels(owner, tasks="read", mail="read")
+    assert not changing & names(native_worker.running_task(user, watched=False))
+    assert changing <= names(native_worker.running_task(user))
 
 
 def test_a_program_hands_the_request_to_the_server_as_a_task_nobody_watches(isolated_database, rust_server):

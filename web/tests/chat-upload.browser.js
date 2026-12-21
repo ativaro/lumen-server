@@ -19,7 +19,7 @@ async page => {
   const mib=1024*1024,chunk=4*mib;
   // What the page asked of the Drive and of the chat.
   const seen={begun:[],puts:[],deleted:[],finished:[],posted:[]},sizes={};
-  let hold=true,count=0,release=[],busy=0;
+  let hold=true,count=0,release=[],busy=0,taken='',lost=0;
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
@@ -38,11 +38,15 @@ async page => {
     const drive=path.match(/^\/api\/drive\/uploads\/([0-9a-f-]{36})(\/finish)?$/);
     if(drive){
       const [,id,finish]=drive;
+      // A name that is taken refuses the finish; an answer that is lost never reaches the page.
+      const named=seen.begun.find(row=>row.session===id)?.name;
+      if(finish&&named===taken)return route.fulfill({status:409,json:{detail:'Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen.'}});
+      if(finish&&taken&&lost){lost--;return route.abort('failed');}
       if(finish){seen.finished.push(id);return send({id:'80000000-0000-4000-8000-0000000000f'+seen.finished.length,name:'x',version:1});}
       if(method==='POST'){
         // The page's own request id: the session has an id of its own, as on the server.
         const meta=request.postDataJSON(),session='90000000-0000-4000-8000-0000000000'+String(++count).padStart(2,'0');
-        sizes[session]=meta.size;seen.begun.push({session,name:meta.name,size:meta.size});
+        sizes[session]=meta.size;seen.begun.push({session,request:id,name:meta.name,size:meta.size});
         return send({id:session,offset:0,size:meta.size});
       }
       if(method==='PUT'){
@@ -60,6 +64,7 @@ async page => {
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(path==='/api/code-library'||path==='/api/conversations'||path==='/api/project-collections')return send({items:[],next:null});
     if(['/api/tasks','/api/services','/api/services/mcp','/api/documents','/api/managed-devices','/api/desktop-actions'].includes(path))return send([]);
+    if(path==='/api/acts')return send([]);
     return send({});
   });
   const main=page.locator('#main-content');
@@ -221,6 +226,18 @@ async page => {
   assert(await off().count()===0,'No way out for words on their way');
   await until(async()=>seen.posted.length===1,'the words are sent');
   await page.unroute('**/api/chats/'+kitchen+'/messages');
+
+  // The name is taken in the Drive and the answer to finishing is lost: the try that follows asks under the same name
+  // (with the time of the message in it) and the same upload, so no second copy appears.
+  // Before the clock is stopped further down: the time between two tries is what is tested.
+  reset();hold=false;taken='Film.mp4';lost=1;
+  await open({width:1280,height:900});
+  await select('Film.mp4');await send();
+  await until(()=>seen.posted.length===1,'sent after a lost answer',20000);
+  const other=seen.begun.filter(row=>row.name!==taken);
+  assert(other.length===2&&new Set(other.map(row=>row.name+' '+row.request)).size===1,'One upload under one name: '+JSON.stringify(other));
+  assert(/^Film \d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d\.mp4$/.test(other[0].name),'The name says when: '+other[0].name);
+  taken='';
 
   reset();await open({width:1280,height:900});
   await field.fill('Zum Film');
