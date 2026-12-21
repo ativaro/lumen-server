@@ -25,7 +25,8 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 ENV DATA_DIRECTORY=/data
 ENV PASSWORD_FILE=/data/.htpasswd
-RUN apk upgrade --no-cache && apk add --no-cache 'apache2-utils>=2.4.72-r0'
+RUN apk upgrade --no-cache && apk add --no-cache 'apache2-utils>=2.4.72-r0' && \
+    for package in busybox busybox-binsh ssl_client; do apk --no-network info --installed "$package>=1.37.0-r35" || exit 1; done
 COPY --from=builder /build/docker/create_user /build/docker/delete_user /usr/bin/
 COPY --from=builder /build/docker/entrypoint.sh /entrypoint.sh
 COPY --from=builder /build/rest-server /usr/bin

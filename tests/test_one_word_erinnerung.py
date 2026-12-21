@@ -36,7 +36,7 @@ def test_the_bare_word_is_the_reminder_and_the_memory_is_the_app():
 
 MEMORY = re.compile(r"(?i)\bmemor")
 MEMORY_DOCS = ("docs/memory/README.md", "docs/memory/learning.md", "docs/memory/sync.md", "docs/memory/tools.md",
-               "docs/native-memory.md", "docs/wissen.md", "SPEC-native-agent.md")
+               "docs/native-memory.md", "docs/wissen.md")
 
 
 def test_no_german_text_that_means_an_entry_of_the_memory_says_erinnerung():

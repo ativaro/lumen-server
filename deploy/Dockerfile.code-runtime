@@ -47,6 +47,11 @@ RUN set -eu; \
       node -e 'const p = require("./node_modules/" + process.argv[1] + "/package.json"); require("node:assert/strict").equal(p.name+"@"+p.version, process.argv[1]+"@"+process.argv[2])' "$name" "$version"; \
     done </tmp/npm-packages.txt; \
     npm --version | grep -qx 11.21.3
+# Omit only reviewed upstream test cases. Fail on changes to package metadata or file content.
+COPY deploy/code-runtime/npm-metadata.sha256 deploy/code-runtime/npm-tests.sha256 /tmp/
+RUN set -eu; cd /usr/local/lib/node_modules/npm; \
+    sha256sum --strict -c /tmp/npm-metadata.sha256 /tmp/npm-tests.sha256; \
+    while read -r digest path; do rm -- "$path"; done < /tmp/npm-tests.sha256
 FROM python:3.14.10-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS engine-build
 COPY deploy/engine/build-engine.py deploy/engine/upstream.json /engine-inputs/
 COPY licenses/opencode/ /engine-notices/
@@ -57,18 +62,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE
 RUN apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && \
     for package in login passwd; do dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '1:4.13.1+dfsg1-0+deb12u1' || exit 1; done && \
     apt-get install -y --no-install-recommends git build-essential curl openssh-client ca-certificates ripgrep libseccomp2 chromium-headless-shell && \
-    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' chromium-headless-shell)" ge '156.0.8078.149-1~deb12u1' && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libexpat1)" ge '2.5.0-1+deb12u6' && \
+    for package in chromium-common chromium-headless-shell; do dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$package")" ge '156.0.8078.159-1~deb12u1' || exit 1; done && \
     mkdir -p /usr/local/share/lumen && dpkg-query -W > /usr/local/share/lumen/os-packages.txt && rm -rf /var/lib/apt/lists/*
 # pip itself bundles pkg_resources only for Python <= 3.13. On this 3.14
 # runtime build without that backend, including the wheel used by new venvs.
 # Regenerate the vendor inventory with pip's own generator before building.
 FROM runtime-base AS pip-build
-COPY deploy/code-runtime/pip-build.txt /tmp/pip-build.txt
+COPY deploy/code-runtime/pip-build.txt deploy/code-runtime/pip-tests.sha256 /tmp/
 WORKDIR /src
 RUN python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/pip-build.txt && \
     curl -fsSL https://files.pythonhosted.org/packages/a0/8b/08f444d34df3d628402a0ab6ba23de930808fe69f56f4a6cd25aecbf7609/pip-26.3.1.tar.gz -o /tmp/pip.tar.gz && \
     echo "ee241985dd691cdaad474d27452e5014a546fb24b174c8b6419f8b77792c6a79  /tmp/pip.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/pip.tar.gz --strip-components=1 && \
+    grep -Eq '^[[:blank:]]*certifi==2026[.]10[.]23$' src/pip/_vendor/vendor.txt && \
+    sha256sum --strict -c /tmp/pip-tests.sha256 && \
+    rm src/pip/_vendor/certifi/tests/__init__.py src/pip/_vendor/certifi/tests/test_certify.py && \
+    rmdir src/pip/_vendor/certifi/tests && \
     grep -Fxq 'setuptools==70.3.0' src/pip/_vendor/vendor.txt && \
     rm -r src/pip/_vendor/pkg_resources src/pip/_internal/metadata/pkg_resources.py && \
     sed -i '/^setuptools==70\.3\.0$/d' src/pip/_vendor/vendor.txt && \

@@ -20,7 +20,8 @@ RUN go mod download && go mod verify && \
     go build -trimpath -tags=nobadger,nomysql,nopgx -ldflags='-s -w' -o /out/caddy .
 
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache && \
+    for package in busybox busybox-binsh ssl_client; do apk --no-network info --installed "$package>=1.37.0-r35" || exit 1; done
 COPY --from=caddy-build /out/caddy /usr/bin/caddy
 RUN getcap /usr/bin/caddy > /tmp/caddy-caps && test ! -s /tmp/caddy-caps && rm /tmp/caddy-caps && caddy version | grep -q "^v2\.11\.9 "
 COPY --from=build /build/dist /srv

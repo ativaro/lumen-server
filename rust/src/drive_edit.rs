@@ -1,4 +1,5 @@
 //! File families and folder trees mutate under the same owner fence as uploads and shares.
+pub(crate) mod trash;
 use crate::{
     access::{Database, Device, RequestTransaction, Scope},
     api::{ApiError, invalid},
@@ -436,6 +437,12 @@ pub(crate) async fn edit_folder(
             }
             let value:SqlJson<Value>=sqlx::query_scalar("INSERT INTO file_folders(id,data_owner,name,parent_id) VALUES($1,$2::text::lumen_data_owner,$3,$4) ON CONFLICT(id) DO NOTHING RETURNING to_jsonb(file_folders)")
                 .bind(identity).bind(owner.sql()).bind(name).bind(parent_id).fetch_optional(tx.connection()).await.map_err(|e|conflict(e,true))?.ok_or(ApiError(StatusCode::CONFLICT,"Ordnerkennung nicht verfügbar."))?;
+            if body.get("id").is_some() && tx.retired_folder(identity).await? {
+                return Err(ApiError(
+                    StatusCode::CONFLICT,
+                    "Ordnerkennung nicht verfügbar.",
+                ));
+            }
             event(tx, &owner, "folder.created", json!({"id":identity})).await?;
             value.0
         }

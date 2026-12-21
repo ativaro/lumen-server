@@ -31,45 +31,45 @@
     },
     {
       "name": "cloud.google.com/go/auth",
-      "version": "v0.23.3",
-      "source": "https://proxy.golang.org/cloud.google.com/go/auth/@v/v0.23.3.zip",
+      "version": "v0.24.5",
+      "source": "https://proxy.golang.org/cloud.google.com/go/auth/@v/v0.24.5.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "cloud.google.com/go/auth@v0.23.3/LICENSE",
+          "upstream_path": "cloud.google.com/go/auth@v0.24.5/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "3a32e5a8f27f1d7e89a79d1937be520fa6eb4fd207147c39c765316b8ec07e2b"
+      "archive_sha256": "e3d293d460f37ef45262babbf04377ce21988bb1510539a3027ca48a1576da05"
     },
     {
       "name": "cloud.google.com/go/auth/oauth2adapt",
-      "version": "v0.2.8",
-      "source": "https://proxy.golang.org/cloud.google.com/go/auth/oauth2adapt/@v/v0.2.8.zip",
-      "notices": [
-        {
-          "upstream_path": "cloud.google.com/go/auth/oauth2adapt@v0.2.8/LICENSE",
-          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-        }
-      ],
-      "archive_sha256": "4cd64264bafc4dd05f645452d6e1485adf92309130bd82b4c595db10cd534963",
-      "status": "texts-collected"
-    },
-    {
-      "name": "cloud.google.com/go/compute/metadata",
-      "version": "v0.9.1",
-      "source": "https://proxy.golang.org/cloud.google.com/go/compute/metadata/@v/v0.9.1.zip",
+      "version": "v0.3.1",
+      "source": "https://proxy.golang.org/cloud.google.com/go/auth/oauth2adapt/@v/v0.3.1.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "cloud.google.com/go/compute/metadata@v0.9.1/LICENSE",
+          "upstream_path": "cloud.google.com/go/auth/oauth2adapt@v0.3.1/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "03eb14a022f4ce82de4dc5ced78513afc214a8282e7c754a1e615dbee7cd7301"
+      "archive_sha256": "8855fd4b18f5c557517363cb9ddfa9e7c2201428ffcb3056b36bffe4fbf3309c"
+    },
+    {
+      "name": "cloud.google.com/go/compute/metadata",
+      "version": "v0.10.0",
+      "source": "https://proxy.golang.org/cloud.google.com/go/compute/metadata/@v/v0.10.0.zip",
+      "status": "texts-collected",
+      "notices": [
+        {
+          "upstream_path": "cloud.google.com/go/compute/metadata@v0.10.0/LICENSE",
+          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      ],
+      "archive_sha256": "5814f9cc62d49d73e213091485cf977037ec4c219d1d831422c24f2f40735346"
     },
     {
       "name": "dario.cat/mergo",
@@ -325,17 +325,17 @@
     },
     {
       "name": "github.com/ccoveille/go-safecast/v2",
-      "version": "v2.0.1",
-      "source": "https://proxy.golang.org/github.com/ccoveille/go-safecast/v2/@v/v2.0.1.zip",
+      "version": "v2.1.2",
+      "source": "https://proxy.golang.org/github.com/ccoveille/go-safecast/v2/@v/v2.1.2.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/ccoveille/go-safecast/v2@v2.0.1/LICENSE",
+          "upstream_path": "github.com/ccoveille/go-safecast/v2@v2.1.2/LICENSE",
           "file": "ceb4a97e3600dc270b6b15cb8c1a42158efbdcd23f0e1256143ebd72f1d5fb56.txt",
           "sha256": "ceb4a97e3600dc270b6b15cb8c1a42158efbdcd23f0e1256143ebd72f1d5fb56"
         }
       ],
-      "archive_sha256": "15bc111d710a96e70ab84dc055f85b11fd1c1256c52d522fa3f9abe3660dcd21"
+      "archive_sha256": "d6ae1102a2e9460ae85d41f52033feb3ff95962e79a1c260eb8608afae2846cb"
     },
     {
       "name": "github.com/cenkalti/backoff/v5",
@@ -400,22 +400,22 @@
     },
     {
       "name": "github.com/coreos/go-oidc/v3",
-      "version": "v3.21.0",
-      "source": "https://proxy.golang.org/github.com/coreos/go-oidc/v3/@v/v3.21.0.zip",
+      "version": "v3.22.0",
+      "source": "https://proxy.golang.org/github.com/coreos/go-oidc/v3/@v/v3.22.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/coreos/go-oidc/v3@v3.21.0/LICENSE",
+          "upstream_path": "github.com/coreos/go-oidc/v3@v3.22.0/LICENSE",
           "file": "cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14.txt",
           "sha256": "cb5e8e7e5f4a3988e1063c142c60dc2df75605f4c46515e776e3aca6df976e14"
         },
         {
-          "upstream_path": "github.com/coreos/go-oidc/v3@v3.21.0/NOTICE",
+          "upstream_path": "github.com/coreos/go-oidc/v3@v3.22.0/NOTICE",
           "file": "dccd26c6fd9c296daf44d0bc56bb4efc566edd4880381b3331c9a63e6e471338.txt",
           "sha256": "dccd26c6fd9c296daf44d0bc56bb4efc566edd4880381b3331c9a63e6e471338"
         }
       ],
-      "archive_sha256": "cb2ec6d0b1e492fe1090e181bac867dfb3ad32a9b8e51add807c1d29d42bbc16"
+      "archive_sha256": "491b5eb23299b4e88ab6c91c13b73a8d57fbaf64d70cccfaf949757cea078489"
     },
     {
       "name": "github.com/cpuguy83/go-md2man/v2",
@@ -503,69 +503,50 @@
     },
     {
       "name": "github.com/fxamacker/cbor/v2",
-      "version": "v2.9.4",
-      "source": "https://proxy.golang.org/github.com/fxamacker/cbor/v2/@v/v2.9.4.zip",
+      "version": "v2.10.0",
+      "source": "https://proxy.golang.org/github.com/fxamacker/cbor/v2/@v/v2.10.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/fxamacker/cbor/v2@v2.9.4/LICENSE",
+          "upstream_path": "github.com/fxamacker/cbor/v2@v2.10.0/LICENSE",
           "file": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841.txt",
           "sha256": "78cad457d5ea7318230f3d969d4cdf29cef45524a1fc8ca3a97646da1ad7a841"
         }
       ],
-      "archive_sha256": "e7ed6a1be5e6d17bb123e20d5901fc72d2fc3a8ee384731fbbd697d4e7ce8022"
+      "archive_sha256": "8e096655d4d41d8aa27ba2516539533d246b833b450f9ff48ab1c5d0ed21accb"
     },
     {
       "name": "github.com/go-chi/chi/v5",
-      "version": "v5.4.0",
-      "source": "https://proxy.golang.org/github.com/go-chi/chi/v5/@v/v5.4.0.zip",
+      "version": "v5.5.0",
+      "source": "https://proxy.golang.org/github.com/go-chi/chi/v5/@v/v5.5.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/go-chi/chi/v5@v5.4.0/LICENSE",
+          "upstream_path": "github.com/go-chi/chi/v5@v5.5.0/LICENSE",
           "file": "a2d51b7515acfaff2f7a88688650f2fc4fd99561383e72bba2305e3db59a1647.txt",
           "sha256": "a2d51b7515acfaff2f7a88688650f2fc4fd99561383e72bba2305e3db59a1647"
         }
       ],
-      "archive_sha256": "9ad4c02fc179b71081c86a7166bc871e0a816d5a803da5053ea9ed4cfd97422f"
-    },
-    {
-      "name": "github.com/go-jose/go-jose/v3",
-      "version": "v3.0.5",
-      "source": "https://proxy.golang.org/github.com/go-jose/go-jose/v3/@v/v3.0.5.zip",
-      "status": "texts-collected",
-      "notices": [
-        {
-          "upstream_path": "github.com/go-jose/go-jose/v3@v3.0.5/LICENSE",
-          "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
-        },
-        {
-          "upstream_path": "github.com/go-jose/go-jose/v3@v3.0.5/json/LICENSE",
-          "file": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d.txt",
-          "sha256": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
-        }
-      ],
-      "archive_sha256": "4e7e6b60541ab03bd402e573fc2c1264297e661726c5f53529ca14ae58625a27"
+      "archive_sha256": "39f8416f36d5b177b0ce5d48cf21b3f460df9260feafab1fb8c1410fde0901dc"
     },
     {
       "name": "github.com/go-jose/go-jose/v4",
-      "version": "v4.1.6",
-      "source": "https://proxy.golang.org/github.com/go-jose/go-jose/v4/@v/v4.1.6.zip",
+      "version": "v4.1.9",
+      "source": "https://proxy.golang.org/github.com/go-jose/go-jose/v4/@v/v4.1.9.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/go-jose/go-jose/v4@v4.1.6/LICENSE",
+          "upstream_path": "github.com/go-jose/go-jose/v4@v4.1.9/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
-          "upstream_path": "github.com/go-jose/go-jose/v4@v4.1.6/json/LICENSE",
+          "upstream_path": "github.com/go-jose/go-jose/v4@v4.1.9/json/LICENSE",
           "file": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d.txt",
           "sha256": "dd26a7abddd02e2d0aba97805b31f248ef7835d9e10da289b22e3b8ab78b324d"
         }
       ],
-      "archive_sha256": "62506f3369fc124682356bbe8eb442f982422401dda99ace200694efc962da76"
+      "archive_sha256": "75f13f1140b91aba36857582c12b72292de849cddc7ae326eb70a055946e3810"
     },
     {
       "name": "github.com/go-logr/logr",
@@ -644,17 +625,17 @@
     },
     {
       "name": "github.com/google/s2a-go",
-      "version": "v0.1.10",
-      "source": "https://proxy.golang.org/github.com/google/s2a-go/@v/v0.1.10.zip",
+      "version": "v0.1.11",
+      "source": "https://proxy.golang.org/github.com/google/s2a-go/@v/v0.1.11.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/google/s2a-go@v0.1.10/LICENSE.md",
+          "upstream_path": "github.com/google/s2a-go@v0.1.11/LICENSE.md",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "ca159ad823afc391e34e03d99507af65a9b8b14e98536c4d27d270b66df07888"
+      "archive_sha256": "ee48fb249912b3e655080ad30d938d6b8f9864e1d16242879a69f51519745f86"
     },
     {
       "name": "github.com/google/uuid",
@@ -672,31 +653,31 @@
     },
     {
       "name": "github.com/googleapis/enterprise-certificate-proxy",
-      "version": "v0.3.22",
-      "source": "https://proxy.golang.org/github.com/googleapis/enterprise-certificate-proxy/@v/v0.3.22.zip",
+      "version": "v0.3.26",
+      "source": "https://proxy.golang.org/github.com/googleapis/enterprise-certificate-proxy/@v/v0.3.26.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/googleapis/enterprise-certificate-proxy@v0.3.22/LICENSE",
+          "upstream_path": "github.com/googleapis/enterprise-certificate-proxy@v0.3.26/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "5dcbaf987a58b76ebf5d4929bd26a86089b1f3ec28751b52c72a234c540fbc65"
+      "archive_sha256": "c180e2caa3849cb30f0f6ad4d6870820f82a7a9f48b20f29b680fae66c21c8bb"
     },
     {
       "name": "github.com/googleapis/gax-go/v2",
-      "version": "v2.25.0",
-      "source": "https://proxy.golang.org/github.com/googleapis/gax-go/v2/@v/v2.25.0.zip",
+      "version": "v2.27.1",
+      "source": "https://proxy.golang.org/github.com/googleapis/gax-go/v2/@v/v2.27.1.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/googleapis/gax-go/v2@v2.25.0/LICENSE",
+          "upstream_path": "github.com/googleapis/gax-go/v2@v2.27.1/LICENSE",
           "file": "b95218cd9607855a6536384c0262922b30a0c2bf56e4ced790240f3a3bac4722.txt",
           "sha256": "b95218cd9607855a6536384c0262922b30a0c2bf56e4ced790240f3a3bac4722"
         }
       ],
-      "archive_sha256": "f63e2901e3b2127bff1bed39f2c393887f8dbd38ad4b874ff55eefee4a7c26af"
+      "archive_sha256": "014a2cd9868d6b9a74dfb8c0ec9dc18c0966d9fdc18c6d072b86972a3c5c705f"
     },
     {
       "name": "github.com/grpc-ecosystem/grpc-gateway/v2",
@@ -1021,27 +1002,27 @@
     },
     {
       "name": "github.com/prometheus/client_golang",
-      "version": "v1.24.1",
-      "source": "https://proxy.golang.org/github.com/prometheus/client_golang/@v/v1.24.1.zip",
+      "version": "v1.25.0",
+      "source": "https://proxy.golang.org/github.com/prometheus/client_golang/@v/v1.25.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/prometheus/client_golang@v1.24.1/LICENSE",
+          "upstream_path": "github.com/prometheus/client_golang@v1.25.0/LICENSE",
           "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
         },
         {
-          "upstream_path": "github.com/prometheus/client_golang@v1.24.1/NOTICE",
+          "upstream_path": "github.com/prometheus/client_golang@v1.25.0/NOTICE",
           "file": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471.txt",
           "sha256": "8548bfb2bc1913396df38c548a6ec60b8dbcac3b0800485a40569c8bdd184471"
         },
         {
-          "upstream_path": "github.com/prometheus/client_golang@v1.24.1/internal/github.com/golang/gddo/LICENSE",
+          "upstream_path": "github.com/prometheus/client_golang@v1.25.0/internal/github.com/golang/gddo/LICENSE",
           "file": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6.txt",
           "sha256": "dfffb9ec737eaba985243e95a549bd8c3a4d462032cfe603e2a6704c346427b6"
         }
       ],
-      "archive_sha256": "90b627e392d9936cf410ed23066d6198fecc11130bbab2e17dda627da3a86fc3"
+      "archive_sha256": "677986b15218e6e5f740fd0801a6024726e71bf909ca1a504417eae281df4519"
     },
     {
       "name": "github.com/prometheus/client_model",
@@ -1064,22 +1045,22 @@
     },
     {
       "name": "github.com/prometheus/common",
-      "version": "v0.71.0",
-      "source": "https://proxy.golang.org/github.com/prometheus/common/@v/v0.71.0.zip",
+      "version": "v0.72.0",
+      "source": "https://proxy.golang.org/github.com/prometheus/common/@v/v0.72.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/prometheus/common@v0.71.0/LICENSE",
+          "upstream_path": "github.com/prometheus/common@v0.72.0/LICENSE",
           "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
         },
         {
-          "upstream_path": "github.com/prometheus/common@v0.71.0/NOTICE",
+          "upstream_path": "github.com/prometheus/common@v0.72.0/NOTICE",
           "file": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee.txt",
           "sha256": "600244c8052c8c1d307043fafacbc83b429c171dd8e08f5a537c0a54014585ee"
         }
       ],
-      "archive_sha256": "d78a22ba3919910cb3bc8a1953b1e0b930f16363c6ca6d13d613e4845f921716"
+      "archive_sha256": "7ba7a7e373c9c87626224e24526d664972848b24a00f36923b94e2e93a6fe182"
     },
     {
       "name": "github.com/prometheus/otlptranslator",
@@ -1237,37 +1218,51 @@
       "archive_sha256": "3e09a1dc89be4a3f9d2ceb298c732de488c2cdbc079e578c611e1a089fb84d73"
     },
     {
-      "name": "github.com/smallstep/certificates",
-      "version": "v0.30.2",
-      "source": "https://proxy.golang.org/github.com/smallstep/certificates/@v/v0.30.2.zip",
+      "name": "github.com/smallstep/android-attestation",
+      "version": "v0.0.0-20260722204520-a51b1564ebda",
+      "source": "https://proxy.golang.org/github.com/smallstep/android-attestation/@v/v0.0.0-20260722204520-a51b1564ebda.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/smallstep/certificates@v0.30.2/LICENSE",
+          "upstream_path": "github.com/smallstep/android-attestation@v0.0.0-20260722204520-a51b1564ebda/LICENSE",
+          "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
+          "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+        }
+      ],
+      "archive_sha256": "e1701d08dfa4f48eb8f678e4883055478ea8d0b1e708c0505c4b5d7331a545a1"
+    },
+    {
+      "name": "github.com/smallstep/certificates",
+      "version": "v0.31.0",
+      "source": "https://proxy.golang.org/github.com/smallstep/certificates/@v/v0.31.0.zip",
+      "status": "texts-collected",
+      "notices": [
+        {
+          "upstream_path": "github.com/smallstep/certificates@v0.31.0/LICENSE",
           "file": "6fac0a40e0507e3ba32cd3471c808fa5ba4b088700bd22d81250f40f6cc74db5.txt",
           "sha256": "6fac0a40e0507e3ba32cd3471c808fa5ba4b088700bd22d81250f40f6cc74db5"
         }
       ],
-      "archive_sha256": "7f8d8b9bc0ff69bed8334750b41a486f1d942c5993be8ab3b399a6b8a3d790e4"
+      "archive_sha256": "808e43a2c1ded3ff7d09b7e5436fae23a74f6c5c48a7533c28ff9346e0324143"
     },
     {
       "name": "github.com/smallstep/cli-utils",
-      "version": "v0.12.2",
-      "source": "https://proxy.golang.org/github.com/smallstep/cli-utils/@v/v0.12.2.zip",
+      "version": "v0.13.0",
+      "source": "https://proxy.golang.org/github.com/smallstep/cli-utils/@v/v0.13.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/smallstep/cli-utils@v0.12.2/LICENSE",
+          "upstream_path": "github.com/smallstep/cli-utils@v0.13.0/LICENSE",
           "file": "33431c2ec626405f633ec9ee4bf169f6ec49a4ee39b2dd9a5cc0cd5478d8266a.txt",
           "sha256": "33431c2ec626405f633ec9ee4bf169f6ec49a4ee39b2dd9a5cc0cd5478d8266a"
         },
         {
-          "upstream_path": "github.com/smallstep/cli-utils@v0.12.2/pkg/blackfriday/LICENSE.txt",
+          "upstream_path": "github.com/smallstep/cli-utils@v0.13.0/pkg/blackfriday/LICENSE.txt",
           "file": "75e1ca97a84a9da6051dee0114333388216f2c4a5a028296b882ff3d57274735.txt",
           "sha256": "75e1ca97a84a9da6051dee0114333388216f2c4a5a028296b882ff3d57274735"
         }
       ],
-      "archive_sha256": "34d6c02c130c71f44f1b0424447f7f7b7b0541c691751e3ff77bcd78efdc3c60"
+      "archive_sha256": "d434f1acd40828706b2a15314c4f5821ba8ecf3bccd6cea7d2dbde69f5ab65bb"
     },
     {
       "name": "github.com/smallstep/go-attestation",
@@ -1313,36 +1308,36 @@
     },
     {
       "name": "github.com/smallstep/pkcs7",
-      "version": "v0.2.3",
-      "source": "https://proxy.golang.org/github.com/smallstep/pkcs7/@v/v0.2.3.zip",
+      "version": "v0.3.0",
+      "source": "https://proxy.golang.org/github.com/smallstep/pkcs7/@v/v0.3.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/smallstep/pkcs7@v0.2.3/LICENSE",
+          "upstream_path": "github.com/smallstep/pkcs7@v0.3.0/LICENSE",
           "file": "d01c6d371866b3c7a1a7e20994d88d2ce83f22974ec6d3596a6125b44495813d.txt",
           "sha256": "d01c6d371866b3c7a1a7e20994d88d2ce83f22974ec6d3596a6125b44495813d"
         },
         {
-          "upstream_path": "github.com/smallstep/pkcs7@v0.2.3/internal/cryptobyte/LICENSE",
+          "upstream_path": "github.com/smallstep/pkcs7@v0.3.0/internal/cryptobyte/LICENSE",
           "file": "22975ebe413674bc619428a26e53412013dccffa69e2f27100dbd8d946fde287.txt",
           "sha256": "22975ebe413674bc619428a26e53412013dccffa69e2f27100dbd8d946fde287"
         }
       ],
-      "archive_sha256": "4fca715e58fee9261e1213f6b7786f03e72e78e072df361d702ec5b310320d75"
+      "archive_sha256": "c56498cdd1ab6b6b9dd3c1d43ecac3b8ae2be95510fb5cf1436ae11dc915b51a"
     },
     {
       "name": "github.com/smallstep/scep",
-      "version": "v0.0.0-20260331191114-261f960a40d1",
-      "source": "https://proxy.golang.org/github.com/smallstep/scep/@v/v0.0.0-20260331191114-261f960a40d1.zip",
+      "version": "v0.2.0",
+      "source": "https://proxy.golang.org/github.com/smallstep/scep/@v/v0.2.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "github.com/smallstep/scep@v0.0.0-20260331191114-261f960a40d1/LICENSE",
+          "upstream_path": "github.com/smallstep/scep@v0.2.0/LICENSE",
           "file": "6a0d712ff4c257b13183759363dce13459da5b6cd938b082c2401c02914ca4c6.txt",
           "sha256": "6a0d712ff4c257b13183759363dce13459da5b6cd938b082c2401c02914ca4c6"
         }
       ],
-      "archive_sha256": "45afca525fb6216b99bac250d643469fcff73a7d9b3d03b770efb37d0c0a9a4b"
+      "archive_sha256": "a3775946bb467decbfea8b026382ccbd35957746ce2a95aaca7ad48f3c36166b"
     },
     {
       "name": "github.com/smallstep/truststore",
@@ -1542,17 +1537,17 @@
     },
     {
       "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
-      "version": "v0.71.0",
-      "source": "https://proxy.golang.org/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/@v/v0.71.0.zip",
+      "version": "v0.72.0",
+      "source": "https://proxy.golang.org/go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp/@v/v0.72.0.zip",
+      "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.71.0/LICENSE",
+          "upstream_path": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp@v0.72.0/LICENSE",
           "file": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40.txt",
           "sha256": "1ae07514be1d7bb33f0698f8d91fb51b8b9fe1463157ec1c72081a49b9bc6f40"
         }
       ],
-      "archive_sha256": "f518d56b4e820f12904a4501b6c80c79a4d3955f39886b7ef43295f2361dc8e9",
-      "status": "texts-collected"
+      "archive_sha256": "e9e9f34bc563d5114bc6c2760cf2b3d15ae82b0bbd635cd534ae3ccce2ac3300"
     },
     {
       "name": "go.opentelemetry.io/contrib/propagators/autoprop",
@@ -1892,27 +1887,27 @@
     },
     {
       "name": "go.step.sm/crypto",
-      "version": "v0.91.0",
-      "source": "https://proxy.golang.org/go.step.sm/crypto/@v/v0.91.0.zip",
+      "version": "v0.95.0",
+      "source": "https://proxy.golang.org/go.step.sm/crypto/@v/v0.95.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "go.step.sm/crypto@v0.91.0/LICENSE",
+          "upstream_path": "go.step.sm/crypto@v0.95.0/LICENSE",
           "file": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4.txt",
           "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
         },
         {
-          "upstream_path": "go.step.sm/crypto@v0.91.0/internal/bcrypt_pbkdf/LICENSE",
+          "upstream_path": "go.step.sm/crypto@v0.95.0/internal/bcrypt_pbkdf/LICENSE",
           "file": "c6b7cb962f530f40ff1f746f7d3005011eb1b1482b9c74c1f25acc44a565cd7d.txt",
           "sha256": "c6b7cb962f530f40ff1f746f7d3005011eb1b1482b9c74c1f25acc44a565cd7d"
         },
         {
-          "upstream_path": "go.step.sm/crypto@v0.91.0/internal/utils/utfbom/LICENSE",
+          "upstream_path": "go.step.sm/crypto@v0.95.0/internal/utils/utfbom/LICENSE",
           "file": "76d031db3924c26849d42a8c676b4faf2e2e294c2de4238e54964c9510e762a5.txt",
           "sha256": "76d031db3924c26849d42a8c676b4faf2e2e294c2de4238e54964c9510e762a5"
         }
       ],
-      "archive_sha256": "dd78cfb183acb48614e084cde593ccc0b99fbe47eed0912ff3522ee16e1bec68"
+      "archive_sha256": "756d3f9b081b0768f9d049cf412878de6ddeb1e979f586bdd2246c970022c08a"
     },
     {
       "name": "go.uber.org/automaxprocs",
@@ -1972,36 +1967,36 @@
     },
     {
       "name": "go.yaml.in/yaml/v3",
-      "version": "v3.0.5",
-      "source": "https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.5.zip",
+      "version": "v3.0.6",
+      "source": "https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.6.zip",
+      "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "go.yaml.in/yaml/v3@v3.0.5/LICENSE",
+          "upstream_path": "go.yaml.in/yaml/v3@v3.0.6/LICENSE",
           "file": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b.txt",
           "sha256": "d18f6323b71b0b768bb5e9616e36da390fbd39369a81807cca352de4e4e6aa0b"
         },
         {
-          "upstream_path": "go.yaml.in/yaml/v3@v3.0.5/NOTICE",
+          "upstream_path": "go.yaml.in/yaml/v3@v3.0.6/NOTICE",
           "file": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00.txt",
           "sha256": "f6c2dd3a67b576eafb89b80200b8b1627230bf3821a0c14cb99a22ac19107d00"
         }
       ],
-      "archive_sha256": "f2d70caa35f66283aec58b889af8c5f07c374c5934be27a738c1215263e19205",
-      "status": "texts-collected"
+      "archive_sha256": "5ec6b154ced05b5fe8b15aef1287d647a70c9a53f43aa14e42d2bb5aee6cffac"
     },
     {
       "name": "golang.org/x/crypto",
-      "version": "v0.60.0",
-      "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.60.0.zip",
+      "version": "v0.61.0",
+      "source": "https://proxy.golang.org/golang.org/x/crypto/@v/v0.61.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/crypto@v0.60.0/LICENSE",
+          "upstream_path": "golang.org/x/crypto@v0.61.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "9e6c799df7d9d95a47ca1773ba0d141ca6068059c9169bc79c18fe0e5b5e27a1"
+      "archive_sha256": "65d1f92aa6115ad9e15e0e636e2ab81ec10e3975a91c648a42b63183cc2c0bc0"
     },
     {
       "name": "golang.org/x/crypto/x509roots/fallback",
@@ -2034,31 +2029,31 @@
     },
     {
       "name": "golang.org/x/net",
-      "version": "v0.64.0",
-      "source": "https://proxy.golang.org/golang.org/x/net/@v/v0.64.0.zip",
+      "version": "v0.65.0",
+      "source": "https://proxy.golang.org/golang.org/x/net/@v/v0.65.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/net@v0.64.0/LICENSE",
+          "upstream_path": "golang.org/x/net@v0.65.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "d6118fb0b4e314f520d73c7e3eed71f5442cdeeb49e6ef141b8826f95d5080d7"
+      "archive_sha256": "b3aebf558583782a18b000993e0c0c0322fd011db5170718cc4650a4c4dab36b"
     },
     {
       "name": "golang.org/x/oauth2",
-      "version": "v0.37.0",
-      "source": "https://proxy.golang.org/golang.org/x/oauth2/@v/v0.37.0.zip",
+      "version": "v0.38.0",
+      "source": "https://proxy.golang.org/golang.org/x/oauth2/@v/v0.38.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/oauth2@v0.37.0/LICENSE",
+          "upstream_path": "golang.org/x/oauth2@v0.38.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "82b0472ff31d57867bfb95e28c2906acd54764949a215b6a01bda40f4ae4c3bd"
+      "archive_sha256": "d5a749d3b9bc1ccaaa21642643771f3164f2f56b0fa024b4fa2fce1ddfa28c90"
     },
     {
       "name": "golang.org/x/sync",
@@ -2076,45 +2071,45 @@
     },
     {
       "name": "golang.org/x/sys",
-      "version": "v0.50.0",
-      "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.50.0.zip",
+      "version": "v0.51.0",
+      "source": "https://proxy.golang.org/golang.org/x/sys/@v/v0.51.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/sys@v0.50.0/LICENSE",
+          "upstream_path": "golang.org/x/sys@v0.51.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "b115e8a144a7c9d1df3ffb8af20b283e162844b5b624a97ee342955cca69b9e6"
+      "archive_sha256": "10f9cb628114e11cc863455fadc93013e1b666dc99267c37eb9125dabab4b02c"
     },
     {
       "name": "golang.org/x/term",
-      "version": "v0.48.0",
-      "source": "https://proxy.golang.org/golang.org/x/term/@v/v0.48.0.zip",
+      "version": "v0.49.0",
+      "source": "https://proxy.golang.org/golang.org/x/term/@v/v0.49.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/term@v0.48.0/LICENSE",
+          "upstream_path": "golang.org/x/term@v0.49.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "3f6dfe1b6031005d556ad54027c191636299aa4496fd631d1b1dcd23ada8bec7"
+      "archive_sha256": "e0fc940cf8fa0aeceb8badbdc36631aa16d62abe5f9f84de31b795236321dfa6"
     },
     {
       "name": "golang.org/x/text",
-      "version": "v0.44.0",
-      "source": "https://proxy.golang.org/golang.org/x/text/@v/v0.44.0.zip",
+      "version": "v0.45.0",
+      "source": "https://proxy.golang.org/golang.org/x/text/@v/v0.45.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "golang.org/x/text@v0.44.0/LICENSE",
+          "upstream_path": "golang.org/x/text@v0.45.0/LICENSE",
           "file": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad.txt",
           "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad"
         }
       ],
-      "archive_sha256": "e51c60a7d121a493048b1638023983ce183bd5d70df1db495423ce1415663202"
+      "archive_sha256": "548fc71c2caac7220b40ec9df5dd11f66f75879f9e27e674804825fb008521a0"
     },
     {
       "name": "golang.org/x/time",
@@ -2132,69 +2127,69 @@
     },
     {
       "name": "google.golang.org/api",
-      "version": "v0.298.0",
-      "source": "https://proxy.golang.org/google.golang.org/api/@v/v0.298.0.zip",
+      "version": "v0.318.0",
+      "source": "https://proxy.golang.org/google.golang.org/api/@v/v0.318.0.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "google.golang.org/api@v0.298.0/LICENSE",
+          "upstream_path": "google.golang.org/api@v0.318.0/LICENSE",
           "file": "110244b02140866ee37d17fa7449436a377ec3b85a481fbb208f4c87964382de.txt",
           "sha256": "110244b02140866ee37d17fa7449436a377ec3b85a481fbb208f4c87964382de"
         },
         {
-          "upstream_path": "google.golang.org/api@v0.298.0/internal/third_party/uritemplates/LICENSE",
+          "upstream_path": "google.golang.org/api@v0.318.0/internal/third_party/uritemplates/LICENSE",
           "file": "fc0a2f71df4e8f047902da53d1f85301be43e0f360fc167057a2d04658ed2ba9.txt",
           "sha256": "fc0a2f71df4e8f047902da53d1f85301be43e0f360fc167057a2d04658ed2ba9"
         }
       ],
-      "archive_sha256": "37fa740ee5362a8598d26c87724676aeb6f840b39fdc4066baf41f96386a21ff"
+      "archive_sha256": "45601d895f9de93dbf98674ede9ae0837e608c9433c22038740842638b6cac49"
     },
     {
       "name": "google.golang.org/genproto/googleapis/api",
-      "version": "v0.0.0-20260921155816-b14227669459",
-      "source": "https://proxy.golang.org/google.golang.org/genproto/googleapis/api/@v/v0.0.0-20260921155816-b14227669459.zip",
+      "version": "v0.0.0-20261123191846-1e707ab9fbc2",
+      "source": "https://proxy.golang.org/google.golang.org/genproto/googleapis/api/@v/v0.0.0-20261123191846-1e707ab9fbc2.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "google.golang.org/genproto/googleapis/api@v0.0.0-20260921155816-b14227669459/LICENSE",
+          "upstream_path": "google.golang.org/genproto/googleapis/api@v0.0.0-20261123191846-1e707ab9fbc2/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "a2bb776714ea0fff366ed99f29f812d1bf5c7d99c20569aad532417b94ccede6"
+      "archive_sha256": "35293dd6f8533ea87f280d73d06d0eb73f297ca5ec0029ca154cf18f08ca38ef"
     },
     {
       "name": "google.golang.org/genproto/googleapis/rpc",
-      "version": "v0.0.0-20260921155816-b14227669459",
-      "source": "https://proxy.golang.org/google.golang.org/genproto/googleapis/rpc/@v/v0.0.0-20260921155816-b14227669459.zip",
+      "version": "v0.0.0-20261202194610-22e8acf14972",
+      "source": "https://proxy.golang.org/google.golang.org/genproto/googleapis/rpc/@v/v0.0.0-20261202194610-22e8acf14972.zip",
       "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "google.golang.org/genproto/googleapis/rpc@v0.0.0-20260921155816-b14227669459/LICENSE",
+          "upstream_path": "google.golang.org/genproto/googleapis/rpc@v0.0.0-20261202194610-22e8acf14972/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         }
       ],
-      "archive_sha256": "d6f2a8edbc6bb73c7808414c4d8fa5c3a7b36578799e4944eebd45354627a940"
+      "archive_sha256": "dac587d06ce43bd403ec97de07f01bedfa85643223582958e204a03073159043"
     },
     {
       "name": "google.golang.org/grpc",
-      "version": "v1.83.2",
-      "source": "https://proxy.golang.org/google.golang.org/grpc/@v/v1.83.2.zip",
+      "version": "v1.86.0",
+      "source": "https://proxy.golang.org/google.golang.org/grpc/@v/v1.86.0.zip",
+      "status": "texts-collected",
       "notices": [
         {
-          "upstream_path": "google.golang.org/grpc@v1.83.2/LICENSE",
+          "upstream_path": "google.golang.org/grpc@v1.86.0/LICENSE",
           "file": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
         },
         {
-          "upstream_path": "google.golang.org/grpc@v1.83.2/NOTICE.txt",
+          "upstream_path": "google.golang.org/grpc@v1.86.0/NOTICE.txt",
           "file": "693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f.txt",
           "sha256": "693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f"
         }
       ],
-      "archive_sha256": "84292905a694e17862d15abc123a6f7f7efa9e1e3a77e80120982ff95b2605ea",
-      "status": "texts-collected"
+      "archive_sha256": "ba13c792751bd440cc9bef496a35a7097b7bee23af53d6234c897415964f31c8"
     },
     {
       "name": "google.golang.org/protobuf",

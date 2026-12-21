@@ -56,10 +56,13 @@ impl Database {
     }
     pub(crate) async fn register_upload(&self, target: &str, id: Uuid) -> Result<(), ApiError> {
         let mut tx = self.transaction().await?;
-        let occupied: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM files WHERE id=$1)")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let occupied: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM files WHERE id=$1)
+             OR EXISTS(SELECT 1 FROM events WHERE subject=$1::uuid::text AND kind='file.purged')",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
         if occupied {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -131,6 +134,33 @@ impl RequestTransaction {
             .await?;
         Ok(matches)
     }
+    /// Called after the INSERT, so a concurrent deletion of this ID has committed.
+    pub(crate) async fn retired_folder(&mut self, id: Uuid) -> Result<bool, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let retired = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE subject=$1::uuid::text AND kind='folder.purged')"
+        ).bind(id).fetch_one(self.connection()).await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(retired)
+    }
+
+    /// An FK cascade would also erase private reader marks invisible to the file owner.
+    /// Only called for authorized versions already locked FOR UPDATE.
+    pub(crate) async fn has_reader_marks(&mut self, versions: &[Uuid]) -> Result<bool, ApiError> {
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let marked =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reader_marks WHERE file_id=ANY($1))")
+                .bind(versions)
+                .fetch_one(self.connection())
+                .await?;
+        sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await?;
+        Ok(marked)
+    }
+
     /// Private ancestry validation after the caller has locked an authorized owner's mutation.
     pub(crate) async fn folder_tree(
         &mut self,

@@ -13,6 +13,23 @@ welche Dateien zugänglich sind. Es gibt keinen auswählbaren Arbeitsraum und ke
 Änderungen verlangen eine neue Bestandsaufnahme. Schreiben leitet sein Ziel aus
 konkretem Ordner/Original ab. Neue Root-Inhalte gehören zur persönlichen Ablage.
 
+Nach [endgültigem Löschen im Browser](files.md#dateien-endgültig-löschen)
+verlangt ein alter Cursor eine neue Bestandsaufnahme (HTTP 409). Für entfernte
+Versionen und Ordner bleiben Ereignisse mit der Kennung bestehen. Eine alte
+Uploadanfrage darf keine gelöschte Version wieder anlegen. Das ist kein
+Löschauftrag an den lokalen Dateimanager.
+
+Der Desktop prüft nach dem vollständigen Neuladen fehlende gebundene
+Versionen und Ordner per lesendem `POST /bridge/drive/changes`. Im JSON
+stehen `cursor`, `files` (Versions-IDs) und `folders` (Ordner-IDs), insgesamt
+höchstens 256 Kennungen je Anfrage. Die Antwort enthält den Cursor und nur
+bereits bestätigte Löschungen im persönlichen Konto bis zu diesem Stand.
+Erst nach vollständigem Nachweis aller fehlenden Einträge darf der Desktop
+die unveränderte Kopie in den lokalen Verlauf verschieben. Ein neuer Cursor
+oder ein fehlender Eintrag allein ist dafür kein Beleg. Bei fehlendem
+Nachweis, einem entfernten Stamm oder unsicherer Übertragung wird nichts
+verworfen. [Bedienung und ältere Clients](files.md#was-mit-verbundenen-ordnern-passiert).
+
 Die frühere Drive-Umstellung alter Bindungen (`/bridge/drive/migrations/*`) und
 die Mobile-Bestätigung alter Übertragungen (`/api/drive/uploads/{id}/review`,
 `/adopt`) sind entfernt (13.11.2026); Desktop und Mobile migrieren nichts mehr.

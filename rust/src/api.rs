@@ -2683,7 +2683,9 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/bridge/drive/changes",
-            get(crate::drive::changes).head(not_allowed),
+            get(crate::drive::changes)
+                .head(not_allowed)
+                .post(crate::drive::confirm_purges),
         )
         .route(
             "/api/drive/shares/{kind}/{identity}",
@@ -2792,6 +2794,10 @@ pub fn router(database: Database) -> Router {
         .route(
             "/api/files-storage",
             get(crate::drive_listing::storage).head(not_allowed),
+        )
+        .route(
+            "/api/drive/trash",
+            axum::routing::post(crate::drive_edit::trash::purge),
         )
         .route(
             "/api/drive/browse",

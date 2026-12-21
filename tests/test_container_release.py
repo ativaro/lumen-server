@@ -652,7 +652,7 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 'GET /bridge/drive/search','GET /bridge/drive/uploads/{key}','PATCH /api/file-folders/{identity}',
                 'PATCH /api/files/{identity}','PATCH /api/photos/albums/{identity}','PATCH /api/photos/discover/faces/{identity}',
                 'PATCH /api/photos/discover/people/{identity}','PATCH /api/photos/locked','PATCH /api/photos/locked/assets/{identity}',
-                'POST /api/drive/shares/{kind}/{identity}','POST /api/drive/uploads/{key}/finish','POST /api/drive/uploads/{request_id}',
+                'POST /api/drive/shares/{kind}/{identity}','POST /api/drive/trash','POST /api/drive/uploads/{key}/finish','POST /api/drive/uploads/{request_id}',
                 'POST /api/file-folders','POST /api/files','POST /api/files/{identity}/copy','POST /api/files/{identity}/restore',
                 'POST /api/files/{identity}/save','POST /api/photos/albums','POST /api/photos/comparisons',
                 'POST /api/photos/discover/analyze/{identity}','POST /api/photos/discover/people/{identity}/merge',
@@ -660,14 +660,14 @@ def test_native_routes_reach_gateway(tmp_path, group):
                 'POST /api/photos/locked/assets/{identity}/move-in','POST /api/photos/locked/assets/{identity}/move-out',
                 'POST /api/photos/organize','POST /api/photos/text/{task_id}/note','POST /api/photos/{identity}/prepare',
                 'POST /api/photos/{identity}/process','POST /api/photos/{identity}/text','POST /api/photos/{identity}/variants',
-                'POST /bridge/drive/documents/read','POST /bridge/drive/files/{identity}','POST /bridge/drive/folders',
+                'POST /bridge/drive/changes','POST /bridge/drive/documents/read','POST /bridge/drive/files/{identity}','POST /bridge/drive/folders',
                 'POST /bridge/drive/folders/{identity}','POST /bridge/drive/upload','POST /bridge/drive/uploads/{key}/finish',
                 'POST /bridge/drive/uploads/{request_id}','PUT /api/drive/uploads/{key}','PUT /api/files/{identity}/favorite',
                 'PUT /api/photos/albums/{identity}/items','PUT /api/photos/discover/faces/{identity}/visibility',
                 'PUT /api/photos/discover/photo/{identity}/categories','PUT /api/photos/locked/assets/{identity}',
                 'PUT /api/photos/locked/deposit','PUT /api/photos/settings','PUT /api/photos/{identity}/labels',
                 'PUT /bridge/drive/uploads/{key}']]
-        assert len(routes)==98
+        assert len(routes)==100
     # backups-admin: R22 native owner; the Python handlers are retired.
     elif group=='backups-admin':
         routes=[('GET','/api/backups/devices'),('GET','/api/backups/catalogue'),('GET','/api/backups/overview'),

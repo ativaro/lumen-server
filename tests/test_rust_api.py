@@ -148,9 +148,10 @@ def test_browse_queries_do_not_scan_foreign_libraries(rust_server, record_proper
         'folder_count': re.search(r'r#"(SELECT to_jsonb\(folder\).*?)"#', source, re.S).group(1).replace('$1', 'false'),
         'recent': re.search(r'r#"(SELECT to_jsonb\(page\).*?)"#', source, re.S).group(1) + 'f.updated DESC,f.id LIMIT 101 OFFSET $9) page',
     }
+    # Replace whole placeholders so $1 also works alongside $10 and $11.
+    literals = ('false', 'NULL', "'recent'", "'all'", "'%%'", 'false', "''", 'false', '0', 'false', 'ARRAY[]::uuid[]')
     for name, statement in statements.items():
-        for index, literal in enumerate(('false', 'NULL', "'recent'", "'all'", "'%%'", 'false', "''", 'false', '0'), 1):
-            statement = statement.replace(f'${index}', literal)
+        statement = re.sub(r'\$(\d+)', lambda m: literals[int(m[1])-1], statement)
         with connection(user['id']) as db:
             plan = db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+statement).fetchone()['QUERY PLAN'][0]
         record_property(name+'_plan', json.dumps(plan))

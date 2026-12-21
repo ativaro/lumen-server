@@ -18,12 +18,13 @@ import { sourceCapability, type SourceCapability } from "./context-source";
 import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
 import { Menu as FileMenu, menuBelow, type MenuTarget } from "./menu";
+import {ConfirmPurge, type PurgePreview, type PurgeTarget} from "./drive-trash";
 import "./files.css";
 
 const PDFWorkshop=lazy(()=>import("./pdf-workshop"));
 
-type FileRow = { can_write: boolean; shared_with_me?: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
-type Inventory = {items: FileRow[]; folders: FolderRow[]; next_offset: number | null; trash_count:number; matches: SearchHit[]};
+type FileRow = { can_purge?: boolean; can_write: boolean; shared_with_me?: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
+type Inventory = {can_empty:boolean; items: FileRow[]; folders: FolderRow[]; next_offset: number | null; trash_count:number; matches: SearchHit[]};
 type SearchHit = {id:string;matches:{snippet:string;open_url:string;location:Record<string,string|number>}[]};
 type Preparation = {enabled:boolean;states:{state:string;count:number;bytes:number}[];account_budget:number};
 type Activity = { kind: string; created: string };
@@ -60,6 +61,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const [hits,setHits]=useState<SearchHit[]>([]);
   const [query,setQuery]=useState(""),[offset,setOffset]=useState(0),[nextOffset,setNextOffset]=useState<number|null>(null);
   const loadSequence=useRef(0);
+  const [canEmpty,setCanEmpty]=useState(false);
+  const [purge,setPurge]=useState<{target:PurgeTarget; preview:PurgePreview}|null>(null);
   const [trashCount,setTrashCount]=useState<number|null>(null);
   const [preparation,setPreparation]=useState<Preparation|null>(null),[preparationError,setPreparationError]=useState("");
   const [q, setQ] = useState(""), [filter, setFilter] = useState("all"), [view, setView] = useState("list"), [sort, setSort] = useState("updated");
@@ -151,7 +154,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     return "/drive/browse?"+params;
   }
   function publish(profile: Profile, page: Inventory, stored: Stored, library: Photos) {
-    setTrashCount(page.trash_count);
+    setTrashCount(page.trash_count); setCanEmpty(page.can_empty);
     setPhotoLibraries(library.libraries); setPhotoMimes(library.supported_mimes); setAccount(profile);
     setFiles(page.items.filter(f=>!f.trashed)); setTrash(page.items.filter(f=>f.trashed)); setFolders(page.folders);
     setNextOffset(page.next_offset);setHits(page.matches);setUsage(stored);setLoaded(true);
@@ -250,6 +253,27 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   }
   async function edit(f: FileRow, changes: Partial<FileRow>) {
     return api<FileRow>("/files/" + f.id, { name: f.name, folder_id: f.folder_id, trashed: f.trashed, revision: f.revision, ...changes }, "PATCH");
+  }
+  function reviewPurge(target:PurgeTarget) {
+    setMenu(null); setInspectorOpen(false);
+    void run(async () => {
+      const preview = await api<PurgePreview>("/drive/trash",target);
+      setPurge({target,preview});
+    });
+  }
+  async function confirmPurge() {
+    if (!purge) return;
+    try {
+      const result = await api<{deleted:true}>("/drive/trash",{...purge.target,confirmation:purge.preview.confirmation});
+      if (!result.deleted) throw new Error(tr("Papierkorb geändert oder leer. Bitte erneut prüfen."));
+      setChecked([]); setInspectorOpen(false); setSelected(null); selectedRef.current=null;
+      setTrash([]); setCanEmpty(false);
+      setNotice(tr("Endgültig gelöscht. Speicher wird später freigegeben."));
+    } finally {
+      setPurge(null);
+      if (offset) setOffset(0);
+      else await load();
+    }
   }
   async function batchTrash() {
     const targets = selectionFiles.concat(trash).filter(f => checked.includes(f.id));
@@ -376,6 +400,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       {f.can_write && <><button role="menuitem" disabled={busy} onClick={() => show("rename", f)}><Pencil size={17}/>{tr("Umbenennen")}</button><button role="menuitem" disabled={busy} onClick={() => show("move", f)}><Folder size={17}/>{tr("Verschieben")}</button></>}
     </>}
     {f.can_write && <button role="menuitem" disabled={busy} onClick={() => run(async () => { await edit(f,{trashed:!f.trashed}); await load(); })}>{f.trashed ? <RotateCcw size={17}/> : <Trash2 size={17}/>}{tr(f.trashed ? "Wiederherstellen" : "In Papierkorb")}</button>}
+    {f.trashed && f.can_purge && <button role="menuitem" disabled={busy} onClick={()=>reviewPurge({files:[f.id]})}><Trash2 size={17}/>{tr("Endgültig löschen")}</button>}
     <hr/><button role="menuitem" onClick={() => properties(f,opener)}><Info size={17}/>{tr("Eigenschaften")}</button>
   </>;
   const inspectorContent = <>
@@ -388,6 +413,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
             <a href={url(selected)} aria-label={tr("Herunterladen")}><Download size={17}/></a>
             <button aria-label={tr("Aktionen für") + " " + selected.name} aria-haspopup="menu" disabled={busy} onClick={e => openMenu(selected,e.currentTarget)}><MoreHorizontal size={19}/></button>
           </div>
+          {selected.trashed && selected.can_purge && <button className="lf-delete" disabled={busy} onClick={()=>reviewPurge({files:[selected.id]})}><Trash2 size={16}/>{tr("Endgültig löschen")}</button>}
           <div className="lf-tabs">{[["details", "Details"], ["versions", "Versionen"], ["activity", "Aktivität"]].map(([id, name]) => <button key={id} aria-pressed={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>
           {detailsError && <p className="error" role="alert">{detailsError}</p>}
           {tab === "details" && <dl><dt>{tr("Speicherort")}</dt><dd>{folders.find(f => f.id === selected.folder_id)?.name ?? tr("Alle Dateien")}</dd><dt>{tr("Zugriff")}</dt><dd>{tr(selected.can_write ? "Du kannst bearbeiten" : "Du kannst ansehen")}</dd><dt>{tr("Typ")}</dt><dd>{selected.mime}</dd><dt>{tr("Erstellt")}</dt><dd>{date(selected.created)}</dd><dt>{tr("Geändert")}</dt><dd>{date(selected.updated)}</dd></dl>}
@@ -412,7 +438,9 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       </aside>
       <div className="lf-main" onDragOver={e => { if (writable && !busy) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (!writable || busy || scope === "trash" || scope === "sources") return; const entries = [...e.dataTransfer.items].map(item => item.webkitGetAsEntry?.()).filter(entry => !!entry); if (entries.some(entry => entry.isDirectory)) { void run(async () => uploadMany(await droppedTree(entries))); return; } if (e.dataTransfer.files.length !== 1) { setError(tr("Bitte jeweils eine Datei oder einen Ordner ablegen.")); return; } void run(() => receive(e.dataTransfer.files[0])); }}>
         <div className="lf-eyebrow">{tr("DEINE DATEIEN")}</div>
-        <div className="lf-title"><div>{currentFolder && <button className="lf-back" onClick={() => changeScope(currentFolder?.parent_id ?? "all")}><ArrowLeft size={13}/>{folders.find(f => f.id === currentFolder?.parent_id)?.name ?? tr("Alle Dateien")}</button>}<h1>{currentFolder ? folderPath(currentFolder) : title}</h1><p>{scope === "trash" ? tr("Wiederherstellen ist jederzeit möglich. Dateien werden hier nicht endgültig gelöscht.") : tr("Deine Dateien. Gemeinsam nutzbar. Unter deiner Kontrolle.")}</p></div>{currentFolder && <button aria-label={tr("Ordner teilen")} disabled={busy} onClick={()=>setShareTarget({kind:"folder",id:currentFolder.id,name:currentFolder.name})}><Share2 size={16}/></button>}{currentFolder && writable && <><button disabled={busy} onClick={() => show("edit-folder")} aria-label={tr("Ordner bearbeiten")}><Pencil size={16}/></button><button disabled={busy} aria-label={tr("Leeren Ordner in Papierkorb legen")} onClick={() => run(async () => { await api("/file-folders/" + currentFolder.id, {name:currentFolder.name, parent_id:currentFolder.parent_id, revision:currentFolder.revision, trashed:true}, "PATCH"); changeScope(currentFolder.parent_id ?? "all"); await load(); })}><Trash2 size={16}/></button></>}<button className="secondary" aria-label={tr("Aktualisieren")} disabled={busy} onClick={() => run(() => load())}><RefreshCw size={16}/></button></div>
+        <div className={scope==="trash"?"lf-title lf-trash-title":"lf-title"}><div>{currentFolder && <button className="lf-back" onClick={() => changeScope(currentFolder?.parent_id ?? "all")}><ArrowLeft size={13}/>{folders.find(f => f.id === currentFolder?.parent_id)?.name ?? tr("Alle Dateien")}</button>}<h1>{currentFolder ? folderPath(currentFolder) : title}</h1><p>{scope === "trash" ? tr("Wähle Dateien zum Wiederherstellen oder endgültigen Löschen aus.") : tr("Deine Dateien. Gemeinsam nutzbar. Unter deiner Kontrolle.")}</p></div>
+          {scope==="trash" && <button className="secondary" disabled={!loaded || busy || !canEmpty} onClick={()=>reviewPurge({all:true})}><Trash2 size={16}/>{tr("Papierkorb leeren")}</button>}
+          {currentFolder && <button aria-label={tr("Ordner teilen")} disabled={busy} onClick={()=>setShareTarget({kind:"folder",id:currentFolder.id,name:currentFolder.name})}><Share2 size={16}/></button>}{currentFolder && writable && <><button disabled={busy} onClick={() => show("edit-folder")} aria-label={tr("Ordner bearbeiten")}><Pencil size={16}/></button><button disabled={busy} aria-label={tr("Leeren Ordner in Papierkorb legen")} onClick={() => run(async () => { await api("/file-folders/" + currentFolder.id, {name:currentFolder.name, parent_id:currentFolder.parent_id, revision:currentFolder.revision, trashed:true}, "PATCH"); changeScope(currentFolder.parent_id ?? "all"); await load(); })}><Trash2 size={16}/></button></>}<button className="secondary" aria-label={tr("Aktualisieren")} disabled={busy} onClick={() => run(() => load())}><RefreshCw size={16}/></button></div>
         {currentFolder && <InChat closed kind="folder" id={currentFolder.id} title={currentFolder.name}/>}
         {error && !modal && <p className="error" role="alert">{error}</p>}{notice && <p className="lf-notice" role="status">{notice}</p>}
         {missingFolder && loaded && <p role="alert">{tr("Dieser Ordner ist nicht mehr verfügbar.")} <button onClick={() => changeScope("all")}>{tr("Alle Dateien")}</button></p>}
@@ -430,7 +458,9 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
           {q.trim()!==query&&<p role="status">{tr("Inhalte werden durchsucht …")}</p>}
           <div className="lf-sectiontitle"><h2>{tr("Dateien & Dokumente")}</h2><small>{rows.length} {tr("Elemente")}</small></div>
           <div className="lf-toolbar">{[["all", "Alle"], ["docs", "Dokumente"], ["images", "Bilder"]].map(([id, name]) => <button key={id} className={filter === id ? "active" : ""} onClick={() => {setOffset(0);setFilter(id);}}>{tr(name)}</button>)}<button disabled={busy || !rows.length} onClick={() => setChecked(rows.map(f => f.id))}>{tr("Diese Seite auswählen")}</button><select aria-label={tr("Dateien sortieren")} value={sort} onChange={e => {setOffset(0);setSort(e.target.value);}}><option value="updated">{tr("Zuletzt geändert")}</option><option value="name">{tr("Name")}</option><option value="size">{tr("Größe")}</option></select><button aria-label={tr("Listenansicht")} aria-pressed={view === "list"} onClick={() => setView("list")}><List size={17}/></button><button aria-label={tr("Kachelansicht")} aria-pressed={view === "grid"} onClick={() => setView("grid")}><LayoutGrid size={17}/></button></div>
-          {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button><button disabled={!checkedWritable || busy || scope === "trash"} onClick={() => show("move-many")}><Folder size={14}/> {tr("Verschieben")}</button>{scope!=="trash"&&<><button disabled={busy||!selectionFiles.filter(f=>checked.includes(f.id)).every(f=>f.mime==="application/pdf"||/\.pdf$/i.test(f.name))} onClick={e=>{toolOpener.current=e.currentTarget;setWorkshop(selectionFiles.filter(f=>checked.includes(f.id)));}}><FileText size={14}/>{tr("PDF-Werkstatt")}</button><button disabled={busy||!account?.can_create} onClick={e=>{toolOpener.current=e.currentTarget;setCopying(selectionFiles.filter(f=>checked.includes(f.id)));}}><Copy size={14}/>{tr("Kopieren")}</button><details><summary>{tr("Mit Lumen …")}</summary>{lumenFileActions.map(([label,instruction])=><button key={label} disabled={busy||checked.length>20} onClick={()=>void run(()=>discussSelection(tr(instruction)))}>{tr(label)}</button>)}</details></>}
+          {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button>{scope==="trash" ?
+              <button className="lf-delete" disabled={busy || !checked.every(id=>trash.some(f=>f.id===id && f.can_purge))} onClick={()=>reviewPurge({files:checked})}><Trash2 size={14}/>{tr("Endgültig löschen")}</button> :
+              <button disabled={!checkedWritable || busy} onClick={() => show("move-many")}><Folder size={14}/> {tr("Verschieben")}</button>}{scope!=="trash"&&<><button disabled={busy||!selectionFiles.filter(f=>checked.includes(f.id)).every(f=>f.mime==="application/pdf"||/\.pdf$/i.test(f.name))} onClick={e=>{toolOpener.current=e.currentTarget;setWorkshop(selectionFiles.filter(f=>checked.includes(f.id)));}}><FileText size={14}/>{tr("PDF-Werkstatt")}</button><button disabled={busy||!account?.can_create} onClick={e=>{toolOpener.current=e.currentTarget;setCopying(selectionFiles.filter(f=>checked.includes(f.id)));}}><Copy size={14}/>{tr("Kopieren")}</button><details><summary>{tr("Mit Lumen …")}</summary>{lumenFileActions.map(([label,instruction])=><button key={label} disabled={busy||checked.length>20} onClick={()=>void run(()=>discussSelection(tr(instruction)))}>{tr(label)}</button>)}</details></>}
             <button disabled={busy} onClick={() => setChecked([])}>{tr("Aufheben")}</button></div>}
           {loaded&&(offset>0||nextOffset!==null)&&<nav className="lf-pagination" aria-label={tr("Dateiseiten")}><button disabled={busy||offset===0} onClick={()=>{setOffset(Math.max(0,offset-100));setSelected(null);}}>{tr("Vorherige Seite")}</button><span>{tr("Seite")} {offset/100+1}</span><button disabled={busy||nextOffset===null} onClick={()=>{if(nextOffset!==null){setOffset(nextOffset);setSelected(null);}}}>{tr("Nächste Seite")}</button></nav>}
           {view === "list" && <div className="lf-tablehead"><span/><span>{tr("Name")}</span><span>{tr("Geändert")}</span><span>{tr("Größe")}</span><span/></div>}
@@ -442,7 +472,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
             <button className="lf-more" aria-label={tr("Aktionen für") + " " + f.name} aria-haspopup="menu" aria-expanded={menu?.id === f.id} disabled={busy} onClick={e => openMenu(f,e.currentTarget)}><MoreHorizontal size={19}/></button>
             {hits?.find(h=>h.id===f.id)?.matches.slice(0,1).map((m,i)=><a className="lf-hit-link" key={i} href={presentationLink(m.open_url)}>{tr("Fundstelle öffnen")}{m.location.page?" · "+tr("Seite")+" "+m.location.page:m.location.sheet?" · "+tr("Blatt")+" "+m.location.sheet:""}</a>)}
           </div>)}</div>
-          {!loaded ? <Loading label={tr("Dateien werden geladen …")}/> : !rows.length && !(scope === "shared" && children.length) && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : scope === "shared" ? "Noch keine Freigaben." : "Platz für deine Dateien")}</h3><p>{tr(scope === "shared" ? "Mit dir geteilte Dateien und Ordner erscheinen hier." : "Dateien hochladen oder hier ablegen.")}</p>{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
+          {!loaded ? <Loading label={tr("Dateien werden geladen …")}/> : !rows.length && !((scope === "shared" || scope === "trash") && children.length) && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : scope === "shared" ? "Noch keine Freigaben." : "Platz für deine Dateien")}</h3>{scope !== "trash" && <p>{tr(scope === "shared" ? "Mit dir geteilte Dateien und Ordner erscheinen hier." : "Dateien hochladen oder hier ablegen.")}</p>}{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
         </>}
       </div>
       {!compactInspector && <aside ref={inspector} tabIndex={-1} className="lf-inspector" aria-label={tr("Datei-Einblick")}>{inspectorContent}</aside>}
@@ -453,6 +483,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     {workshop&&<Suspense fallback={<p role="status">{tr("PDF-Werkstatt wird geladen …")}</p>}><PDFWorkshop files={files.filter(f=>f.mime==="application/pdf"||/\.pdf$/i.test(f.name))} initial={workshop} close={()=>{setWorkshop(null);restoreToolFocus();}} saved={()=>load()}/></Suspense>}
     {reuse&&<DriveReuse areas={account?.user.capabilities} file={reuse} close={()=>{setReuse(null);restoreToolFocus();}}/>}
     {shareTarget && <DriveShare key={shareTarget.kind+shareTarget.id} target={shareTarget} close={()=>setShareTarget(null)}/>}
+    {purge && <ConfirmPurge preview={purge.preview} all={"all" in purge.target} busy={busy}
+      cancel={()=>setPurge(null)} confirm={()=>void run(confirmPurge)}/>}
     <dialog ref={dialog} className="lf-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-label={tr(modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}>
       <form onSubmit={e => { e.preventDefault(); void run(async () => { if (modal === "folder") { if (!writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar.")); const f = await api<FolderRow>("/file-folders", { name: value, parent_id: parentChoice || null }); await load(); setScope(f.id); } else if (modal === "edit-folder" && currentFolder) { await api("/file-folders/"+currentFolder.id,{name:value,parent_id:parentChoice || null,revision:currentFolder.revision},"PATCH"); await load(); } else if (modal === "move-many") { await batchMove(); } else if (selected) { await edit(selected, modal === "move" ? { folder_id: value || null } : { name: value }); await load(); } setModal(""); }); }}>
         <div className="lf-dialogtitle"><h2>{tr(modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}</h2><button type="button" disabled={busy} aria-label={tr("Schließen")} onClick={() => setModal("")}><X size={18}/></button></div>

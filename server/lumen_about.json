@@ -102,6 +102,11 @@
   "news": [
     {
       "date": "2026-12-21",
+      "stage": "drive-papierkorb-20261221",
+      "text": "In Drive on the web, you can review and permanently delete selected files or empty your entire personal trash. Older desktop versions may stop syncing affected folders. This update also fixes security issues in the server, web interface, code browser and backup service and removes bundled npm and pip test files."
+    },
+    {
+      "date": "2026-12-21",
       "stage": "schreiben-20261221b",
       "text": "A change that finishes after you have closed the page now shows up in the server log like any other. A phone sign-in with your password that you cancel at the very last moment no longer leaves a half-registered device behind. Nothing else changes for you."
     },

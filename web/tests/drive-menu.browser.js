@@ -20,6 +20,10 @@ async page => {
   await page.route('**/api/**', async route => {
     const req=route.request(), u=new URL(req.url()), p=u.pathname, method=req.method();
     reads.push(p);
+    if(p==='/api/sync-preferences'){
+      assert(method==='GET'||(method==='PUT'&&req.headers()['x-lumen-csrf']==='drive-fixture'),'preferences use CSRF');
+      return route.fulfill({json:{enabled:false,revision:1,profile:{language:'de',appearance:'graphite'}}});
+    }
     if(p==='/api/context/capability') {
       const ref=req.postDataJSON();
       assert(method==='POST'&&req.headers()['x-lumen-csrf']==='drive-fixture','capability CSRF');
@@ -35,6 +39,12 @@ async page => {
     if (method !== 'GET') {
       assert(req.headers()['x-lumen-csrf']==='drive-fixture','CSRF retained');
       const body=req.postDataJSON(); writes.push({p,method,body});
+      if(p==='/api/drive/trash') {
+        assert(method==='POST' && (body.all===true || (body.files.length===1 && body.files[0]==='text-a')),'explicit trash scope');
+        const targets=files.filter(f=>f.trashed && (body.all || body.files.includes(f.id)));
+        if(body.confirmation) return route.fulfill({status:409,json:{detail:'Papierkorb geändert oder leer. Bitte erneut prüfen.'}});
+        return route.fulfill({json:{confirmation:'fixture',files:targets.map(f=>({id:f.id,name:f.name,versions:2})),folders:[],versions:2,shares:1}});
+      }
       const target=files.find(f=>p==='/api/files/'+f.id);
       if(target) {
         if(holdRename) await holdRename;
@@ -48,7 +58,7 @@ async page => {
     if(p==='/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
     if(p==='/api/me') return route.fulfill({json:{user:{id:'drive-fixture',name:'Synthetic Drive',email:'drive@test.invalid',csrf:'drive-fixture',admin:true},can_create:true}});
     if(p==='/api/chats/linked') return route.fulfill({json:{places:[],chats:[],names:{}}});
-    if(p==='/api/drive/browse') return route.fulfill({json:{items:files,folders,next_offset:null,matches:[]}});
+    if(p==='/api/drive/browse') return route.fulfill({json:{items:files.map(f=>({...f,can_purge:f.trashed&&f.can_write})),folders,next_offset:null,can_empty:files.some(f=>f.trashed),matches:[]}});
     if(p==='/api/files-storage') return route.fulfill({json:{used:2000,limit:100000,files:2000,application:0}});
     if(p==='/api/photos/settings') return route.fulfill({json:{supported_mimes:['image/jpeg','image/png','image/webp','image/heic','image/heif'],libraries:[{id:'photos',folder_id:'pictures',enabled:true,available:true,can_manage:true,revision:1}],can_create:true}});
     if(p.startsWith('/api/drive/shares/')) return route.fulfill({json:{owner:{id:'drive-fixture',name:'Synthetic Drive'},can_manage:true,revision:3,members:[],inherited:[]}});
@@ -159,6 +169,23 @@ async page => {
   await drive.getByRole('button',{name:/^Papierkorb/}).click(); await row('Workshopnotizen.md').waitFor();
   await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click();
   assert(await menu.getByRole('menuitem',{name:'Umbenennen',exact:true}).count()===0,'trash state has no rename');
+  await menu.getByRole('menuitem',{name:'Endgültig löschen',exact:true}).click();
+  const purge=page.locator('.lf-purge[open]');
+  await purge.waitFor();
+  assert((await purge.innerText()).includes('Workshopnotizen.md')&&(await purge.innerText()).includes('2 Versionen'),'file name and version count shown');
+  assert((await purge.innerText()).includes('Abgleich des betroffenen Ordners'),'desktop sync consequence visible before confirmation');
+  assert((await purge.innerText()).includes('lokalen Verlauf'),'desktop history visible before confirmation');
+  assert(await purge.getByRole('button',{name:'Abbrechen'}).evaluate(e=>e===document.activeElement),'cancel initially focused');
+  await page.keyboard.press('Escape'); await purge.waitFor({state:'detached'});
+  await drive.getByRole('button',{name:'Papierkorb leeren',exact:true}).click();
+  await purge.getByRole('button',{name:'Abbrechen'}).click();
+  const confirmations=()=>writes.filter(w=>w.p==='/api/drive/trash'&&w.body.confirmation);
+  assert(!confirmations().length,'Escape and cancel do not commit');
+  await drive.getByRole('button',{name:'Papierkorb leeren',exact:true}).click();
+  await purge.getByRole('button',{name:'Endgültig löschen',exact:true}).click();
+  await drive.getByRole('alert').getByText('Papierkorb geändert oder leer. Bitte erneut prüfen.',{exact:true}).waitFor();
+  assert(confirmations().length===1&&confirmations()[0].body.all===true,'no automatic retry after stale preview');
+  await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click();
   await menu.getByRole('menuitem',{name:'Wiederherstellen',exact:true}).click();
   await drive.getByRole('button',{name:'Meine Dateien',exact:true}).click(); await row('Workshopnotizen.md').waitFor();
   assert(!files.find(f=>f.id==='text-a').trashed,'reversible trash');

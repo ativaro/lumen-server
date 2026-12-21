@@ -530,9 +530,13 @@ mod tests {
     #[tokio::test]
     async fn endpoint_keeps_origin_and_transport_consent() {
         assert!(
-            endpoint("HTTPS://192.168.120.30/mcp", "https://192.168.120.30", false)
-                .await
-                .is_ok()
+            endpoint(
+                "HTTPS://192.168.120.30/mcp",
+                "https://192.168.120.30",
+                false
+            )
+            .await
+            .is_ok()
         );
         for (url, origin) in [
             ("http://192.168.120.30/mcp", "http://192.168.120.30"),

@@ -39,6 +39,63 @@ erhalten. Entzug, Papierkorb oder ein Verschieben aus dem freigegebenen Ordner
 beenden den daraus stammenden Zugriff. Desktop-Abgleich verwirft dabei veraltete
 Bestandscursor. Bereits heruntergeladene Kopien können nicht zurückgerufen werden.
 
+## Dateien endgültig löschen
+
+Öffne im Browser **Drive → Papierkorb**. Bis zur Bestätigung kannst du die
+Dateien wiederherstellen.
+
+- Für eine Datei wähle im Menü der Datei **Endgültig löschen**. Du findest
+  dieselbe Aktion im Datei-Einblick und nach Auswahl mehrerer Dateien.
+- **Papierkorb leeren** umfasst deinen gesamten persönlichen Papierkorb,
+  einschließlich der dortigen Ordner, auch bei einer Suche oder auf weiteren
+  Seiten. Projekte, Fotobibliotheken und fremde Inhalte bleiben erhalten.
+- Prüfe Namen, Anzahl der Versionen und betroffene direkte Freigaben. Erst
+  **Endgültig löschen** entfernt alle aufgeführten Versionen unwiderruflich
+  aus Drive. Mit **Abbrechen**, dem Schließknopf oder Escape bleibt alles bestehen.
+
+Bei Änderungen am bestätigten Bestand prüfst du die Liste erneut. Ein noch
+benötigter Eintrag, etwa eine Datei mit Lesemarkierungen, kann die gesamte
+Aktion blockieren. Wähle dann die übrigen Dateien einzeln aus. Direkte
+Freigaben gelöschter Einträge entfallen. Die Rechte an verbleibenden
+übergeordneten Ordnern ändern sich dadurch nicht.
+
+Der Server bereinigt ungenutzte Daten später. Andere Verweise auf dasselbe
+Speicherobjekt können die Speicherfreigabe verhindern. Lokale Kopien und
+Sicherungen werden durch diese Aktion nicht gelöscht.
+
+### Was mit verbundenen Ordnern passiert
+
+Ab Lumen Desktop 1.2.0-270 kann der Abgleich eine dauerhafte Löschung
+im eigenen Konto bestätigen. Eine unveränderte Kopie verschiebt er nach
+`.lumen-drive/history` im verbundenen Ordner. Lokal bearbeitete oder
+verschobene Dateien bleiben erhalten. Andere Dateien werden weiter abgeglichen.
+
+Öffne in Lumen Files **Synchronisierte Ordner → Mehr → Konflikte lösen**.
+**Als neue Datei hochladen** erstellt eine neue Datei ohne die früheren
+direkten Freigaben. Die Rechte des Zielordners gelten. **In Verlauf verschieben**
+bewahrt die lokale Fassung im Verlauf. Bestätige nur die gewünschte Aktion
+und starte den Abgleich. Bei zwischenzeitlichen Änderungen prüfst du erneut.
+
+Gibt es das Ziel nicht mehr oder ist der Name belegt, sichere die lokale
+Fassung vor einer Entscheidung. Verschiebe sie bei Bedarf bewusst an ein
+gültiges Ziel mit freiem Namen. Ein entfernter Teilordner wird nicht
+automatisch neu angelegt. Fehlt der verbundene Stammordner selbst, wähle
+nach der Sicherung eine neue Verbindung.
+
+### Wenn der Desktop-Abgleich anhält
+
+Bei älteren Desktop-Versionen kann nach dem endgültigen Löschen der
+Abgleich des betroffenen Ordners mit „Unvollständiger Drive-Bestand“
+anhalten. Dann bleiben auch weitere Änderungen aus diesem Ordner aus.
+Prüfe und sichere zuerst den lokalen Ordner samt Verlauf und noch nicht
+übertragenen Änderungen. Aktualisiere zuerst Lumen Desktop und starte den Abgleich erneut.
+Lass den alten Ordner stehen. Wenn der Abgleich weiter anhält und der
+Serverordner noch besteht, kannst du die bisherige Zuordnung lösen
+und ihn mit einem **neuen, leeren** lokalen Ordner verbinden.
+Vergleiche anschließend beide Ordner und übernimm nur die Änderungen,
+die du behalten möchtest. Das erneute Verbinden des gefüllten alten
+Ordners kann gelöschte Dateien wieder hochladen.
+
 ## Bestehende Funktionen
 
 Upload und Drag-and-drop, Suche, Liste/Raster, Mehrfachauswahl, Favoriten,

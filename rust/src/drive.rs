@@ -58,6 +58,18 @@ pub(crate) async fn browse(
     if offset < 0 {
         return Err(invalid());
     }
+    let trash_owner = crate::file_upload::Owner(request.session.id, None);
+    let personal_trash = scope == "trash" && matches!(request.session.device, Device::Browser);
+    let protected = if personal_trash {
+        crate::drive_edit::trash::protected_folders(&mut request, &trash_owner).await?
+    } else {
+        Vec::new()
+    };
+    let can_empty = personal_trash && sqlx::query_scalar::<_,bool>(
+        "SELECT EXISTS(SELECT 1 FROM files WHERE data_owner=$1::text::lumen_data_owner AND trashed
+           AND current AND purpose='user' AND (folder_id IS NULL OR NOT folder_id=ANY($2)))
+         OR EXISTS(SELECT 1 FROM file_folders WHERE data_owner=$1::text::lumen_data_owner AND trashed AND NOT id=ANY($2))"
+    ).bind(trash_owner.sql()).bind(&protected).fetch_one(request.connection()).await?;
     let hide_photos = matches!(request.session.device, Device::Mobile(_))
         && !request.session.capabilities.iter().any(|c| c == "photos");
     let pattern = format!(
@@ -72,6 +84,8 @@ pub(crate) async fn browse(
         r#"SELECT to_jsonb(page) FROM (
         SELECT f.id,f.family,f.name,f.mime,f.size,f.created,f.updated,
         f.version,f.revision,f.current,f.folder_id,f.trashed,
+        ($10 AND f.trashed AND (f.data_owner).user_id=lumen_uid() AND (f.data_owner).project_id IS NULL
+          AND (f.folder_id IS NULL OR NOT f.folder_id=ANY($11))) AS can_purge,
         (coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false)
          OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
         (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
@@ -102,6 +116,8 @@ pub(crate) async fn browse(
         .bind(query)
         .bind(hide_photos)
         .bind(offset)
+        .bind(personal_trash)
+        .bind(&protected)
         .fetch_all(request.connection())
         .await?;
     let next = if rows.len() > 100 {
@@ -145,7 +161,7 @@ pub(crate) async fn browse(
     Ok((
         [("cache-control", "no-store")],
         Json(
-            json!({"items":items,"folders":folders.into_iter().map(|v|v.0).collect::<Vec<_>>(),"trash_count":trash,"next_offset":next,"matches":matches}),
+            json!({"items":items,"folders":folders.into_iter().map(|v|v.0).collect::<Vec<_>>(),"trash_count":trash,"can_empty":can_empty,"next_offset":next,"matches":matches}),
         ),
     ))
 }
@@ -208,18 +224,10 @@ pub(crate) async fn bridge_inventory(
     inventory(request, &uri, false).await.map(Json)
 }
 
-pub(crate) async fn changes(
-    State(database): State<Database>,
-    uri: Uri,
-    headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
-    let mut tx = database.begin_device(&headers, "drive").await?;
-    let Query(params) =
-        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
-    let cursor = params
-        .get("cursor")
-        .filter(|v| v.chars().count() <= 150)
-        .ok_or_else(invalid)?;
+async fn change_position(
+    tx: &mut RequestTransaction,
+    cursor: &str,
+) -> Result<(String, i64, i64), ApiError> {
     let reset = || {
         ApiError(
             StatusCode::CONFLICT,
@@ -236,7 +244,7 @@ pub(crate) async fn changes(
         .ok()
         .filter(|n| *n >= 0)
         .ok_or_else(reset)?;
-    let stamp = account_stamp(&mut tx).await?;
+    let stamp = account_stamp(tx).await?;
     if stamp != parts[1] {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -249,6 +257,73 @@ pub(crate) async fn changes(
     if after > high {
         return Err(reset());
     }
+    Ok((stamp, after, high))
+}
+
+// An absent row is not proof of a deletion. The desktop must already know
+// the exact version or folder, and may only confirm its own private events.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Missing {
+    cursor: String,
+    files: Vec<Uuid>,
+    folders: Vec<Uuid>,
+}
+
+pub(crate) async fn confirm_purges(
+    State(database): State<Database>,
+    headers: HeaderMap,
+    Json(mut query): Json<Missing>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    let mut tx = database.begin_device(&headers, "drive").await?;
+    let count = query.files.len() + query.folders.len();
+    if !(1..=256).contains(&count) || query.cursor.len() > 150 {
+        return Err(invalid());
+    }
+    for ids in [&mut query.files, &mut query.folders] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
+    if query.files.len() + query.folders.len() != count {
+        return Err(invalid());
+    }
+    let (_, at, _) = change_position(&mut tx, &query.cursor).await?;
+    let mut result = json!({"cursor":query.cursor});
+    for (key, kind, ids) in [
+        ("files", "file.purged", query.files),
+        ("folders", "folder.purged", query.folders),
+    ] {
+        let requested = ids.iter().map(Uuid::to_string).collect::<Vec<_>>();
+        let confirmed: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT subject FROM events
+             WHERE subject=ANY($1) AND kind=$2 AND id<=$3
+             AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL
+             ORDER BY subject",
+        )
+        .bind(requested)
+        .bind(kind)
+        .bind(at)
+        .fetch_all(tx.connection())
+        .await?;
+        result[key] = json!(confirmed);
+    }
+    tx.commit().await?;
+    Ok(([("cache-control", "no-store")], Json(result)))
+}
+
+pub(crate) async fn changes(
+    State(database): State<Database>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let mut tx = database.begin_device(&headers, "drive").await?;
+    let Query(params) =
+        Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
+    let cursor = params
+        .get("cursor")
+        .filter(|v| v.chars().count() <= 150)
+        .ok_or_else(invalid)?;
+    let (stamp, after, high) = change_position(&mut tx, cursor).await?;
     let events =
         sqlx::query("SELECT id,kind,payload FROM events WHERE id>$1 ORDER BY id LIMIT 201")
             .bind(after)
@@ -409,6 +484,17 @@ async fn account_stamp(request: &mut RequestTransaction) -> Result<String, ApiEr
     }
     let mut capabilities = request.session.capabilities.clone();
     capabilities.sort();
+    // Purged rows cannot be reconstructed by the delta reader. Invalidate even
+    // a cursor more than one event page behind, without changing the wire format.
+    let epoch: Option<i64> = sqlx::query_scalar(
+        "SELECT max(id) FROM events WHERE subject=lumen_uid()::text AND kind='drive.purged'
+         AND (data_owner).user_id=lumen_uid() AND (data_owner).project_id IS NULL",
+    )
+    .fetch_one(request.connection())
+    .await?;
+    if let Some(epoch) = epoch {
+        values.push(json!(["drive.purged", epoch]));
+    }
     let value = json!([
         request.session.id.to_string(),
         values,
