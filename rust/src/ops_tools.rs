@@ -179,8 +179,20 @@ async fn diagnose(call: &mut ToolCall, app: &str) -> Result<Value, ApiError> {
 
 async fn devices(call: &mut ToolCall) -> Result<Value, ApiError> {
     let user = call.request.session.id;
+    // Her desktops without the right to their system state too: Lumen may use them all the same, and this list is where a
+    // run learns whether one is there.
+    let mut own: Vec<(Uuid, String)> = crate::mcp_desktop::desktops(&mut call.request)
+        .await?
+        .into_iter()
+        .collect();
+    own.sort_by(|a, b| a.1.cmp(&b.1));
     let conn = call.request.registry().await?;
     let mut rows = crate::device_management::managed_of(conn, user).await?;
+    for (id, name) in own {
+        if !rows.iter().any(|row| row["id"] == id.to_string()) {
+            rows.push(json!({"id":id,"name":name,"owned":true,"operations":[]}));
+        }
+    }
     if let Some(device) = caller(call) {
         if !capable(call, "device_control") {
             rows.retain(|row| row["id"] == device.to_string());

@@ -96,7 +96,7 @@ fn parse(raw: &str) -> Result<reqwest::Url, ApiError> {
     Ok(url)
 }
 
-async fn resolve(url: &reqwest::Url) -> Result<SocketAddr, ApiError> {
+pub(crate) async fn resolve(url: &reqwest::Url) -> Result<SocketAddr, ApiError> {
     let host = url
         .host_str()
         .ok_or_else(unavailable)?

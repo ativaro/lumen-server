@@ -1,134 +1,158 @@
-# Dienstzugänge — Vertrag und Bedienung
+# Service access — contract and usage
 
-Dies ist delegierter Serverzugriff, kein persönlicher Browser-Passworttresor.
-Der Betreiber des Hosts kann serverseitig entschlüsselbare Dienstzugänge erreichen.
-Die UI muss das bei der Freigabe klar benennen. Eigene eingeschränkte Diensttoken
-verwenden. Niemals KDBX-Masterpasswörter oder Desktop-Tresore automatisch übernehmen.
+This is delegated server access, not a personal browser password vault.
+The operator of the host can reach service access that is decryptable on the server side.
+The UI must name this clearly at the approval. Use your own restricted service tokens.
+Never take over KDBX master passwords or desktop vaults automatically.
 
-Grenzen: Browser → authentifizierte API; verschlüsselte Datenbank → Broker;
-MCP/Modell → erlaubte Operationsreferenz; Broker → ein ausdrücklich zugelassenes
-HTTPS-Ziel. Benutzer- und interne Speicherzuordnung sind Teil des verschlüsselten Inhalts;
-daraus entsteht keine globale Workspace-Auswahl.
-Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
+Boundaries: browser → authenticated API; encrypted database → broker;
+MCP/model → permitted operation reference; broker → one explicitly admitted
+HTTPS target. User and internal storage assignment are part of the encrypted content;
+no global workspace choice arises from it.
+No secret field in the reading API/MCP schema and no request bodies in logs.
 
-- Dienstursprünge werden unter Einstellungen → Dienstzugänge von einem Administrator freigegeben; alternativ am Host mit `LUMEN_SERVICE_ORIGINS`.
-  In derselben Liste stehen die SSH-Ziele der App [Infrastruktur](infrastructure.md) als `ssh://adresse:port`; für sie gelten dieselben Adressregeln, sie geben keinen Dienstzugang frei.
-  Requests akzeptieren nur HTTPS, keine URL-Zugangsdaten/Proxies/Cookies. Weiterleitungen folgt nur ein
-  lesender Aufruf (GET/HEAD), höchstens drei und jede an denselben Ursprung (Schema, Host, Port).
-  DNS wird pro Request geprüft; Loopback, Link-local, Multicast und nicht
-  spezifizierte Ziele sind gesperrt. Verbindung geht an die geprüfte Adresse,
-  TLS prüft weiterhin den ursprünglichen Hostnamen.
-- Jede Operation hat einen festen HTTP-Pfad und Methode; keine freie URL oder
-  frei vom Modell gesetzte Auth-Header. Generische Bearer-/API-Key-/ID+Secret-
-  Header, kein BookStack-Sonderfall. Antworten auf 1 MiB und 15 Sekunden Lesezeit begrenzt; ein ändernder
-  Aufruf nimmt nur JSON an. Antwortet ein lesender Aufruf nicht mit JSON (etwa mit einer Start- oder
-  Anmeldeseite) oder mit einer Weiterleitung, der er nicht folgt, kommt sie als `{"page":{…}}` zurück:
-  Medientyp, Kopfzeilen `Server`/`Location`, Titel, Generator und der Anfang des sichtbaren Texts ohne
-  Skripte, als fremde Daten; eine längere Seite endet nach 1 MiB (`cut`). Bekannte
-  Zugangswerte einschließlich verbreiteter Kodierungen werden vor Rückgabe geschwärzt.
-  Das ist keine allgemeine Erkennung beliebiger Geheimnisse in fremden Inhalten;
-  erlaube nur vertrauenswürdige, dafür geeignete Dienstendpunkte.
-- Standard: nach API-Neustart gesperrt; Freigabe im RAM für 15 Minuten.
-  Dauerhafter Always-on-Zugriff ist ein ausdrücklicher, verschlüsselt gespeicherter
-  Opt-in pro Dienst. Widerruf und Versionswechsel werden vor jedem Request geprüft.
-- GET darf nach Dienstfreigabe lesen. Änderungen erzeugen eine unveränderliche
-  Vorschau; jede einzelne erlaubst du im Browser. Höchstens eine Ausführung;
-  unklare Transportabbrüche werden als unklar markiert und niemals automatisch
-  erneut gesendet. Keine Erfolgsmeldung allein aufgrund eines gestarteten Requests.
-- Geräte erhalten eine eigene, standardmäßig ausgeschaltete Fähigkeit
-  „Dienstzugänge“. Bestehende Verbindungen bekommen sie nicht automatisch.
+- Service origins are approved by an administrator under Settings → Service access; alternatively on the host with `LUMEN_SERVICE_ORIGINS`.
+  The same list holds the SSH targets of the [Infrastructure](infrastructure.md) app as `ssh://address:port`; the same address rules apply to them, they approve no service access.
+  Requests accept only HTTPS, no URL credentials/proxies/cookies. Only a
+  reading call (GET/HEAD) follows redirects, at most three and each to the same origin (scheme, host, port).
+  DNS is checked per request; loopback, link-local, multicast and unspecified
+  targets are blocked. The connection goes to the checked address,
+  TLS still checks the original host name.
+- Every operation has a fixed HTTP path and method; no free URL or
+  auth headers set freely by the model. Generic Bearer/API key/ID+Secret
+  headers, no BookStack special case. Responses limited to 1 MiB and 15 seconds of read time; a changing
+  call accepts only JSON. If a reading call does not answer with JSON (for example with a start or
+  sign-in page) or with a redirect that it does not follow, it comes back as `{"page":{…}}`:
+  media type, headers `Server`/`Location`, title, generator and the beginning of the visible text without
+  scripts, as foreign data; a longer page ends after 1 MiB (`cut`). Known
+  access values including common encodings are blacked out before return.
+  This is no general detection of arbitrary secrets in foreign content;
+  allow only trustworthy service endpoints suitable for this.
+- Default: locked after API restart; approval in RAM for 15 minutes.
+  Permanent always-on access is an explicit, encrypted stored
+  opt-in per service. Revocation and version change are checked before every request.
+- GET may read after service approval. Changes create an immutable
+  preview; you permit each single one in the browser. At most one execution;
+  unclear transport aborts are marked as unclear and never automatically
+  sent again. No success message merely because a request was started.
+- Devices get their own capability “Service access”, switched off by default.
+  Existing connections do not get it automatically.
 
-Abnahmefälle vor Nutzung echter Token: fremder Benutzer/fremdes Projekt, geänderte
-Revision, Widerruf, Neustart/Unlock, konkurrierendes Erlauben, Redirect,
-DNS-Rebinding/Metadatenziel, ungültiges Zertifikat, Secret-Echo, Größenlimit und
-Transportabbruch. Tests verwenden nur synthetische Zugangswerte und lokale
-kontrollierte HTTPS-Fixtures.
+Acceptance cases before using real tokens: foreign user/foreign project, changed
+revision, revocation, restart/unlock, competing permission, redirect,
+DNS rebinding/metadata target, invalid certificate, secret echo, size limit and
+transport abort. Tests use only synthetic access values and local
+controlled HTTPS fixtures.
 
-## Bedienung und Grenzen
+## Change an access
 
-Einstellungen → Dienstzugänge → Dienst verbinden. Erst das genaue HTTPS-Ziel,
-dann Bearer, API-Key oder Token-ID/Secret und feste Operationen wählen. Ohne
-Always-on-Auswahl gilt die Freigabe 15 Minuten; nach API-Neustart ist sie gesperrt.
-Schreibanfragen erscheinen unter „Anfragen und Freigaben“ mit Ziel und Inhalt.
-HTTP 202 bedeutet nur „vom Dienst angenommen“, nicht den Abschluss der externen Arbeit.
-Geräte-MCP benötigt zusätzlich die neue Fähigkeit `services`; ältere Geräte
-bekommen sie nicht automatisch. `lumen_service_catalogue` und `lumen_service_call`
-enthalten keine Authentifizierungsargumente und können kein Schreiben erlauben. Über den Gerätezugang
-schaut niemand zu (jedes Programm auf dem Rechner kann ihn halten): `lumen_service_call` liest weiter, eine ändernde
-Operation fragt auch nicht mehr im Browser nach der Erlaubnis, sondern wird mit dem Weg zum Server verweigert
-([Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)).
+Settings → Service access → expand the access → “Change access”. In the infrastructure, “Change in service
+access” on the system leads directly there. An empty token field keeps the stored token; it
+and the text before it are never shown, “As before” leaves the send mode as it is. For another
+address, the token and a stored text before it must be entered again, and as long as a system of the infrastructure uses the access,
+the address cannot be changed. A change without a new token does not unlock a locked access.
 
-Der dedizierte Fernet-Schlüssel liegt mit Modus 0600 unter `/service-keys/key`
-im eigenen Compose-Volume. Die Engine-Sandbox erhält darauf keinen Dateizugriff.
-Das normale App-/Desktop-Backup-Volume enthält diesen Schlüssel nicht. Nur die
-operatorgeführte verschlüsselte **Gesamtsicherung** nimmt das Schlüsselvolume
-separat auf; es muss beim Totalverlust gemeinsam mit der Datenbank wiederhergestellt
-werden. Ohne den passenden Schlüssel werden gespeicherte Zugänge gesperrt statt
-mit einer falschen Zuordnung weiterzuarbeiten. Alte Recovery-Pakete vor dieser
-Funktion bleiben wiederherstellbar und enthalten noch keine Dienstzugänge.
+**Check before saving** (`check`). A changed key is tried with the first reading action and the
+retained certificate. If the service refuses it (401/403), does not answer or cannot be checked,
+the previous one stays stored until the person chooses “Save anyway”. A
+sign-in page or another status is saved and reported as not confirmed. Under emergency stop and
+with a locked system, nothing is sent.
 
-Geprüft: Besitzerbindung, Revision, Neustart, ausdrücklicher Always-on-Zugriff,
-Schlüsselverlust/-Restore, verschlüsselte Zuordnung, parallele Freigaben,
-Widerruf pro Gerät, echte TLS-Verifikation, Redirect-Abwehr, Secret-Echo,
-Antwortgröße und langsame Übertragung. Nur synthetische Testzugänge verwendet.
-Webformular/Schreibvorschau/HTTP-202-Anzeige auf Deutsch und Englisch bei
-390/768/1440 px geprüft. Backend-Validierungsfehler spiegeln keine Formulardaten.
+**What was permitted stays** (`keep`). With the same address, the same actions and the same permanent use,
+the access keeps its version: tasks and routines, waiting requests and the event input continue
+to apply. If one of these changes, a new version is created as before. Findings, tasks and permissions
+of the infrastructure are attached to the system and stay in any case.
 
-Die App [Infrastruktur](infrastructure.md) benutzt einen Dienstzugang für Systeme mit
-Web-Schnittstelle: Ihr Auftrag sendet über denselben Sender nur `GET` und `HEAD` mit Pfaden, die
-wörtlich in einer vom Besitzer freigegebenen Anleitung stehen, statt der festen Vorgänge des
-Dienstzugangs; nur mit „Auch nach Serverneustart automatisch nutzen dürfen“.
+## Usage and limits
 
-Web und freigegebenes Desktop-MCP können ausdrücklich gewählte Dienste an
-Serveraufträge übergeben. Routinen verwenden ausschließlich lesende Aktionen
-ihrer ausgewählten Dienstquellen. IMAP/SMTP/CalDAV sind eigene Protokolle und werden nicht als
-beliebige HTTP-Operationen ausgegeben. Der inzwischen vorhandene persönliche [Browser-Tresor](vault-web.md) und
-[delegierte Vault-MCP-Zugriffe](vault-mcp-sessions.md) haben eigene Freigabe- und
-Schlüsselverträge; sie werden nicht automatisch als gespeicherter Dienstzugang übernommen.
+Settings → Service access → Connect service. First the exact HTTPS target,
+then choose Bearer, a header of your own or token ID/secret and fixed operations. A header of your own
+has any name (except those that the request itself sets or that control the
+connection, for example `Host`, `Accept` or `Content-Length`) and, if you wish, a text that
+stands unchanged before the token, for example `Token ` or `…APIToken=USER!ID=`. It is
+part of the encrypted access and, like the token, is never returned. Without the
+always-on selection, the approval applies for 15 minutes; after an API restart it is locked.
+Write requests appear under “Service requests” with target and content.
+HTTP 202 only means “accepted by the service”, not the completion of the external work.
+Device MCP additionally needs the new capability `services`; older devices
+do not get it automatically. `lumen_service_catalogue` and `lumen_service_call`
+contain no authentication arguments and cannot permit writing. Nobody watches through the device access
+(every program on the computer can hold it): `lumen_service_call` continues to read, a changing
+operation no longer asks for permission in the browser either, but is refused with the path to the server
+([Lumen acts](acts.md#the-paired-mcp-access-outside-a-task-02122026)).
 
-## Aufträge und Routinen mit Diensten
+The dedicated Fernet key is stored with mode 0600 under `/service-keys/key`
+in its own Compose volume. The engine sandbox gets no file access to it.
+The normal app/desktop backup volume does not contain this key. Only the
+operator-run encrypted **full backup** includes the key volume
+separately; on a total loss it must be restored together with the database.
+Without the matching key, stored access is locked instead of
+continuing to work with a wrong assignment. Old recovery packages from before this
+function remain restorable and do not yet contain any service access.
 
-Ein Auftrag erhält höchstens fünf ausdrücklich ausgewählte Dienstreferenzen samt Revision. Nur
-Always-on-freigegebene Zugänge sind im Server-Lauf verwendbar. Ein solcher Auftrag ist ein gewöhnlicher
-Lauf ([Werkzeuge](assistant-tools.md)): Das Modell ruft Werkzeuge, darunter `lumen_service_read`
-(die Dienste mit ihren festen Operationen auflisten, eine lesende Operation ausführen) und
-`lumen_service_propose` (eine Änderung vorschlagen). Es erhält weder Schlüssel noch freie Netzwerk- oder
-Dateiwerkzeuge; jeder Aufruf geht an die feste Adresse des Zugangs. Höchstens sechs Dienstanfragen pro
-Auftrag. Ein geänderter oder widerrufener Zugang wird nicht mehr benutzt: Der Aufruf wird abgewiesen.
+Checked: owner binding, revision, restart, explicit always-on access,
+key loss/restore, encrypted assignment, parallel approvals,
+revocation per device, real TLS verification, redirect defense, secret echo,
+response size and slow transfer. Only synthetic test access used.
+Web form/write preview/HTTP 202 display checked in German and English at
+390/768/1440 px. Backend validation errors do not reflect form data.
 
-Eine Änderung steht als Anfrage unter „Anfragen und Freigaben“, bevor etwas gesendet wird, und der Lauf
-wartet auf die Person („Wartet auf Erlaubnis“; die Anfrage bleibt offen, bis sie entscheidet, und gilt nach
-sieben Tagen ohne Antwort als abgelehnt). Erst ihre Erlaubnis im Browser sendet sie, genau einmal; die Erlaubnis
-prüft zusätzlich Auftrag, Generation und Abbruch, Ausführungsergebnis und erneute Queue-Zustellung werden
-zusammen committet. Danach läuft der Lauf in derselben Sitzung weiter und erfährt, was die Person
-entschieden hat und was der Dienst antwortete. Eine Ablehnung sendet nichts, dieselbe Änderung wird im selben
-Auftrag nicht noch einmal vorgeschlagen, und unklar bleibt unklar: Nach einem Neustart löst nichts eine
-Wiederholung der externen Änderung aus.
+The [Infrastructure](infrastructure.md) app uses a service access for systems with
+a web interface: its task sends, through the same sender, only `GET` and `HEAD` with paths that
+appear literally in a guide approved by the owner, instead of the fixed operations of the
+service access; only with “Allow automatic use after server restart”.
 
-Ein Lauf ohne Zuschauer (Routine, Zeitplan, Ereignis; `tasks.watched`) liest nur. Die Änderung wird ihm
-nicht angeboten und nichts wird gesendet; er schlägt sie der Person in seiner Meldung vor. Hat er Privates
-der Person und Fremdes gelesen, ruft er auch keinen Dienst mehr auf (`acts::exposed`). Proaktive Dienste
-sind nicht automatisch für andere Aufgaben freigegeben. Wie jeder Lauf ohne Zuschauer spricht er mit
-`lumen_notification_send` proaktiv: Die Einstellung der Person und ihre Ruhezeit gelten.
+Web and approved desktop MCP can pass explicitly chosen services to
+server tasks. Routines use only reading actions of
+their selected service sources. IMAP/SMTP/CalDAV are their own protocols and are not
+presented as arbitrary HTTP operations. The now existing personal [browser vault](vault-web.md) and
+[delegated Vault MCP access](vault-mcp-sessions.md) have their own approval and
+key contracts; they are not automatically taken over as stored service access.
 
-Backend-Abnahme verwendet vorgeschriebene Modellantworten und echte PostgreSQL-Transaktionen
-(`tests/test_service_tools.py`, `tests/test_service_tasks.py`). Ein Lauf mit einem echten Modell über
-einen künstlichen Dienst steht für den nativen Weg noch aus; Modell und Anbieter bleiben eine Grenze, die
-die Werkzeugtests nicht aufheben.
+## Tasks and routines with services
 
-## Eigene Modellanbieter
+A task receives at most five explicitly selected service references including revision. Only
+access approved as always-on is usable in the server run. Such a task is an ordinary
+run ([Tools](assistant-tools.md)): the model calls tools, among them `lumen_service_read`
+(list the services with their fixed operations, execute a reading operation) and
+`lumen_service_propose` (propose a change). It receives neither keys nor free network or
+file tools; every call goes to the fixed address of the access. At most six service requests per
+task. A revoked access or one in a new version is no longer used: the call is
+refused (what produces a new version is described under “Change an access”).
 
-Unter Einstellungen → KI und Modelle → Erweitert können Administratoren eine eigene
-HTTPS-Anbieteradresse erlauben oder wieder sperren. Dafür wird ausschließlich der
-Origin übertragen, kein API-Schlüssel. Anbieter- und Dienstfreigaben sind getrennt;
-das Erlauben einer API macht sie nicht automatisch zum Modellanbieter. Sperren
-verhindert neue Engine-Anfragen und bricht laufende Anfragen beim nächsten
-Statusabruf ab. Bereits an den Anbieter gesendete Inhalte lassen sich nicht
-zurückholen. Hostseitig gesetzte `LUMEN_PROVIDER_ORIGINS` bleiben dort verwaltet.
-Beim Wechsel der Adresse leert das Formular neu eingegebene Zugangsdaten.
+A change is listed as a request under “Service requests” before anything is sent, and the run
+waits for the person (“Waiting for permission”; the request stays open until they decide, and counts as
+refused after seven days without an answer). Only their permission in the browser sends it, exactly once; the permission
+additionally checks task, generation and abort, and the execution result and renewed queue delivery are
+committed together. After that the run continues in the same session and learns what the person
+decided and what the service answered. A refusal sends nothing, the same change is not
+proposed again in the same task, and unclear stays unclear: after a restart nothing triggers a
+repetition of the external change.
 
-## Grenzen der Modellprüfung
+A run without a viewer (routine, schedule, event; `tasks.watched`) only reads. The change is not
+offered to it and nothing is sent; it proposes it to the person in its report. If it has read private things
+of the person and foreign things, it also calls no service anymore (`acts::exposed`). Proactive services
+are not automatically approved for other tasks. Like every run without a viewer, it speaks
+proactively with `lumen_notification_send`: the person's setting and their quiet time apply.
 
-Das Modell ist keine Garantie für korrekte Aufgabenerledigung. Dienstverlauf und gespeicherte Anfrage
-bleiben die prüfbare Quelle dafür, was tatsächlich ausgeführt wurde. Keine Behauptung, dass beliebige
-natürliche Aufträge mit jedem Anbieter zuverlässig funktionieren.
+Backend acceptance uses prescribed model answers and real PostgreSQL transactions
+(`tests/test_service_tools.py`, `tests/test_service_tasks.py`). A run with a real model over
+an artificial service is still pending for the native path; model and provider remain a boundary that
+the tool tests do not remove.
+
+## Your own model providers
+
+Under Settings → AI and models → Advanced, administrators can permit or block an own
+HTTPS provider address. Only the
+origin is transmitted for this, no API key. Provider and service approvals are separate;
+permitting an API does not automatically make it a model provider. Blocking
+prevents new engine requests and aborts running requests at the next
+status query. Content already sent to the provider cannot be
+fetched back. `LUMEN_PROVIDER_ORIGINS` set on the host side stay managed there.
+When the address changes, the form clears newly entered credentials.
+
+## Limits of model checking
+
+The model is no guarantee of correct task completion. The service history and the stored request
+remain the verifiable source for what was actually executed. No claim that arbitrary
+natural tasks work reliably with every provider.

@@ -203,6 +203,15 @@ def test_a_woken_turn_that_holds_a_change_waits_like_any_other_and_a_turn_follow
 
 def test_a_conversation_that_cannot_go_on_makes_her_yes_no_error(isolated_database, rust_server, people):
     anna, ben, _ = people
+    no_quiet(anna.client)
+
+    def over(run):
+        """This turn is over and the clock looks at what waits to tell her."""
+        ended(run)
+        with connection() as db:
+            db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE origin='lumen' AND ended IS NULL AND wake_conversation=%s", (run["conversation_id"],))
+        native_worker.routine_tick()
+
     # Dismissed.
     gone = others_words_read(anna, ben)
     holds(gone, "lumen_drive_create_folder", dict(name="Weg"))
@@ -217,10 +226,14 @@ def test_a_conversation_that_cannot_go_on_makes_her_yes_no_error(isolated_databa
     holds(busy, "lumen_drive_create_folder", dict(name="Spät"))
     step, = steps(anna, busy)
     ended(busy)
-    running_task(anna.account, conversation_id=busy["conversation_id"], parent_id=busy["id"], tools_enabled=True)
+    later = running_task(anna.account, conversation_id=busy["conversation_id"], parent_id=busy["id"], tools_enabled=True)
     assert decide(anna, step)["state"] == "done"
     assert len(turns(busy)) == 2
-    # The run waits for her message on the same card (`tool_approval`): her yes goes on with that run, no second turn begins.
+    # It is told once that turn is over.
+    over(later)
+    assert len(turns(busy)) == 3 and "done" in turns(busy)[-1]["prompt"]
+    # The run waits for her message on the same card (`tool_approval`): her yes goes on with that run, no second turn begins
+    # while it is not over.
     card = others_words_read(anna, ben)
     holds(card, "lumen_drive_create_folder", dict(name="Karte"))
     step, = steps(anna, card)
@@ -228,6 +241,8 @@ def test_a_conversation_that_cannot_go_on_makes_her_yes_no_error(isolated_databa
         db.execute("UPDATE tasks SET state='waiting_approval',lease_until=NULL WHERE id=%s", (card["id"],))
     assert decide(anna, step)["state"] == "done"
     assert len(turns(card)) == 1
+    over(card)
+    assert len(turns(card)) == 2
 
 
 def test_a_run_nobody_asked_for_wakes_no_conversation(isolated_database, rust_server, people):
@@ -254,6 +269,61 @@ def test_the_wake_of_her_yes_is_over_at_once_and_never_in_her_list(isolated_data
         rows = db.execute("SELECT id,origin,once,ended,wake_conversation FROM routines WHERE user_id=%s", (anna.id,)).fetchall()
     assert [(row["origin"], row["once"], row["wake_conversation"]) for row in rows] == [("lumen", True, run["conversation_id"])]
     assert rows[0]["ended"] is not None and ok(anna.client.get("/api/routines")) == []
+    # What is over is not called active („Diagnose“).
+    woken = ok(anna.client.get(f"/api/tasks/{turns(run)[-1]['id']}"))
+    assert (woken["routine_enabled"], woken["routine_ended"]) == (False, True)
+
+
+def stop(who, run):
+    return ok(who.client.post(f"/api/tasks/{run['id']}/cancel"))
+
+
+def wakes(run):
+    with connection() as db:
+        return db.execute("SELECT ended IS NOT NULL AS over FROM routines WHERE origin='lumen' AND wake_conversation=%s", (run["conversation_id"],)).fetchall()
+
+
+def test_stopping_the_answer_discards_the_wake_that_waited(isolated_database, rust_server, people):
+    anna, ben, _ = people
+    no_quiet(anna.client)
+    run = others_words_read(anna, ben)
+    holds(run, "lumen_notes_create", dict(title="Bleibt", body="x"))
+    step, = steps(anna, run)
+    ended(run)
+    # She has asked something else since, and that answer is still being written when she allows the step.
+    later = running_task(anna.account, conversation_id=run["conversation_id"], parent_id=run["id"], tools_enabled=True)
+    assert decide(anna, step)["state"] == "done"
+    assert wakes(run) == [dict(over=False)]
+    # It is due when she stops: discarded, the clock finds nothing to start.
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()-interval '1 second' WHERE origin='lumen' AND wake_conversation=%s", (run["conversation_id"],))
+    stop(anna, later)
+    assert wakes(run) == [dict(over=True)]
+    native_worker.routine_tick()
+    # Nothing is written by itself; the step she allowed stays made, and its card says so.
+    assert len(turns(run)) == 2 and notes(anna) == ["Bleibt"]
+    assert [row["state"] for row in steps(anna, run)] == ["done"]
+
+
+def test_a_card_allowed_after_stopping_never_writes_the_conversation_on(isolated_database, rust_server, people):
+    anna, ben, _ = people
+    # The stopped answer is the one that holds the card.
+    run = others_words_read(anna, ben)
+    holds(run, "lumen_notes_create", dict(title="Selbst", body="x"))
+    step, = steps(anna, run)
+    stop(anna, run)
+    # As before: a card of a stopped run makes nothing any more, and nothing wakes the conversation.
+    assert decide(anna, step)["state"] == "failed"
+    assert len(turns(run)) == 1 and notes(anna) == [] and wakes(run) == []
+    # A later answer of the same conversation is stopped while the card of an earlier one is still open.
+    run = others_words_read(anna, ben)
+    holds(run, "lumen_notes_create", dict(title="Danach", body="x"))
+    step, = steps(anna, run)
+    ended(run)
+    later = running_task(anna.account, conversation_id=run["conversation_id"], parent_id=run["id"], tools_enabled=True)
+    stop(anna, later)
+    assert decide(anna, step)["state"] == "done"
+    assert len(turns(run)) == 2 and wakes(run) == []
 
 
 def test_a_spent_budget_holds_the_turn_back_like_every_automatic_run_and_it_starts_when_there_is_room(isolated_database, rust_server, people):

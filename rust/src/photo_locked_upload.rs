@@ -1,6 +1,6 @@
 //! Ciphertext-only uploads share Drive's quota, immutable object store and committed GC journal.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     file_upload::{self, Owner},
 };
@@ -44,7 +44,7 @@ pub(crate) async fn upload(
     let mut tx = db
         .begin(&headers, &Method::PUT, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     if headers
@@ -159,7 +159,7 @@ async fn receive(
     let mut tx = db
         .begin(&headers, &Method::PUT, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let actor = tx.session.id;

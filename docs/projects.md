@@ -1,55 +1,53 @@
-# Lumen Projekte und Aufgaben
+# Lumen projects and tasks
 
-Ein Projekt fasst Quellen, Gespräche, Analysen und Aufgaben zusammen. Originale
-behalten ihre eigenen Zugriffsrechte; eine Projektmitgliedschaft gibt keine
-privaten Dateien, Gespräche oder Code-Werkzeuge frei.
+A project brings together sources, conversations, analyses and tasks. Originals
+keep their own access rights; project membership releases no private files,
+conversations or Code tools.
 
-Im Tab **Aufgaben** genügt ein Titel. Einträge lassen sich abhaken, mit einer
-mehrzeiligen Notiz und einem optionalen Fälligkeitsdatum ergänzen sowie in einen
-wiederherstellbaren Papierkorb verschieben. Die Desktop-Server-App verwendet
-dieselbe Oberfläche. Auf schmalen Bildschirmen öffnet die Liste eine eigene
-Detailansicht mit **Zur Liste**.
+In the **Tasks** tab, a title is enough. Entries can be checked off, given a
+multi-line note and an optional due date, and moved into a recoverable trash. The
+desktop server app uses the same interface. On narrow screens the list opens a
+detail view of its own with **Back to list**.
 
-**Erinnerungen** gelten persönlich. Der Zeitpunkt erzeugt eine Meldung in Lumen
-Notification; Handyhinweise sind je Erinnerung optional und verwenden die
-bestehenden Zustellungseinstellungen und die Ruhezeit. Lesen der Meldung erledigt
-keine Aufgabe. Abhaken oder Archivieren beendet die Erinnerung; Wiederöffnen
-reaktiviert sie nicht automatisch. Bei verlorenem Projektzugriff werden neue
-Titel und Inhalte nicht an ehemalige Mitglieder weitergegeben.
+**Reminders** are personal. The point in time creates a notification in Lumen
+Notification; phone notices are optional per reminder and use the existing
+delivery settings and the quiet time. Reading the notification completes no task.
+Checking off or archiving ends the reminder; reopening does not reactivate it
+automatically. When project access is lost, new titles and contents are not
+passed on to former members.
 
-**Code-Aktionen** sind optional: ein vorhandenes Werkzeug oder eine Automation
-in Lumen Code auswählen, die Vorschau prüfen und ausdrücklich starten. Die
-Verknüpfung startet nichts. Aufgabentext und Projektbezug dienen als Eingabe;
-die Code-Aktion behält ihre eigenen Quellen, Freigaben, Revisionen und
-Ausführungsbestätigungen. Ergebnis und Durchlaufstatus sind im Projekt sichtbar.
-Ein abgeschlossener Durchlauf verändert das menschliche Häkchen nicht.
+**Code actions** are optional: select an existing tool or an automation in Lumen
+Code, check the preview and start it explicitly. The link starts nothing. Task
+text and project reference serve as input; the Code action keeps its own sources,
+shares, revisions and execution confirmations. Result and run status are visible
+in the project. A completed run does not change the human checkmark.
 
-## Gemeinsamer Daten- und Werkzeugweg
+## Common data and tool path
 
-- `/api/project-collections/{project_id}/tasks` verwendet vorhandene manuelle
-  `project_items`; es gibt keine zweite Aufgabenhaltung. Schreiben verlangt
-  aktuelle Revision und Projektbearbeitungsrecht.
-- Migration148 ergänzt Code-Verweise sowie persönliche Erinnerungs- und
-  Durchlaufzuordnungen. RLS schützt diese Zuordnungen pro Person und aktuellem
-  Projektrecht. Gespeicherte Originale werden weder verschoben noch konvertiert.
-- Code startet über die bestehenden Transaktionen aus `code_library` und
-  `code_block_runs`. Desktop-Verbindungen müssen Projekte **und** Code freigeben;
-  eine entzogene Code-Freigabe blockiert keine gewöhnlichen Text-/Häkchenänderungen.
-- Native Lumen-Werkzeuge `lumen_project_task_*`, passende gepaarte MCP-Werkzeuge
-  und die eingebaute Fähigkeit `lumen-project-tasks` nutzen denselben API-Kern.
-  Im quellgebundenen Projektgespräch sind nur die passenden Lesewerkzeuge erlaubt.
-- `/api/projects/{project_id}/items` trägt Vorhaben und Aufgaben. Ein Eintrag führt
-  nichts aus und wiederholt sich nicht; was regelmäßig laufen soll, ist eine
-  gewöhnliche Routine mit Auftragstext. Das Projektmodell führt keine
-  Arbeitsräume ein.
+- `/api/project-collections/{project_id}/tasks` uses existing manual
+  `project_items`; there is no second store of tasks. Writing requires the current
+  revision and the right to edit the project.
+- Migration148 adds Code references as well as personal reminder and run
+  assignments. RLS protects these assignments per person and current project
+  right. Stored originals are neither moved nor converted.
+- Code starts through the existing transactions from `code_library` and
+  `code_block_runs`. Desktop connections have to share projects **and** Code;
+  a withdrawn Code share blocks no ordinary text or checkmark changes.
+- Native Lumen tools `lumen_project_task_*`, matching paired MCP tools and the
+  built-in capability `lumen-project-tasks` use the same API core.
+  In a source-bound project conversation, only the matching read tools are
+  allowed.
+- `/api/projects/{project_id}/items` carries undertakings and tasks. An entry
+  executes nothing and does not repeat; what should run regularly is an ordinary
+  routine with a task text. The project model introduces no workspaces.
 
-## Prüfungen
+## Checks
 
-`tests/test_project_checklist.py` prüft echte PostgreSQL-Speicherung, konkurrierende
-Revisionen, Leser/Fremdkonten, Desktop-App-Berechtigungen, Erinnerungslebenszyklus,
-Widerruf und vorhandene Code-Ausführung ohne automatische Erledigung.
-`web/tests/project-checklist.browser.js` prüft die reale Oberfläche mit
-synthetischen API-Antworten: Text/Leerzeilen, bewusster Start, Konflikterhalt,
-Papierkorb, vier Themes und Breiten320–1440. Vor Installation folgt ein eigener
-Staging-Durchlauf mit gewöhnlichen synthetischen Konten. Quellprüfung allein
-bestätigt weder APNs-Zustellung auf einem echten iPhone noch native Mobile-UI.
+`tests/test_project_checklist.py` checks real PostgreSQL storage, competing
+revisions, readers and other accounts, desktop app permissions, the reminder life
+cycle, revocation and existing Code execution without automatic completion.
+`web/tests/project-checklist.browser.js` checks the real interface with synthetic
+API responses: text and blank lines, deliberate start, keeping conflicts,
+trash, four themes and widths 320–1440. Before installation, a separate staging
+run with ordinary synthetic accounts follows. A source check alone confirms
+neither APNs delivery on a real iPhone nor native Mobile UI.

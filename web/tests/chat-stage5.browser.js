@@ -168,7 +168,7 @@ async page => {
     runs = [{ task: waitingTask, key: 'r3', message: null, created: at(22), state: 'completed', steps: null, waiting: 1, question: null, result: null }];
     await page.goto(origin + '/?app=chat&chat=' + chat);
     await page.getByRole('button', { name: 'Lumen öffnen' }).click();
-    await page.getByText('Wartet auf dein Ja im Browser oder am Handy').waitFor();
+    await page.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').waitFor();
     assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Erledigt'), 'no Erledigt while a step waits');
     one.waitingHint = true;
     runs = [];

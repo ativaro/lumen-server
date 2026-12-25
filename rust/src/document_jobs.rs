@@ -28,6 +28,8 @@ pub(crate) async fn prepare(
         offset as u64,
         None,
         source.resume.clone(),
+        // A job does not stand in line: a busy reader puts it back for later.
+        std::time::Duration::ZERO,
     )
     .await;
     let published = match result {

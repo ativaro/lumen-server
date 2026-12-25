@@ -1,80 +1,80 @@
-# Lumen Sicherungen
+# Lumen Backups
 
-Die Sicherungsansicht verwaltet die auf Lumen Server abgelegten, verschlüsselten
-Gerätesicherungen des angemeldeten Kontos. Eine Gesamtsicherung des Serverbetriebs
-ist ein anderer Vorgang: siehe [Server-Wiederherstellung](server-recovery.md).
+The backup view manages the encrypted device backups of the signed-in account that are
+stored on Lumen Server. A full backup of the server operation
+is a different process: see [server recovery](server-recovery.md).
 
-## Stände finden und wiederherstellen
+## Finding and restoring snapshots
 
-Monate, Gerätesuche, Markierungen, Prüfstatus und serverseitige Seitennavigation
-halten auch große Kataloge bedienbar. Die Details gehören immer zum ausgewählten
-sichtbaren Stand. Zeitangaben und Monatsgrenzen verwenden UTC; die Darstellung
-der Zahlen und Datumsnamen folgt der gewählten Lumen-Sprache.
+Months, device search, marks, check status and server-side page navigation
+keep even large catalogues usable. The details always belong to the selected
+visible snapshot. Times and month boundaries use UTC; the display
+of numbers and date names follows the chosen Lumen language.
 
-Das Quellgerät oder ein berechtigtes Wiederherstellungsgerät meldet den Katalog nach Sicherungen, Prüfungen und beim Öffnen der
-Standliste im lokalen Sicherungsbereich von Lumen System. Gemeldet werden ausschließlich Snapshot-ID, Zeitpunkt und,
-falls im Restic-Stand vorhanden, Datenmenge und Dateianzahl. Dateipfade, Inhalte,
-Tags, Hostnamen und Sicherungsschlüssel gehören nicht zum Katalog. Ältere Clients
-bleiben verwendbar; ohne Katalog zeigt die Ansicht die vorhandenen Gerätestände
-und erklärt, wie die Details mit einem aktualisierten Client gemeldet werden.
-Die Meldung hält fest, welches Gerät den Katalog geliefert hat.
-Ein Katalogausfall macht eine erfolgreiche verschlüsselte Sicherung nicht ungültig.
+The source device or an authorised restore device reports the catalogue after backups, checks and when the
+list of snapshots is opened in the local backup area of Lumen System. Only the snapshot ID, the time and,
+if present in the restic snapshot, the data size and file count are reported. File paths, contents,
+tags, host names and backup keys are not part of the catalogue. Older clients
+remain usable; without a catalogue, the view shows the existing device snapshots
+and explains how to report the details with an updated client.
+The report records which device supplied the catalogue.
+A catalogue failure does not make a successful encrypted backup invalid.
 
-Der Restore-Assistent führt durch Quelle, Zielgerät, Auswahlabsicht und Zugriff.
-Die eigentliche Inhaltsauswahl und Wiederherstellung erfolgen im lokalen
-Sicherungsbereich des Zielgeräts (heute Lumen System; ältere Clients nennen ihn
-Vault). Der persönliche Passworttresor ist davon getrennt. Für ein anderes Gerät bestätigt der Nutzer ausdrücklich
-eine einstündige, lesende Freigabe für die **gesamte Gerätesicherung**. Die Auswahl
-eines Stands in der Übersicht verengt diesen bestehenden Repository-Zugang nicht.
-Die Webansicht erhält keine Zugangstoken. Eine Freigabe erscheint nicht als
-abgeschlossener Restore; tatsächliche Abläufe werden vom ausführenden Gerät gemeldet.
-Die lokale Wiederherstellung legt einen neuen Unterordner an und überschreibt keine Originale.
-Eine mehr als 15 Minuten alte laufende Meldung erscheint als „Keine aktuelle
-Statusmeldung“, nicht als bestätigter Abbruch. Ein vollständiger Check über eine
-Wiederherstellungsfreigabe aktualisiert den Prüfzeitpunkt der geprüften Quelle.
+The restore assistant leads through source, target device, intended selection and access.
+The actual selection of content and the restore happen in the local
+backup area of the target device (today Lumen System; older clients call it
+Vault). The personal password vault is separate from this. For another device, the user explicitly confirms
+a one-hour, read-only grant for the **entire device backup**. Selecting
+a snapshot in the overview does not narrow this existing repository access.
+The web view receives no access tokens. A grant does not appear as a
+completed restore; actual runs are reported by the executing device.
+The local restore creates a new subfolder and overwrites no originals.
+A running report that is more than 15 minutes old appears as “No recent
+status report”, not as a confirmed abort. A full check through a
+restore grant updates the check time of the checked source.
 
-## Speicher, Markierungen und Aufbewahrung
+## Storage, marks and retention
 
-Objektspeicher werden über ihren Sicherungsobjektkatalog erfasst. Beim bisherigen
-Rest-Server werden Konfiguration und die fünf Blob-Arten über dessen REST-v2-API
-gezählt, ohne Daten zu entschlüsseln. Höchstens zwei solcher Erfassungen laufen pro
-API-Prozess; Listen und Gesamtdauer sind begrenzt. Bei nicht vollständig lesbaren
-Quellen zeigt die Oberfläche einen Teilstand oder einen Fehler, keinen erfundenen
-Nullverbrauch. Die Anzeige misst gespeicherte verschlüsselte Dateibytes, keine
-Dateisystem-Blockreserve. Das Limit gilt je Gerät, nicht als gemeinsamer Speicherpool.
+Object storage is recorded through its backup object catalogue. With the previous
+rest server, the configuration and the five blob types are counted through its REST v2 API
+without decrypting any data. At most two such scans run per
+API process; lists and total duration are limited. For sources that cannot be read
+completely, the interface shows a partial figure or an error, not an invented
+zero usage. The display measures stored encrypted file bytes, not the
+file system block reserve. The limit applies per device, not as a shared storage pool.
 
-Markierungen und eigene Namen bleiben beim erneuten Melden eines Stands erhalten.
-Die Aufräumvorschau berechnet tägliche, wöchentliche und monatliche Haltepunkte,
-behält wichtige Stände sowie den neuesten Stand und nennt die übrigen Kandidaten.
-Sie löscht nichts und aktiviert keinen automatischen Löschplan. Gemeinsam verwendete
-Blöcke verhindern eine verlässliche Freigabeprognose allein aus Snapshot-Größen.
-Der vorhandene Append-only-Schutz bleibt vollständig erhalten.
+Marks and your own names are kept when a snapshot is reported again.
+The clean-up preview calculates daily, weekly and monthly retention points,
+keeps important snapshots and the newest snapshot, and names the remaining candidates.
+It deletes nothing and activates no automatic deletion schedule. Blocks that are
+used in common prevent a reliable forecast of the space freed from snapshot sizes alone.
+The existing append-only protection stays fully in place.
 
-## Schnittstellen
+## Interfaces
 
-Alle Web-Schreibzugriffe verwenden die vorhandenen Sitzungs-, Origin- und
-CSRF-Prüfungen. Alle Lese- und Schreibabfragen beschränken sich auf das eigene Konto.
+All web write accesses use the existing session, origin and
+CSRF checks. All read and write requests are restricted to your own account.
 
-| Schnittstelle | Berechtigung und Verhalten |
+| Interface | Permission and behaviour |
 | --- | --- |
-| `POST /bridge/backup-catalogue` | Gekoppeltes Quellgerät mit `backup`; höchstens 500 Metadatensätze, keine fremden Felder |
-| `GET /api/backups/catalogue` | Eigene Stände, Filter und begrenzte Seiten; keine Tokens |
-| `GET /api/backups/overview` | Eigene Geräte, Monate, bekannte Speicherwerte und gemeldete Abläufe |
-| `GET /api/backups/{device}/usage` | Speichererfassung ausschließlich für ein eigenes Gerät |
-| `POST /api/backups/{device}/snapshots/{snapshot}/mark` | Markierung und Name eines eigenen Stands |
-| `GET /api/backups/{device}/retention-preview` | Reine Berechnung, keine Speicherung oder Löschung |
-| `POST /api/backups/{source}/recovery` | Bestehende einstündige Restore-Freigabe für ein eigenes Zielgerät |
-| `POST /bridge/backup-recovery/{grant}/catalogue` | Nur das Zielgerät einer gültigen Freigabe ergänzt den Katalog der verlorenen Quelle |
-| `POST /bridge/backup-recovery/{grant}/status` | Nur das berechtigte Zielgerät einer gültigen Freigabe meldet Check/Restore |
+| `POST /bridge/backup-catalogue` | Paired source device with `backup`; at most 500 metadata records, no foreign fields |
+| `GET /api/backups/catalogue` | Your own snapshots, filters and limited pages; no tokens |
+| `GET /api/backups/overview` | Your own devices, months, known storage values and reported runs |
+| `GET /api/backups/{device}/usage` | Storage scan only for a device of your own |
+| `POST /api/backups/{device}/snapshots/{snapshot}/mark` | Mark and name of one of your own snapshots |
+| `GET /api/backups/{device}/retention-preview` | Calculation only, no saving or deleting |
+| `POST /api/backups/{source}/recovery` | Existing one-hour restore grant for a target device of your own |
+| `POST /bridge/backup-recovery/{grant}/catalogue` | Only the target device of a valid grant adds to the catalogue of the lost source |
+| `POST /bridge/backup-recovery/{grant}/status` | Only the authorised target device of a valid grant reports check/restore |
 
-Migration 146 ergänzt Katalog und Ablaufverlauf additiv. Bestehende verschlüsselte
-Repositories, Gerätezuordnungen und Zugangsrechte werden nicht migriert.
+Migration 146 adds the catalogue and run history additively. Existing encrypted
+repositories, device assignments and access rights are not migrated.
 
-Das Restic-JSON und das REST-v2-Listenformat folgen der
-[Restic-Scripting-Dokumentation](https://restic.readthedocs.io/en/stable/075_scripting.html)
-und der [REST-Referenz](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend).
+The restic JSON and the REST v2 list format follow the
+[restic scripting documentation](https://restic.readthedocs.io/en/stable/075_scripting.html)
+and the [REST reference](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend).
 
-Vollständige Prüfungen erhalten vor dem eigentlichen Leselauf eine vom Server
-gesetzte Prüfgrenze. Nur bis dahin bekannte Stände bekommen nach Erfolg einen
-Prüfzeitpunkt; parallel neu gemeldete Stände bleiben ungeprüft. Alte Clients melden
-weiter den allgemeinen Gerätestatus, vergeben aber keine neuen Prüfzeitpunkte im Katalog.
+Full checks receive a check boundary set by the server before the actual read run.
+Only snapshots known up to then get a check time after success;
+snapshots reported in parallel stay unchecked. Old clients keep reporting
+the general device status but assign no new check times in the catalogue.

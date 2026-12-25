@@ -1,62 +1,62 @@
 # Lumen Halo branding
 
-## Tastenleiste und Symbole (25.10.2026, Quellstand)
+## Key bar and symbols (2026-10-25, source state)
 
-Die Server-Kopfzeile verwendet die freigegebene Tastenleiste: leicht erhöhte
-Tasten, eingedrückte aktive Zustände und einen per Tastatur bedienbaren
-App-Überlauf bei Platzmangel. Alle neun Haupt-Apps bleiben erreichbar.
-Code-Studio und native Navigation erhalten ihre vorhandenen Inhaltsaktionen.
+The Server header uses the approved key bar: slightly raised
+keys, pressed-in active states and an app overflow, operable by keyboard,
+when space is short. All nine main apps remain reachable.
+Code Studio and native navigation keep their existing content actions.
 
-In-App-Symbole bestehen aus Halo und Glyph, ohne Launcher-Kachel. Die Masken
-unter `web/public/app-icons/ui/` enthalten die ursprünglichen Glyphen aus
-`app-icons/web/`; `halo.svg` ist der gemeinsame Ring. `AppIcon` färbt beide
-über semantische Tokens aus `appearance.css`: dunkles Grün in Atelier,
-helles Mint in Graphit/Glas und Hellblau in Mitternacht. Dort stehen auch die
-Tokens für Tastenfläche, Einlass, Lichtkante und Schatten. Themes wechseln
-Symbol und Fläche gemeinsam, ohne zwischenzeitlich unlesbare Symbole.
-Der App-Katalog verwendet ausdrücklich `variant="app"` und behält die
-Launcher-Bilder. Das Homescreen-/Installationssymbol bleibt unverändert.
+In-app symbols consist of halo and glyph, without a launcher tile. The masks
+under `web/public/app-icons/ui/` contain the original glyphs from
+`app-icons/web/`; `halo.svg` is the shared ring. `AppIcon` colours both
+through semantic tokens from `appearance.css`: dark green in Atelier,
+light mint in Graphite/Glass and light blue in Midnight. The
+tokens for key surface, recess, light edge and shadow are there too. Themes change
+symbol and surface together, without symbols that are unreadable in between.
+The app catalogue explicitly uses `variant="app"` and keeps the
+launcher images. The home screen/installation symbol stays unchanged.
 
-Dies beschreibt die Implementierung; den tatsächlich installierten Stand
-belegen die jeweiligen Rollout-Receipts, nicht die historischen Angaben unten.
+This describes the implementation; the actually installed state
+is documented by the respective rollout receipts, not by the historical details below.
 
-## Halo fein für die Weboberfläche (12.10.2026)
+## Fine halo for the web interface (2026-10-12)
 
-Historischer Gestaltungs-/Releasebeleg vom 12.10.2026: gewählt war Variante B
-aus der externen Entwurfsablage `design/web-icons-20261012`. Die Weboberfläche verwendet
-23 transparente Funktions-SVGs und das flache Halo-Markenzeichen unter
-`web/public/app-icons/web/`. App-Karten: 40 px, im vollständigen Katalog 48 px;
-Kopfzeile: 28 px; Markenzeichen/Drive: 32 px. Matte, für Hell/Dunkel abgestimmte
-Farben ersetzen Leuchteffekt und dunkle Kachel. Die SVGs folgen über
-`prefers-color-scheme` dem vom einbettenden Element geerbten `color-scheme`.
-Der Server selbst behält seine vorhandenen Oberflächenfarben.
+Historical design/release record of 2026-10-12: variant B was chosen
+from the external draft store `design/web-icons-20261012`. The web interface uses
+23 transparent function SVGs and the flat halo brand mark under
+`web/public/app-icons/web/`. App cards: 40 px, in the full catalogue 48 px;
+header: 28 px; brand mark/Drive: 32 px. Matte colours tuned for light and dark
+replace the glow effect and dark tile. Through
+`prefers-color-scheme`, the SVGs follow the `color-scheme` inherited from the embedding element.
+The Server itself keeps its existing surface colours.
 
-Die gemeinsame `lumen-brand.css` ersetzt die dekorativen PNG-Darstellungen über
-CSS `content`. So verwenden auch bereits gebaute App-Bundles dieselbe SVG-Familie.
-Die zugänglichen Button-Namen bleiben erhalten. Native Mobile-/Desktop-Assets und
-das Apple-Touch-Icon bleiben unverändert. Das Browser-Favicon verwendet den
-flachen SVG-Halo. Der neue CSS-Link ist mit `halo-fine-1` versioniert.
+The shared `lumen-brand.css` replaces the decorative PNG renderings through
+CSS `content`. This way app bundles that are already built use the same SVG family too.
+The accessible button names are kept. Native mobile/desktop assets and
+the Apple touch icon stay unchanged. The browser favicon uses the
+flat SVG halo. The new CSS link is versioned with `halo-fine-1`.
 
-Release: exakt 26 statische Dateien (24 SVGs, Branding-CSS und Index-Links).
-Vorhandene JavaScript-/CSS-App-Bundles bleiben bytegleich. Typecheck/Webbuild,
-Chromium mit tatsächlicher Caddy-Sicherheitskonfiguration, App-Katalog/Drive,
-1440/390 px und beide SVG-Farbschemata geprüft. Rollback und Nachweise unter
-`.runtime/halo-fine-20261012/`; Talos-Quellstand unter
-`~/.local/state/lumen-cluster/releases/20261012-halo-fine/`.
+Release: exactly 26 static files (24 SVGs, branding CSS and index links).
+Existing JavaScript/CSS app bundles stay byte-identical. Typecheck/web build,
+Chromium with the actual Caddy security configuration, app catalogue/Drive,
+1440/390 px and both SVG colour schemes checked. Rollback and evidence under
+`.runtime/halo-fine-20261012/`; Talos source state in the private
+release records (`20261012-halo-fine`).
 
-Installiert: lokal `lumen-server-web-halo-fine:20261012`, Staging und Produktion
-`git.example.com/lumen/server-web@sha256:843845060d22736792730d1a4126f073be43e79f886209e65f74dd1d80ef2be8`.
-HTTPS, alle 24 SVG-Prüfsummen, unveränderte App-Bundles sowie API/Worker nach den
-Neustarts geprüft. Der Rückweg-Abgleich deckte ältere Manifestabweichungen auf:
-Storage-Gateway im Manifest auf sein bereits laufendes Image festgeschrieben;
-Migrations-Initcontainer auf das bereits laufende API-Image angeglichen. Vorher
-read-only nachgewiesen, dass auf beiden Datenbanken keine Migration aussteht.
-Recovery-Manifeste stimmen anschließend vollständig mit der Live-Konfiguration
-überein. Details und Rückweg lagen in der damaligen Entwicklungsablage
-`tasks/web-halo-fine.md` (kein Bestandteil dieses Quellarchivs). Die genannten
-Image-Digests belegen ausschließlich diese historische Auslieferung.
+Installed: locally `lumen-server-web-halo-fine:20261012`, staging and production
+`server-web@sha256:843845060d22736792730d1a4126f073be43e79f886209e65f74dd1d80ef2be8` from the private registry.
+HTTPS, all 24 SVG checksums, unchanged app bundles and API/worker checked after the
+restarts. The way-back comparison uncovered older manifest deviations:
+the storage gateway in the manifest was pinned to its already running image;
+the migration init container was aligned with the already running API image. Before that,
+it was proven read-only that no migration is pending on either database.
+The recovery manifests then match the live configuration completely.
+Details and way back were kept in the development store of that time,
+`tasks/web-halo-fine.md` (not part of this source archive). The named
+image digests document only that historical delivery.
 
-Die folgenden Abschnitte dokumentieren die frühere plastische Halo-Familie.
+The following sections document the earlier sculpted halo family.
 
 Server shares the approved Lumen Mobile Halo icon with Desktop. `web/public/lumen-halo.png` is the transparent header mark; `lumen-app.png` is the graphite app tile and `lumen-favicon.png` the browser icon. `lumen-brand.css` keeps the same mark in the Server header, loading view and Drive header, including theme overrides.
 
@@ -64,12 +64,12 @@ Source: approved mobile proposal 1, `lumen-mobile/Assets/AppIcon.png`. Transpare
 
 The 2026-10-11 local deployment overlays only these static assets and index links onto the installed web image, preserving its application bundles. Rollback image and original index/config are in `.runtime/halo-20261011-021253/`. New source builds include the same public assets and index links.
 
-## Halo-Funktionsfamilie (2026-10-11)
+## Halo function family (2026-10-11)
 
-23 aus den freigegebenen Übersichten exportierte Funktionsicons ergänzen das unveränderte Lumen-Hauptlogo. Rasterauflösung 256 px; Desktop-SVGs betten die identischen PNGs mit transparenten Kachelecken ein. Keine Vektororiginale. App-Karten verwenden 40 px (Desktop), 56/72 px (Server), Panel-Menüs 32 px. Sehr kleine 16-px-Icons zeigen vor allem den Halo; Funktionsnamen bleiben deshalb sichtbar.
+23 function icons exported from the approved overviews complement the unchanged Lumen main logo. Raster resolution 256 px; desktop SVGs embed the identical PNGs with transparent tile corners. No vector originals. App cards use 40 px (Desktop), 56/72 px (Server), panel menus 32 px. Very small 16 px icons mainly show the halo; function names therefore stay visible.
 
-Desktop: App-Übersicht, Search-Iconprovider ohne Einfärbung, Panel-Appmenü und Launcher. Installer und Arch-Paket kopieren die komplette Icon-Familie. Server: AppCatalog, Suche/Einstellungen/Notification in der Kopfzeile und Drive-Markierung. Symbole für allgemeine Aktionen bleiben unverändert.
+Desktop: app overview, search icon provider without tinting, panel app menu and launcher. Installer and Arch package copy the complete icon family. Server: AppCatalog, search/settings/notification in the header and Drive mark. Symbols for general actions stay unchanged.
 
-Geprüft: Qt-Rendering aller 23 Icons bei 16/24/32/48/64 px, Transparenz, Katalogauflösung, unveränderte Farben im Search-Provider, QML-Paneltests mit Tastaturbedienung und mehreren Breiten, Shell/Python-Syntax, Web-Typecheck/Build. Der Server-Quellstand wurde vor dem Eingriff über sämtliche gebauten Asset-Hashes mit der installierten Oberfläche abgeglichen.
+Checked: Qt rendering of all 23 icons at 16/24/32/48/64 px, transparency, catalogue resolution, unchanged colours in the search provider, QML panel tests with keyboard operation and several widths, shell/Python syntax, web typecheck/build. Before the change, the Server source state was compared with the installed interface across all built asset hashes.
 
-Lokale Installation der Familie: `.runtime/halo-family-20261011-185930/`; Rückweg über dortige `compose.override.yaml`, `previous-image.txt` und Desktop-Dateisicherung. Projekte verwenden das Projektmotiv, Routinen das Uhr-/Wiederholungsmotiv. Der öffentliche Server-App-Katalog lädt die zugehörigen Assets als dekorative Bilder mit unveränderten zugänglichen Schaltflächennamen.
+Local installation of the family: `.runtime/halo-family-20261011-185930/`; way back through the `compose.override.yaml` there, `previous-image.txt` and the backup of the desktop files. Projects use the project motif, routines the clock/repeat motif. The public Server app catalogue loads the corresponding assets as decorative images with unchanged accessible button names.

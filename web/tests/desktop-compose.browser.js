@@ -133,6 +133,7 @@ async page => {
   assert(await submit.isDisabled() && calls.filter(call => call.path === '/api/translate').length === 4,
     'Uncertain delivery generated another operation or retry');
   submitStatus = 200; readStatus = 403;
+  // The page asks before a reload while text stands in it, and not a moment after the field was emptied.
   await input.fill(''); await page.reload();
   await page.getByRole('heading', {name:'Lumen Compose', exact:true}).waitFor();
   await input.fill('Known ID subsequently revoked'); await submit.click();

@@ -6,6 +6,7 @@ directly in the database for the removed one.
 """
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ import pytest
 from database import connection
 from test_answer_notice import choose
 from test_auth import account
+from test_request_budget import round_trips
 
 CHATS = "/api/chats"
 
@@ -72,6 +74,20 @@ def group(owner, *members, name="Gartenhaus"):
     return ok(owner.client.post(CHATS, json=dict(name=name, icon="house", people=[m.id for m in members])))["id"]
 
 
+def reads(answer, text):
+    """Whether an answer says this text to a person. The whole text, never a number out of it: ids and times are random digits
+    and hold "4712" now and then (the third group of a UUID starts with 4, so one in 4096 does). And a text with an umlaut stands
+    as it is: json.dumps would write it as an escape and never find it."""
+    return text in json.dumps(answer, ensure_ascii=False)
+
+
+def test_random_digits_of_an_id_or_a_time_are_not_a_text_and_an_umlaut_is_found():
+    code = "Türcode 4712"
+    answer = dict(chats=[dict(id="a3e869b2-1957-4712-8030-038bc895a5ca", created="2026-12-21T10:48:52.471234+01:00", last=None)])
+    assert not reads(answer, code)
+    assert reads(dict(answer, last=dict(text=code)), code)
+
+
 def sees_nothing(who, chat, message):
     """No read, no write, not listed, and nothing of it left for them in the database either."""
     for response in (who.client.get(f"{CHATS}/{chat}"), send(who, chat, "darf ich?"),
@@ -79,10 +95,23 @@ def sees_nothing(who, chat, message):
                      who.client.post(f"{CHATS}/{chat}/members", json=dict(people=[who.id])),
                      who.client.patch(f"{CHATS}/{chat}", json=dict(name="Meins"))):
         assert response.status_code == 404, response.text
-    assert chat not in listed(who) and message not in json.dumps(ok(who.client.get(CHATS)))
+    assert chat not in listed(who) and not reads(ok(who.client.get(CHATS)), message)
     with connection(who.id) as db:
         for table, column in (("chats", "id"), ("chat_members", "chat_id"), ("chat_messages", "chat_id")):
             assert db.execute(f"SELECT count(*) AS n FROM {table} WHERE {column}=%s", (chat,)).fetchone()["n"] == 0
+
+
+def test_a_message_costs_the_database_the_same_however_many_are_told(people):
+    """Everybody in the chat is told in one statement: the write holds the chat's lock, and seventy may write at once."""
+    anna, ben, cleo = people
+    cost = []
+    for members in ((ben,), (ben, cleo)):
+        chat = group(anna, *members)
+        ok(send(anna, chat, "eins"))
+        answer = send(anna, chat, "zwei")
+        ok(answer)
+        cost.append(round_trips(answer))
+    assert cost[0] == cost[1], cost
 
 
 def test_two_accounts_write_each_other_and_a_third_sees_nothing(people):
@@ -459,8 +488,8 @@ def test_a_new_message_is_a_mitteilung_without_its_words_unless_muted(people):
     ok(mute(cleo, chat, False))
     ok(send(anna, chat, "Für alle"))
     [other] = mitteilungen(cleo)
-    # Without a choice of her own it stays in Lumen and does not go to a phone.
-    assert not other["push_pending"] and not other["resolved"]
+    # Without a choice of her own it goes to the phone, as a message of a chat of two does.
+    assert other["push_pending"] and not other["resolved"]
     ok(anna.client.delete(f"{CHATS}/{chat}/members/{cleo.id}"))
     assert mitteilungen(cleo)[0]["resolved"] and mute(cleo, chat).status_code == 404
 
@@ -737,7 +766,7 @@ def test_anyone_in_the_chat_pins_a_message_for_everyone_who_can_read_it(people):
 
     # A newcomer reads from joining on: no old pin, and none to set on what came before.
     ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
-    assert pins(cleo, chat) == [] and "4712" not in json.dumps(show(cleo, chat))
+    assert pins(cleo, chat) == [] and not reads(show(cleo, chat), "Türcode 4712")
     assert pin(cleo, chat, code).status_code == 404 and pin(cleo, chat, code, on=False).status_code == 404
     added = next(m["id"] for m in show(anna, chat)["messages"] if m["note"] == "added")
     assert pin(anna, chat, added).status_code == 404 and pin(anna, chat, str(uuid.uuid4())).status_code == 404
@@ -760,7 +789,7 @@ def test_anyone_in_the_chat_pins_a_message_for_everyone_who_can_read_it(people):
 
     ok(anna.client.delete(f"{CHATS}/{chat}/members/{ben.id}"))
     assert pin(ben, chat, code, on=False).status_code == 404
-    sees_nothing(ben, chat, "4712")
+    sees_nothing(ben, chat, "Türcode 4712")
     assert pins(anna, chat) == [(code, "Türcode 4712")], "a pin stays when who set it is gone"
 
     # A message that is only a file is named by it.
@@ -789,7 +818,7 @@ def test_chat_means_people_and_nothing_else():
     assert [(path.name, word) for path in sources for word in old if word in path.read_text()] == []
 
 
-def test_without_a_choice_a_message_to_the_person_goes_to_the_phone_and_other_chatter_does_not(people):
+def test_without_a_choice_every_chat_message_goes_to_the_phone_in_a_group_too(people):
     anna, ben, cleo = people
     direct = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
     room = group(anna, ben, cleo)
@@ -811,7 +840,7 @@ def test_without_a_choice_a_message_to_the_person_goes_to_the_phone_and_other_ch
     ok(send(anna, room, "An alle"))
     ok(send(anna, room, "@Ben bitte"))
     at_once, quiet = (True, "immediate"), (False, "inbox")
-    assert pushed() == {(direct, False): at_once, (room, False): quiet, (room, True): at_once}
+    assert pushed() == {(direct, False): at_once, (room, False): at_once, (room, True): at_once}
     # Every notice names its message, also one that names nobody.
     with connection() as db:
         for row in db.execute("SELECT origin FROM notifications WHERE user_id=%s AND origin->>'kind'='chat'", (ben.id,)):
@@ -819,7 +848,7 @@ def test_without_a_choice_a_message_to_the_person_goes_to_the_phone_and_other_ch
 
     # Saving something else reschedules what waits: the default holds for it, and no choice is written down.
     settings(modes=dict(reminder="immediate"))
-    assert pushed() == {(direct, False): at_once, (room, False): quiet, (room, True): at_once}
+    assert pushed() == {(direct, False): at_once, (room, False): at_once, (room, True): at_once}
     with connection() as db:
         stored = db.execute("SELECT delivery FROM notification_preferences WHERE user_id=%s", (ben.id,)).fetchone()
     assert stored["delivery"]["modes"] == {"reminder": "immediate"}
@@ -852,3 +881,13 @@ def test_a_pinned_chat_stands_on_top_of_her_list_alone_and_more_signs_react(peop
     assert {row["sign"] for row in show(ben, newer)["reactions"]} == {"😂", "🎉", "💪", "😄"}
     assert anna.client.post(f"{CHATS}/{newer}/messages/{message}/reactions",
                             json=dict(sign="💩", on=True)).status_code == 422
+
+
+def test_seventy_people_write_at_the_same_moment_and_nobody_is_turned_away():
+    crowd = [person(f"Person {n}") for n in range(70)]
+    chat = group(*crowd)
+    with ThreadPoolExecutor(len(crowd)) as pool:
+        sent = list(pool.map(lambda who: send(who, chat, "Hallo"), crowd))
+    assert [answer.status_code for answer in sent] == [200] * len(crowd), {a.text for a in sent if a.status_code != 200}
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM chat_messages WHERE chat_id=%s AND body='Hallo'", (chat,)).fetchone()["n"] == len(crowd)

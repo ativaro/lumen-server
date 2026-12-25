@@ -17,7 +17,8 @@ from database import connection
 from test_auth import account
 from test_inbox import setup
 from test_projects import collection
-from test_tool_rights import notes, routine_task
+from test_rust_api import rust_server as rust_server  # noqa: F401
+from test_tool_rights import autonomous, levels, notes, routine_task
 
 AREAS = ["mail", "calendar", "tasks", "notes", "files", "household"]
 
@@ -139,6 +140,12 @@ def test_the_history_names_what_a_step_pointed_at_as_it_was_called_then():
     rename("Neubau")
     assert names(waiting) == {project["id"]: "Haus am See"}
     assert names(before) == {project["id"]: "Neubau"}
+
+
+def waits_for_provider(run):
+    """The run gave up its place: the model provider takes no request for now (`taskexec_later::postpone`)."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL WHERE id=%s", (run["id"],))
 
 
 def held(client, user, name, arguments):
@@ -506,3 +513,110 @@ def test_a_stored_step_of_a_kind_that_is_gone_breaks_nothing_and_no_other_step()
     assert taken.status_code == 200 and taken.json()["state"] == "done" and notes(user, "Heute") == 1
     declined = client.post(f"/api/acts/{waiting['note']}/decision", json=dict(allow=False))
     assert declined.status_code == 200 and declined.json()["state"] == "declined"
+
+
+def test_the_clock_closes_a_backlog_of_old_notices_in_portions_and_leaves_what_still_waits():
+    """One pass closes at most a thousand: a large first pass after an update stays inside the database's time."""
+    client, user = account()
+    waiting = held(client, user, "lumen_notes_create", dict(title="Wartet", body="x"))
+    # What the tests before left to close is closed first: the portions below are these.
+    native_worker.step("requests")
+    with connection() as db:
+        db.execute("""WITH made AS (INSERT INTO acts(id,user_id,kind,area,title,why,step,asked,state,expires)
+                          SELECT gen_random_uuid(),user_id,kind,area,title,why,step,asked,'proposed',now()-interval '1 day'
+                          FROM acts, generate_series(1,1200) WHERE id=%(act)s RETURNING id)
+                      INSERT INTO notifications(user_id,data_owner,title,kind,source_key)
+                      SELECT n.user_id,n.data_owner,n.title,'decision','act:'||made.id
+                      FROM made JOIN notifications n ON n.source_key='act:'||%(act)s""", dict(act=waiting))
+
+    def unresolved():
+        with connection() as db:
+            return db.execute("SELECT count(*) n FROM notifications WHERE user_id=%s AND kind='decision' AND NOT resolved AND starts_with(source_key,'act:')", (user["id"],)).fetchone()["n"]
+
+    native_worker.step("requests")
+    assert unresolved() == 201
+    native_worker.step("requests")
+    assert unresolved() == 1 and notice(user, waiting)["resolved"] is False
+
+
+def test_a_step_that_ran_out_is_expired_in_the_tool_history_too():
+    client, user = account()
+    note = held(client, user, "lumen_notes_create", dict(title="Lange her", body="x"))
+    with connection() as db:
+        task = db.execute("UPDATE acts SET expires=now()-interval '1 minute' WHERE id=%s RETURNING task_id", (note,)).fetchone()["task_id"]
+        # A card that asked without a step of its own (a message to a chat) ran out the same way.
+        db.execute("""INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,confirmation,decision_state,decision_generation,decision_expires)
+                      SELECT gen_random_uuid(),task_id,data_owner,actor_id,'lumen_chat_send','{}','completed','{}','expired',1,now()
+                      FROM assistant_tool_calls WHERE id=%s""", (note,))
+    rows = client.get(f"/api/tasks/{task}/tools").json()
+    assert [row["step"] for row in rows] == ["expired", "expired"], rows
+
+
+def step_state(identity):
+    with connection() as db:
+        return db.execute("SELECT state FROM acts WHERE id=%s", (identity,)).fetchone()["state"]
+
+
+def test_a_yes_that_cannot_take_the_lock_of_the_step_leaves_it_waiting():
+    """The step never ran, so it must not say it is being made: the clock would call it unclear."""
+    client, user = account()
+    note = held(client, user, "lumen_notes_create", dict(title="Gesperrt", body="x"))
+    with connection() as holder:
+        holder.execute("SELECT pg_advisory_lock(hashtextextended('act:'||%s,0))", (str(note),))
+        assert client.post(f"/api/acts/{note}/decision", json=dict(allow=True)).status_code != 200
+        assert step_state(note) == "proposed"
+        holder.execute("SELECT pg_advisory_unlock_all()")
+    assert client.post(f"/api/acts/{note}/decision", json=dict(allow=True)).json()["state"] == "done"
+
+
+def test_a_step_is_stored_as_being_made_or_taken_back_only_under_its_lock(isolated_database):
+    client, user = account()
+    note = held(client, user, "lumen_notes_create", dict(title="Erst erlaubt", body="x"))
+    with connection() as db:
+        db.execute("""CREATE FUNCTION unlocked_step() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                          IF pg_try_advisory_xact_lock(hashtextextended('act:'||NEW.id,0)) THEN RAISE 'stored without its lock'; END IF;
+                          RETURN NEW; END $$""")
+        db.execute("CREATE TRIGGER unlocked BEFORE INSERT OR UPDATE OF state ON acts FOR EACH ROW WHEN (NEW.state IN ('executing','undoing')) EXECUTE FUNCTION unlocked_step()")
+    # Her yes, her way back, and a change made at once because she allowed the area „ohne Rückfrage“.
+    assert client.post(f"/api/acts/{note}/decision", json=dict(allow=True)).json()["state"] == "done"
+    assert client.post(f"/api/acts/{note}/undo").json()["state"] == "undone"
+    levels(client, notes="unasked")
+    autonomous(client, True)
+    made = tool_dispatch.invoke(routine_task(client, user), "lumen_notes_create", dict(title="Sofort", body="x"))
+    assert notes(user, "Sofort") == 1, made
+
+
+def test_the_same_change_asked_again_after_the_first_ran_out_waits_anew():
+    client, user = account()
+    task = routine_task(client, user)
+    change = lambda: tool_dispatch.invoke(task, "lumen_notes_create", dict(title="Nochmal", body="x"))["act"]  # noqa: E731
+    first = change()
+    assert change() == first
+    with connection() as db:
+        db.execute("UPDATE acts SET expires=now()-interval '1 minute' WHERE id=%s", (first,))
+    again = change()
+    assert again != first and step_state(again) == "proposed"
+
+
+def test_her_yes_while_a_run_waits_for_the_provider_makes_each_step_once(monkeypatch, tmp_path, rust_server):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    with connection(user["id"]) as db:
+        message = uuid5(db.execute("SELECT id FROM mail_accounts WHERE id=%s", (cfg["id"],)).fetchone()["id"], "INBOX:1:7")
+        db.execute("INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite) VALUES(%s,%s,%s,'INBOX',1,7,%s,false)",
+                   (message, user["id"], cfg["id"], Jsonb({"subject": "Zählertausch", "sender": "verwaltung@example.test", "labels": []})))
+    # Begun by a program in her name: a new folder is held like every other change.
+    run = routine_task(owner, user, asked=True)
+    revision = owner.get(f"/api/inbox/messages/{message}/reference").json()["reference_revision"]
+    held_steps = [tool_dispatch.invoke(run, name, arguments)["act"] for name, arguments in (
+        ("lumen_notes_create", dict(title="Beim Warten", body="x")),
+        ("lumen_inbox_organize", dict(message_id=str(message), changes=dict(revision=revision, labels=["Haus"]))),
+        ("lumen_drive_create_folder", dict(name="Belege")))]
+    waits_for_provider(run)
+    for act in held_steps:
+        done = owner.post(f"/api/acts/{act}/decision", json=dict(allow=True))
+        assert done.status_code == 200 and done.json()["state"] == "done", done.text
+        assert owner.post(f"/api/acts/{act}/decision", json=dict(allow=True)).status_code == 409
+    assert notes(user, "Beim Warten") == 1
+    assert owner.get(f"/api/inbox/messages/{message}/reference").json()["labels"] == ["Haus"]
+    with connection(user["id"]) as db:
+        assert [r["name"] for r in db.execute("SELECT name FROM file_folders")] == ["Belege"]

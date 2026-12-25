@@ -30,7 +30,9 @@ def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
         if not testing:
             with connection() as db:task=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '2 minutes' WHERE id=%s RETURNING *",(task['id'],)).fetchone()
             assert invoke(task,'lumen_inbox_accounts',{})==[]
-        with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Checked' WHERE id=%s",(task['id'],))
+        # A run that spoke on the way: the next step gets its last message alone, never one of an earlier try.
+        spoken=('Checked',json.dumps({'answer':'Earlier'})) if testing else ('I look first.\n\nChecked',json.dumps({'answer':'Checked'}))
+        with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result=%s,engine_trace=%s WHERE id=%s",(*spoken,task['id']))
         run=advance(owner,url,run)
         assert run['state']=='completed' and run['value']['text']=='Checked'
         if not testing:

@@ -5,18 +5,16 @@
 use crate::{
     access::{Database, RequestTransaction, Scope, ToolCall},
     api::{ApiError, invalid},
-    mcp_client::{self, Client},
-    mcp_grants as grants,
-    mcp_transport::{Authority, Credential},
+    mcp_client, mcp_grants as grants,
+    service_client::{self, Current, Service},
     service_config,
 };
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use futures_util::future::BoxFuture;
+use axum::http::{HeaderMap, Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -60,7 +58,7 @@ pub(crate) async fn begin(
 ) -> Result<RequestTransaction, ApiError> {
     Ok(match principal {
         Principal::Session(headers) => {
-            db.begin(headers, &Method::POST, Scope::Held("tasks"))
+            db.begin(headers, &Method::POST, Scope::Area("tasks"))
                 .await?
         }
         Principal::Actor(actor) => db.mcp_actor(*actor).await?,
@@ -76,11 +74,7 @@ async fn house(
     expected: Option<(Uuid, i64)>,
     run: Option<(Uuid, i32)>,
 ) -> Result<(Uuid, Value, Value), ApiError> {
-    // A removed connection is no house; the stored choice stays as it is.
-    let chosen: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
-        .fetch_optional(tx.connection())
-        .await?;
-    let id = chosen.ok_or(NO_HOUSE)?;
+    let id = crate::acts::chosen_house(tx).await?.ok_or(NO_HOUSE)?;
     let (row, cfg) = grants::service(tx, id, false).await?;
     if cfg["enabled"] != true
         || cfg["allow_tools"] != true
@@ -96,150 +90,22 @@ async fn house(
     Ok((id, row, cfg))
 }
 
-struct House {
-    db: Database,
-    principal: Principal,
-    run: Option<(Uuid, i32)>,
-    id: Uuid,
-    revision: i64,
-    nonce: Option<Uuid>,
-    selected: Mutex<Option<String>>,
-}
-impl Authority for House {
-    fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
-        Box::pin(async {
-            let mut tx = begin(&self.db, &self.principal).await?;
-            let (_, _, cfg) =
-                house(&self.db, &mut tx, Some((self.id, self.revision)), self.run).await?;
-            tx.commit().await?;
-            if let Some(nonce) = self.nonce {
-                if grants::live(&self.db, self.id, self.revision).await?.nonce != nonce {
-                    return Err(grants::ended());
-                }
-            } else if cfg["vault_ref"].is_object() {
-                return Err(grants::ended());
-            }
-            Ok(())
-        })
-    }
-    fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>> {
-        Box::pin(async move {
-            let selected = self
-                .selected
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            if selected.is_none() || request["params"]["name"].as_str() != selected.as_deref() {
-                return Err(ApiError(
-                    StatusCode::FORBIDDEN,
-                    "Nur das gewählte Werkzeug des Hauses ist freigegeben.",
-                ));
-            }
-            self.check().await
-        })
-    }
-    fn accept(&self, _: Value) -> BoxFuture<'_, Result<(), ApiError>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn finish(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-}
-
-/// An initialized client of the house and every tool it offers.
+/// An initialized client of the house; all through a call the house chosen now is asked for.
 async fn connect(
     db: &Database,
     principal: &Principal,
     run: Option<(Uuid, i32)>,
-) -> Result<(Client, Arc<House>, Vec<Value>, Value), ApiError> {
-    let mut tx = begin(db, principal).await?;
-    let (id, row, cfg) = house(db, &mut tx, None, run).await?;
-    tx.commit().await?;
-    let revision = row["revision"].as_i64().ok_or_else(invalid)?;
-    let mut values = HeaderMap::new();
-    let (url, secrets, nonce, scope) = if cfg["vault_ref"].is_object() {
-        let grant = grants::live(db, id, revision).await?;
-        values.insert(
-            "authorization",
-            HeaderValue::from_str(&format!("Bearer {}", grant.token)).map_err(|_| invalid())?,
-        );
-        (
-            grant.url.clone(),
-            vec![grant.token.clone()],
-            Some(grant.nonce),
-            grant.nonce.to_string(),
-        )
-    } else {
-        let authority = Arc::new(House {
-            db: db.clone(),
-            principal: principal.clone(),
-            run,
-            id,
-            revision,
-            nonce: None,
-            selected: Mutex::new(None),
-        });
-        if cfg["oauth"] == true {
-            let (db, principal) = (db.clone(), principal.clone());
-            let token = crate::mcp_oauth_tokens::ensure(
-                id,
-                || {
-                    let (db, principal) = (db.clone(), principal.clone());
-                    async move {
-                        let mut tx = begin(&db, &principal).await?;
-                        let (_, row, cfg) = house(&db, &mut tx, Some((id, revision)), run).await?;
-                        Ok((tx, row, cfg))
-                    }
-                },
-                authority,
-            )
-            .await?;
-            values.insert(
-                "authorization",
-                HeaderValue::from_str(&format!("Bearer {token}")).map_err(|_| invalid())?,
-            );
-        } else {
-            for (name, value) in cfg["headers"].as_object().ok_or_else(invalid)? {
-                values.append(
-                    HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?,
-                    HeaderValue::from_str(value.as_str().ok_or_else(invalid)?)
-                        .map_err(|_| invalid())?,
-                );
-            }
-        }
-        (
-            cfg["url"].as_str().ok_or_else(invalid)?.to_owned(),
-            vec![],
-            None,
-            format!("stored:{id}:{revision}"),
-        )
-    };
-    let authority = Arc::new(House {
-        db: db.clone(),
-        principal: principal.clone(),
-        run,
-        id,
-        revision,
-        nonce,
-        selected: Mutex::new(None),
+) -> Result<Service, ApiError> {
+    let (owned, principal) = (db.clone(), principal.clone());
+    let current: Current = Arc::new(move |expected| {
+        let (db, principal) = (owned.clone(), principal.clone());
+        Box::pin(async move {
+            let mut tx = begin(&db, &principal).await?;
+            let (_, row, cfg) = house(&db, &mut tx, expected, run).await?;
+            Ok((tx, row, cfg))
+        })
     });
-    let credential = Credential {
-        url,
-        origin: row["origin"].as_str().ok_or_else(invalid)?.to_owned(),
-        plaintext: cfg["allow_plaintext"] == true,
-        headers: values,
-        secrets,
-        scope: crate::mcp_sessions::Scope {
-            grant: scope,
-            task: format!("house:{id}:{}", Uuid::new_v4()),
-        },
-        authority: authority.clone(),
-        program: None,
-    };
-    let mut client = Client::new(credential, grants::hub().sessions.clone());
-    client.initialize().await?;
-    let tools = client.catalogue().await?;
-    Ok((client, authority, tools, row))
+    service_client::open(db, current, false).await
 }
 
 fn timeout() -> ApiError {
@@ -272,10 +138,11 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
     let principal = Principal::Actor(actor);
     let run = call.run().ok_or_else(invalid)?;
     let operation = async {
-        let (mut client, authority, tools, row) = connect(db, &principal, Some(run)).await?;
+        let mut service = connect(db, &principal, Some(run)).await?;
+        let tools = service.tools().await?;
         let Some(name) = input.tool else {
             return Ok(
-                json!({"house":row["title"],"tools":tools.iter().map(|tool| json!({
+                json!({"house":service.row["title"],"tools":tools.iter().map(|tool| json!({
                 "name":tool["name"],"description":tool["description"],"inputSchema":tool["inputSchema"],
                 "reads":mcp_client::read_only(tool),"destructive":destructive(tool)})).collect::<Vec<_>>()}),
             );
@@ -288,9 +155,8 @@ pub(crate) async fn read(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
                 StatusCode::FORBIDDEN,
                 "Hier liest Lumen nur. Eine Änderung im Haus ist ein Aufruf mit lumen_house_call.",
             ))?;
-        *authority.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
-        let text = client.call(tool, Value::Object(input.arguments)).await?;
-        authority.check().await?;
+        let text = service.call(tool, Value::Object(input.arguments)).await?;
+        service.check().await?;
         Ok::<_, ApiError>(json!({"tool":name,"text":text}))
     };
     // The house answers while no lock is held on the task; the call is proven again after.
@@ -327,7 +193,8 @@ pub(crate) async fn call(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
     let principal = Principal::Actor(call.request.session.id);
     let sent = AtomicBool::new(false);
     let operation = async {
-        let (mut client, authority, tools, _) = connect(db, &principal, None).await?;
+        let mut service = connect(db, &principal, None).await?;
+        let tools = service.tools().await?;
         let tool = tools
             .iter()
             .find(|t| t["name"] == input.tool.as_str())
@@ -340,9 +207,8 @@ pub(crate) async fn call(db: &Database, call: ToolCall, proof: &[u8]) -> Result<
         }
         let arguments = Value::Object(input.arguments.clone());
         crate::mcp_schema::validate(&tool["inputSchema"], &arguments)?;
-        *authority.selected.lock().unwrap_or_else(|e| e.into_inner()) = Some(input.tool.clone());
         sent.store(true, Ordering::SeqCst);
-        let text = client.call(tool, arguments).await?;
+        let text = service.call(tool, arguments).await?;
         Ok::<_, ApiError>(json!({"tool":input.tool,"text":text}))
     };
     let asked = async {

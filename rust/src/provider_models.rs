@@ -104,7 +104,8 @@ impl Probe {
         headers: HeaderMap,
         mut candidate: Option<provider::Configuration>,
         scope: Access,
-        image: Option<bool>,
+        // A connection beside the conversation's own (`vision`, `fallback`); `true`: with the access of that one.
+        beside: Option<(&'static str, bool)>,
     ) -> Result<Self, ApiError> {
         let mut tx = access(
             &db,
@@ -119,7 +120,7 @@ impl Probe {
         .await?;
         let user = tx.session.id;
         let (_, previous) = provider::config(&mut tx, false).await?;
-        if image == Some(true)
+        if let Some((_, true)) = beside
             && let Some(body) = candidate.as_mut()
         {
             body.provider = provider::text(&previous, "provider").to_owned();
@@ -129,18 +130,20 @@ impl Probe {
             body.api_key = provider::text(&previous, "api_key").to_owned();
             body.base_url = provider::text(&previous, "base_url").to_owned();
         }
-        let base = if image == Some(false) {
-            provider::image_config(&previous)
-        } else {
-            previous.clone()
+        let base = match beside {
+            Some(("vision", false)) => provider::image_config(&previous),
+            Some((part, false)) => previous.get(part).cloned().unwrap_or_else(|| json!({})),
+            _ => previous.clone(),
         };
         let mut cfg = if let Some(body) = candidate {
             provider::prepare(&mut tx, body, &base).await?
         } else {
             base
         };
-        if image.is_some() {
-            cfg.as_object_mut().unwrap().remove("vision");
+        if beside.is_some() {
+            let cfg = cfg.as_object_mut().unwrap();
+            cfg.remove("vision");
+            cfg.remove("fallback");
         }
         tx.commit().await?;
         let active = Active::new(user)?;
@@ -558,17 +561,22 @@ impl crate::engine_response::Observer for Probe {
     }
 }
 
-/// The same for the image model: listing it (POST) or checking it and saving it (PUT).
-pub(crate) async fn image(
+/// The same for a connection beside the conversation's own, the image model (`/api/provider/vision`) or the replacement
+/// model (`/api/provider/fallback`): listing its models (POST) or checking it and saving it (PUT).
+pub(crate) async fn beside(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    crate::telemetry::with_the_page(image_run(db, request)).await
+    crate::telemetry::with_the_page(beside_run(db, request)).await
 }
 
-async fn image_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
+async fn beside_run(db: Database, request: Request) -> Result<Json<Value>, ApiError> {
     use base64::Engine as _;
     let save = request.method() == Method::PUT;
+    let part = match request.uri().path().starts_with("/api/provider/fallback") {
+        true => "fallback",
+        false => "vision",
+    };
     let (headers, value, slot) = crate::notes::input(
         &db,
         request,
@@ -587,7 +595,8 @@ async fn image_run(db: Database, request: Request) -> Result<Json<Value>, ApiErr
     let body: provider::Configuration =
         serde_json::from_value(value).map_err(|_| crate::api::invalid())?;
     drop(slot);
-    let probe = Probe::prepared(db, headers, Some(body), Access::Settings, Some(use_main)).await?;
+    let beside = Some((part, use_main));
+    let probe = Probe::prepared(db, headers, Some(body), Access::Settings, beside).await?;
     if !save {
         if provider::anonymous(&probe.cfg) {
             return Err(ApiError(
@@ -613,63 +622,75 @@ async fn image_run(db: Database, request: Request) -> Result<Json<Value>, ApiErr
             .strip_prefix(&format!("{provider_id}/"))
             .filter(|s| !s.is_empty())
             .ok_or_else(crate::api::invalid)?;
-        let pixels = base64::engine::general_purpose::STANDARD
-            .encode(include_bytes!("../assets/vision-check.jpg"));
-        let mut engine = crate::engine_process::Engine::spawn_runtime(
-            probe.user,
-            &selected,
-            &crate::engine_process::Runtime {
-                native: None,
-                vision: true,
-            },
-        )?;
-        let setup = crate::engine_session::Setup {
-            title: "Lumen image analysis".into(),
-            native: false,
+        if part == "fallback" {
+            // What the run could not ask it with later is not saved.
+            crate::taskexec_engine::endpoint(&selected, provider_id, model_id).map_err(|_| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "Dieses Modell ist für die Anbieteranbindung nicht bekannt.",
+                )
+            })?;
+            probe.verify(&json!({ "id": model })).await?;
+            selected["model_name"] = json!(model_id);
+        } else {
+            let pixels = base64::engine::general_purpose::STANDARD
+                .encode(include_bytes!("../assets/vision-check.jpg"));
+            let mut engine = crate::engine_process::Engine::spawn_runtime(
+                probe.user,
+                &selected,
+                &crate::engine_process::Runtime {
+                    native: None,
+                    vision: true,
+                },
+            )?;
+            let setup = crate::engine_session::Setup {
+                title: "Lumen image analysis".into(),
+                native: false,
 
-            ephemeral: true,
-            remote: vec![],
-            resume: None,
-        };
-        let payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
+                ephemeral: true,
+                remote: vec![],
+                resume: None,
+            };
+            let payload = json!({"agent":"lumen-image","model":{"providerID":provider_id,"modelID":model_id},"parts":[
             {"type":"text","text":"What are the dominant colors of the left and right halves? Reply only as JSON with keys left and right, using one English color word for each."},
             {"type":"file","filename":"check.jpg","mime":"image/jpeg","url":format!("data:image/jpeg;base64,{pixels}")}]});
-        let result = async {
-            probe.wait(engine.ready()).await?;
-            crate::taskexec_engine::ask(&engine, &setup, payload, &probe).await
-        }
-        .await;
-        engine.close().await;
-        let message = result?;
-        probe.check().await?;
-        let text = message["parts"]
-            .as_array()
-            .map(|rows| {
-                rows.iter()
-                    .filter(|r| r["type"] == "text")
-                    .filter_map(|r| r["text"].as_str())
-                    .collect::<String>()
-            })
-            .unwrap_or_default();
-        let text = text.to_lowercase();
-        let text = text
-            .trim()
-            .strip_prefix("```json")
-            .or_else(|| text.trim().strip_prefix("```"))
-            .unwrap_or(text.trim())
-            .trim()
-            .trim_end_matches("```")
-            .trim();
-        if text.len() > 12000
-            || message["info"]["error"].is_object()
-            || message["info"]["finish"] != "stop"
-            || serde_json::from_str::<Value>(text).ok()
-                != Some(json!({"left":"red","right":"blue"}))
-        {
-            return Err(ApiError(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Das Modell hat die Bildprüfung nicht bestanden. Die bisherige Auswahl bleibt erhalten.",
-            ));
+            let result = async {
+                probe.wait(engine.ready()).await?;
+                crate::taskexec_engine::ask(&engine, &setup, payload, &probe).await
+            }
+            .await;
+            engine.close().await;
+            let message = result?;
+            probe.check().await?;
+            let text = message["parts"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|r| r["type"] == "text")
+                        .filter_map(|r| r["text"].as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default();
+            let text = text.to_lowercase();
+            let text = text
+                .trim()
+                .strip_prefix("```json")
+                .or_else(|| text.trim().strip_prefix("```"))
+                .unwrap_or(text.trim())
+                .trim()
+                .trim_end_matches("```")
+                .trim();
+            if text.len() > 12000
+                || message["info"]["error"].is_object()
+                || message["info"]["finish"] != "stop"
+                || serde_json::from_str::<Value>(text).ok()
+                    != Some(json!({"left":"red","right":"blue"}))
+            {
+                return Err(ApiError(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Das Modell hat die Bildprüfung nicht bestanden. Die bisherige Auswahl bleibt erhalten.",
+                ));
+            }
         }
         selected["verified_at"] = json!(jiff::Timestamp::now().to_string());
     }
@@ -683,8 +704,15 @@ async fn image_run(db: Database, request: Request) -> Result<Json<Value>, ApiErr
         ));
     }
     let mut cfg = previous;
-    cfg["vision"] = selected.clone();
-    cfg.as_object_mut().unwrap().remove("vision_model");
+    let saved = cfg.as_object_mut().unwrap();
+    if part == "vision" {
+        saved.insert("vision".into(), selected.clone());
+        saved.remove("vision_model");
+    } else if selected.get("model").is_some() {
+        saved.insert("fallback".into(), selected.clone());
+    } else {
+        saved.remove("fallback");
+    }
     provider::store(&mut tx, &cfg, exists).await?;
     tx.commit().await?;
     Ok(Json(provider::public_image(&selected)))

@@ -1,33 +1,102 @@
 import { useEffect, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { api } from "./api";
-import { isDesktopPresentation } from "./app-routes";
+import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import { tr } from "./i18n";
+
+/** One field a connected service asks her to fill in (`mcp_questions`): `at` says which of its forms it belongs to,
+ *  `options` are exactly the ones the service offers. */
+export type Field = { at: number; name: string; type: "text" | "number" | "integer" | "yesno" | "choice" | "choices"; label: string; help?: string; required?: boolean; value?: unknown; format?: string; min?: number; max?: number; minLength?: number; maxLength?: number; options?: { value: string; label: string }[] };
 
 /** What the server asks her, said the one way every plan says it: the question, the words themselves, what it adds as
  *  lines (label and text) and what her yes means. `together`: her yes may be given with the steps of the run
  *  (`task-steps.tsx`); `code`: the words are a command, shown as typed; `renewed` and `repeat` say which card she
- *  saw, and come back with her yes. */
-export type Ask = { id: string; title: string; body: string; lines?: { label: string; text: string }[]; note?: string; together?: boolean; code?: boolean; renewed?: string; repeat?: string };
+ *  saw, and come back with her yes. A connected service's card has its question as `body` in Markdown, and lines that
+ *  carry a `field` for her to fill in. */
+export type Ask = { id: string; title: string; body: string; lines?: { label: string; text: string; field?: Field }[]; note?: string; together?: boolean; code?: boolean | "markdown"; renewed?: string; repeat?: string };
+
+/** A service writes its question in Markdown. Foreign text: no picture is loaded and no link can be followed, its
+ *  address stands beside its words; HTML shows as typed. */
+function Said({ text, label }: { text: string; label: string }) {
+  return <div className="words" tabIndex={0} role="region" aria-label={label}>
+    {/* Every address is shown as it was written, whatever its scheme: none becomes an attribute of the page. */}
+    <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={url => url} disallowedElements={["img", "input"]} components={{ a: ({ href = "", children }) =>
+      <>{children}{![href, href.replace(/^mailto:/, "")].includes(String(children)) && <> ({href})</>}</> }}>{text}</ReactMarkdown>
+  </div>;
+}
 
 /** What she is shown before her yes: what the card adds, then the words themselves. */
 export function AskText({ ask }: { ask: Ask }) {
   return <>
-    {ask.lines?.map(line => <p key={line.label}><strong>{line.label}</strong>: <bdi>{line.text}</bdi></p>)}
-    <pre className={ask.code ? undefined : "words"} tabIndex={0} aria-label={ask.title}>{ask.body}</pre>
+    {ask.lines?.filter(line => !line.field).map(line => <p key={line.label}><strong>{line.label}</strong>: <bdi>{line.text}</bdi></p>)}
+    {ask.code === "markdown" ? <Said text={ask.body} label={ask.title} />
+      : <pre className={ask.code ? undefined : "words"} tabIndex={0} aria-label={ask.title}>{ask.body}</pre>}
   </>;
 }
 
-type Answer = (id: string, allow: boolean, repeat?: string, renewed?: string) => void;
+type Values = Record<string, unknown>[];
+type Answer = (id: string, allow: boolean, repeat?: string, renewed?: string, values?: Values) => void;
+
+const inputType: Record<string, string> = { email: "email", uri: "url", date: "date", "date-time": "datetime-local" };
+
+/** The service's fields, in the form of the card. Nothing is chosen for her unless the service names a default. */
+function Fields({ fields }: { fields: Field[] }) {
+  return <>{fields.map((field, index) => {
+    const name = "f" + index;
+    const help = field.help && <span className="muted"><bdi>{field.help}</bdi></span>;
+    if (field.type === "choice" || field.type === "choices") return <fieldset key={name}>
+      <legend><bdi>{field.label}</bdi></legend>
+      {help}
+      {field.options?.map(option => <label className="check" key={option.value}>
+        <input type={field.type === "choice" ? "radio" : "checkbox"} name={name} value={option.value} required={field.type === "choice" && field.required}
+          defaultChecked={Array.isArray(field.value) ? field.value.includes(option.value) : field.value === option.value} />
+        <bdi>{option.label}</bdi>
+      </label>)}
+    </fieldset>;
+    if (field.type === "yesno") return <label className="check" key={name}>
+      <input type="checkbox" name={name} defaultChecked={field.value === true} /><bdi>{field.label}</bdi>{help}
+    </label>;
+    const number = field.type !== "text";
+    return <label key={name}><bdi>{field.label}</bdi>{help}
+      <input name={name} type={number ? "number" : inputType[field.format ?? ""] ?? "text"} step={field.type === "integer" ? 1 : number ? "any" : undefined}
+        min={field.min} max={field.max} minLength={field.minLength} maxLength={field.maxLength} required={field.required} autoComplete="off"
+        defaultValue={typeof field.value === "string" || typeof field.value === "number" ? field.value : undefined} />
+    </label>;
+  })}</>;
+}
+
+/** What she filled in, one object per form of the question; an empty field is left out. */
+function filled(form: HTMLFormElement, fields: Field[]): Values {
+  const data = new FormData(form), values: Values = [];
+  fields.forEach((field, index) => {
+    const name = "f" + index, text = String(data.get(name) ?? "");
+    const value = field.type === "yesno" ? data.has(name)
+      : field.type === "choices" ? data.getAll(name)
+      : !text ? ""
+      : field.type === "number" || field.type === "integer" ? Number(text)
+      : field.format === "date-time" ? new Date(text).toISOString() : text;
+    values[field.at] ??= {};
+    if (value !== "" && !(Array.isArray(value) && !value.length)) values[field.at][field.name] = value;
+  });
+  return values;
+}
 
 /** The one card of everything Lumen asks her yes for, whatever it is: the plan says it, the card only shows it. */
 export function ApprovalCard({ ask, writable, busy, answer }: { ask: Ask; writable: boolean; busy: boolean; answer: Answer }) {
+  const fields = ask.lines?.flatMap(line => line.field ?? []) ?? [], asks = fields.length > 0;
+  const buttons = writable && <div className="inline-actions">
+    {(!!ask.body || asks) && <button type={asks ? "submit" : "button"} className="primary" disabled={busy}
+      onClick={asks ? undefined : () => answer(ask.id, true, ask.repeat, ask.renewed)}>{tr(asks ? "Antwort senden" : "Erlauben")}</button>}
+    <button type="button" className="secondary" disabled={busy} onClick={() => answer(ask.id, false, ask.repeat)}>{tr("Nicht jetzt")}</button>
+  </div>;
   return <article className="panel approval-card">
     <h3>{ask.title}</h3>
     <AskText ask={ask} />
-    {writable && <div className="inline-actions">
-      {!!ask.body && <button className="primary" disabled={busy} onClick={() => answer(ask.id, true, ask.repeat, ask.renewed)}>{tr("Erlauben")}</button>}
-      <button className="secondary" disabled={busy} onClick={() => answer(ask.id, false, ask.repeat)}>{tr("Nicht jetzt")}</button>
-    </div>}
+    {asks ? <form onSubmit={event => { event.preventDefault(); answer(ask.id, true, undefined, undefined, filled(event.currentTarget, fields)); }}>
+      <Fields fields={fields} />
+      {buttons}
+    </form> : buttons}
     {ask.note?.split("\n").map((part, index) => <p key={index} className="muted">{part}</p>)}
   </article>;
 }
@@ -46,12 +115,12 @@ export function ToolApprovals({ task, writable, service, plans }: { task: string
     return () => { active = false; };
   }, [task, refresh]);
 
-  async function answer(id: string, allow: boolean, repeat?: string, renewed?: string) {
+  async function answer(id: string, allow: boolean, repeat?: string, renewed?: string, values?: Values) {
     setBusy(true); setError(""); setMessage("");
     try {
-      const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow, repeat, renewed });
+      const result = await api<{ state: string }>("/tasks/" + task + "/approvals/tool/" + id, { allow, repeat, renewed, values });
       setRows(current => (current ?? []).filter(row => row.id !== id));
-      setMessage(tr(result.state === "queued" ? "Erlaubt. Der Auftrag geht weiter." : "Abgelehnt."));
+      setMessage(tr(result.state !== "queued" ? "Abgelehnt." : values ? "Antwort gesendet. Der Auftrag geht weiter." : "Erlaubt. Der Auftrag geht weiter."));
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setRefresh(value => value + 1); }
   }
@@ -63,7 +132,7 @@ export function ToolApprovals({ task, writable, service, plans }: { task: string
       href={"/?app=infrastructure&plan=" + encodeURIComponent(id)}>{tr("Plan ansehen")}{plans.length > 1 ? " " + (index + 1) : ""}</a>)}
     {service && writable &&
       <a href="/?app=settings&section=connections#service-requests">{tr("Dienstanfrage prüfen")}</a>}
-    {isDesktopPresentation() && rows?.length === 0 && !message && !service && !plans?.length &&
+    {(isDesktopPresentation() || isMobilePresentation()) && rows?.length === 0 && !message && !service && !plans?.length &&
       <p role="status">{tr("Diesen Schritt erlaubst du in Lumen im Browser.")}</p>}
     {rows?.map(row => <ApprovalCard key={row.id} ask={row} writable={writable} busy={busy} answer={answer} />)}
   </>;

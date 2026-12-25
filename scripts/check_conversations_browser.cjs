@@ -147,7 +147,7 @@ const code = String.raw`async page => {
  await page.getByRole('button',{name:'Ausführung prüfen',exact:true}).click();
  await page.getByRole('heading',{name:'Aufträge prüfen',exact:true}).waitFor();
  assert(cancelled,'Stop not sent');
- await page.getByRole('button',{name:'Neu ausführen',exact:true}).click();
+ await page.getByRole('button',{name:'Erneut versuchen',exact:true}).click();
  await page.getByRole('button',{name:'Durchlauf stoppen',exact:true}).waitFor();
  assert(rerun,'Rerun not sent');
  await page.getByRole('button',{name:'Zum Gespräch',exact:true}).click();

@@ -1,5 +1,5 @@
 """Child of the opt-in live test; never run against a personal desktop profile."""
-# Manuell: lädt die installierte Desktop-Version; Agenten starten es nicht in Prüfläufen. Ohne Aufrufer.
+# Manual: loads the installed desktop version; not part of check runs. No caller.
 
 import sys
 import time

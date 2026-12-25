@@ -543,6 +543,39 @@ pub(crate) async fn change_value(
     Ok(public(SqlJson(rows.remove(0))))
 }
 
+/// A browser window that can be seen says so with each of its requests (`web/src/api.ts`).
+pub(crate) fn visible(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-lumen-visible")
+}
+
+/// The device she asked from has fetched a run that came to a stop: she has it in front of her, so what announces that
+/// (`notification_delivery::publish_run`) counts as read and goes no further. Her phone says so for what it asked; a
+/// page fetches in the background too, so a browser says so for what was asked in a browser and only while `visible`.
+/// That another kind of device looks does not mean she holds the one that asked: what her phones hear of a question from
+/// a browser as well (`notification_delivery::also_phones`) a window does not take from them while it is still to go out.
+pub(crate) async fn shown(
+    tx: &mut RequestTransaction,
+    tasks: &[Uuid],
+    visible: bool,
+) -> Result<(), ApiError> {
+    let seen: Vec<i64> = match tx.session.device {
+        Device::Mobile(phone) => sqlx::query_scalar("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND coalesce((t.engine_trace->>'asked_on')::uuid,t.tool_device_id)=$2 AND t.state IN ('completed','failed','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) RETURNING n.id")
+            .bind(tasks)
+            .bind(phone)
+            .fetch_all(tx.connection())
+            .await?,
+        Device::Browser if visible => sqlx::query_scalar(concat!("UPDATE notifications n SET read=true,push_pending=false FROM tasks t WHERE t.id=ANY($1) AND t.state IN ('completed','failed','waiting_approval') AND n.task_id=t.id AND n.user_id=lumen_uid() AND NOT n.read AND n.source_key IN ('task-result:'||t.id,'task-approval:'||t.id,'task-problem:'||t.id) AND ", crate::notification_delivery::asked_in_browser!("n.task_id"), " AND NOT (n.push_pending AND ", crate::notification_delivery::also_phones!("n"), ") RETURNING n.id"))
+            .bind(tasks)
+            .fetch_all(tx.connection())
+            .await?,
+        _ => return Ok(()),
+    };
+    for id in seen {
+        crate::events::account(tx, "notification.changed", json!({"id":id})).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn context(
     State(db): State<Database>,
     Path(id): Path<String>,

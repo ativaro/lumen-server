@@ -1,6 +1,6 @@
 //! Library settings stay in the caller's existing Photos and project scope.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     file_read,
     photo_catalog::FORMATS,
@@ -76,7 +76,7 @@ pub(crate) async fn formats(
     let _tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(_tx.session.device, Device::Mobile(_)) {
+    if _tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
 
@@ -98,7 +98,7 @@ pub(crate) async fn save(
     let access = db
         .begin(&headers, &Method::PUT, Scope::Area("photos"))
         .await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -142,7 +142,7 @@ pub(crate) async fn save(
     let mut tx = db
         .begin(&headers, &Method::PUT, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let owner = if let Some(id) = id {

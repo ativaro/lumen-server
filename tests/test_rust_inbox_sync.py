@@ -80,14 +80,14 @@ def test_private_native_child_receives_provider_config_without_unrelated_secrets
     binary=tmp_path/'native-config-check'
     binary.write_text('#!'+sys.executable+'\n'+'''import json, os, sys
 json.load(sys.stdin)
-assert os.environ['LUMEN_INBOX_GOOGLE_CLIENT_SECRET']=='synthetic-provider-secret'
+assert os.environ['LUMEN_INBOX_MICROSOFT_CLIENT_SECRET']=='synthetic-provider-secret'
 assert 'UNRELATED_DEBUG_SECRET' not in os.environ
 print(json.dumps({'result':True}))
 ''')
     binary.chmod(0o700)
     monkeypatch.setenv('LUMEN_RUST_TOOL_BINARY',str(binary))
-    monkeypatch.setenv('LUMEN_INBOX_GOOGLE_CLIENT_ID','synthetic-client')
-    monkeypatch.setenv('LUMEN_INBOX_GOOGLE_CLIENT_SECRET','synthetic-provider-secret')
+    monkeypatch.setenv('LUMEN_INBOX_MICROSOFT_CLIENT_ID','synthetic-client')
+    monkeypatch.setenv('LUMEN_INBOX_MICROSOFT_CLIENT_SECRET','synthetic-provider-secret')
     monkeypatch.setenv('SSL_CERT_FILE','synthetic-ca-path')
     monkeypatch.setenv('UNRELATED_DEBUG_SECRET','must-not-reach-child')
     assert _run('inbox-draft',{},mode='inbox-draft') is True

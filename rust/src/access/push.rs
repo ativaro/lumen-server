@@ -1,5 +1,11 @@
 //! Cross-account work discovery is restricted to pending hints; contents are read under owner RLS.
 use super::{Database, Error, RequestTransaction};
+use crate::api::ApiError;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::{
+    rand::SystemRandom,
+    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+};
 use serde_json::Value;
 use sqlx::{
     ConnectOptions, PgPool,
@@ -45,31 +51,95 @@ impl Database {
     }
 }
 
+impl Database {
+    /// The server's own key pair for Web Push (RFC 8292), made at the first use and kept: the public key as
+    /// `pushManager.subscribe` takes it, the private one as PKCS#8.
+    pub(crate) async fn web_push_key(
+        &self,
+    ) -> Result<(String, zeroize::Zeroizing<Vec<u8>>), ApiError> {
+        let read = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT public_key,private_cipher FROM web_push_key",
+            )
+            .fetch_optional(&self.pool)
+        };
+        let (public, cipher) = match read().await.map_err(Error::from)? {
+            Some(found) => found,
+            None => {
+                let random = SystemRandom::new();
+                let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
+                let made = EcdsaKeyPair::generate_pkcs8(algorithm, &random)
+                    .map_err(|_| Error::Database)?;
+                let pair = EcdsaKeyPair::from_pkcs8(algorithm, made.as_ref(), &random)
+                    .map_err(|_| Error::Database)?;
+                sqlx::query("INSERT INTO web_push_key(public_key,private_cipher) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()))
+                    .bind(crate::file_storage::encrypt_config(made.as_ref())?)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(Error::from)?;
+                read().await.map_err(Error::from)?.ok_or(Error::Database)?
+            }
+        };
+        Ok((public, crate::file_storage::decrypt_secret(&cipher)?))
+    }
+
+    /// Whether any browser is switched on: without one and without APNs the sender has nobody to send to.
+    pub(crate) async fn web_push_any(&self) -> Result<bool, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM web_push_subscriptions)")
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+}
+
 impl RequestTransaction {
-    /// `None` where the phone takes nothing now; else its VoIP token, if it may be rung for a meeting.
+    /// Whether a browser takes a message now: its subscription and its session are there and nobody is ending them.
+    /// Nothing stays held while its push service is asked, which may take long: a logout during that can still get
+    /// the one message that is on its way.
+    pub(crate) async fn web_push_live(
+        &mut self,
+        session: &str,
+        cipher: &str,
+    ) -> Result<bool, Error> {
+        let user = self.session.id;
+        sqlx::query("RESET ROLE").execute(self.connection()).await?;
+        let held: Result<Option<i32>, sqlx::Error> = sqlx::query_scalar("SELECT 1 FROM web_push_subscriptions w JOIN users u ON u.id=w.user_id JOIN sessions s ON s.token_hash=w.session_hash WHERE w.user_id=$1 AND w.session_hash=$2 AND w.subscription_cipher=$3 AND u.active AND s.device_id IS NULL FOR SHARE OF w,u,s SKIP LOCKED")
+            .bind(user).bind(session).bind(cipher).fetch_optional(self.connection()).await;
+        let restored = sqlx::query("SET LOCAL ROLE lumen_app")
+            .execute(self.connection())
+            .await;
+        let held = held?;
+        restored?;
+        Ok(held.is_some())
+    }
+
+    /// `None` where the phone takes nothing now; else whether it may use the chat, and then its VoIP token, if it has
+    /// one to be rung with for a meeting.
     pub(crate) async fn lock_push_recipient(
         &mut self,
         device: Uuid,
         cipher: &str,
         vault: bool,
-    ) -> Result<Option<Option<String>>, Error> {
+    ) -> Result<Option<(bool, Option<String>)>, Error> {
         let user = self.session.id;
         sqlx::query("RESET ROLE").execute(self.connection()).await?;
         // Hints retry via push_pending instead of blocking a device revocation or token rotation.
-        let checked:Result<Option<Option<String>>,sqlx::Error> = sqlx::query_scalar("SELECT CASE WHEN 'chat'=ANY(d.capabilities) THEN p.voip_cipher END FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s SKIP LOCKED")
+        let checked:Result<Option<(bool, Option<String>)>,sqlx::Error> = sqlx::query_as("SELECT 'chat'=ANY(d.capabilities),CASE WHEN 'chat'=ANY(d.capabilities) THEN p.voip_cipher END FROM mobile_push_tokens p JOIN devices d ON d.id=p.device_id JOIN users u ON u.id=p.user_id JOIN sessions s ON s.token_hash=p.session_hash WHERE p.user_id=$1 AND p.device_id=$2 AND p.token_cipher=$3 AND p.device_id IN (SELECT device_id FROM lumen_mobile_notification_recipients()) AND (NOT $4 OR p.device_id IN (SELECT device_id FROM lumen_mobile_push_recipients())) FOR SHARE OF p,d,u,s SKIP LOCKED")
             .bind(user).bind(device).bind(cipher).bind(vault).fetch_optional(self.connection()).await;
         let restored = sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(self.connection())
             .await;
         let found = checked?;
         restored?;
-        let Some(voip) = found else {
+        let Some(phone) = found else {
             return Ok(None);
         };
         // Confirm the current binding after taking the available row locks.
         let current:bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() p WHERE p.device_id=$1 AND p.token_cipher=$2) AND (NOT $3 OR EXISTS(SELECT 1 FROM lumen_mobile_push_recipients() p WHERE p.device_id=$1 AND p.token_cipher=$2))")
             .bind(device).bind(cipher).bind(vault).fetch_one(self.connection()).await?;
-        Ok(current.then_some(voip))
+        Ok(current.then_some(phone))
     }
 
     pub(crate) async fn pending_push(&mut self, id: i64) -> Result<Option<Value>, Error> {

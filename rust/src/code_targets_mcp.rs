@@ -47,6 +47,9 @@ struct Connection {
     #[serde(default)]
     allow_plaintext: Option<bool>,
     allow_tools: bool,
+    /// The rights the sign-in asks for; empty: everything the service names. Left out: as before.
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
     #[serde(default)]
     oauth: Option<bool>,
     /// A program on the person's computer instead of an endpoint.
@@ -182,7 +185,7 @@ async fn metadata(
         "target_approval_required":!computer&&!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
         "credential_source":if truthy(&cfg["vault_ref"]){"vault"}else{"stored"},"grant_expires":null,
         "oauth":cfg["oauth"].as_bool().unwrap_or(false),
-        "oauth_ready":truthy(&cfg["oauth_data"]["tokens"])});
+        "oauth_ready":truthy(&cfg["oauth_data"]["tokens"]),"scopes":cfg["scopes"]});
     for key in ["project_ids", "code_ids", "routine_ids"] {
         value[key] = cfg.get(key).cloned().unwrap_or_else(|| json!([]));
     }
@@ -280,8 +283,37 @@ async fn at_address(
             "OAuth benötigt HTTPS ohne eigene Authentifizierungsheader.",
         ));
     }
+    let kept = previous
+        .get("scopes")
+        .filter(|_| same)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let scopes = match &body.scopes {
+        Some(list) => {
+            crate::mcp_oauth_protocol::right_names(list)?;
+            if list.is_empty() {
+                Value::Null
+            } else {
+                json!(list)
+            }
+        }
+        None => kept.clone(),
+    };
+    let mut oauth_data = previous
+        .get("oauth_data")
+        .filter(|_| oauth && same)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    // Other rights ask for another sign-in: what was granted before does not stay in use.
+    if scopes != kept
+        && let Some(data) = oauth_data.as_object_mut()
+    {
+        for key in ["tokens", "expires_at", "chosen"] {
+            data.remove(key);
+        }
+    }
     let cfg = json!({"kind":"remote_mcp","url":url,"headers":headers,"allow_plaintext":plaintext,"oauth":oauth,
-        "oauth_data":if oauth && same {previous.get("oauth_data").cloned().unwrap_or_else(||json!({}))} else {json!({})}});
+        "scopes":scopes,"oauth_data":oauth_data});
     Ok((target, cfg))
 }
 
@@ -294,6 +326,7 @@ async fn on_computer(
     previous: &Value,
 ) -> Result<(String, Value), ApiError> {
     if body.url.is_some()
+        || body.scopes.is_some()
         || body.headers.as_ref().is_some_and(|v| !v.is_empty())
         || body.oauth == Some(true)
         || body.allow_plaintext == Some(true)
@@ -331,7 +364,7 @@ pub(crate) async fn save(
     State(db): State<crate::access::Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (mut tx, value, _slot) = begin(&db, request).await?;
+    let (mut tx, value, _) = begin(&db, request).await?;
     let body: Connection = serde_json::from_value(value).map_err(|_| invalid())?;
     if !(0..i32::MAX).contains(&body.revision)
         || !(1..=100).contains(&body.title.chars().count())
@@ -340,11 +373,6 @@ pub(crate) async fn save(
         || body.headers.as_ref().is_some_and(|v| v.len() > 16)
     {
         return Err(invalid());
-    }
-    if !body.allow_tools {
-        return Err(bad(
-            "Bitte die Verwendung aller Werkzeuge dieses Dienstes ausdrücklich erlauben.",
-        ));
     }
     let user = tx.session.id;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
@@ -431,7 +459,7 @@ pub(crate) async fn save(
         ("revision", json!(body.revision + 1)),
         ("origin", json!(target)),
         ("enabled", json!(body.enabled)),
-        ("allow_tools", json!(true)),
+        ("allow_tools", json!(body.allow_tools)),
     ] {
         cfg[key] = value;
     }

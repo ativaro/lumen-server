@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { locale, tr } from "./i18n";
+import { locale, tr, useLanguage } from "./i18n";
 
-import guide from "../../docs/server-recovery.md?url";
+import guideEnglish from "../../docs/server-recovery.md?url";
+import guideGerman from "../../docs/server-recovery.de.md?url";
 
 type Job = {
   running: boolean; failed: boolean; finished: number | null;
@@ -31,6 +32,7 @@ function JobStatus({title, job, online}: {title: string; job: Job; online: boole
 }
 
 export function ServerBackup({active}: {active: boolean}) {
+  const guide = useLanguage() === "en" ? guideEnglish : guideGerman;
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const [confirm, setConfirm] = useState(false);
@@ -90,7 +92,7 @@ export function ServerBackup({active}: {active: boolean}) {
         <p>{tr("Noch kein Sicherungsgerät verbunden. Eine bereits außerhalb von Lumen eingerichtete Sicherung kann weiterlaufen.")}</p>
         <details><summary>{tr("Sicherungsgerät verbinden")}</summary>
           <p>{tr("Wähle einen eigenen Rechner oder Netzwerkspeicher für die verschlüsselte Sicherung. Die Serververwaltung verbindet den dort eingerichteten Sicherungsdienst einmal mit Lumen.")}</p>
-          <a href={guide} download="Lumen-Serversicherung.md">{tr("Einrichtungsanleitung herunterladen (Deutsch)")}</a>
+          <a href={guide} download={tr("Lumen-Serversicherung.md")}>{tr("Einrichtungsanleitung herunterladen")}</a>
         </details>
       </>}
       {status?.configured && <>
@@ -119,7 +121,7 @@ export function ServerBackup({active}: {active: boolean}) {
           <li>{tr("Prüfe Datenbank, Dateien, Fotos und externe Speicherziele. Schalte den bisherigen Server ab, bevor der neue dessen Adresse und Aufgaben übernimmt.")}</li>
         </ol>
         <p>{tr("Bei einer Quellcode-Installation mit Docker Compose stehen die Befehle in der Anleitung. Für Containerpakete und Cluster brauchst du den Rückweg des dort eingerichteten Sicherungsdienstes.")}</p>
-        <a href={guide} download="Lumen-Serversicherung.md">{tr("Anleitung für den Notfall herunterladen (Deutsch)")}</a>
+        <a href={guide} download={tr("Lumen-Serversicherung.md")}>{tr("Anleitung für den Notfall herunterladen")}</a>
       </details>
     </section>
   </>;

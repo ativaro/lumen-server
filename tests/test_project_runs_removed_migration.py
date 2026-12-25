@@ -1,4 +1,4 @@
-"""Migration 322 (Projektläufe weg): where a row of a removed way is kept, it stops, names it and changes nothing.
+"""Migration 322 (project runs removed): where a row of a removed way is kept, it stops, names it and changes nothing.
 What stays (to-dos, block flows, a hand-linked routine) does not stop it."""
 import os
 from pathlib import Path

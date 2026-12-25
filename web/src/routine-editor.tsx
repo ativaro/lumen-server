@@ -7,7 +7,7 @@ import { daytime, eventOutcomes, type Action, type Routine } from "./routines";
 import { chatTitles, type ChatChoice } from "./routine-chat";
 import type { InboxAccount } from "./inbox-accounts";
 
-type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; routine_ids?: string[] };
+type Connection = { id: string; revision: number; title: string; origin: string; enabled: boolean; allow_tools: boolean; routine_ids?: string[] };
 type Choice = { id: string; title: string; origin?: string };
 const inboxName = (account: InboxAccount) => account.title && account.title !== account.address ? account.title + " · " + account.address : account.address;
 
@@ -34,17 +34,17 @@ const templates = [
   ["Notiz geändert", "Offene Aufgaben aus der Notiz herausziehen.", "document.changed", "Ziehe offene Aufgaben aus der geänderten Notiz heraus und liste sie auf."],
   ["Im Chat mitlesen", "Lumen achtet auf neue Nachrichten in einem Chat.", "chat.message", "Lies die neuen Nachrichten in diesem Chat. Wenn jemand etwas fragt, eine Aufgabe nennt oder einen Termin vorschlägt, sag mir Bescheid. Schreibe nichts in den Chat ohne mein Erlauben."],
   ["Herzschlag", "Stündlich nachsehen, ob etwas deine Aufmerksamkeit braucht.", "daytime", "Sieh nach, ob etwas meine Aufmerksamkeit braucht: fällige Aufgaben in meinen Projekten, wichtige neue Mails, Termine heute und morgen, fehlgeschlagene Aufträge, dazu die Punkte der Notiz „Herzschlag“, falls es sie gibt. Sieh zuerst nach, was frühere Läufe gemeldet haben, und melde nichts zweimal. Schicke nur dann eine Mitteilung, wenn es etwas Neues zu tun gibt; sonst antworte in einem Satz.",
-    "Eigene Punkte kannst du in eine Notiz „Herzschlag“ schreiben. Aufs Handy kommen Mitteilungen, wenn du unter Heute → Lumen bleibt dran „Zusätzlich aufs Handy“ wählst."],
+    "Eigene Punkte kannst du in eine Notiz „Herzschlag“ schreiben. Auf deine Geräte kommen Mitteilungen, wenn du unter Heute → Lumen bleibt dran „Zusätzlich auf deine Geräte“ wählst."],
   ["Rückschau", "Abends aus deinen Gesprächen Anleitungen lernen und pflegen.", "evening", "Sieh die Gespräche seit deiner letzten Rückschau durch. Wo eine Arbeit mehrere Schritte brauchte, ein Irrweg einen Ausweg fand oder ich dich korrigiert habe, speichere eine Anleitung oder ändere die passende. Sieh in deiner ersten Rückschau und danach montags alle Anleitungen durch: Doppelte zu einer zusammenführen, Überholtes ändern, sonst nur Falsches vergessen. Melde dich nur, wenn etwas auf mein Erlauben wartet.",
     "Damit Lumen selbst Anleitungen speichert, wähle unter Einstellungen → Gedächtnis und Lernen „Lumen lernt mich kennen“ und „Anleitungen speichern und wiederverwenden“."],
   ["Eigene Aufgabe", "Leer anfangen und alles selbst festlegen.", "morning", ""],
 ];
 const blocks = ["Ändere nichts ohne Rückfrage.", "Melde dich nur, wenn etwas auffällt.", "Antworte in zwei Sätzen.", "Nenne zuerst das Wichtigste."];
-/** What the one quiet time of Lumen Notification means for a routine the person planned, in one
+/** What the one quiet time for notifications means for a routine the person planned, in one
  * sentence: it runs (or takes events) at its time; only its notice waits. */
 const quietText = (quiet: [number, number] | null, external: boolean) => quiet && quiet[0] === quiet[1] ? tr("Du hast keine Ruhezeit.")
   : (quiet ? tr("In deiner Ruhezeit") + " (" + quiet[0] + "–" + quiet[1] + " " + tr("Uhr") + ") " : tr("In deiner Ruhezeit") + " ")
-    + tr(external ? "nimmt die Routine Ereignisse trotzdem an; nur ihre Meldung erscheint erst danach." : "läuft die Routine trotzdem; nur ihre Meldung erscheint erst danach.");
+    + tr(external ? "nimmt die Routine Ereignisse trotzdem an; nur ihre Mitteilung erscheint erst danach." : "läuft die Routine trotzdem; nur ihre Mitteilung erscheint erst danach.");
 const kicker = (start: string) => start === "external" ? "Meldung aus dem Haus" : start.includes(".") ? "Änderung" : "Zeitplan";
 const startPatch = (start: string) => start === "daytime" ? { trigger: "schedule", cron: daytime, custom: true, other: false }
   : clocks[start] ? { trigger: "schedule", at: clocks[start][0], days: clocks[start][1], custom: false, other: false }
@@ -96,7 +96,9 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
   useEffect(() => {
     api<Choice[]>("/documents?kind=note&ai_only=true").then(setNotes, () => setNotes([]));
     api<(Choice & { always_on?: boolean })[]>("/services").then(rows => setServices(rows.filter(row => row.always_on)), () => setServices([]));
-    api<Connection[]>("/services/mcp").then(rows => {
+    api<Connection[]>("/services/mcp").then(all => {
+      // Without the switch a connection serves the person's apps alone: a routine gets none of its tools.
+      const rows = all.filter(row => row.allow_tools);
       setConnections(rows);
       const granted = rows.filter(row => routine && (row.routine_ids ?? []).includes(routine.id)).map(row => row.id);
       setChosen(new Set(granted));
@@ -207,6 +209,7 @@ export function RoutineEditor({ action, routine, ask, onDirty, onClose, chats, c
       } else created.current = (await api<Routine>("/routines", body())).id;
       const id = created.current;
       for (const c of await api<Connection[]>("/services/mcp").catch(() => [] as Connection[])) {
+        if (!c.allow_tools) continue; // not listed above: what was chosen for it before stays
         const ids = c.routine_ids ?? [], want = mayGrant && chosen.has(c.id);
         if (want === ids.includes(id)) continue;
         const next = want ? [...ids, id] : ids.filter(value => value !== id);

@@ -706,10 +706,11 @@ async fn headers(
     chosen: &Value,
     before: Option<u32>,
 ) -> Result<Value, ApiError> {
+    let account = uuid(&chosen["account_id"])?;
     Ok(crate::mail_folders::fetch(
         db,
         crate::mail_folders::Principal::Actor(actor),
-        uuid(&chosen["account_id"])?,
+        account,
         crate::mail_folders::Read::Headers(crate::mail_transport::HeaderPage {
             folder: chosen["mailbox"].as_str().ok_or_else(invalid)?.to_owned(),
             before,
@@ -745,6 +746,96 @@ fn uid(row: &Value) -> Result<u64, ApiError> {
     row["uid"].as_u64().ok_or_else(invalid)
 }
 
+/// A mailbox a connection carries is not read for this: the sync says what arrived in its inbox, as events, and `high`
+/// is the last one looked at.
+async fn arrived(
+    db: &Database,
+    actor: Uuid,
+    source: &Value,
+    previous: Option<&Value>,
+    prior: Option<&Value>,
+) -> Result<Value, ApiError> {
+    let chosen = &source["trigger"];
+    if chosen["mailbox"] != "INBOX" {
+        return Err(crate::mail_google::INBOX_ONLY);
+    }
+    let account = uuid(&chosen["account_id"])?;
+    let mut tx = db.mcp_actor(actor).await?;
+    if previous.is_none() {
+        let off: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM inbox_preferences WHERE payload->>'poll_minutes'='0')",
+        )
+        .fetch_one(tx.connection())
+        .await?;
+        if off {
+            return Err(crate::mail_google::NO_LOOK);
+        }
+        let high: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
+            .fetch_one(tx.connection())
+            .await?;
+        return Ok(json!({"validity":"1","high":high}));
+    }
+    let mut high = prior.map_or(Ok(0), |p| p["high"].as_i64().ok_or_else(invalid))?;
+    // A mail moved out of the inbox meanwhile is none for this folder, as with a mail server.
+    let rows: Vec<(i64, i64, Option<String>)> = sqlx::query_as("SELECT e.id,m.uid,m.metadata->>'sender' FROM events e JOIN inbox_message_states m ON m.id=(e.payload->>'id')::uuid AND m.account_id=$1 AND m.folder='INBOX' WHERE e.id>$2 AND e.kind='mail.received' AND e.payload->>'account'=$1::text ORDER BY e.id LIMIT 300")
+        .bind(account)
+        .bind(high)
+        .fetch_all(tx.connection())
+        .await?;
+    tx.commit().await?;
+    let sender = caseless::default_case_fold_str(chosen["sender"].as_str().unwrap_or(""));
+    // A mail Google does not give holds `high` back until a later one is read: only then is it the mail that is gone,
+    // not Google that fails.
+    let mut held = None;
+    let mut missed = 0;
+    for (event, mail, from) in rows {
+        if caseless::default_case_fold_str(from.as_deref().unwrap_or("")).contains(&sender) {
+            let sample = json!({"uid":mail,"validity":"1"});
+            match sampled(db, actor, source, sample.clone()).await {
+                Ok(snapshot) => {
+                    (held, missed) = (None, 0);
+                    // Reading says where it stands at Google now.
+                    let mut tx = db.mcp_actor(actor).await?;
+                    let here: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM inbox_message_states WHERE id=$1::text::uuid AND folder='INBOX')")
+                        .bind(snapshot["proof"]["message_id"].as_str())
+                        .fetch_one(tx.connection())
+                        .await?;
+                    tx.commit().await?;
+                    if here {
+                        return Ok(
+                            json!({"key":mail.to_string(),"proof":snapshot["proof"]["signature"],"validity":"1","high":event,"sample":sample,"data":snapshot["data"],"snapshot":snapshot}),
+                        );
+                    }
+                }
+                Err(error) if error.0 == StatusCode::UNPROCESSABLE_ENTITY => {
+                    held.get_or_insert(error);
+                    missed += 1;
+                    // ten in a row end the pass, so a failing Google is not asked for all 300 mails; ten
+                    // deleted in a row would wait until their events are forgotten.
+                    if missed == 10 {
+                        break;
+                    }
+                }
+                // Not at the next tick again: every ask counts against the quota of the day.
+                Err(error)
+                    if error.0.is_server_error() && !crate::mail_folders::own_limit(&error) =>
+                {
+                    return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, error.1));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if held.is_none() {
+            high = event;
+        }
+    }
+    match held {
+        // Nothing after it could be read: asked again later, like "too much".
+        Some(error) => Err(ApiError(StatusCode::TOO_MANY_REQUESTS, error.1)),
+        None => Ok(json!({"validity":"1","high":high})),
+    }
+}
+
 /// Mail and calendar observation; only ever runs outside the clock and outside row locks.
 async fn observe_remote(
     db: &Database,
@@ -756,6 +847,12 @@ async fn observe_remote(
     let chosen = &source["trigger"];
     let prior = previous.filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
     if kind(source) == "message" {
+        let mut tx = db.mcp_actor(actor).await?;
+        let carried = crate::mail_google::carries(&mut tx, uuid(&chosen["account_id"])?).await?;
+        tx.commit().await?;
+        if carried {
+            return arrived(db, actor, source, previous, prior).await;
+        }
         let listed = headers(db, actor, chosen, None).await?;
         if prior.is_some_and(|p| p["validity"] != listed["validity"]) {
             return Err(conflict(
@@ -820,7 +917,8 @@ async fn observe_remote(
         }
         return Ok(result);
     }
-    let rows = crate::code_workflow::calendar_rows(db, actor, chosen).await?;
+    let reader = crate::mail_folders::Principal::Actor(actor);
+    let rows = crate::code_workflow::calendar_rows(db, reader, chosen).await?;
     calendar_match(&rows, chosen, previous, now)
 }
 
@@ -1340,6 +1438,24 @@ async fn poll(db: Database, seed: Value, now: Timestamp) -> Result<(), ApiError>
     }
     match observed {
         Ok(observed) => settle(&db, tx, &item, &current, now, Some(observed)).await,
+        // Nobody was asked: the next tick tries again.
+        Err(error) if crate::mail_folders::own_limit(&error) => {
+            tx.commit().await.map_err(Into::into)
+        }
+        // Too much for the provider passes, and so does a resting account once she connects anew: the rule stays on and
+        // asks again in an hour, not at the next tick.
+        Err(error)
+            if error.0 == StatusCode::TOO_MANY_REQUESTS
+                || error.1 == crate::account_sign_in::MOVED.1 =>
+        {
+            sqlx::query("UPDATE code_block_triggers SET next_run=$2::text::timestamptz,updated=now() WHERE entry_id=$1")
+                .bind(uuid(&current["entry_id"])?)
+                .bind((now + SignedDuration::from_hours(1)).to_string())
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
+            Ok(())
+        }
         Err(error) if error.0.is_client_error() => {
             stop(&mut tx, &current, &error).await?;
             tx.commit().await?;

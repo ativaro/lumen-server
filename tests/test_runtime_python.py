@@ -1,5 +1,6 @@
 """The shipped images carry no Python program of the server, and the native programs start none."""
 import ast
+import os
 import re
 from pathlib import Path
 
@@ -86,3 +87,29 @@ def test_the_image_ships_no_python_program():
     assert "uvicorn" not in final and "COPY --chown=lumen:lumen server ./server" not in final
     assert not re.search(r"compose_|pyside|\bqt", final, re.I)
     assert 'CMD ["/usr/local/bin/lumen-backend","api"]' in final
+
+
+def test_every_image_recipe_copies_the_files_its_compiler_reads():
+    """include_str!, include_bytes! and #[path] can name a file outside the crate. The recipe that compiles the crate has
+    to copy it: without it the image does not build."""
+    missing = []
+    for recipe in ("Dockerfile", "Dockerfile.rust", "Dockerfile.code-runtime", "Dockerfile.updater"):
+        text = re.sub(r"\\\n", " ", (ROOT / "deploy" / recipe).read_text())
+        for stage in re.split(r"^(?=FROM )", text, flags=re.M):
+            if not re.search(r"cargo (build|test)", stage):
+                continue
+            copied = [source.removeprefix("./").rstrip("/") for line in stage.splitlines()
+                      if line.startswith("COPY ") and "--from=" not in line
+                      for source in line.split()[1:-1] if not source.startswith("--")]
+            for crate in re.findall(r"--manifest-path (\S+)/Cargo\.toml", stage) or ["updater"]:
+                for source in (ROOT / crate / "src").rglob("*.rs"):
+                    code = source.read_text()
+                    if "cargo test" not in stage:  # what only tests read is not needed for the program
+                        if source.stem.endswith("tests"):
+                            continue
+                        code = code.split("#[cfg(test)]\nmod ")[0]
+                    for found in re.findall(r'(?:include_(?:str|bytes)!\(\s*|#\[path = )"([^"]+)"', code):
+                        target = Path(os.path.normpath(source.parent / found)).relative_to(ROOT).as_posix()
+                        if not any(target == item or target.startswith(item + "/") for item in copied):
+                            missing.append(f"{recipe}: {source.relative_to(ROOT)} reads {target}")
+    assert not missing, "\n".join(sorted(set(missing)))

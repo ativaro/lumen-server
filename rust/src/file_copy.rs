@@ -23,19 +23,28 @@ const CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Die Quelldatei stimmt nicht mit dieser Fassung überein.",
 );
-const STORAGE: ApiError = ApiError(
+pub(crate) const STORAGE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
     "Der Verarbeitungsbereich ist nicht erreichbar oder hat zu wenig freien Speicher.",
 );
+pub(crate) const BUSY: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
+);
+
+/// What a volume of `total` bytes keeps free: a hundredth, at least 256 MiB, but never more than a quarter of it. The
+/// deployments give `/tmp` just 256 MiB, where the bare minimum refused every file.
+fn kept_free(total: u64) -> u64 {
+    (total / 100).max(256 * 1024 * 1024).min(total / 4)
+}
 
 pub(crate) fn reserve(file: &std::fs::File, size: u64) -> Result<(), ApiError> {
     let stat = rustix::fs::fstatvfs(file).map_err(|_| STORAGE)?;
-    let reserve = (stat.f_blocks.saturating_mul(stat.f_frsize) / 100).max(256 * 1024 * 1024);
     if stat
         .f_bavail
         .saturating_mul(stat.f_frsize)
         .saturating_sub(size)
-        < reserve
+        < kept_free(stat.f_blocks.saturating_mul(stat.f_frsize))
     {
         return Err(STORAGE);
     }
@@ -239,12 +248,17 @@ pub(crate) async fn copy(
     }) {
         return Err(invalid());
     }
+    // The copy's place before the write place: a copy that waits for its turn holds up no upload.
+    let place = database
+        .copying_place(crate::waiting::WAIT)
+        .await?
+        .ok_or(BUSY)?;
     let slot = database.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = copy_actor(&database, &headers).await?;
-            let saved = copy_file(&database, &mut tx, identity, &body).await?;
+            let saved = copy_file(&database, &mut tx, identity, &body, place).await?;
             tx.commit().await?;
             Ok(Json(saved))
         })
@@ -259,6 +273,8 @@ pub(crate) async fn copy_file(
     tx: &mut RequestTransaction,
     identity: Uuid,
     body: &Value,
+    // Taken before `tx` began, so that waiting for it holds no connection.
+    _place: crate::access::DocumentPlace,
 ) -> Result<Value, ApiError> {
     let name = crate::drive_edit::name(body)?.to_owned();
     let copy = id(body, "operation_id")?.ok_or_else(invalid)?;
@@ -318,10 +334,6 @@ pub(crate) async fn copy_file(
             "Bitte Dateien bis 512 MiB kopieren.",
         ));
     }
-    let _processing = database.pdf_read_slot().await?.ok_or(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-    ))?;
     let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
         .map_err(|_| STORAGE)?
@@ -423,5 +435,18 @@ fn copy_conflict(error: sqlx::Error) -> ApiError {
         )
     } else {
         error.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kept_free;
+
+    #[test]
+    fn a_small_volume_keeps_a_quarter_free_and_a_large_one_a_hundredth() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(kept_free(256 * MIB), 64 * MIB); // the deployments' /tmp
+        assert_eq!(kept_free(1024 * MIB), 256 * MIB);
+        assert_eq!(kept_free(1024 * 1024 * MIB), 1024 * 1024 * MIB / 100);
     }
 }

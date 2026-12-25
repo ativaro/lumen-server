@@ -109,7 +109,7 @@
 .panorama .routine-flow-list { display: flex; flex-direction: column; gap: 8px; max-height: 220px; overflow-y: auto; }
 .panorama .routine-flow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
 .panorama .routine-flow-fields label, .panorama .routine-flow-step > label:not(.routine-flow-choice) { display: flex; flex-direction: column; gap: 6px; }
-.panorama .routine-flow-fields > label:has(input[type=number]) { justify-content: flex-end; }
+.panorama .routine-flow-fields > label { justify-content: flex-end; }
 .panorama .routine-flow-fields details { grid-column: 1 / -1; }
 .panorama .routine-flow-save { display: flex; flex-wrap: wrap; gap: 8px; }
 .panorama .routine-layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }

@@ -70,17 +70,17 @@ pub(crate) async fn external_day(
 }
 
 /// The days around an occurrence as the connected calendar's server tells them now; it is
-/// asked as `actor`, in the reader's own transactions.
+/// asked as `principal`, in the reader's own transactions.
 pub(crate) async fn external_page(
     db: &Database,
-    actor: Uuid,
+    principal: crate::mail_folders::Principal<'_>,
     calendar: Uuid,
     day: Date,
 ) -> Result<Value, ApiError> {
     let (start, end) = detail_window(day)?;
     crate::calendar_view::read(
         db,
-        crate::mail_folders::Principal::Actor(actor),
+        principal,
         calendar,
         crate::calendar_view::Window {
             start: start.to_string(),
@@ -128,7 +128,8 @@ pub(crate) async fn detail_value(
     occurrence: Option<&str>,
 ) -> Result<Value, ApiError> {
     if let Some(day) = external_day(tx, calendar, id).await? {
-        let page = external_page(db, tx.session.id, calendar, day).await?;
+        let held = crate::mail_folders::Principal::Held(tx.session.id);
+        let page = external_page(db, held, calendar, day).await?;
         return external_value(tx, calendar, id, occurrence, &page).await;
     }
     local_value(tx, calendar, id, occurrence).await
@@ -193,8 +194,19 @@ pub(crate) async fn detail(
     {
         return Err(invalid());
     }
+    let occurrence = query.occurrence.as_deref();
     let mut tx = crate::calendar_shared::begin(&db, &headers, &Method::GET).await?;
-    let value = detail_value(&db, &mut tx, calendar, id, query.occurrence.as_deref()).await?;
+    let value = match external_day(&mut tx, calendar, id).await? {
+        // A connected calendar's server answers without a transaction of the reader, who is proven again afterwards.
+        Some(day) => {
+            let reader = crate::mail_folders::Principal::Actor(tx.session.id);
+            tx.commit().await?;
+            let page = external_page(&db, reader, calendar, day).await?;
+            tx = crate::calendar_shared::begin(&db, &headers, &Method::GET).await?;
+            external_value(&mut tx, calendar, id, occurrence, &page).await?
+        }
+        None => local_value(&mut tx, calendar, id, occurrence).await?,
+    };
     tx.commit().await?;
     Ok(Json(value))
 }

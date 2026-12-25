@@ -1,5 +1,7 @@
 //! `lumen_chat_read` and `lumen_chat_write`: the person's chats as tools of her runs, wherever they start.
-//! Membership is the only right (row security of the chat). Where her question stands in a chat and the others read
+//! Membership is the only right (row security of the chat). What a message lets be read (`chat_links::lent`) is named
+//! with it and read by its number and item; a thing closed to Lumen only by a run of that very chat.
+//! Where her question stands in a chat and the others read
 //! along (`project_chat::Readers`), both reach that chat alone, and reading only what every member of it can see.
 //! Writing only asks: the message goes out, the guest is let in or the messages are marked, with her yes. Her yes is this
 //! tool made once more with the plan she was shown (`carry`, `tool_approval::reply`).
@@ -25,11 +27,23 @@ const ELSEWHERE: ApiError = ApiError(
 /// say that something was declined, which nobody had done.
 const ONE_THING: ApiError = ApiError(
     StatusCode::UNPROCESSABLE_ENTITY,
-    "Ein Aufruf trägt genau eines: text, mark oder guest; answers_number und file gehören nur zu text. Nichts wurde vorgelegt und niemand hat etwas abgelehnt. Ruf es getrennt auf.",
+    "Ein Aufruf trägt genau eines: text, mark oder guest; answers_number, file und in_thread gehören nur zu text. Nichts wurde vorgelegt und niemand hat etwas abgelehnt. Ruf es getrennt auf.",
+);
+const NO_THREAD: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Kein Faden: Fäden gibt es nur in Gruppen und nur an einer Nachricht. Nenne mit answers_number die Nachricht, in deren Faden der Text soll, oder lass in_thread weg. Nichts wurde vorgelegt.",
+);
+const STAYS_IN_THREAD: ApiError = ApiError(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    "Diese Nachricht steht in einem Faden, und eine Antwort auf sie bleibt dort. Für den Chat lass answers_number weg oder nenne eine Nachricht des Chats. Nichts wurde vorgelegt.",
 );
 const READERS_CHANGED: ApiError = ApiError(
     StatusCode::CONFLICT,
     "Seit dieser Frage hat sich geändert, wer ohne Konto mitliest. Nichts wurde gesendet. Sieh dir die Karte neu an und erlaube sie dann.",
+);
+const NOT_LENT: ApiError = ApiError(
+    StatusCode::NOT_FOUND,
+    "Hier ist nichts zu lesen. Was sich lesen lässt, steht an der Nachricht unter readable.",
 );
 const MARKING: &str = "Not marked yet: the person is asked to allow exactly these messages under this name. They are marked when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
 const ASKED: &str = "Not sent yet: the person is asked to allow exactly this text, with the message it answers and the file. It is sent when she allows it. The run waits and you learn the outcome when it goes on. Do not make this call again.";
@@ -40,6 +54,11 @@ struct Reading {
     chat: Option<Uuid>,
     query: Option<String>,
     before: Option<i64>,
+    /// With `item`: one thing the message of this number lets be read. Without it: the thread of that message.
+    number: Option<i64>,
+    item: Option<i64>,
+    /// Where the next portion of a long file begins.
+    offset: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +68,9 @@ struct Writing {
     text: Option<String>,
     mark: Option<chat_marks::Marking>,
     answers_number: Option<i64>,
+    /// The text goes into the thread of the message it answers (true) or into the chat (false). Left out: where the
+    /// question of the run stands.
+    in_thread: Option<bool>,
     file: Option<Uuid>,
     /// Instead of a text: somebody without an account to let into this group.
     guest: Option<Invitee>,
@@ -60,6 +82,70 @@ struct Invitee {
     name: String,
 }
 
+/// Where a run's chat tools may reach: the chat the run is bound to, and whether somebody without an account reads
+/// along there.
+async fn reach(
+    tx: &mut RequestTransaction,
+    task: Option<Uuid>,
+) -> Result<(Option<Uuid>, bool), ApiError> {
+    let readers = match task {
+        Some(task) => project_chat::readers(tx, task).await?,
+        None => Readers::Nobody,
+    };
+    Ok(match readers {
+        Readers::Chat(chat) => (Some(chat), false),
+        Readers::Guests(chat) => (Some(chat), true),
+        Readers::Nobody | Readers::Project => (None, false),
+    })
+}
+
+/// `lumen_chat_read`. It ends its call's transaction itself: the words of some things are kept outside the database
+/// (`chat_links::words`). No lock is held while they are fetched, and after it the whole reading is asked again, so
+/// what was ended in between stays unread.
+pub(crate) async fn read_call(
+    database: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    let (mut found, elsewhere) = reading(database, &mut call).await?;
+    if let Some((sender, key)) = elsewhere {
+        let offset = call.arguments["offset"].as_u64().unwrap_or(0);
+        let words;
+        (call, words) = crate::tool::unlocked(database, call, proof, async {
+            chat_links::words(database, sender, &key, offset)
+                .await
+                .map_err(|error| chat_links::unread(error, NOT_LENT))
+        })
+        .await?;
+        (found, _) = reading(database, &mut call).await?;
+        chat_links::fill(&mut found, words);
+    }
+    call.finish().await?;
+    Ok(found)
+}
+
+/// One reading in the call's transaction, and whose words of which thing still have to be fetched.
+async fn reading(
+    database: &Database,
+    call: &mut ToolCall,
+) -> Result<(Value, Option<(Uuid, chat_links::Key)>), ApiError> {
+    call.workflow(database).await?;
+    let (arguments, task) = (call.arguments.clone(), call.task_id());
+    let (bound, guests) = reach(&mut call.request, task).await?;
+    let mut elsewhere = None;
+    let found = read(
+        &mut call.request,
+        arguments,
+        task,
+        bound,
+        guests,
+        &mut elsewhere,
+    )
+    .await?;
+    Ok((found, elsewhere))
+}
+
+/// `lumen_chat_write`.
 pub(crate) async fn execute(
     database: &Database,
     call: &mut ToolCall,
@@ -70,19 +156,8 @@ pub(crate) async fn execute(
         return carry(call).await;
     }
     call.workflow(database).await?;
-    let readers = match call.task_id() {
-        Some(task) => project_chat::readers(&mut call.request, task).await?,
-        None => Readers::Nobody,
-    };
-    let (bound, guests) = match readers {
-        Readers::Chat(chat) => (Some(chat), false),
-        Readers::Guests(chat) => (Some(chat), true),
-        Readers::Nobody | Readers::Project => (None, false),
-    };
-    if call.name != "lumen_chat_write" {
-        let arguments = call.arguments.clone();
-        return read(&mut call.request, arguments, bound, guests).await;
-    }
+    let task = call.task_id();
+    let (bound, _) = reach(&mut call.request, task).await?;
     let receipt = operation.ok_or_else(invalid)?;
     if call.run().is_none() {
         return Err(Error::Scope.into());
@@ -92,6 +167,7 @@ pub(crate) async fn execute(
         text,
         mark,
         answers_number,
+        in_thread,
         file,
         guest,
     } = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
@@ -99,13 +175,15 @@ pub(crate) async fn execute(
         return Err(ELSEWHERE);
     }
     // Whoever is not in the chat gets no further.
-    chat::room(&mut call.request, chat).await?;
+    let (group, _) = chat::room(&mut call.request, chat).await?;
     let known = chat::names(&mut call.request).await?;
     let english = crate::english::chosen(&mut call.request).await?;
     // One yes is for one thing: words to send, messages to mark or a guest to let in.
     let (text, guest) = match (text, mark, guest) {
         (Some(text), None, None) => (chat::written(&text)?, None),
-        (None, Some(mark), None) if answers_number.is_none() && file.is_none() => {
+        (None, Some(mark), None)
+            if answers_number.is_none() && in_thread.is_none() && file.is_none() =>
+        {
             let floor = floor(&mut call.request, bound).await?;
             let mut plan =
                 chat_marks::plan(&mut call.request, chat, floor, mark, &known, english).await?;
@@ -113,7 +191,9 @@ pub(crate) async fn execute(
             crate::tool_approval::ask(call, receipt, &plan).await?;
             return Ok(json!({"marked": false, "status": MARKING}));
         }
-        (None, None, Some(guest)) if answers_number.is_none() && file.is_none() => {
+        (None, None, Some(guest))
+            if answers_number.is_none() && in_thread.is_none() && file.is_none() =>
+        {
             (String::new(), Some(guest.name))
         }
         _ => return Err(ONE_THING),
@@ -133,23 +213,65 @@ pub(crate) async fn execute(
         "outcome": {"allowed": "she allowed it and the message has been sent as it was. Do not send it again",
             "declined": "she declined; nothing was sent. Do not ask again unless she wants it",
             "expired": "no answer arrived within seven days; nothing was sent"}});
+    // The question of this run as it stands in this chat, and the thread it was asked in. With „Nur ich“ it stands
+    // nowhere: what it is about may still belong to a thread, which only her card says.
+    let (question, here, about_thread): (Option<i64>, Option<i64>, bool) = sqlx::query_as("SELECT m.seq,m.thread,EXISTS(SELECT 1 FROM chat_messages a WHERE a.chat_id=r.chat_id AND (a.seq=r.about AND a.thread IS NOT NULL OR a.thread=r.about)) FROM chat_runs r LEFT JOIN chat_messages m ON m.id=r.message_id AND m.withdrawn IS NULL WHERE r.task_id=lumen_root($1) AND r.chat_id=$2 AND r.user_id=lumen_uid()")
+        .bind(task)
+        .bind(chat)
+        .fetch_optional(call.request.connection())
+        .await?
+        .unwrap_or_default();
+    // As where a person types: asked in a thread, it is answered there unless the run says otherwise.
+    let answers_number =
+        answers_number.or(question.filter(|_| in_thread.unwrap_or(here.is_some())));
+    let say = |german: &str| crate::english::say(english, german);
+    let from = |sender: Uuid| {
+        known
+            .get(&sender)
+            .map_or_else(|| say("ein früheres Konto"), Clone::clone)
+    };
+    let mut thread = None;
     if let Some(number) = answers_number {
         // A message, or the note of an ended meeting (its minutes go there).
-        let (message, sender, words): (Uuid, Uuid, Option<String>) = sqlx::query_as("SELECT id,sender_id,CASE WHEN note IS NULL THEN left(body,200) END FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND (note IS NULL OR note='meeting') AND withdrawn IS NULL")
+        let (message, sender, words, its_thread): (Uuid, Uuid, Option<String>, Option<i64>) = sqlx::query_as("SELECT id,sender_id,CASE WHEN note IS NULL THEN left(body,200) END,thread FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND (note IS NULL OR note='meeting') AND withdrawn IS NULL")
             .bind(chat)
             .bind(number)
             .fetch_optional(call.request.connection())
             .await?
             .ok_or(chat::NO_MESSAGE)?;
-        let from = known.get(&sender).map_or_else(
-            || crate::english::say(english, "ein früheres Konto"),
-            Clone::clone,
-        );
+        // Where the answer will stand, by the rule of the database (445): in the thread of what it answers, or with the
+        // wish in a new one there. A question asked in the thread this message begins means that thread. The note of a
+        // meeting has none.
+        if group && words.is_some() {
+            thread = its_thread.or(in_thread.unwrap_or(here == Some(number)).then_some(number));
+        }
         plan["reply"] = json!(message);
         plan["quote"] = json!(match words {
-            Some(words) => format!("{from}: {words}"),
-            None => crate::english::say(english, "Besprechung beendet"),
+            Some(words) => format!("{}: {words}", from(sender)),
+            None => say("Besprechung beendet"),
         });
+    }
+    match in_thread {
+        Some(true) if thread.is_none() => return Err(NO_THREAD),
+        Some(false) if thread.is_some() => return Err(STAYS_IN_THREAD),
+        _ => {}
+    }
+    // Her yes is also for the place: the card says it wherever it is not simply the chat.
+    if let Some(number) = thread {
+        let first: Option<(Uuid, Option<String>)> = sqlx::query_as("SELECT sender_id,CASE WHEN withdrawn IS NULL THEN left(body,200) END FROM chat_messages WHERE chat_id=$1 AND seq=$2")
+            .bind(chat)
+            .bind(number)
+            .fetch_optional(call.request.connection())
+            .await?;
+        let text = match first {
+            Some((sender, Some(words))) => format!("{}: {words}", from(sender)),
+            Some(_) => say("Nachricht zurückgenommen"),
+            None => say("Nachricht von vor deinem Beitritt"),
+        };
+        plan["in_thread"] = json!(true);
+        plan["place"] = json!({"label": say("Im Faden zu"), "text": text});
+    } else if here.is_some() || about_thread {
+        plan["place"] = json!({"label": say("Wohin"), "text": say("In den Chat")});
     }
     if let Some(file) = file {
         let (mut file, revision) = chat::own_file(&mut call.request, file, true).await?;
@@ -194,6 +316,9 @@ pub(crate) async fn name_guests(
     plan["title"] = json!(say(&format!("Nachricht in „{name}“ senden?")));
     plan["guests"] = json!(ids.join(","));
     let mut lines = Vec::new();
+    if plan["place"].is_object() {
+        lines.push(plan["place"].clone());
+    }
     if let Some(quote) = plan["quote"].as_str() {
         lines.push(json!({"label": say("Antwort auf"), "text": quote}));
     }
@@ -364,24 +489,157 @@ fn sources(chat: &str) -> String {
     )
 }
 
+/// Whether this run was asked from this chat, alone or with the others reading along. Only such a run reads there
+/// what its sender closed to Lumen.
+async fn asked_in(
+    tx: &mut RequestTransaction,
+    task: Option<Uuid>,
+    chat: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_runs WHERE task_id=lumen_root($1) AND chat_id=$2)",
+    )
+    .bind(task)
+    .bind(chat)
+    .fetch_one(tx.connection())
+    .await?)
+}
+
+/// The one judgement of a run reading what a message lets be read, for the reading itself and for every later look
+/// at its receipt (`still_lent`): her membership, the message still letting it be read, nobody reading the run along
+/// who does not see it, and what is closed to Lumen only in a run asked from that chat. With it whose word it is.
+async fn lent_item(
+    tx: &mut RequestTransaction,
+    task: Option<Uuid>,
+    chat: Uuid,
+    number: i64,
+    item: i64,
+) -> Result<(Uuid, chat_links::Key, Value), ApiError> {
+    let (bound, guests) = reach(tx, task).await?;
+    if bound.is_some_and(|bound| bound != chat) {
+        return Err(ELSEWHERE);
+    }
+    chat::room(tx, chat).await?;
+    // Where somebody without an account reads along, neither content nor title; nor of what was there before the last
+    // one joined.
+    if guests || number <= floor(tx, bound).await? {
+        return Err(NOT_LENT);
+    }
+    // The file a message carries stands after its references; every other item is one of them.
+    let of = if item == chat_links::ATTACHED {
+        "SELECT id,'attachment',(file->>'id')::uuid FROM chat_messages WHERE chat_id=$1 AND seq=$2 AND file IS NOT NULL AND $3::bigint IS NOT NULL"
+    } else {
+        "SELECT m.id,l.kind,l.resource_id FROM chat_links l JOIN chat_messages m ON m.id=l.message_id WHERE m.chat_id=$1 AND m.seq=$2 AND l.how='shared' AND l.position=$3::bigint-1"
+    };
+    let (message, kind, id): (Uuid, String, Uuid) = sqlx::query_as(of)
+        .bind(chat)
+        .bind(number)
+        .bind(item)
+        .fetch_optional(tx.connection())
+        .await?
+        .ok_or(NOT_LENT)?;
+    let key = (kind, id);
+    let (sender, thing) = chat_links::lent(tx, chat, message, &key)
+        .await?
+        .ok_or(NOT_LENT)?;
+    if thing["locked"] == true && !asked_in(tx, task, chat).await? {
+        return Err(NOT_LENT);
+    }
+    Ok((sender, key, thing))
+}
+
+/// What a receipt of `lumen_chat_read` keeps as its source when it read one thing a message lets be read: the place,
+/// not the thing, which she may have no right to (`proposal_sources`).
+pub(crate) const LENT_SOURCE: &str = "lent:";
+
+pub(crate) fn lent_source(result: &Value) -> Option<String> {
+    let (chat, number, item) = (
+        result["chat"].as_str()?,
+        result["number"].as_i64()?,
+        result["item"].as_i64()?,
+    );
+    Some(format!("{LENT_SOURCE}{chat}:{number}:{item}"))
+}
+
+/// Whether `task` could read that place now. A later change of the thing is meant to be read, so no revision stands
+/// with it; ended, taken back or closed to this run it is a source gone.
+pub(crate) async fn still_lent(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    place: &str,
+) -> Result<(), ApiError> {
+    let mut parts = place.split(':');
+    let (Some(chat), Some(number), Some(item)) = (
+        parts.next().and_then(|part| part.parse().ok()),
+        parts.next().and_then(|part| part.parse().ok()),
+        parts.next().and_then(|part| part.parse().ok()),
+    ) else {
+        return Err(invalid());
+    };
+    lent_item(tx, Some(task), chat, number, item).await?;
+    Ok(())
+}
+
 async fn read(
     tx: &mut RequestTransaction,
     arguments: Value,
+    task: Option<Uuid>,
     bound: Option<Uuid>,
     guests: bool,
+    elsewhere: &mut Option<(Uuid, chat_links::Key)>,
 ) -> Result<Value, ApiError> {
     let Reading {
         chat,
         query,
         before,
+        number,
+        item,
+        offset,
     } = serde_json::from_value(arguments).map_err(|_| invalid())?;
     if chat.is_some_and(|chat| bound.is_some_and(|bound| bound != chat)) {
         return Err(ELSEWHERE);
     }
     let chat = chat.or(bound);
+    if item.is_some() || offset.is_some() {
+        let (Some(chat), Some(number), Some(item), None, None) =
+            (chat, number, item, &query, before)
+        else {
+            return Err(invalid());
+        };
+        let (sender, key, thing) = lent_item(tx, task, chat, number, item).await?;
+        // Only a file comes in portions; anything else would be answered whole again.
+        if offset.is_some_and(|offset| offset > 0) && chat_links::told(&key.0) != "file" {
+            return Err(invalid());
+        }
+        if thing["text"].is_null() {
+            *elsewhere = Some((sender, key.clone()));
+        }
+        return Ok(
+            json!({"chat": chat, "number": number, "item": item, "kind": chat_links::told(&key.0), "title": thing["title"],
+            "fields": thing["fields"], "text": thing["text"], "updated": thing["updated"]}),
+        );
+    }
     if let Some(chat) = chat {
         chat::room(tx, chat).await?;
     }
+    let thread: Option<i64> = match number {
+        None => None,
+        Some(number) => {
+            let (Some(chat), None) = (chat, &query) else {
+                return Err(invalid());
+            };
+            Some(
+                sqlx::query_scalar(
+                    "SELECT coalesce(thread,seq) FROM chat_messages WHERE chat_id=$1 AND seq=$2",
+                )
+                .bind(chat)
+                .bind(number)
+                .fetch_optional(tx.connection())
+                .await?
+                .ok_or(chat::NO_MESSAGE)?,
+            )
+        }
+    };
     // A guest sees neither what was said in a meeting, nor minutes, nor marks: where one reads along they are
     // left out.
     let floor = floor(tx, bound).await?;
@@ -393,13 +651,50 @@ async fn read(
             return Err(invalid());
         }
         // a substring search over her messages; a text index once chats get long.
-        let rows: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT chat_id,row FROM (SELECT m.chat_id,m.seq,jsonb_strip_nulls(jsonb_build_object('chat',m.chat_id,'number',m.seq,'sender',m.sender_id,'time',m.created,'text',left(m.body,500),'mark',k.label)) AS row FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id AND m.withdrawn IS NULL AND NOT $4 WHERE ($2::uuid IS NULL OR m.chat_id=$2) AND m.seq>$3 AND m.note IS NULL AND (position(lower($1) in lower(m.body))>0 OR position(lower($1) in lower(k.label))>0) AND NOT ($4 AND EXISTS(SELECT 1 FROM chat_messages n WHERE n.id=m.reply_to AND n.note='meeting')) UNION ALL SELECT l.chat_id,l.seq,jsonb_build_object('chat',l.chat_id,'number',l.seq,'from',l.speaker,'time',l.said,'text',left(l.words,500),'spoken',true,'at',(SELECT lpad((floor(x/60))::int::text,2,'0')||':'||lpad((floor(x)::int%60)::text,2,'0') FROM (SELECT extract(epoch FROM l.said-min(f.said)) AS x FROM meeting_lines f WHERE f.meeting_id=l.meeting_id) t)) FROM meeting_lines l WHERE NOT $4 AND ($2::uuid IS NULL OR l.chat_id=$2) AND l.seq>$3 AND position(lower($1) in lower(l.words))>0) t ORDER BY seq DESC LIMIT 30")
+        let rows: Vec<(Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT chat_id,row FROM (SELECT m.chat_id,m.seq,jsonb_strip_nulls(jsonb_build_object('chat',m.chat_id,'number',m.seq,'sender',m.sender_id,'time',m.created,'text',left(m.body,500),'thread',m.thread,'mark',k.label)) AS row FROM chat_messages m LEFT JOIN chat_marks k ON k.message_id=m.id AND m.withdrawn IS NULL AND NOT $4 WHERE ($2::uuid IS NULL OR m.chat_id=$2) AND m.seq>$3 AND m.note IS NULL AND (position(lower($1) in lower(m.body))>0 OR position(lower($1) in lower(k.label))>0) AND NOT ($4 AND EXISTS(SELECT 1 FROM chat_messages n WHERE n.id=m.reply_to AND n.note='meeting')) UNION ALL SELECT l.chat_id,l.seq,jsonb_build_object('chat',l.chat_id,'number',l.seq,'from',l.speaker,'time',l.said,'text',left(l.words,500),'spoken',true,'at',(SELECT lpad((floor(x/60))::int::text,2,'0')||':'||lpad((floor(x)::int%60)::text,2,'0') FROM (SELECT extract(epoch FROM l.said-min(f.said)) AS x FROM meeting_lines f WHERE f.meeting_id=l.meeting_id) t)) FROM meeting_lines l WHERE NOT $4 AND ($2::uuid IS NULL OR l.chat_id=$2) AND l.seq>$3 AND position(lower($1) in lower(l.words))>0) t ORDER BY seq DESC LIMIT 30")
             .bind(query)
             .bind(chat)
             .bind(floor)
             .bind(guests)
             .fetch_all(tx.connection())
             .await?;
+        // The same search in the files and things the messages let be read (`chat_links::found`); nothing where
+        // somebody without an account reads along.
+        let inside = if guests {
+            Vec::new()
+        } else {
+            let from: Option<Uuid> =
+                sqlx::query_scalar("SELECT chat_id FROM chat_runs WHERE task_id=lumen_root($1)")
+                    .bind(task)
+                    .fetch_optional(tx.connection())
+                    .await?;
+            let look = chat_links::Inside {
+                words: query,
+                chat,
+                person: None,
+                from: None,
+                to: None,
+                after: floor,
+                below: None,
+                lumen: Some(from),
+            };
+            chat_links::found(tx, &look, 30).await?
+        };
+        let mut rows = rows;
+        for hit in inside {
+            let at = match rows.iter().position(|row| row.1.0["number"] == hit.seq) {
+                Some(at) => at,
+                None => {
+                    rows.push((hit.chat, SqlJson(json!({"chat": hit.chat, "number": hit.seq, "sender": hit.sender, "time": hit.created}))));
+                    rows.len() - 1
+                }
+            };
+            for field in ["item", "kind", "title"] {
+                rows[at].1.0[field] = hit.found[field].clone();
+            }
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1.0["number"].as_i64()));
+        rows.truncate(30);
         let mut names = HashMap::new();
         let mut hits = Vec::new();
         for (chat, SqlJson(mut row)) in rows {
@@ -430,20 +725,47 @@ async fn read(
         return Ok(json!({"chats": chats}));
     };
     // What was said in the meetings of the chat stands among its messages, in one order of numbers.
-    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT row FROM (SELECT m.seq,jsonb_strip_nulls(jsonb_build_object('number',m.seq,'sender',m.sender_id,'time',m.created,'text',CASE WHEN m.note IS DISTINCT FROM 'meeting' THEN m.body END,'file',m.file->>'name','voice_seconds',m.voice,'references',nullif(m.links,0),'answers_number',q.seq,'by_lumen',CASE WHEN m.lumen THEN true END,'forwarded_from',CASE WHEN m.withdrawn IS NULL THEN m.forwarded->'sender' END,'edited',CASE WHEN m.edited IS NOT NULL THEN true END,'withdrawn',CASE WHEN m.withdrawn IS NOT NULL THEN true END,'event',m.note,'about',m.about,'mark',CASE WHEN m.withdrawn IS NULL THEN k.label END)) AS row FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to AND q.seq>$3 LEFT JOIN chat_marks k ON k.message_id=m.id AND NOT $4 WHERE m.chat_id=$1 AND m.seq<$2 AND m.seq>$3 AND NOT ($4 AND EXISTS(SELECT 1 FROM chat_messages n WHERE n.id=m.reply_to AND n.note='meeting')) UNION ALL SELECT l.seq,jsonb_strip_nulls(jsonb_build_object('number',l.seq,'from',l.speaker,'time',l.said,'text',l.words,'spoken',true,'at',(SELECT lpad((floor(x/60))::int::text,2,'0')||':'||lpad((floor(x)::int%60)::text,2,'0') FROM (SELECT extract(epoch FROM l.said-min(f.said)) AS x FROM meeting_lines f WHERE f.meeting_id=l.meeting_id) t),'own',CASE WHEN l.user_id=lumen_uid() THEN true END)) FROM meeting_lines l WHERE NOT $4 AND l.chat_id=$1 AND l.seq<$2 AND l.seq>$3) t ORDER BY seq DESC LIMIT 51")
+    let mut rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT row FROM (SELECT m.seq,jsonb_strip_nulls(jsonb_build_object('number',m.seq,'sender',m.sender_id,'time',m.created,'text',CASE WHEN m.note IS DISTINCT FROM 'meeting' THEN m.body END,'file',m.file->>'name','voice_seconds',m.voice,'references',nullif(m.links,0),'answers_number',q.seq,'thread',m.thread,'by_lumen',CASE WHEN m.lumen THEN true END,'forwarded_from',CASE WHEN m.withdrawn IS NULL THEN m.forwarded->'sender' END,'edited',CASE WHEN m.edited IS NOT NULL THEN true END,'withdrawn',CASE WHEN m.withdrawn IS NOT NULL THEN true END,'event',m.note,'about',m.about,'mark',CASE WHEN m.withdrawn IS NULL THEN k.label END)) AS row FROM chat_messages m LEFT JOIN chat_messages q ON q.id=m.reply_to AND q.seq>$3 LEFT JOIN chat_marks k ON k.message_id=m.id AND NOT $4 WHERE m.chat_id=$1 AND m.seq<$2 AND m.seq>$3 AND ($5::bigint IS NULL OR m.thread=$5 OR m.seq=$5) AND NOT ($4 AND EXISTS(SELECT 1 FROM chat_messages n WHERE n.id=m.reply_to AND n.note='meeting')) UNION ALL SELECT l.seq,jsonb_strip_nulls(jsonb_build_object('number',l.seq,'from',l.speaker,'time',l.said,'text',l.words,'spoken',true,'at',(SELECT lpad((floor(x/60))::int::text,2,'0')||':'||lpad((floor(x)::int%60)::text,2,'0') FROM (SELECT extract(epoch FROM l.said-min(f.said)) AS x FROM meeting_lines f WHERE f.meeting_id=l.meeting_id) t),'own',CASE WHEN l.user_id=lumen_uid() THEN true END)) FROM meeting_lines l WHERE NOT $4 AND $5::bigint IS NULL AND l.chat_id=$1 AND l.seq<$2 AND l.seq>$3) t ORDER BY seq DESC LIMIT 51")
         .bind(chat)
         .bind(before.unwrap_or(i64::MAX))
         .bind(floor)
         .bind(guests)
+        .bind(thread)
         .fetch_all(tx.connection())
         .await?;
     let older = rows.len() > 50;
     rows.truncate(50);
+    // What may be read of what these messages carry; nothing where somebody without an account reads along.
+    let mut readable = match guests {
+        true => HashMap::new(),
+        false => {
+            let numbers: Vec<i64> = rows
+                .iter()
+                .filter_map(|row| row.0["number"].as_i64())
+                .collect();
+            chat_links::lent_in(tx, chat, &numbers).await?
+        }
+    };
+    let here = asked_in(tx, task, chat).await?;
     let messages: Vec<Value> = rows
         .into_iter()
         .rev()
         .map(|SqlJson(mut row)| {
             named(&mut row, &known, me);
+            let references: Vec<Value> = row["number"]
+                .as_i64()
+                .and_then(|number| readable.remove(&number))
+                .into_iter()
+                .flatten()
+                .filter(|thing| here || thing["locked"] != true)
+                .map(|mut thing| {
+                    thing.as_object_mut().map(|fields| fields.remove("locked"));
+                    thing
+                })
+                .collect();
+            if !references.is_empty() {
+                row["readable"] = json!(references);
+            }
             row
         })
         .collect();

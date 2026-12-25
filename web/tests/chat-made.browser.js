@@ -18,7 +18,7 @@ async page => {
   const chat = { id: moving, kind: 'group', name: 'Umzug Büro', icon: 'house', muted: false, unread: 0, members, last: messages[2] };
   const [a, b, c] = ['90000000-0000-4000-8000-000000000001', '90000000-0000-4000-8000-000000000002', '90000000-0000-4000-8000-000000000003'];
   // What each step is about: its line says the kind and, after it, the name of this one.
-  const named = { n1: 'Angebot', n2: 'Kartons bestellen', n3: 'Angebot nachfassen', n4: 'Aufzug klären', n5: 'Abgelehnte Aufgabe', n6: 'Angebot', n7: 'Mietvertrag' };
+  const named = { n1: 'Angebot', n2: 'Kartons bestellen', n3: 'Angebot nachfassen', n4: 'Aufzug klären', n5: 'Abgelehnte Aufgabe', n6: 'Angebot', n7: 'Mietvertrag', n8: 'Lange her' };
   const act = (id, task, tool, state, extra = {}) => ({ id, task_id: task, can_decide: state === 'proposed', can_undo: state === 'done', area: 'tasks', title: 'Änderung von Lumen', state, asked: true, error: '', created: at(20),
     why: [], step: { kind: 'tool', tool, arguments: { title: named[id] }, back: state !== 'failed' }, names: {}, ...extra });
   // The server says what each tool is called with the step (`label`, `tool_contract.json`).
@@ -38,6 +38,7 @@ async page => {
       act('n3', b, 'lumen_notification_remind', 'failed', { error: 'Die Fälligkeit liegt in der Vergangenheit.' }),
       act('n4', b, 'lumen_notes_create', 'uncertain'),
       act('n5', b, 'lumen_inbox_task_create', 'declined'),
+      act('n8', b, 'lumen_notes_create', 'proposed', { expired: true, can_decide: false }),
       act('n6', c, 'lumen_notes_create', 'done'),
     ].reverse();
   };
@@ -86,9 +87,11 @@ async page => {
     const shown = await lines();
     one.lines = shown;
     assert(shown.length === 2, 'two messages carry lines: ' + JSON.stringify(shown));
-    assert(shown[0] === 'Notes: Angebot | Erledigt: Notiz anlegen · Angebot | Zurücknehmen | Erledigt: Notiz anlegen · Mietvertrag | Zurücknehmen | Wartet auf dein Ja: Aufgabe anlegen · Kartons bestellen', 'lines of message 2: ' + shown[0]);
+    assert(shown[0] === 'Notes: Angebot | Erledigt: Notiz anlegen · Angebot | Zurücknehmen | Erledigt: Notiz anlegen · Mietvertrag | Zurücknehmen | Wartet auf deine Erlaubnis: Aufgabe anlegen · Kartons bestellen', 'lines of message 2: ' + shown[0]);
     // Under the third: a step that failed, one of which she cannot know; the declined one says nothing.
-    assert(shown[1] === 'Nicht gelungen: Erinnerung anlegen · Angebot nachfassen | Unsicher, ob es geklappt hat: Notiz anlegen · Aufzug klären', 'lines of message 3: ' + shown[1]);
+    assert(shown[1] === 'Nicht gelungen: Erinnerung anlegen · Angebot nachfassen | Unsicher, ob es geklappt hat: Notiz anlegen · Aufzug klären | Abgelaufen: Notiz anlegen · Lange her', 'lines of message 3: ' + shown[1]);
+    // A step that ran out did nothing: it looks like the others that did nothing.
+    assert(await page.getByText('Abgelaufen: Notiz anlegen · Lange her').evaluate(line => getComputedStyle(line).borderTopStyle) === 'dashed', 'an expired line looks made');
     // The first message and the run that was about none carry nothing.
     assert(!(await page.locator('.lk-made').allInnerTexts()).join().includes('Abgelehnte'), 'no line leaks');
     assert(await page.locator('[data-message="70000000-0000-4000-8000-000000000001"] .lk-made, [data-message="70000000-0000-4000-8000-000000000001"] + .lk-made').count() === 0, 'the first message carries none');
@@ -103,7 +106,7 @@ async page => {
     await page.getByText('Zurückgenommen: Notiz anlegen · Mietvertrag', { exact: true }).waitFor({ timeout: 8000 });
     assert(undone.join() === 'n1,n7', 'both taken back: ' + undone);
     one.undone = (await lines())[0];
-    assert(one.undone === 'Zurückgenommen: Notiz anlegen · Angebot | Zurückgenommen: Notiz anlegen · Mietvertrag | Wartet auf dein Ja: Aufgabe anlegen · Kartons bestellen', 'two taken back are told apart: ' + one.undone);
+    assert(one.undone === 'Zurückgenommen: Notiz anlegen · Angebot | Zurückgenommen: Notiz anlegen · Mietvertrag | Wartet auf deine Erlaubnis: Aufgabe anlegen · Kartons bestellen', 'two taken back are told apart: ' + one.undone);
     assert(await page.getByRole('button', { name: /^Zurücknehmen/ }).count() === 0, 'nothing left to take back');
     // A window that may not read the steps shows none, and says nothing of it.
     barred = true; fill();
@@ -122,11 +125,11 @@ async page => {
     await page.evaluate(value => localStorage.setItem('lumen-appearance', value), theme);
     await page.setViewportSize(size);
     await page.goto(origin + '/?app=chat&chat=' + moving);
-    await page.getByText('Waiting for your yes: Create task · Kartons bestellen').waitFor({ timeout: 15000 });
+    await page.getByText('Waiting for your permission: Create task · Kartons bestellen').waitFor({ timeout: 15000 });
     const shown = await lines(), name = theme + '-' + size.width;
     results.english[name] = shown;
-    assert(shown[0] === 'Notes: Angebot | Completed: Create note · Angebot | Take back | Completed: Create note · Mietvertrag | Take back | Waiting for your yes: Create task · Kartons bestellen', 'English lines: ' + shown[0]);
-    assert(shown[1].includes('Did not work: ') && shown[1].includes('Not sure it worked: '), 'English lines of message 3: ' + shown[1]);
+    assert(shown[0] === 'Notes: Angebot | Completed: Create note · Angebot | Take back | Completed: Create note · Mietvertrag | Take back | Waiting for your permission: Create task · Kartons bestellen', 'English lines: ' + shown[0]);
+    assert(shown[1].includes('Did not work: ') && shown[1].includes('Not sure it worked: ') && shown[1].includes('Expired: '), 'English lines of message 3: ' + shown[1]);
     assert(await wide() <= 0, name + ' overflow ' + await wide());
     if (proof) await page.screenshot({ path: `${proof}/nachricht-${size.width}-en-${theme}.png` });
   }
@@ -138,8 +141,8 @@ async page => {
     await page.evaluate(() => localStorage.setItem('lumen-appearance', 'midnight'));
     await page.setViewportSize(size);
     await page.goto(origin + '/?app=chat&chat=' + moving);
-    await page.getByText('Wartet auf dein Ja: Aufgabe anlegen · Kartons bestellen').waitFor({ timeout: 15000 });
-    assert((await lines())[0] === 'Notes: Angebot | Erledigt: Notiz anlegen · Angebot | Zurücknehmen | Erledigt: Notiz anlegen · Mietvertrag | Zurücknehmen | Wartet auf dein Ja: Aufgabe anlegen · Kartons bestellen' && await wide() <= 0, 'German Midnight lines or overflow');
+    await page.getByText('Wartet auf deine Erlaubnis: Aufgabe anlegen · Kartons bestellen').waitFor({ timeout: 15000 });
+    assert((await lines())[0] === 'Notes: Angebot | Erledigt: Notiz anlegen · Angebot | Zurücknehmen | Erledigt: Notiz anlegen · Mietvertrag | Zurücknehmen | Wartet auf deine Erlaubnis: Aufgabe anlegen · Kartons bestellen' && await wide() <= 0, 'German Midnight lines or overflow');
     if (proof) await page.screenshot({ path: `${proof}/nachricht-${size.width}-de-midnight.png` });
   }
   assert(errors.length === 0, 'page errors: ' + errors.join(' | '));

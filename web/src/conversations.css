@@ -35,14 +35,33 @@
 .conversation-scroll { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .conversation-current-turn { overflow-anchor: none; min-height: var(--turn-height, 0px); }
 .decision-status { margin: 0 0 8px; color: var(--muted); }
+.conversation-asks { scroll-margin-block: 12px; }
+.conversation-again { margin-top: 8px; }
 .approval-card { margin: 0 0 16px; padding: 16px; overflow-wrap: anywhere; }
+/* The question of a connected service over the app she clicked in (`service-question.tsx`): the card is the dialog. */
+.service-question { width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 0; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.service-question::backdrop { background: #0008; }
+.service-question > header { position: absolute; inset: 8px 8px auto auto; }
+.service-question > .error { margin: 16px 56px 0 16px; }
+.service-question .approval-card { margin: 0; border: 0; background: none; box-shadow: none; }
+.service-question .approval-card h3 { padding-inline-end: 40px; }
 .approval-card h3 { margin: 0 0 12px; }
 .approval-card p { margin: 0 0 12px; }
 .approval-card p:last-child { margin: 12px 0 0; }
-.approval-card pre { margin: 0 0 12px; padding: 12px; max-height: min(10rem, 15dvh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--window); border-radius: 8px; }
+.approval-card pre, .approval-card div.words { margin: 0 0 12px; padding: 12px; max-height: min(10rem, 15dvh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--window); border-radius: 8px; }
 /* A message to be sent: as it will read, and more of it at once. */
-.approval-card pre.words { max-height: min(20rem, 35dvh); font: inherit; }
+.approval-card div.words { white-space: normal; }
+.approval-card div.words :is(p, li) { color: var(--text); white-space: pre-line; }
+.approval-card div.words > :first-child { margin-top: 0; }
+.approval-card div.words > :last-child { margin-bottom: 0; }
+.approval-card div.words :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 8px; font-size: inherit; }
+.approval-card pre.words, .approval-card div.words { max-height: min(20rem, 35dvh); font: inherit; }
 .approval-card .inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.approval-card form { display: flex; flex-direction: column; gap: 12px; }
+.approval-card fieldset { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; border: 0; }
+.approval-card legend { padding: 0; margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+.approval-card .check { align-items: center; gap: 8px; min-height: 32px; font-size: 14px; }
+@media (pointer: coarse) { .approval-card .check { min-height: 44px; } }
 /* The Panorama button of the reference (its Speichern, Abbrechen, Senden: 14 px, line 1.3, padding 8px 11px, at least 36 px);
    where the finger is the pointer, its hit area stays 44 px. */
 .panel.approval-card button { min-height: 36px; padding: 8px 11px; font-size: 14px; line-height: 1.3; }

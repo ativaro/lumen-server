@@ -8,7 +8,7 @@ import { tr, locale } from "./i18n";
  * Zurücknehmen are `rust/src/acts.rs`; the one quiet time and the push of its notices are Lumen
  * Notification's. */
 type Level = "read" | "confirm" | "unasked";
-export type Step = { id: string; area: string; title: string; label?: string; state: string; asked: boolean; can_undo?: boolean; can_decide?: boolean; error: string; created: string; why: string[]; step: Record<string, unknown>; names?: Record<string, string> };
+export type Step = { id: string; area: string; title: string; label?: string; state: string; asked: boolean; can_undo?: boolean; can_decide?: boolean; expired?: boolean; error: string; created: string; why: string[]; step: Record<string, unknown>; names?: Record<string, string> };
 type Levels = { levels: { area: string; level: Level; highest: Level }[]; house_service: string | null; houses: { id: string; title: string }[]; autonomous: boolean; revision: number };
 type Delivery = Record<string, unknown> & { quiet_from: number; quiet_until: number };
 type Push = { revision: number; proactive_push: boolean };
@@ -144,26 +144,26 @@ export function stepText(step: Record<string, unknown>, names: Record<string, st
     return typeof v === "object" ? JSON.stringify(v, (_, x) => typeof x === "string" ? names[x] ?? x : x, 2) : names[String(v)] ?? String(v);
   };
   // The contract says it before her yes: `back` names the way back of the tool, or nothing does.
-  // A step that failed or was declined has nothing to take back: it says no word about it (`saysWay`).
+  // A step that failed, was declined or ran out has nothing to take back or decide: it says no word about it (`saysWay`).
   if (kind === "tool") return [...saysWay ? [tr(given.back ? WHAT.toolBack : WHAT.tool)] : [], ...callText(String(given.tool), (given.arguments ?? {}) as Record<string, unknown>, value, names)].join("\n");
   // A step of a kind Lumen no longer makes only waits for its expiry; its title says what it was.
-  return tr("Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.");
+  return saysWay ? tr("Diesen Vorschlag kann Lumen nicht mehr ausführen. Nichts wurde geändert. Du kannst ihn ablehnen, sonst läuft er von selbst ab.") : "";
 }
 
 /** A step Lumen took or proposes: Erlauben and Ablehnen, or Zurücknehmen while nothing changed it since. */
 function StepItem({ step, act, busy }: { step: Step; act: (w: () => Promise<unknown>) => unknown; busy: boolean }) {
   const [name, Icon] = AREAS[step.area] ?? AREAS.mail;
-  const chip = step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
-  const does = stepText(step.step, step.names, !["failed", "declined", "uncertain"].includes(step.state));
-  return <article className="watch-notice" data-quiet={["undone", "declined"].includes(step.state) || undefined}>
+  const chip = step.expired ? "Abgelaufen" : step.state === "proposed" ? "Vorschlag" : step.state === "done" ? step.asked ? "Mit deiner Erlaubnis" : "Selbst erledigt" : step.state === "undone" ? "Zurückgenommen" : step.state === "declined" ? "Abgelehnt" : "Problem";
+  const does = stepText(step.step, step.names, !step.expired && !["failed", "declined", "uncertain"].includes(step.state));
+  return <article className="watch-notice" id={"act-" + step.id} tabIndex={-1} data-quiet={step.expired || ["undone", "declined"].includes(step.state) || undefined}>
     <time>{new Date(step.created).toLocaleString(locale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</time>
     <div>
-      <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={step.state === "done" && !step.asked ? "done" : step.state === "proposed" ? "suggestion" : "hint"}>{step.state === "done" && <Check size={13} aria-hidden="true"/>}{tr(chip)}</span></div>
+      <div className="watch-top"><Icon size={16} aria-hidden="true"/><span className="chip" data-kind={step.state === "done" && !step.asked ? "done" : step.state === "proposed" && !step.expired ? "suggestion" : "hint"}>{step.state === "done" && <Check size={13} aria-hidden="true"/>}{tr(chip)}</span></div>
       <h3>{stepTitle(step)}</h3>
       {step.error && <p>{tr(step.error)}</p>}
-      <pre className="small muted watch-stepline">{does}</pre>
+      {does && <pre className="small muted watch-stepline">{does}</pre>}
       <div className="watch-row">
-        {step.state === "proposed" && <>
+        {step.state === "proposed" && !step.expired && <>
           {step.can_decide !== false && <button type="button" className="primary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: true }))}>{tr("Erlauben")}</button>}
           <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/decision`, { allow: false }))}>{tr("Ablehnen")}</button></>}
         {step.state === "done" && step.can_undo !== false && <button type="button" className="secondary" disabled={busy} onClick={() => act(() => api(`/acts/${step.id}/undo`, {}))}><Undo2 size={15} aria-hidden="true"/>{tr("Zurücknehmen")}</button>}
@@ -203,7 +203,7 @@ function Switch({ close, on }: { close: () => void; on: () => void }) {
   </dialog>;
 }
 
-export function ActsSetup() {
+export function ActsSetup({ focus }: { focus?: { id: string } }) {
   const [levels, setLevels] = useState<Levels | null>(null), [steps, setSteps] = useState<Step[]>([]);
   const [quiet, setQuiet] = useState<Delivery | null>(null), [push, setPush] = useState<Push | null>(null);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [asking, setAsking] = useState<string | null>(null), [switching, setSwitching] = useState(false);
@@ -214,7 +214,13 @@ export function ActsSetup() {
   const probe = steps[shown], rows = probe && probe.state !== "proposed" ? steps.filter(step => step !== probe) : steps;
   const load = useCallback(() => Promise.all([api<Levels>("/acts/levels"), api<Step[]>(`/acts?limit=${shown + 1}`), api<Delivery>("/notifications/delivery"), api<Push>("/notifications/preferences")])
     .then(([l, s, q, p]) => { setLevels(l); setSteps(s); setQuiet(q); setPush(p); setError(""); }, e => setError(message(e))), [shown]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, focus]);
+  // The step a notice points at: shown and focused once it is drawn.
+  const drawn = !!levels && !!quiet && !!push && rows.some(step => step.id === focus?.id);
+  useEffect(() => {
+    const row = drawn ? document.getElementById("act-" + focus!.id) : null;
+    row?.focus({ preventScroll: true }); row?.scrollIntoView({ block: "center" });
+  }, [focus, drawn]);
   const act = (work: () => Promise<unknown>) => {
     setBusy(true); setError("");
     return work().then(() => load()).catch(e => setError(message(e))).finally(() => setBusy(false));
@@ -252,13 +258,13 @@ export function ActsSetup() {
       {!!probe && <button type="button" className="secondary" disabled={busy} onClick={() => setShown(value => value + PAGE)}>{tr("Mehr laden")}</button>}</section>}
 
     <section aria-labelledby="watch-when-title"><h2 id="watch-when-title">{tr("Wann und wie meldet sich Lumen?")}</h2>
-      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit von Lumen Notification. In dieser Zeit startet Lumen von sich aus nichts, und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
+      <div className="watch-line"><div><h3>{tr("Ruhezeit")}</h3><small className="muted">{tr("Die Ruhezeit für deine Mitteilungen. In dieser Zeit startet Lumen von sich aus nichts, und es kommt kein Push. Gleiche Uhrzeiten schalten sie aus.")}</small></div>
         <span className="watch-row">{(["quiet_from", "quiet_until"] as const).map(key => <select key={key} aria-label={tr(key === "quiet_from" ? "Ruhezeit ab" : "Ruhezeit bis")} value={quiet[key]} disabled={busy}
           onChange={e => act(() => api("/notifications/delivery", { ...quiet, [key]: Number(e.target.value) }, "PUT"))}>
           {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{hour(i)}</option>)}</select>)}</span></div>
-      <div className="watch-line"><div><h3>{tr("Im Moment")}</h3><small className="muted">{tr("Immer in der Glocke und unter Mein Tag. Auf Wunsch zusätzlich aufs Handy.")}</small></div>
+      <div className="watch-line"><div><h3>{tr("Im Moment")}</h3><small className="muted">{tr("Immer in der Glocke und unter Mein Tag. Auf Wunsch zusätzlich auf deine Geräte.")}</small></div>
         <div className="watch-seg" role="group" aria-label={tr("Zustellung im Moment")}>{[false, true].map(value => <button key={String(value)} type="button" aria-pressed={push.proactive_push === value} disabled={busy}
-          onClick={() => act(() => api("/notifications/preferences", { revision: push.revision, proactive_push: value }, "PUT"))}>{tr(value ? "Zusätzlich aufs Handy" : "Nur in Lumen")}</button>)}</div></div>
+          onClick={() => act(() => api("/notifications/preferences", { revision: push.revision, proactive_push: value }, "PUT"))}>{tr(value ? "Zusätzlich auf deine Geräte" : "Nur in Lumen")}</button>)}</div></div>
     </section>
     {error && <p role="alert">{error}</p>}
   </div>;

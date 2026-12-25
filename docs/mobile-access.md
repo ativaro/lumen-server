@@ -1,78 +1,77 @@
-# Lumen Mobile: zusätzliche Serverbereiche
+# Lumen Mobile: additional server areas
 
-## Dauerhafte Geräteverbindung
+## Permanent device connection
 
-Die Zugangssitzung bleibt auf sieben Tage begrenzt. Ein authentifiziertes Mobilgerät
-kann mit `PUT /api/auth/mobile/renewal` einen Erneuerungsschlüssel registrieren und
-mit `POST /api/auth/mobile/renew` die Sitzung erneuern. Der Server speichert dessen
-Hash; der zufällige Schlüssel bleibt im gerätegebundenen iOS-Schlüsselbund.
-Die App speichert nächsten Schlüssel und Vorgangs-ID vor dem Versand. Eine
-wiederholte Anfrage mit demselben alten Schlüssel, Folgeschlüssel und Vorgang erhält
-dieselbe verschlüsselt zwischengespeicherte Antwort. Andere Wiederholungen werden abgewiesen.
+The access session stays limited to seven days. An authenticated mobile device
+can register a renewal key with `PUT /api/auth/mobile/renewal` and renew the
+session with `POST /api/auth/mobile/renew`. The server stores its hash; the
+random key stays in the device-bound iOS keychain. The app stores the next key
+and the operation ID before sending. A repeated request with the same old key,
+follow-up key and operation receives the same response, cached in encrypted
+form. Other repetitions are rejected.
 
-Die Erneuerung hängt am bestehenden Benutzer, Mobilgerät und Sitzungsdatensatz.
-Kontowiederherstellung, Abmelden oder Gerätewiderruf entfernen diese Berechtigung.
-Aktuelle Gerätefreigaben gelten weiterhin. Die Erneuerung entsperrt keinen Tresor.
-Push bleibt bei einer gültigen dauerhaften Kopplung auch nach Ablauf des Zugangstokens
-möglich; Opt-in, Benutzerzustand und Berechtigungsrevision werden weiterhin geprüft.
-Bei schon abgelaufenen Sitzungen ohne registrierten Schlüssel ist einmalig eine
-reguläre Anmeldung erforderlich; Bestandsdaten werden nicht umgeschrieben.
+The renewal hangs on the existing user, mobile device and session record.
+Account recovery, signing out or device revocation remove this authorization.
+Current device shares continue to apply. Renewal unlocks no vault.
+With a valid permanent pairing, push remains possible even after the access
+token has expired; opt-in, user state and permission revision are still checked.
+For sessions that have already expired without a registered key, one regular
+sign-in is required once; existing data is not rewritten.
 
-Prüfungen: `tests/test_mobile_renewal.py`, Mobile `MobileRenewalTests`,
-`MobileRenewalTransportTests` und `MobileRenewalRecoveryUITests`.
+Checks: `tests/test_mobile_renewal.py`, Mobile `MobileRenewalTests`,
+`MobileRenewalTransportTests` and `MobileRenewalRecoveryUITests`.
 
-## App-Freigaben
+## App shares
 
-Der mobile App-Katalog liegt unter `GET /api/mobile/catalog`. `supported_apps` nennt die vom Server unterstützten Bereiche; `apps` enthält
-die für das aktuelle Gerät erlaubte Teilmenge. Aktuelle mobile Oberflächen können
-unterstützte, aber nicht freigegebene Apps deshalb mit Schloss anzeigen. Persönliche Inhalte bleiben
-kontogebunden; Projekte sind ausdrücklich verknüpfte Sammlungen bestehender Quellen.
+The mobile app catalog is at `GET /api/mobile/catalog`. `supported_apps` names the areas supported by the server; `apps` contains
+the subset allowed for the current device. Current mobile interfaces can
+therefore show supported but not shared apps with a lock. Personal content stays
+bound to the account; projects are explicitly linked collections of existing sources.
 
-Zusätzliche mobile Freigaben:
+Additional mobile shares:
 
-| Bereich | Zugriff |
+| Area | Access |
 |---|---|
-| `projects` | Projektliste, Journal und berechtigte verknüpfte Quellen lesen |
-| `code` | Code-Sammlung/Definitionen lesen, bestehende isolierte kleine App laden |
-| `notifications` | Eigene Mitteilungen lesen und revisionsgebundenen Zustand ändern |
-| `translate` + `tasks` | Textverarbeitung ohne Werkzeuge, Fortschritt und Ergebnis |
+| `projects` | Read project list, journal and authorized linked sources |
+| `code` | Read Code collection/definitions, load existing isolated small app |
+| `notifications` | Read own notifications and change state bound to a revision |
+| `translate` + `tasks` | Text processing without tools, progress and result |
 
-Bestehende Kopplungen erhalten keine neuen Bereiche durch ein Update. Der
-Kontoinhaber verwaltet sie unter Geräte → Serverdaten. Neue Kopplungen enthalten
-die unterstützten Bereiche; unbenötigte Bereiche können entzogen werden.
+Existing pairings receive no new areas through an update. The account owner
+manages them under Devices → Server data. New pairings contain the supported
+areas; areas that are not needed can be withdrawn.
 
-`GET /api/tasks` liefert mobilen Sitzungen nur Metadaten. Einzelne Antworten
-liegen weiterhin unter `GET /api/tasks/{id}`. Browser-/Desktopverträge behalten
-ihre bisherige Darstellung. Die vorhandenen Ressourcen- und Kontorechte gelten
-zusätzlich zur Gerätefreigabe.
+`GET /api/tasks` returns only metadata to mobile sessions. Individual answers
+are still at `GET /api/tasks/{id}`. Browser/desktop contracts keep their previous
+representation. The existing resource and account rights apply in addition to the
+device share.
 
-Gespeicherte Änderungsvorschläge können mobil geprüft und entschieden werden.
-Neben `tasks` brauchen Notes-Vorschläge `notes`, Gedächtnisvorschläge
-`memory_sync`; verknüpfte Notizen brauchen ebenfalls `notes`. Vorschau und
-Entscheidung prüfen diese Rechte; die Entscheidung sperrt die aktuellen mobilen
-Freigaben in ihrer Transaktion. Dokumentrevision, Ablauf, unveränderlicher
-Vorschlag und bereits erfolgte Entscheidung bleiben maßgeblich. Unklare Antworten
-werden nachgelesen, nicht als neue Änderung eingereicht.
+Saved change proposals can be reviewed and decided on mobile. Besides `tasks`,
+Notes proposals need `notes`, memory proposals `memory_sync`; linked notes also
+need `notes`. Preview and decision check these rights; the decision locks the
+current mobile shares within its transaction. Document revision, expiry,
+immutable proposal and a decision already made remain authoritative. Unclear
+responses are read back, not submitted as a new change.
 
-Unklassifizierte Routen bleiben für mobile Sitzungen gesperrt. Insbesondere
-werden Code-/Projektbearbeitung, beliebige Geräteadministration und allgemeine
-Dienstzugriffe durch diese neuen Leserechte nicht freigegeben. Die Server-
-Anmeldung ersetzt keine Tresorentsperrung.
+Unclassified routes stay blocked for mobile sessions. In particular,
+code/project editing, arbitrary device administration and general service access
+are not released by these new read rights. The server sign-in does not replace a
+vault unlock.
 
-Abnahme: `tests/test_mobile_hub.py`, `tests/test_mobile_scopes.py`,
-`tests/test_mobile_login.py` und `tests/test_proposals.py`; zusätzlich getrennte
-native Staging-Bedienprüfungen im Mobile-Repository.
+Acceptance: `tests/test_mobile_hub.py`, `tests/test_mobile_scopes.py`,
+`tests/test_mobile_login.py` and `tests/test_proposals.py`; in addition,
+separate native staging operation checks in the Mobile repository.
 
-## Bereitstellung 17.10.2026
+## Deployment 2026-10-17
 
-Auf Staging und Produktion mit bestehenden Daten/Rechten geprüft. 32 fokussierte
-Serverprüfungen bestanden, einschließlich kleiner Code-Apps und responsivem
-Vorschau-Rahmen. Native Build-13-Prüfungen sowie Browser-Gerätefreigaben und
-Desktop-A/B-Bestandsprüfungen ergänzen die API-Tests. Keine neue Abhängigkeit oder
-Datenbankmigration. Verschlüsselte Sicherungen zurückgelesen; Produktionsdaten
-und vorhandene Gerätefreigaben vor/nach dem Wechsel hashgleich.
+Checked on staging and production with existing data/rights. 32 focused server
+checks passed, including small Code apps and a responsive preview frame. Native
+build 13 checks as well as browser device shares and desktop A/B checks of
+existing data complement the API tests. No new dependency or database
+migration. Encrypted backups read back; production data and existing device
+shares hash-identical before and after the switch.
 
-Code- und Projektbearbeitung, Geräteadministration und weitere Server-Apps
-werden damit nicht zusätzlich für mobile Sitzungen freigegeben. Legacy-
-Speicherfelder in der Datenbank bleiben interne Migrations-/ACL-Grenzen; es gibt
-keinen neuen Produktbereich oder globalen Projektmodus.
+Code and project editing, device administration and further server apps are not
+additionally released to mobile sessions by this. Legacy storage fields in the
+database remain internal migration/ACL limits; there is no new product area or
+global project mode.

@@ -1,5 +1,6 @@
-//! APNs provider configuration. Keys stay local. A hint leaves the server generic and signed; a call (VoIP) also
-//! names who calls and in which group, because the iPhone has to show that the moment it rings.
+//! APNs provider configuration. Keys stay local. A hint names at most a chat or a person, never what was written
+//! (the fields: docs/notifications.md); a call (VoIP) also names who calls and in which group, because the iPhone
+//! has to show that the moment it rings.
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{
     rand::SystemRandom,
@@ -321,7 +322,7 @@ impl Transport {
     }
 
     /// Whether there is a connection for the provider as it is configured now.
-    fn connect(&mut self) -> bool {
+    pub(crate) fn connect(&mut self) -> bool {
         #[cfg(test)]
         if self.test_connection {
             return true;

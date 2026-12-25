@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, FolderPlus, ListTree, NotebookPen, Square, Wrench, X } from "lucide-react";
-import { api, type Task } from "./api";
+import { api, mayRerun, type Task } from "./api";
 import { tr } from "./i18n";
 import { LumenHalo } from "./lumen-halo";
-import { ConversationHistory, ConversationMessages } from "./conversations";
+import { ConversationHistory, ConversationMessages, useRerun } from "./conversations";
 import { ToolActivity } from "./tool-activity";
 import type { InboxMessage } from "./inbox-mail";
 import type { ComposeIntent } from "./inbox-composer";
@@ -47,6 +47,8 @@ export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeS
   useEffect(()=>{if(task?.state==='completed'&&completion.current!==task.id){completion.current=task.id;notifyComplete.current?.();}},[task?.id,task?.state]);
   useEffect(()=>{if(draftPrompt&&promptSeed.current!==draftPrompt.id&&(draftPrompt.resource||null)===(scope.resource||null)){promptSeed.current=draftPrompt.id;setPrompt(draftPrompt.prompt);onPromptConsumed?.();input.current?.focus();}},[draftPrompt?.id,key]);
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}}
+  const rerun=useRerun();
+  const again=canCreate&&task&&task.state!=="completed"&&mayRerun(task)?()=>action(async()=>{const value=await rerun(task);if(alive.current){setTask(value);setSaved(null);}}):undefined;
   async function send(text=prompt,selectedTool?:Tool){
     if(!text.trim()||active||!canCreate||loading)return;
     await beforeSend?.();
@@ -72,7 +74,7 @@ export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeS
     <header><h2><LumenHalo active={active}/>Lumen</h2><div className="li-chat-header-actions"><button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} onClick={()=>setSteps(v=>!v)}><ListTree size={17}/></button><button aria-label={tr("Lumen ausblenden")} onClick={close}><X size={17}/></button></div></header>
     <p className="li-chat-context">{tr("Zu")} {scope.title||tr(({mail:"Post",drafts:"Nachricht schreiben",calendar:"Kalender",tasks:"Aufgaben",contacts:"Kontakte",rules:"Regeln",accounts:"Konten",preferences:"Einstellungen"} as Record<string,string>)[scope.area])}</p>
     <div className="li-chat-turns" aria-busy={loading}>
-      {task?<><ConversationHistory task={task} dialog/><ConversationMessages task={task}/></>:<p className="muted" role="status">{tr(loading?"Gespräch wird geladen …":"Frag Lumen oder sag, was es mit diesem Inhalt tun soll.")}</p>}
+      {task?<><ConversationHistory task={task} dialog/><ConversationMessages task={task} again={again}/></>:<p className="muted" role="status">{tr(loading?"Gespräch wird geladen …":"Frag Lumen oder sag, was es mit diesem Inhalt tun soll.")}</p>}
       {steps&&task&&<ToolActivity task={task} expanded/>}
       {!!analyses.length&&<details><summary>{tr("Frühere Kurzanalysen")}</summary>{analyses.map(row=><section className="li-analysis" key={row.id}><h3>{tr(row.purpose==="reply"?"Antwortvorschlag":row.purpose==="steps"?"Nächste Schritte":"Zusammenfassung")}</h3><p>{row.result||tr(["queued","running"].includes(row.state)?"Lumen bearbeitet die Mail …":"Diese Analyse konnte nicht abgeschlossen werden.")}</p></section>)}</details>}
     </div>

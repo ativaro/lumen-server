@@ -359,7 +359,7 @@ pub(crate) enum Start {
 /// `seated`: the session is one the person sits at (a browser, the phone, or a session of her desktop
 /// application issued with her own key of that desktop), not a paired device's token, which a program holds
 /// as well, nor a session issued with it. `member`: the
-/// member who asks in someone's shared Bestand, while the transaction works as its owner. A member
+/// member who starts a run in someone's shared Bestand, while the transaction works as its owner. A member
 /// is always written down, so that no task under the owner's session passes for the owner's own.
 fn classify(
     start: Start,
@@ -440,11 +440,16 @@ pub(crate) async fn mark(
         && !lapsed
         && (key == Some("off") || matches!(tx.session.device, Device::Desktop { .. }))
         && classify(start, true, None, tx.session.id).is_some();
-    // Nobody watches and no member asks: no initiator (the defaults of the columns).
+    // Nobody watches and no member started it: no initiator (the defaults of the columns).
     let (watched, initiator) = classify(start, seated, member, tx.session.id)
         .map_or((false, None), |(w, who)| (w, Some(who)));
+    // A question she types in a browser with Mitteilungen switched on is answered there
+    // (`notification_delivery::asked_in_browser`): said now, of the session she asks in (`lumen.session`), not later of
+    // whatever browser of hers has them by then. Only her own start is ever watched.
+    let in_browser =
+        tx.session.device == Device::Browser && watched && initiator == Some(tx.session.id);
     sqlx::query(
-        "UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4,asked=$5,device_confirmation_expired=$6 WHERE id=$1",
+        "UPDATE tasks SET watched=$2,initiator_id=$3,device_key_missing=$4,asked=$5,device_confirmation_expired=$6,engine_trace=CASE WHEN $7 AND routine_id IS NULL AND EXISTS(SELECT 1 FROM web_push_subscriptions WHERE session_hash=current_setting('lumen.session',true)) THEN coalesce(engine_trace,'{}')||'{\"asked_browser\":true}' ELSE engine_trace END WHERE id=$1",
     )
     .bind(id)
     .bind(watched)
@@ -452,6 +457,7 @@ pub(crate) async fn mark(
     .bind(keyless)
     .bind(matches!(start, Start::Person | Start::Unwatched))
     .bind(lapsed)
+    .bind(in_browser)
     .execute(tx.connection())
     .await?;
     Ok(())
@@ -791,7 +797,14 @@ pub(crate) async fn repeat(
             value.insert(key.into(), item.clone());
         }
     }
-    value.insert("attachments".into(), snapshots.clone());
+    // The Inbox copy is the server's own (`inbox_chat`), no source of hers to check anew: it goes along as stored.
+    let sources: Vec<&Value> = snapshots
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|source| source["kind"] != "inbox")
+        .collect();
+    value.insert("attachments".into(), json!(sources));
     value.insert(
         "service_ids".into(),
         json!(
@@ -916,24 +929,24 @@ pub(crate) async fn inbox_chat(
     .await
 }
 
-/// A turn of an Infrastructure conversation: an ordinary tool-enabled personal task. Its owner
-/// (`infrastructure`) admitted the caller and marks the task for the read-only guard. `start` says
-/// whether a person asked in the app or the server began it on its own.
+/// The request of an Infrastructure run: an ordinary tool-enabled personal task that begins its
+/// conversation. Its owner (`infrastructure`) admitted the caller, marks the task and says who began it (`start`): her
+/// click on a button is her own request, watched where she sits like a typed question; a member's click and what the
+/// app begins by itself are not hers.
 pub(crate) async fn infrastructure(
     tx: &mut RequestTransaction,
     prompt: String,
-    parent: Option<Uuid>,
     key: String,
     origin: &str,
-    start: Start,
     mut said: Value,
+    start: Start,
 ) -> Result<Uuid, ApiError> {
     // submit_to writes this only for a fresh insert, never on an idempotent replay.
     said["infrastructure_origin"] = json!(true);
     turn(
         tx,
         (prompt, Some(said)),
-        parent,
+        None,
         key,
         &json!([]),
         origin,
@@ -1982,7 +1995,7 @@ mod tests {
         );
         // A paired device's token is no person at the screen.
         assert_eq!(classify(Start::Person, false, None, owner), None);
-        // A member asks while the transaction works as the owner: always her, watched only if she is seated.
+        // A member starts a run while the transaction works as the owner: always her, watched only if she is seated.
         assert_eq!(
             classify(Start::Person, true, Some(member), owner),
             Some((true, member))

@@ -465,9 +465,11 @@ async fn current(db: &Database, tx: &mut RequestTransaction) -> Result<(), ApiEr
     let denied =
         |e| crate::task_read::policy(e, "Die App-Sitzung oder Gerätefreigabe wurde entzogen.");
     let device = match &tx.session.device {
-        Device::Desktop { id, app } => Some((*id, Some(app == "inbox"))),
         Device::Mobile(id) => Some((*id, None)),
-        _ => None,
+        // The chat window of a desktop is no app session of its own: its device row is held since the session was read.
+        other => other
+            .app_window()
+            .map(|(id, app)| (id, Some(app == "inbox"))),
     };
     match device {
         Some((id, Some(inbox))) => {

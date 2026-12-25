@@ -44,11 +44,13 @@ def system(db, user, name):
     return identity
 
 
-def infra_run(db, user, system_id, state="completed", result="", error="", kind="check", systems=(), **fields):
+def infra_run(db, user, system_id, state="completed", result="", error="", assessed=True, systems=(), **fields):
     """A finished run of the Infrastruktur app on one system, or on the several its request names."""
     run = running_task(user, **fields)
     db.execute("UPDATE tasks SET state=%s,result=%s,error=%s WHERE id=%s", (state, result, error, run["id"]))
-    db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id,systems) VALUES(%s,%s,%s,%s,%s)", (run["id"], user["id"], kind, system_id, list(systems)))
+    db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,system_id,systems) VALUES(%s,%s,%s,%s)", (run["id"], user["id"], system_id, list(systems)))
+    if assessed:
+        db.execute("INSERT INTO infrastructure_assessed(task_id,user_id,system_id) VALUES(%s,%s,%s)", (run["id"], user["id"], system_id))
     return run["id"]
 
 
@@ -173,7 +175,7 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
         for person, prefix in ((user, ""), (stranger, "fremd-")):
             nas, fw = system(db, person, prefix + "nas-01"), system(db, person, prefix + "fw-01")
             # Störfälle: one open, one closed since the moment with its report in Notes, one closed long before.
-            report = infra_run(db, person, nas, kind="ask", idempotency_key=f"infrastructure-incident-report:{uuid4()}")
+            report = infra_run(db, person, nas, assessed=False, idempotency_key=f"infrastructure-incident-report:{uuid4()}")
             for title, closed, note in ((prefix + "Mailserver nimmt keine Mails an", None, None), (prefix + "Platte voll", now - timedelta(hours=1), reports[prefix]),
                                         (prefix + "Alter Störfall", now - timedelta(hours=30), None)):
                 incident = uuid4()
@@ -181,9 +183,9 @@ def test_infrastructure_says_what_ran_what_waits_and_what_comes_to_its_owner_onl
                            (incident, person["id"], title, "closed" if closed else "open", [nas], now - timedelta(hours=40), closed, note, note and report))
                 db.execute("INSERT INTO infrastructure_incident_entries(incident_id,user_id,at,kind,text) VALUES(%s,%s,%s,'incident','Lumen eröffnet den Störfall.'),(%s,%s,%s,'reads',%s)",
                            (incident, person["id"], now - timedelta(hours=3), incident, person["id"], now - timedelta(hours=2), prefix + "Lumen liest die Warteschlange."))
-            infra_run(db, person, nas, kind="ask", result=prefix + "Ereignis gelesen.", idempotency_key=f"infrastructure-event:{nas}:{uuid4()}")
+            infra_run(db, person, nas, assessed=False, result=prefix + "Ereignis gelesen.", idempotency_key=f"infrastructure-event:{nas}:{uuid4()}")
             single = infra_run(db, person, nas, result=prefix + "Alles gelesen.", title=prefix + "Prüfung nas-01")
-            infra_run(db, person, None, kind="ask", result=prefix + "fw-01 antwortete nicht.", systems=[nas, fw], idempotency_key=f"infrastructure-schedule:{uuid4()}")
+            infra_run(db, person, None, assessed=False, result=prefix + "fw-01 antwortete nicht.", systems=[nas, fw], idempotency_key=f"infrastructure-schedule:{uuid4()}")
             breach = dict(since=(now - timedelta(hours=2)).isoformat(), value=93.0, threshold=90.0, above=True, urgency="important", task=None)
             metric(db, person, nas, prefix + "Belegt", 93.0, breach=breach)
             metric(db, person, fw, prefix + "Regeln", 87.0, before=86.0)

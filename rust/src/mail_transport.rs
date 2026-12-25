@@ -27,7 +27,7 @@ fn unavailable() -> ApiError {
 /// What one connection may receive for one read.
 const BUDGET: usize = 8 * 1024 * 1024;
 
-struct Bounded<T> {
+pub(crate) struct Bounded<T> {
     inner: T,
     remaining: usize,
     line: Vec<u8>,
@@ -211,20 +211,24 @@ pub(crate) async fn secure(
     socket: TcpStream,
     host: &str,
 ) -> Result<TlsStream<TcpStream>, ApiError> {
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_native_certs::load_native_certs().certs {
-        roots.add(cert).map_err(|_| unavailable())?;
-    }
-    if roots.is_empty() {
-        return Err(unavailable());
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|_| unavailable())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = if let Some(slot) = crate::inbox_bridge::pool::host(host)? {
+        slot.tls()?
+    } else {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_native_certs::load_native_certs().certs {
+            roots.add(cert).map_err(|_| unavailable())?;
+        }
+        if roots.is_empty() {
+            return Err(unavailable());
+        }
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| unavailable())?
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+    };
     let server = rustls::pki_types::ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
         .map_err(|_| unavailable())?;
     let socket = tokio::time::timeout(
@@ -237,7 +241,7 @@ pub(crate) async fn secure(
     Ok(socket)
 }
 
-type Mailbox = async_imap::Session<Bounded<TlsStream<TcpStream>>>;
+pub(crate) type Mailbox = async_imap::Session<Bounded<TlsStream<TcpStream>>>;
 type Kept = Vec<([u8; 32], Instant, Mailbox)>;
 
 /// Signed-in sessions between folder reads: connecting, TLS and signing in cost more than the list itself. One per
@@ -436,6 +440,11 @@ async fn list<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
         if folders.len() < 200 {
             folders.push(json!({"id":id,"name":display_name(label)}));
         }
+    }
+    // The library ends a command that was refused with NO like an empty answer, here and for SEARCH and FETCH below.
+    // A mailbox always has a folder.
+    if folders.is_empty() {
+        return Err(unavailable());
     }
     Ok(json!({"truncated":folders.len()==200,"folders":folders}))
 }
@@ -899,8 +908,10 @@ async fn scan_open<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     if !page.search.is_empty() || !scan.criteria.is_empty() {
         query = format!("CHARSET UTF-8 {query}");
     }
+    let everything = query == "ALL";
     let found = session.uid_search(query).await.map_err(|_| unavailable())?;
-    if found.contains(&0) {
+    // A folder that holds mail cannot list none.
+    if found.contains(&0) || everything && found.is_empty() && mailbox.exists > 0 {
         return Err(unavailable());
     }
     if scan.inventory && found.len() > 100000 {
@@ -956,6 +967,10 @@ async fn scan_open<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
             if rows.insert(uid, value).is_some() {
                 return Err(unavailable());
             }
+        }
+        // Stored as empty, the new mail among them would count as seen and never be told.
+        if rows.is_empty() {
+            return Err(unavailable());
         }
     }
     let messages = selected
@@ -1073,7 +1088,7 @@ async fn login<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
     password: &str,
     oauth: bool,
 ) -> Result<async_imap::Session<T>, ApiError> {
-    if oauth {
+    let signed_in = if oauth {
         client
             .authenticate(
                 "XOAUTH2",
@@ -1085,8 +1100,30 @@ async fn login<T: AsyncRead + AsyncWrite + Unpin + Send + std::fmt::Debug>(
             .await
     } else {
         client.login(username, password).await
-    }
-    .map_err(|_| unavailable())
+    };
+    signed_in.map_err(|(error, _)| match error {
+        // A provider token was just renewed: a refusal of it says nothing lasting.
+        async_imap::error::Error::No(said) if !oauth && refused(&said) => {
+            crate::account_sign_in::ENDED
+        }
+        _ => unavailable(),
+    })
+}
+
+/// A tagged NO to a password refuses it for good, unless the server says that it is only busy.
+fn refused(said: &str) -> bool {
+    let said = said.to_uppercase();
+    [
+        "UNAVAILABLE",
+        "INUSE",
+        "LIMIT",
+        "SERVERBUG",
+        "TEMPORAR",
+        "TOO MANY",
+        "TRY AGAIN",
+    ]
+    .iter()
+    .all(|busy| !said.contains(busy))
 }
 
 #[derive(Clone)]
@@ -1096,6 +1133,8 @@ pub(crate) struct Change {
     pub uids: Vec<u32>,
     pub action: String,
     pub destination: Option<String>,
+    /// Set with the first command that changes the mailbox: before it, nothing was changed.
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 fn uid_values(
     values: &[async_imap::imap_proto::rfc4315::UidSetMember],
@@ -1125,15 +1164,26 @@ fn uid_values(
     }
     Ok(out)
 }
-pub(crate) async fn change(
+/// The session of one change. Signing in is its own step: it waits for the server with nothing else held.
+pub(crate) async fn sign_in(
     target: &Value,
     username: &str,
     password: &str,
     oauth: bool,
-    mut value: Change,
-) -> Result<Value, ApiError> {
-    use async_imap::imap_proto::{Response, ResponseCode, Status};
+) -> Result<Mailbox, ApiError> {
     credentials(username, password)?;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        login(connect(target).await?, username, password, oauth).await
+    })
+    .await
+    .map_err(|_| unavailable())?
+}
+
+pub(crate) async fn change(mut session: Mailbox, mut value: Change) -> Result<Value, ApiError> {
+    use async_imap::imap_proto::{Response, ResponseCode, Status};
+    let asks = |asked: &std::sync::atomic::AtomicBool| {
+        asked.store(true, std::sync::atomic::Ordering::SeqCst)
+    };
     let folder = mailbox_name(&value.folder)?;
     value.uids.sort_unstable();
     if value.validity == 0
@@ -1170,7 +1220,6 @@ pub(crate) async fn change(
         None
     };
     tokio::time::timeout(Duration::from_secs(30),async{
-        let mut session=login(connect(target).await?,username,password,oauth).await?;
         let selected=session.select(folder).await.map_err(|_|unavailable())?;
         if selected.uid_validity!=Some(value.validity){return Err(ApiError(StatusCode::CONFLICT,"Das Postfach wurde erneuert. Bitte neu laden."));}
         let sequence=value.uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
@@ -1180,6 +1229,7 @@ pub(crate) async fn change(
             let capabilities=session.capabilities().await.map_err(|_|unavailable())?;
             if !capabilities.has_str("MOVE") || !capabilities.has_str("UIDPLUS"){return Err(ApiError(StatusCode::CONFLICT,"Der Mailserver bestätigt keine sichere Verschiebung. Bitte im Mailprogramm verschieben."));}
             let command=format!("UID MOVE {sequence} \"{}\"",destination.replace('\\',"\\\\").replace('"',"\\\""));
+            asks(&value.asked);
             let requested=session.run_command(command).await.map_err(|_|unavailable())?;
             let mut mapping=None;
             for _ in 0..1000 {
@@ -1200,9 +1250,17 @@ pub(crate) async fn change(
         }else{
             let flag=if matches!(value.action.as_str(),"read"|"unread"){r"(\Seen)"}else{r"(\Flagged)"};
             let command=if matches!(value.action.as_str(),"read"|"star"){"+FLAGS.SILENT"}else{"-FLAGS.SILENT"};
-            let mut response=session.uid_store(&sequence,format!("{command} {flag}")).await.map_err(|_|unavailable())?;
-            let mut count=0;while response.try_next().await.map_err(|_|unavailable())?.is_some(){count+=1;if count>200{return Err(unavailable());}}
-            Ok(json!({"folder":value.folder,"validity":value.validity,"uids":value.uids.iter().map(|id|(*id,*id)).collect::<std::collections::BTreeMap<_,_>>()}))
+            // Read to the tagged answer: the library ends a refused `uid_store` like one that was carried out.
+            asks(&value.asked);
+            let requested=session.run_command(format!("UID STORE {sequence} {command} {flag}")).await.map_err(|_|unavailable())?;
+            for _ in 0..1000 {
+                let response=session.read_response().await.map_err(|_|unavailable())?.ok_or_else(unavailable)?;
+                if let Response::Done{tag,status,..}=response.parsed(){
+                    if *tag!=requested || *status!=Status::Ok{break;}
+                    return Ok(json!({"folder":value.folder,"validity":value.validity,"uids":value.uids.iter().map(|id|(*id,*id)).collect::<std::collections::BTreeMap<_,_>>()}));
+                }
+            }
+            Err(unavailable())
         }
     }).await.map_err(|_|unavailable())?
 }

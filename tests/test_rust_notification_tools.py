@@ -61,6 +61,18 @@ def test_a_run_nobody_watches_speaks_proactively_and_keeps_the_quiet_time():
     assert notice(True) == dict(proactive=False, later=False) and notice(False) == dict(proactive=True, later=True)
 
 
+def test_the_proactive_switch_sends_a_notice_without_a_choice_of_its_own_to_the_phone():
+    owner, user = account()
+    owner.put("/api/notifications/preferences", json={"revision": 0, "proactive_push": True}).raise_for_status()
+    assert "suggestion" not in owner.get("/api/notifications/delivery").json()["modes"]
+    task = running(owner, user)
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET watched=false WHERE id=%s", (task["id"],))
+    sent = invoke(task, {"kind": "suggestion", "title": "Hinweis", "body": "Von allein"})
+    with connection(user["id"]) as db:
+        assert db.execute("SELECT push_pending FROM notifications WHERE id=%s", (sent["id"],)).fetchone()["push_pending"]
+
+
 def test_native_mcp_send_is_owned_idempotent_and_needs_no_task_permission():
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Notification receiver", "capabilities": ["notifications"]}).json()

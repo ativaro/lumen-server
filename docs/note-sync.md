@@ -1,121 +1,121 @@
-# Notizabgleich und heutige Notes-App
+# Note sync and today’s Notes app
 
-**Aktueller Bedienweg:** Lumen Desktop öffnet Lumen Notes als Server-App mit
-kontogebundener Sitzung. Notizen, Sammlungen und Editor werden direkt vom Server
-bereitgestellt; ein zweiter nativer Notes-Editor oder Offline-Modus wird dadurch
-nicht installiert. Siehe [Notes](wissen.md) und [Konto-/Projektmodell](account-resources.md).
+**Current way of use:** Lumen Desktop opens Lumen Notes as a server app with an
+account-bound session. Notes, collections and editor are provided directly by the
+server; this does not install a second native Notes editor or offline
+mode. See [Notes](notes.md) and [account/project model](account-resources.md).
 
-Die hier dokumentierten Bridge-Endpunkte bleiben als Kompatibilität für bereits
-vorhandene lokale Notizbücher und ältere Clients erhalten. Der frühere Dialog
-„Jetzt abgleichen“ ist keine Anleitung für eine neue aktuelle Desktopinstallation.
-Vorhandene lokale Daten, Checkpoints, Anhänge und Rechte dürfen bei einer Umstellung
-nicht gelöscht oder automatisch neu zugeordnet werden. Die Übernahme historischer
-lokaler Notizfassungen ist durch den aktuellen Server-App-Einstieg nicht zugesichert.
+The bridge endpoints documented here are kept for compatibility with already
+existing local notebooks and older clients. The earlier “Sync now” dialog
+is not an instruction for a new current desktop installation.
+Existing local data, checkpoints, attachments and rights must not be
+deleted or automatically reassigned during a conversion. Taking over historical
+local note versions is not guaranteed by the current server app entry.
 
-## Historischer nativer Client- und Abgleichvertrag (06.–07.10.2026)
+## Historical native client and sync contract (2026-10-06–07)
 
-Im Server zeigt [Lumen Notes](wissen.md) die abgeglichenen Ordner als Sammlungen.
-KI-Freigaben sind davon getrennt: Synchronisieren allein erlaubt Lumen noch keinen
-Zugriff als Auftragskontext. Die Serverfreigabe wird dort pro Notiz gesetzt;
-lokale Desktop-Freigaben werden nicht automatisch übernommen.
+In the server, [Lumen Notes](notes.md) shows the synced folders as collections.
+AI approvals are separate from this: synchronizing alone does not yet give Lumen
+access to them as task context. The server approval is set there per note;
+local desktop approvals are not taken over automatically.
 
-Der Abgleich benötigt die Gerätefähigkeit `notes`, eine gültige Kontoverbindung
-und ein zugeordnetes lokales Notizbuch. Neue Inhalte gehören zum Konto;
-bestehende gemeinsame Ressourcen behalten ihre Rechte. Verknüpfte Anhänge
-werden nur entsprechend ihrer gesonderten Freigabe übertragen. Gedächtnis und
-Dateien außerhalb des Notizbuchs bleiben getrennt.
+The sync needs the device capability `notes`, a valid account connection
+and an assigned local notebook. New content belongs to the account;
+existing shared resources keep their rights. Linked attachments
+are transferred only according to their separate approval. Memory and
+files outside the notebook stay separate.
 
-Vertrag: stabile UUID je Markdown-Notiz, lokale Checkpoints je Serveridentität und
-Notizordner, bedingtes Schreiben gegen die zuletzt bestätigte Serverrevision.
-Der Server liefert auch Löschmarker. Eine verlorene Bestätigung darf weder eine
-zweite Notiz erzeugen noch die Revision bei identischem Inhalt erhöhen.
+Contract: a stable UUID per Markdown note, local checkpoints per server identity and
+note folder, conditional writing against the last confirmed server revision.
+The server also delivers deletion markers. A lost confirmation must neither create
+a second note nor raise the revision for identical content.
 
-Bei beidseitiger Bearbeitung bleibt die lokale Fassung als sichtbare Konfliktnotiz
-erhalten, anschließend wird die Serverfassung übernommen. Löschung gegen Änderung
-bewahrt die geänderte Fassung. Lokale Schreib-/Löschoperationen verwenden die
-bestehende Hashprüfung, Historie und atomare Dateiersetzung. Fehlende/nicht erreichbare
-Ordner, unvollständige Scans und Rechteentzug führen zum Abbruch, nicht zur
-Interpretation als gelöschte Notizen. Rechteentzug löscht keine lokalen Kopien.
+With edits on both sides, the local version is kept as a visible conflict
+note, then the server version is taken over. Deletion against change
+keeps the changed version. Local write and delete operations use the
+existing hash check, history and atomic file replacement. Missing or unreachable
+folders, incomplete scans and revocation of rights lead to an abort, not to
+interpreting them as deleted notes. Revocation of rights deletes no local copies.
 
-Automatik: über den vorhandenen Desktop-Verbindungsdienst auch bei geschlossenem
-Notes; bei geöffnetem Notes zusätzlich bei ruhendem Editor in regelmäßigen Abständen; manuelles Anstoßen im selben Dialog. Offline-Änderungen
-werden beim nächsten erfolgreichen Durchlauf abgeglichen. Die konkrete Aktivierung verwaltet Lumen Notes für die jeweilige Verbindung;
-Installation und Tests dürfen keine persönlichen Notizbücher als Testdaten verwenden. Sicherungen bleiben ein unabhängiger Schutz.
+Automation: through the existing desktop connection service, also with Notes
+closed; with Notes open, additionally while the editor is idle, at regular intervals; manual trigger in the same dialog. Offline changes
+are synced at the next successful pass. Lumen Notes manages the actual activation for the respective connection;
+installation and tests must not use personal notebooks as test data. Backups remain an independent protection.
 
-Abnahme mit synthetischen Notizordnern: zwei Geräte, Server-Webänderungen,
-Offline-Änderungen, Bearbeitung gegen Bearbeitung/Löschung, verlorene Antwort,
-Neustart, lokale Bearbeitung während Netzwerkanfrage, fremdes Konto, fehlende
-Fähigkeit/Widerruf, Ordner-/Symlinkschutz und unveränderter lokaler Entwurf.
+Acceptance with synthetic note folders: two devices, server web changes,
+offline changes, edit against edit/deletion, lost response,
+restart, local editing during a network request, another account, missing
+capability/revocation, folder and symlink protection and an unchanged local draft.
 
-## Nutzung und Grenzen
+## Use and limits
 
-1. Desktop wie bisher koppeln. Im Server unter **Geräte → Fähigkeiten verwalten**
-   ausdrücklich **Notizen synchronisieren** zulassen.
-2. In **Lumen Notes** die Serververbindung, das Konto und das zugeordnete
-   persönliche Notizbuch prüfen.
-3. **Jetzt abgleichen** oder den Hintergrundabgleich alle 60 Sekunden nutzen.
-   Neue Desktopnotizen übernehmen den relativen Serverpfad; ältere Notizen ohne Pfad liegen in **Server**.
-   Parallele lokale Fassungen erscheinen dort als **Konflikt · …**.
+1. Pair the desktop as before. In the server, under **Devices → Manage capabilities**,
+   explicitly allow **Synchronize notes**.
+2. In **Lumen Notes**, check the server connection, the account and the assigned
+   personal notebook.
+3. Use **Sync now** or the background sync every 60 seconds.
+   New desktop notes take over the relative server path; older notes without a path are in **Server**.
+   Parallel local versions appear there as **Conflict · …**.
 
-Ein lokaler Notizordner entspricht genau einem Serverbereich. Der Hintergrunddienst
-verwendet den zuletzt ausdrücklich dafür aktivierten Notizordner; mehrere parallele
-Hintergrund-Notizbücher sind noch nicht vorgesehen. Tags außerhalb des Markdown-
-Textes und Echtzeit-Editing werden nicht repliziert. Ohne Anhang-Opt-in können
-relative Bilder am zweiten Gerät fehlen; nachträgliches Aktivieren lädt kanonische
-Anhänge nach. Keine E2EE: der Server speichert Text im zugriffsgeschützten Bereich.
-TLS schützt die Übertragung. Das ist kein Tresor und ersetzt keine Sicherung.
+A local note folder corresponds to exactly one server area. The background service
+uses the note folder that was last explicitly activated for it; several parallel
+background notebooks are not planned yet. Tags outside the Markdown
+text and real-time editing are not replicated. Without the attachment opt-in,
+relative images can be missing on the second device; activating it later downloads
+the canonical attachments. No E2EE: the server stores text in the access-protected area.
+TLS protects the transfer. This is not a vault and does not replace a backup.
 
-Maximal 5000 Servernotizen einschließlich Löschmarkern; Titel bis 200 und Inhalte
-bis 200.000 Zeichen. Bestehende lokale Scanlimits bleiben erhalten. Ein Durchlauf
-läuft höchstens 60 Sekunden; bereits bestätigte Schritte bleiben gespeichert und
-der nächste Durchlauf setzt anhand der Checkpoints fort. Nach erneuter ausdrücklicher Aktivierung im Serverabgleich arbeitet die Automatik
-auch bei geschlossenem Wissen. Bestehende Aktivierungen werden nicht stillschweigend erweitert.
-Der Verbindungsdienst muss laufen; ein separater Prozess hält lange Notizdurchläufe
-von Geräte-Heartbeats fern. Ordneridentität und Kontobindung werden erneut geprüft. Wechsel der Kopplung oder des Notizordners braucht eine
-erneute Aktivierung. Deaktivieren oder Rechteentzug löscht keine Kopien.
+At most 5000 server notes including deletion markers; titles up to 200 and contents
+up to 200,000 characters. Existing local scan limits are kept. One pass
+runs for at most 60 seconds; already confirmed steps stay stored and
+the next pass continues from the checkpoints. After renewed explicit activation in the server sync, the automation also works
+with Knowledge closed. Existing activations are not silently extended.
+The connection service must be running; a separate process keeps long note passes
+away from device heartbeats. Folder identity and account binding are checked again. Changing the pairing or the note folder needs a
+renewed activation. Deactivating or revoking rights deletes no copies.
 
-Verifikation: `tests/test_note_sync.py`, native `test_wissen_sync` und bestehende
-`test_wissen`. Das frühere Live-Skript gegen den Python-Server ist seit R26 entfernt;
-die Notizverträge prüfen die nativen Serverrouten.
+Verification: `tests/test_note_sync.py`, native `test_wissen_sync` and the existing
+`test_wissen`. The earlier live script against the Python server has been removed since R26;
+the note contracts check the native server routes.
 
 
-## Gemeinsame Bereiche, Ordner und Anhänge
+## Shared areas, folders and attachments
 
-Im Serverabgleich lässt sich neben dem privaten Bereich ein freigegebener
-Team-Bereich wählen. Ein Bereichswechsel benötigt einen leeren lokalen Ordner;
-Mitglieder und Schreibrechte werden bei jedem API-Aufruf geprüft. Rechteentzug
-löscht keine lokale Kopie. Der Server speichert Notiztexte weiterhin im Klartext
-innerhalb des zugriffsgeschützten Bereichs; dies ist keine Tresorfunktion.
+In the server sync, a shared
+team area can be chosen besides the private area. Changing the area needs an empty local folder;
+members and write rights are checked on every API call. Revocation of rights
+deletes no local copy. The server still stores note texts in plain text
+within the access-protected area; this is not a vault function.
 
-Notizpfade werden mit ihren Revisionen übertragen. Neue Sammlungen werden sicher
-angelegt. Verschiebungen verwenden einen dauerhaften lokalen Zwischenstand:
-Zieldatei erstellen und prüfen, danach die unveränderte Quelle entfernen. Ein
-Abbruch setzt diesen Ablauf fort; abweichende Dateien bleiben erhalten.
+Note paths are transferred with their revisions. New collections are created
+safely. Moves use a permanent local intermediate state:
+create and check the target file, then remove the unchanged source. An
+abort continues this flow; differing files are kept.
 
-„Verknüpfte Bilder und Anhänge mitsynchronisieren“ ist separat ausgeschaltet.
-Nach Aktivierung werden relative Markdown-Verweise auf reguläre Dateien im
-Notizbuchordner `attachments` als unveränderliche Inhalte übertragen. Externe
-URLs, andere lokale Ordner und Symlinks werden nicht mitkopiert. Maximal 16
-Anhänge/64 MB pro Notiz, 16 MB pro Datei. Bestätigte Inhaltsprüfsummen verhindern
-wiederholte Uploads. Angekommene Inhalte werden geprüft und überschreiben keine
-veränderten lokalen Dateien. Ursprüngliche lokale Anhänge bleiben erhalten.
+“Synchronize linked images and attachments too” is switched off separately.
+Once activated, relative Markdown references to regular files in the
+notebook folder `attachments` are transferred as immutable content. External
+URLs, other local folders and symlinks are not copied along. At most 16
+attachments/64 MB per note, 16 MB per file. Confirmed content checksums prevent
+repeated uploads. Content that has arrived is checked and does not overwrite
+changed local files. Original local attachments are kept.
 
-## Erweiterung für leere Sammlungen (7. Oktober 2026, Quellstand)
+## Extension for empty collections (7 October 2026, source state)
 
-Neue Clients handeln `note_collections_v1` über `/bridge/me` aus. Leere Sammlungen
-verwenden dieselbe Collection-Tabelle und die bestehende `notes`-Freigabe. Der
-Abgleich vergleicht den vollständig gelesenen Namensstand vor dem Schreiben;
-abweichende Serverstände werden erneut gelesen. Lokale Übernahme wird vorab
-journalisiert. Nichtleere lokale Ordner werden bei einer entfernten Sammlung
-behalten und als Konflikt gemeldet. Alte Server/Clients behalten den Notizabgleich.
+New clients negotiate `note_collections_v1` through `/bridge/me`. Empty collections
+use the same collection table and the existing `notes` approval. The
+sync compares the fully read set of names before writing;
+differing server states are read again. Local adoption is journaled
+beforehand. Non-empty local folders are kept when a collection has been removed
+and reported as a conflict. Old servers and clients keep the note sync.
 
-Die Webansicht aktualisiert Notizen/Sammlungen im Hintergrund, ohne einen aktiven
-Entwurf zu ersetzen. Sammlungen lassen sich dort umbenennen/verschieben, unter
-Erhalt der Notiz-IDs, Inhalte und einer neuen Revision pro geänderter Notiz.
+The web view updates notes and collections in the background without replacing an active
+draft. Collections can be renamed and moved there, keeping
+the note IDs and contents, with a new revision per changed note.
 
-Prüfung: `tests/test_note_native_sync.py` verbindet zwei echte native Notebook-
-Adapter mit ASGI und einer isolierten PostgreSQL-Datenbank. `LUMEN_DESKTOP_SOURCE`
-kann das Desktop-Quellverzeichnis angeben; `LUMEN_NATIVE_SITE` optional die passenden
-nativen Pythonpakete (Gio). Ohne native Abhängigkeiten wird diese Integration
-sichtbar übersprungen. Serververträge stehen in `tests/test_note_sync.py`, lokale
-Wiederaufnahme/Konflikte in `test_wissen_sync_folders.py` im Desktop-Repo.
+Verification: `tests/test_note_native_sync.py` connects two real native notebook
+adapters with ASGI and an isolated PostgreSQL database. `LUMEN_DESKTOP_SOURCE`
+can specify the desktop source directory; `LUMEN_NATIVE_SITE` optionally the matching
+native Python packages (Gio). Without native dependencies, this integration is
+visibly skipped. Server contracts are in `tests/test_note_sync.py`, local
+resumption and conflicts in `test_wissen_sync_folders.py` in the desktop repository.

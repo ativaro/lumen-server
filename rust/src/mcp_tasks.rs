@@ -3,8 +3,8 @@ use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
     mcp_grants as grants,
-    mcp_receipts::{Outcome, Record},
-    mcp_transport::{Authority, Credential},
+    mcp_receipts::{Answered, Outcome, Record},
+    mcp_transport::{Authority, Credential, Passed},
 };
 use axum::{
     body::Body,
@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use sqlx::types::Json;
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use uuid::Uuid;
 
@@ -88,6 +91,52 @@ const UNWATCHED: ApiError = ApiError(
     "Leitplanke Dienst: In einem Lauf, dem niemand zuschaut, ruft Lumen nur Werkzeuge auf, die der Dienst als lesend ausweist. Dieses weist er nicht als lesend aus, oder Lumen kennt es nicht aus seiner Werkzeugliste. Nichts wurde gesendet. Eine Änderung braucht die Erlaubnis der Person: Schlage sie ihr in deiner Meldung vor.",
 );
 
+/// The refusal of a call she said no to, or did not answer, when the service asked about it.
+const DECLINED: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Nicht ausgeführt: Die Person hat die Frage des Dienstes zu diesem Aufruf abgelehnt oder nicht beantwortet. Nichts wurde gesendet. Wiederhole ihn in diesem Lauf nicht und sag ihr, dass es nicht getan wurde.",
+);
+/// What the model reads when its call went out and the exchange ended without an answer; the receipt says the same
+/// (`Outcome::unknown`).
+const UNCLEAR: &str = "Der Aufruf ging an den Dienst, aber seine Antwort kam nicht an: Die Verbindung wurde inzwischen geändert oder brach ab. Es ist unklar, ob er ausgeführt wurde. Wiederhole ihn nicht und sag der Person, dass der Ausgang unklar ist.";
+/// What the model is told in place of a question of the service.
+const ASKED: &str = "Not carried out yet: the connected service asks the person something before it does this. The question is on a card for her now and this run waits for her answer, up to seven days. End this step. After her answer make exactly the same call again, with the same arguments.";
+const AGAIN: &str = "Not carried out: the service did not accept her earlier answer (its question may have expired) and asks once more. She has a new card and this run waits. End this step. After her answer make exactly the same call again.";
+const CODE_TURN: &str =
+    "A Code turn cannot wait for her answer; tell her to ask Lumen in a conversation.";
+
+/// The answer of a tool call that did nothing.
+fn told(text: &str) -> Passed {
+    Passed::End(
+        json!({"result":{"content":[{"type":"text","text":text}],"isError":true,"resultType":"complete"}}),
+    )
+}
+
+/// What the client says it can do about a question of the service: a form, where she can be asked, never a page to
+/// open. In the handshake (2025-11-25) and on every request (2026-07-28).
+pub(crate) fn capable(payload: &mut Value, forms: bool) -> bool {
+    let initialize = payload["method"] == "initialize";
+    let Some(params) = payload.get_mut("params").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let capabilities = if initialize {
+        params.get_mut("capabilities")
+    } else {
+        params
+            .get_mut("_meta")
+            .and_then(|meta| meta.get_mut("io.modelcontextprotocol/clientCapabilities"))
+    };
+    let Some(capabilities) = capabilities.and_then(Value::as_object_mut) else {
+        return false;
+    };
+    if forms {
+        capabilities.insert("elicitation".into(), json!({"form":{}}));
+        true
+    } else {
+        capabilities.remove("elicitation").is_some()
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ticket {
@@ -110,6 +159,12 @@ fn denied() -> ApiError {
         "Keine aktuelle MCP-Auftragsfreigabe.",
     )
 }
+
+const CHANGED: &str = "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.";
+const CARRIES: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Diese Verbindung trägt jetzt ein Postfach oder einen Kalender und gibt Läufen ihre Werkzeuge nicht mehr.",
+);
 
 /// What an external-service call of a running task may act for.
 pub(crate) struct Scope {
@@ -388,11 +443,31 @@ struct Access {
     system: Option<Uuid>,
     /// Whether the person watches the run.
     watched: bool,
+    /// A Code turn: it cannot wait for her answer to a card.
+    code: bool,
 }
 
 async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
     let mut tx = db.mcp_actor(ticket.user_id).await?;
-    let (connection, config, grant, system, watched) = check(db, ticket, &mut tx).await?;
+    let (connection, config, system, watched, code) = check(db, ticket, &mut tx).await?;
+    // One that carries a mailbox or a calendar by now gives no run its raw tools (`tool_remote::carriers`).
+    if crate::tool_remote::carriers(&mut tx)
+        .await?
+        .contains(&ticket.connection_id)
+    {
+        return Err(CARRIES);
+    }
+    // The release of a Vault connection lives in the memory of this process, the API server, and nowhere else.
+    let grant = if ticket.purpose == "vault-mcp" {
+        Some(grants::live(db, ticket.connection_id, i64::from(ticket.revision)).await?)
+    } else {
+        grants::prune_task_scopes(
+            &mut tx,
+            &format!("stored:{}:{}", ticket.connection_id, ticket.revision),
+        )
+        .await?;
+        None
+    };
     Ok(Access {
         transaction: tx,
         connection,
@@ -400,24 +475,35 @@ async fn authorize(db: &Database, ticket: &Ticket) -> Result<Access, ApiError> {
         grant,
         system,
         watched,
+        code,
     })
 }
 
+/// What the database says about the connection of a ticket; the release of a Vault connection is asked apart.
 async fn check(
     db: &Database,
     ticket: &Ticket,
     tx: &mut RequestTransaction,
-) -> Result<(Value, Value, Option<Arc<grants::Grant>>, Option<Uuid>, bool), ApiError> {
+) -> Result<(Value, Value, Option<Uuid>, bool, bool), ApiError> {
     let scope = authority(db, tx, ticket.task_id, ticket.generation, true).await?;
     let system = crate::infrastructure::system(tx, ticket.task_id, ticket.connection_id).await?;
-    let (row, cfg) = grants::service(tx, ticket.connection_id, false).await?;
+    // The run reads why its own connection is refused, a removed one too: never as 404, which the engine's MCP client
+    // takes for a lost session.
+    let refuse = |why| Err(ApiError(StatusCode::FORBIDDEN, why));
+    let (row, cfg) = match grants::service(tx, ticket.connection_id, false).await {
+        Err(error) if error.0 == StatusCode::NOT_FOUND => return refuse(CHANGED),
+        found => found?,
+    };
+    if cfg["enabled"] != true || cfg["allow_tools"] != true {
+        return refuse("Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.");
+    }
+    if !crate::tool_remote::context_allowed(&cfg, &scope) {
+        return refuse("Dieser Dienst ist für das aktuelle Projekt nicht mehr freigegeben.");
+    }
     if row["revision"] != ticket.revision
-        || cfg["enabled"] != true
-        || cfg["allow_tools"] != true
         || cfg["vault_ref"].is_object() != (ticket.purpose == "vault-mcp")
-        || !crate::tool_remote::context_allowed(&cfg, &scope)
     {
-        return Err(denied());
+        return refuse(CHANGED);
     }
     match crate::mcp_desktop::Program::of(tx.session.id, &cfg) {
         // A program on the person's computer: no address to approve, but the computer is still theirs.
@@ -433,27 +519,19 @@ async fn check(
             crate::service_config::approved(tx, row["origin"].as_str().ok_or_else(denied)?).await?
         }
     }
-    let grant = if ticket.purpose == "vault-mcp" {
-        Some(grants::live(db, ticket.connection_id, i64::from(ticket.revision)).await?)
-    } else {
-        None
-    };
-    if grant.is_none() {
-        grants::prune_task_scopes(
-            tx,
-            &format!("stored:{}:{}", ticket.connection_id, ticket.revision),
-        )
-        .await?;
-    }
-    Ok((row, cfg, grant, system, scope.watched))
+    Ok((row, cfg, system, scope.watched, scope.code.is_some()))
 }
 
+/// Whether the running task may see what a connected service answered one of her own earlier calls. `Err`: the call
+/// is not hers, or this run has no right to her services. `Some`: the connection is no longer asked the way it was
+/// (saved again, its Vault release ended, removed), with the refusal. That closes the answer; what Lumen itself
+/// wrote into the call stays hers to read.
 pub(crate) async fn receipt(
     db: &Database,
     tx: &mut RequestTransaction,
     task: &Value,
     row: &Value,
-) -> Result<(), ApiError> {
+) -> Result<Option<ApiError>, ApiError> {
     let meta = row["source_revisions"]["_remote_mcp"]
         .as_object()
         .ok_or_else(denied)?;
@@ -479,37 +557,68 @@ pub(crate) async fn receipt(
         .as_str()
         .and_then(|v| v.parse::<Uuid>().ok())
         .ok_or_else(denied)?;
-    let (service, cfg) = grants::service(tx, connection_id, false).await?;
-    if service["revision"] != meta["revision"]
-        || service["origin"] != meta["origin"]
-        || service["data_owner"] != crate::photo_publish::owner(task)?.key()
-    {
-        return Err(denied());
+    let task_id = task["id"]
+        .as_str()
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(denied)?;
+    let generation = task["generation"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or_else(denied)?;
+    // The run's own right first: a personal task of hers that nobody else reads along.
+    authority(db, tx, task_id, generation, true).await?;
+    // What Lumen itself wrote into her calls needs no word of the service (`conversation_read`, a run's own checks).
+    if task["services"] == "unasked" {
+        return Ok(None);
     }
-    let ticket = Ticket {
-        purpose: if cfg["vault_ref"].is_object() {
-            "vault-mcp"
-        } else {
-            "remote-mcp"
+    // Asking about the connection may refuse inside the database; the transaction has to stay usable.
+    sqlx::query("SAVEPOINT mcp_receipt")
+        .execute(tx.connection())
+        .await?;
+    let asked = async {
+        let (service, cfg) = grants::service(tx, connection_id, false).await?;
+        if service["revision"] != meta["revision"] || service["origin"] != meta["origin"] {
+            return Err(denied());
         }
-        .into(),
-        user_id: tx.session.id,
-        task_id: task["id"]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .ok_or_else(denied)?,
-        generation: task["generation"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(denied)?,
-        connection_id,
-        revision: meta["revision"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(denied)?,
+        let ticket = Ticket {
+            purpose: if cfg["vault_ref"].is_object() {
+                "vault-mcp"
+            } else {
+                "remote-mcp"
+            }
+            .into(),
+            user_id: tx.session.id,
+            task_id,
+            generation,
+            connection_id,
+            revision: meta["revision"]
+                .as_i64()
+                .and_then(|v| i32::try_from(v).ok())
+                .ok_or_else(denied)?,
+        };
+        check(db, &ticket, tx).await?;
+        // Also here in a run's worker, which holds no release: asked of the API server, the way its calls take.
+        if cfg["vault_ref"].is_object() {
+            let run = crate::tool_remote::Run {
+                task: task_id,
+                actor: ticket.user_id,
+                generation,
+            };
+            let reference = json!({"id":connection_id,"revision":ticket.revision});
+            crate::tool_remote::require(run, &reference, "vault-mcp").await?;
+        }
+        Ok(())
+    }
+    .await;
+    let (end, closed) = match asked {
+        Ok(()) => ("RELEASE SAVEPOINT mcp_receipt", None),
+        Err(error) if error.0.is_client_error() => {
+            ("ROLLBACK TO SAVEPOINT mcp_receipt", Some(error))
+        }
+        Err(error) => return Err(error),
     };
-    check(db, &ticket, tx).await?;
-    Ok(())
+    sqlx::query(end).execute(tx.connection()).await?;
+    Ok(closed)
 }
 
 struct TaskAuthority {
@@ -519,7 +628,14 @@ struct TaskAuthority {
     origin: String,
     system: Option<Uuid>,
     watched: bool,
+    code: bool,
     record: tokio::sync::Mutex<Option<Arc<Record>>>,
+    /// Her yes that goes with this call: the card she answered (`question` and `answer`), if it is one.
+    answered: tokio::sync::Mutex<Option<Value>>,
+    /// The questions of this call she has answered that a service on the stream has asked again in this exchange.
+    repeated: tokio::sync::Mutex<Vec<Value>>,
+    /// Whether a call of this exchange was let out to the service.
+    sent: AtomicBool,
 }
 impl TaskAuthority {
     async fn current(&self) -> Result<RequestTransaction, ApiError> {
@@ -528,6 +644,68 @@ impl TaskAuthority {
             return Err(grants::ended());
         }
         Ok(access.transaction)
+    }
+
+    /// The service asks her in the middle of the call (`mcp_questions`): its words go onto a card of this run, the
+    /// call ends having done nothing, and the run waits. Her answer goes with the same call made again. The service
+    /// is never answered about anything she has not seen.
+    async fn question(&self, message: Value) -> Result<Passed, ApiError> {
+        let mut slot = self.record.lock().await;
+        let Some(record) = slot.clone() else {
+            // Only a call of a tool can ask her: nothing else has a card to show.
+            return Ok(Passed::End(
+                json!({"error":{"code":-32603,"message":"Lumen asks the person only in a tool call."}}),
+            ));
+        };
+        if message["result"].is_object() && message.get("id") != Some(&record.rpc) {
+            return Ok(Passed::Withheld);
+        }
+        let question = match crate::mcp_questions::read(&message) {
+            Ok(question) if !self.code => question,
+            read => {
+                let why = read.err().unwrap_or(CODE_TURN);
+                record
+                    .finish(self.current().await?, Outcome::without_effect("unanswered"))
+                    .await?;
+                *slot = None;
+                return Ok(told(&format!(
+                    "Not carried out: the service got no answer to its question. {why} Do not repeat the call; tell her."
+                )));
+            }
+        };
+        let answered = self.answered.lock().await.clone();
+        let known = crate::mcp_questions::known(
+            answered.as_ref(),
+            &question,
+            &mut *self.repeated.lock().await,
+        );
+        let (before, again) = match known {
+            crate::mcp_questions::Known::Give(message) => return Ok(Passed::Answer(message)),
+            crate::mcp_questions::Known::Ask { before, again } => (before, again),
+        };
+        let mut tx = self.current().await?;
+        let english = crate::english::chosen(&mut tx).await?;
+        let (service, _) = grants::service(&mut tx, self.ticket.connection_id, false).await?;
+        let plan = crate::mcp_questions::card(
+            english,
+            service["title"].as_str().unwrap_or(""),
+            record.tool(),
+            &record.arguments,
+            &question,
+            again,
+            before,
+        )?;
+        crate::tool_approval::request(
+            &mut tx,
+            record.task,
+            self.ticket.generation,
+            record.id,
+            &plan,
+        )
+        .await?;
+        record.finish(tx, Outcome::without_effect("asked")).await?;
+        *slot = None;
+        Ok(told(if again { AGAIN } else { ASKED }))
     }
 }
 impl Authority for TaskAuthority {
@@ -595,7 +773,50 @@ impl Authority for TaskAuthority {
                 return Err(ended());
             }
             *slot = Some(record.clone());
-            record.reserve(tx).await
+            match record.reserve(tx).await? {
+                Some(Answered::No) => {
+                    let tx = self.db.mcp_actor(self.ticket.user_id).await?;
+                    record
+                        .finish(tx, Outcome::without_effect("declined"))
+                        .await?;
+                    *slot = None;
+                    return Err(DECLINED);
+                }
+                Some(Answered::Yes(plan)) => *self.answered.lock().await = Some(plan),
+                None => {}
+            }
+            self.sent.store(true, Ordering::Release);
+            Ok(())
+        })
+    }
+    fn unanswered(&self) -> Option<&'static str> {
+        self.sent.load(Ordering::Acquire).then_some(UNCLEAR)
+    }
+    fn outgoing(&self, mut payload: Value) -> BoxFuture<'_, Result<Option<Value>, ApiError>> {
+        Box::pin(async move {
+            let mut changed = capable(&mut payload, !self.code);
+            // Protocol 2026-07-28: her answer and the state of the question go with the repeated call.
+            if payload["method"] == "tools/call"
+                && let Some(plan) = self.answered.lock().await.as_ref()
+                && plan["question"]["stream"] != true
+            {
+                let retry = crate::mcp_questions::retry(&plan["question"], &plan["answer"])?;
+                payload["params"]
+                    .as_object_mut()
+                    .ok_or_else(invalid)?
+                    .extend(retry);
+                changed = true;
+            }
+            Ok(changed.then_some(payload))
+        })
+    }
+    fn pass(&self, response: Value) -> BoxFuture<'_, Result<Passed, ApiError>> {
+        Box::pin(async move {
+            if crate::mcp_questions::asks(&response) {
+                return self.question(response).await;
+            }
+            self.accept(response).await?;
+            Ok(Passed::On)
         })
     }
     fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -702,7 +923,11 @@ async fn proxy(
             .to_owned(),
         system: access.system,
         watched: access.watched,
+        code: access.code,
         record: tokio::sync::Mutex::new(None),
+        answered: tokio::sync::Mutex::new(None),
+        repeated: tokio::sync::Mutex::new(Vec::new()),
+        sent: AtomicBool::new(false),
     });
     let cfg = &access.config;
     let mut outgoing = HeaderMap::new();
@@ -797,4 +1022,38 @@ pub(crate) async fn remote_proxy(
     body: Body,
 ) -> Result<Response<Body>, ApiError> {
     proxy(db, id, method, headers, body, "remote-mcp").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_hears_of_forms_only_where_she_can_be_asked() {
+        let engine = json!({"elicitation":{"form":{},"url":{}},"roots":{}});
+        for (method, place) in [
+            ("initialize", "/params/capabilities"),
+            (
+                "tools/call",
+                "/params/_meta/io.modelcontextprotocol~1clientCapabilities",
+            ),
+        ] {
+            let body = if method == "initialize" {
+                json!({"method":method,"params":{"capabilities":engine}})
+            } else {
+                json!({"method":method,"params":{"_meta":{"io.modelcontextprotocol/clientCapabilities":engine}}})
+            };
+            let mut asked = body.clone();
+            assert!(capable(&mut asked, true));
+            assert_eq!(
+                asked.pointer(place),
+                Some(&json!({"elicitation":{"form":{}},"roots":{}}))
+            );
+            let mut code = body.clone();
+            assert!(capable(&mut code, false));
+            assert_eq!(code.pointer(place), Some(&json!({"roots":{}})));
+        }
+        let mut plain = json!({"method":"notifications/initialized"});
+        assert!(!capable(&mut plain, true) && plain.get("params").is_none());
+    }
 }

@@ -67,7 +67,7 @@ pub(crate) async fn incoming(
     Path((message, part)): Path<(Uuid, usize)>,
     request: Request,
 ) -> Result<ResponseJson<Value>, ApiError> {
-    let (headers, value, slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Copy = serde_json::from_value(value).map_err(|_| invalid())?;
     if part >= 1000
@@ -79,7 +79,6 @@ pub(crate) async fn incoming(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
         let principal = body.project_id.map_or(Principal::Inbox(&headers), |id| {
             Principal::InboxProject(&headers, id)
         });

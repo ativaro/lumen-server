@@ -139,6 +139,7 @@ pub(crate) async fn add_member(
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::POST).await?;
+    crate::task_approvals::needs_key(&mut tx).await?;
     let id = uuid(&id)?;
     let body: Member = serde_json::from_slice(&body).map_err(|_| invalid())?;
     if !(3..=254).contains(&body.email.chars().count())

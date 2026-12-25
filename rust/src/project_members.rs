@@ -84,6 +84,7 @@ pub(crate) async fn edit(
     crate::telemetry::owned_request(async move {
         let _slot=slot;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        crate::task_approvals::needs_key(&mut tx).await?;
         let project=project_collections::editing(&mut tx,id,revision).await?;
         if project["role"]!="manager" { return Err(MANAGER); }
         let person=tx.project_invitee(id,&body.email).await?.ok_or(ApiError(StatusCode::NOT_FOUND,"Dieses Konto ist nicht verfügbar."))?;

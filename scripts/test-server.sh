@@ -5,7 +5,8 @@
 #   scripts/test-server.sh                 the stages fmt clippy build cargo chart pytest
 #   scripts/test-server.sh STAGE...        only these stages (pytest implies build); audit, the dependency audit,
 #                                          only when named: it needs cargo-audit, npm and the network (CI image)
-#   scripts/test-server.sh pytest -- ARGS  pytest ARGS (files, -k ...) in one process instead of the full suite
+#   scripts/test-server.sh pytest -- ARGS  only these test files, spread over processes like the full suite; anything
+#                                          else pytest takes (-k, file.py::test) goes to one process
 #
 # Sealed: before the first stage HOME, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_CACHE_HOME, XDG_STATE_HOME and
 # XDG_RUNTIME_DIR become fresh folders below LUMEN_TEST_ROOT, and LUMEN_BIN_DIR and DBUS_SESSION_BUS_ADDRESS are
@@ -255,15 +256,18 @@ run_pytest() {
   export TEMPLATE=${template##*/} LUMEN_TEST_TEMPLATE=${template##*/}
   export -f sql database chunk
   rm -f "$LOGS"/chunk-*
-  local jobs=${LUMEN_TEST_JOBS:-$(nproc)} index count
-  if [ ${#pytest_args[@]} -gt 0 ]; then
+  local jobs=${LUMEN_TEST_JOBS:-$(nproc)} index count argument files=("${pytest_args[@]}")
+  [ ${#files[@]} -gt 0 ] || files=(tests/test_*.py)
+  for argument in "${files[@]}"; do [ -f "$argument" ] || files=(); done
+  if [ ${#files[@]} -eq 0 ]; then
     count=1
     setsid bash -c 'chunk 0 "$@"' chunk "${pytest_args[@]}" &
     GROUPS_STARTED+=($!)
   else
     # Four chunks per process, largest files first: whichever process is free takes the next one.
     count=$((jobs * 4))
-    ls -S tests/test_*.py | awk -v n="$count" -v dir="$TEST_ROOT" '{ print > (dir "/chunk-" (NR - 1) % n ".txt") }'
+    [ "$count" -le ${#files[@]} ] || count=${#files[@]}
+    ls -S "${files[@]}" | awk -v n="$count" -v dir="$TEST_ROOT" '{ print > (dir "/chunk-" (NR - 1) % n ".txt") }'
     for ((index = 0; index < count; index++)); do
       while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
       setsid bash -c 'chunk "$0" "@$1"' "$index" "$TEST_ROOT/chunk-$index.txt" &

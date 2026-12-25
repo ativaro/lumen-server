@@ -12,7 +12,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (administrator, account_as, call, enter_ssh, guide, order, refusal, run, sectioned, start,
+from test_infrastructure import (administrator, account_as, call, enter_ssh, examine, guide, judged, order, refusal, run, sectioned, start,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
 from test_native_tools import refused as outflow
@@ -27,11 +27,12 @@ def checked(monkeypatch, owner, system, act):
 
     def respond(task, context, check, progress):
         seen.update(act(task), context=context)
+        value(call(task["_native"], "lumen_infrastructure_record", {"items": judged(system["id"])}, 990))
         check()
         return "Geprüft."
 
     monkeypatch.setattr(native_worker, "respond", respond)
-    step, task = run(start(owner, "check", system_id=system["id"]).json()["id"])
+    step, task = run(examine(owner, system["id"]).json()["id"])
     assert task["state"] == "completed", task["error"]
     return seen
 
@@ -83,7 +84,7 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
         def act(task):
             native = task["_native"]
             value(call(native, "lumen_infrastructure_run", dict(system_id=system["id"], command=f"cat {config}"), n))
-            return dict(desired=value(call(native, "lumen_infrastructure_read", {}, n + 2))["desired"],
+            return dict(desired=value(call(native, "lumen_infrastructure_read", dict(system=system["id"]), n + 2))["desired"],
                         recorded=value(call(native, "lumen_infrastructure_record", {"items": [
                 point(system, 1, config_severity, config_reading), point(system, 2, clock_severity, clock_reading),
                 point(system, 3, "unknown", backup)]}, n + 1)))
@@ -116,7 +117,7 @@ def test_a_soll_is_confirmed_by_the_owner_and_every_check_tells_a_deviation_and_
     # A plan of Lumen ran at the system since: a changed reading is then Lumen's, and nothing of the server's own follows.
     with connection() as db:
         db.execute("""INSERT INTO infrastructure_proposals(id,user_id,system_id,task_id,note_id,hash,guide,command,line,reason,state,started,finished)
-            SELECT %s,%s,%s,id,%s,repeat('a',64),'','touch x','touch x','Zurück auf das Soll.','completed',now(),now() FROM tasks WHERE id=(SELECT task_id FROM infrastructure_tasks WHERE system_id=%s ORDER BY task_id LIMIT 1)""",
+            SELECT %s,%s,%s,id,%s,repeat('a',64),'','touch x','touch x','Zurück auf das Soll.','completed',now(),now() FROM tasks WHERE id=(SELECT task_id FROM infrastructure_tasks WHERE %s=ANY(systems::text[]) ORDER BY task_id LIMIT 1)""",
                    (uuid4(), user["id"], system["id"], uuid4(), system["id"]))
     config.write_text("PasswordAuthentication no\n")
     compare("PasswordAuthentication no", "ok", "Abweichung 0 s", "ok", 60, backup="sicherung.timer aktiv")
@@ -193,9 +194,9 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
     assert advisory["id"] in prompt and "„fw-01“" in prompt, prompt
     assert "Behoben ab" not in prompt and "Sicherheitslücke" not in prompt and "vendor.example" not in prompt, prompt
     with connection() as db:
-        row = db.execute("SELECT kind,systems,standing_id FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone()
+        row = db.execute("SELECT systems,standing_id FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone()
         assert db.execute("SELECT count(*) FROM infrastructure_proposals WHERE user_id=%s", (user["id"],)).fetchone()["count"] == 0
-    assert (row["kind"], [str(system) for system in row["systems"]], row["standing_id"]) == ("ask", [one["id"]], None)
+    assert ([str(system) for system in row["systems"]], row["standing_id"]) == ([one["id"]], None)
     # The kind of request is gone; the notice must fit the system named (fw-02 runs 24.7.3), belong to the caller and be named.
     assert start(owner, "advisory", advisory=advisory["id"]).status_code == 422
     assert order(owner, "meldung-aktualisieren", [one["id"]]).status_code == 422
@@ -219,7 +220,7 @@ def test_a_herstellermeldung_fits_only_a_system_whose_version_was_read_and_its_u
     read_by = {}
 
     def reads(task, context, check, progress):
-        read_by["advisories"] = value(call(task["_native"], "lumen_infrastructure_read", {}, 60))["advisories"]
+        read_by["advisories"] = value(call(task["_native"], "lumen_infrastructure_read", dict(system=one["id"]), 60))["advisories"]
         check()
         return "Aktualisierung vorbereitet."
 

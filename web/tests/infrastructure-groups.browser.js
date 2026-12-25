@@ -35,7 +35,7 @@ async (page, screenshot) => {
     proposal(11, web1, "completed", {series: "t:plan-0", detail: "alle 5 Schritte ausgeführt", created: earlier, decided_name: "Infra QA", decided: earlier,
       steps: lines.map((row, index) => ({...row, state: index === 4 ? "skipped" : "completed"}))})];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [...open, ...ran], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const fetched = [];
   const preview = {object_id: null, itself: true, action: "restart", word: "Neu starten", name: "sw-01", kind: "System", system_id: sw1.id, system: "sw-01", guide: "Steuern", approved: earlier,
@@ -98,16 +98,12 @@ async (page, screenshot) => {
   await chips.getByRole("button", {name: "Gruppe prüfen"}).click();
   await page.waitForTimeout(300);
   const asked = calls.slice(before).find(row => row.path === "/infrastructure/tasks");
-  assert(asked && asked.input.kind === "check" && asked.input.group === "Webserver" && !asked.input.system_id, "„Gruppe prüfen“ checks the group: " + JSON.stringify(asked));
-  // One run names the group's systems and works through them: the head says the check goes on until that run has ended.
-  state.last_check = {task_id: task.id, state: "running", started: now, refused: false, checked: null};
-  const head = page.locator(".infra-checked");
-  await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft"));
+  assert(asked && asked.input.order === "system-pruefen" && asked.input.systems.join() === [web1.id, web2.id].join(), "„Gruppe prüfen“ is one run that names the group's systems: " + JSON.stringify(asked));
+  // The run shows in the column; the head says when a system was last judged completely, whatever run that was.
   await everyTheme("pruefung-laeuft", false);
-  assert(await chips.getByRole("button", {name: "Gruppe prüfen"}).isDisabled(), "No second check while one goes on");
-  task.state = "completed"; state.last_check = {...state.last_check, state: "completed", checked: now};
-  await page.waitForFunction(() => !document.querySelector(".infra-checked")?.textContent.includes("Prüfung läuft"));
-  assert(!(await head.innerText()).includes("…"), "The check has ended");
+  assert(await chips.getByRole("button", {name: "Gruppe prüfen"}).isDisabled(), "No second run of the column while one goes on");
+  task.state = "completed"; state.checked = now; state.last_run = {task_id: task.id, state: "completed", started: now, refused: false};
+  await page.waitForFunction(() => document.querySelector(".infra-checked")?.textContent.startsWith("Zuletzt geprüft"));
 
   // A system's page: its groups lead to the group; a switch that restarts itself, with its check afterwards.
   await chips.getByRole("button", {name: "Alle Gruppen"}).click();

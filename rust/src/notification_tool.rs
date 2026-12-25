@@ -211,10 +211,20 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
         }
         _ => return Err(invalid()),
     }
-    let prefs = notification_delivery::settings(&mut call.request).await?;
+    let mut prefs = notification_delivery::settings(&mut call.request).await?;
+    // What a run she asked from her phone or browser tells her itself is its answer, or part of it: it goes there the
+    // same way.
+    let hers = match task {
+        Some(task) => notification_delivery::from_device(&mut call.request, task).await?,
+        None => false,
+    };
+    if hers {
+        prefs = prefs.for_her(&args.kind);
+    }
     // A run nobody watches speaks on its own, and so does a program on a paired computer: its notice is
     // proactive, so the person's choice for those holds, and it waits for her quiet time. One she
-    // watches answers her at once.
+    // watches answers her at once. What answers her own question from the phone was not unasked: her
+    // switch for unasked hints does not hold it back, her quiet time still does.
     let now = jiff::Timestamp::now();
     let alone = !call.watched();
     let visible = if alone || origin["evidence"].is_array() {
@@ -237,7 +247,7 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
                 key: &key,
                 origin,
                 attention: matches!(args.kind.as_str(), "question" | "problem"),
-                proactive: alone,
+                proactive: alone && !hers,
                 visible,
             },
             &prefs,
@@ -257,6 +267,10 @@ pub(crate) async fn send(db: &Database, call: &mut ToolCall) -> Result<Value, Ap
                 .fetch_one(call.request.connection())
                 .await?;
         result["eligible_mobile_devices"] = json!(devices);
+        let browsers: i64 = sqlx::query_scalar("SELECT count(*) FROM lumen_web_push_recipients()")
+            .fetch_one(call.request.connection())
+            .await?;
+        result["eligible_browsers"] = json!(browsers);
         // What was stored is what happens: the rule that held for this notice, also the one a notice nobody asked for
         // takes from the switch "also to the phone" (`notification_delivery::schedule`).
         result["delivery_mode"] = result["push_mode"].clone();

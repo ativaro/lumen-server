@@ -23,7 +23,8 @@ SLOW = 3
 def sleeping():
     """Some statement waits in the slow trigger: the request of the page has reached the database."""
     with connection() as db:
-        return db.execute("SELECT 1 FROM pg_stat_activity WHERE wait_event='PgSleep'").fetchone() is not None
+        return db.execute("SELECT 1 FROM pg_stat_activity "
+                          "WHERE datname=current_database() AND wait_event='PgSleep'").fetchone() is not None
 
 
 def leaves(server, path, body, headers):

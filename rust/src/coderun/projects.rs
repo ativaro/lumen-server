@@ -16,7 +16,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Seek},
-    os::unix::process::CommandExt,
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        process::CommandExt,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -52,6 +55,54 @@ fn secret() -> Outcome<String> {
 
 fn digest(value: &Value) -> String {
     hex(&Sha256::digest(super::python(value)))
+}
+
+/// Commands run as the service's own user and may change modes (`isolate`: `metadata`, which Landlock does not
+/// limit by path): one `chmod 000 "$HOME/../../.."` would shut everybody out. So the service takes back what it
+/// needs before it uses what is its own: the owner's rights of `path` and of every folder above it up to the code
+/// root `root`, from the top down. A default ACL, which would hand the same on to what is made below, goes too.
+/// Only what is there is touched.
+pub(crate) fn unlock(root: &Path, path: &Path) {
+    let mut at = root.to_path_buf();
+    give_back(&at);
+    for part in path
+        .strip_prefix(root)
+        .into_iter()
+        .flat_map(Path::components)
+    {
+        at.push(part);
+        give_back(&at);
+    }
+}
+
+/// `unlock` for a project folder, its entries and those of `jobs/`, where the service keeps what it uses: a command
+/// that knows both ids could shut one of these for its owner.
+pub(crate) fn unlock_project(root: &Path, project: &Path) {
+    unlock(root, project);
+    for folder in [project.to_path_buf(), project.join("jobs")] {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            give_back(&entry.path());
+        }
+    }
+}
+
+fn give_back(path: &Path) {
+    let Ok(info) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let needed = match () {
+        () if info.is_dir() => 0o700,
+        () if info.is_file() => 0o600,
+        () => return,
+    };
+    // A failure needs no word here: the use that follows says it.
+    if info.mode() & needed != needed {
+        let rights = std::fs::Permissions::from_mode(info.mode() & 0o7777 | needed);
+        let _ = std::fs::set_permissions(path, rights);
+    }
+    if info.is_dir() {
+        let _ = rustix::fs::removexattr(path, "system.posix_acl_default");
+    }
 }
 
 /// Replace a small project file in one step.
@@ -234,6 +285,7 @@ impl Projects {
         }) {
             return Err(http(422, "Ungültige gespeicherte Fassung."));
         }
+        unlock_project(&self.root, &folder);
         Ok(Repository::new(
             &folder,
             self.git.clone(),
@@ -1304,9 +1356,11 @@ impl Projects {
         for engine in state.engines.values() {
             engine.stop();
         }
-        for broker in state.brokers.values() {
-            broker.terminate();
-        }
+        std::thread::scope(|scope| {
+            for broker in state.brokers.values() {
+                scope.spawn(move || broker.terminate());
+            }
+        });
     }
 
     /// The current evidence digest of a project's working folder.

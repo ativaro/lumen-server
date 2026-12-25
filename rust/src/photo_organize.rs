@@ -1,6 +1,6 @@
 //! A revision-bound selection commits as one change, including its folder checks and events.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     drive_edit,
     file_upload::Owner,
@@ -38,7 +38,7 @@ pub(crate) async fn organize(
     let access = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -80,7 +80,7 @@ pub(crate) async fn organize(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let scopes=sqlx::query("SELECT DISTINCT (data_owner).user_id AS owner,(data_owner).project_id AS project FROM files WHERE id=ANY($1) ORDER BY owner,project").bind(&ids).fetch_all(tx.connection()).await?;

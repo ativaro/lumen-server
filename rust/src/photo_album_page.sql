@@ -10,7 +10,7 @@ WITH anchor AS MATERIALIZED (
  JOIN files f ON f.family=m.family AND f.data_owner=m.data_owner
  LEFT JOIN photos p ON p.file_id=f.id
  WHERE f.current AND f.purpose='user' AND f.mime=ANY($2) AND NOT f.trashed
- AND lumen_photo_contains(f.data_owner,f.folder_id)
+ AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))
 ), counts AS (
  SELECT album_id,count(*) AS n FROM eligible GROUP BY album_id
 ), covers AS (

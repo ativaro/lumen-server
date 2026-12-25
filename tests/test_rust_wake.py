@@ -1,9 +1,10 @@
-"""Selbst-Wecken: ein Werkzeug für alle Läufe, ein Wecken ist eine Routinen-Zeile von Lumen.
+"""Waking itself: one tool for every run, a wake is a routine row of Lumen's.
 
-Das Werkzeug setzt, ändert und beendet; die Uhr startet den geweckten Lauf als neuen Zug im Gespräch;
-die Leitplanken gelten für jedes von Lumen gesetzte Wecken gleich (Ruhezeit, Budget,
-Obergrenze, Leerlauf, Kette, ein Zug je Gespräch) und nicht für die Routinen der Person."""
+The tool sets, changes and ends; the clock starts the woken run as a new turn in the conversation;
+the guardrails hold the same for every wake Lumen set (quiet time, budget,
+limit, empty runs, chain, one turn per conversation) and not for the routines of the person."""
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from uuid import uuid4
 
 import pytest
@@ -465,7 +466,7 @@ def test_an_external_event_starts_a_wake_as_a_turn_and_the_end_closes_it(monkeyp
     assert remote.post(path, json={**event, "id": "bell-3"}, headers=headers).status_code == 401
 
 
-# --- Prüfung vom 01.12.2026 (pruefungen-20261201/selbst-wecken.md) -------------------------------------
+# --- Review of 01.12.2026 -------------------------------------------------------------------------
 
 
 def receipt_of(task, name, result=None, state="completed"):
@@ -1084,7 +1085,7 @@ def test_f8_events_do_not_strand_when_the_routine_still_has_a_turn_at_the_end_of
     assert len([t for t in tasks_of(made["id"]) if (t["engine_trace"] or {}).get("woken")]) == 1
 
 
-# --- Prüfung vom 02.12.2026: der Name eines Weckens ----------------------------------------------------
+# --- Review of 02.12.2026: the name of a wake -----------------------------------------------------
 
 
 def test_a_wake_has_the_name_lumen_gave_it_and_an_older_one_keeps_what_it_has():
@@ -1134,3 +1135,17 @@ def test_the_tool_says_when_the_lines_of_a_meeting_wake():
     from pathlib import Path
     contract = json.loads((Path(__file__).resolve().parents[1] / "server/tool_contract.json").read_text())["tools"]["lumen_wake"]
     assert "Lines spoken in a meeting wake only a chat.message wake that has words, and only while the transcript is on." in contract["description"]
+
+
+def test_a_new_start_takes_the_zone_the_answer_names_and_a_change_without_one_keeps_the_stored_zone():
+    client, user = account()
+    turn = conversation(client, user)
+    made = wake(turn, every={"cron": "0 7 * * *"})
+    assert row(made["id"])["timezone"] == "UTC"
+    quiet_time(user, zone="Europe/Berlin")
+    renamed = invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "titel": "Anders"})
+    assert "„0 7 * * *“ (UTC)" in renamed["text"] and row(made["id"])["timezone"] == "UTC", renamed["text"]
+    changed = invoke(turn, "lumen_wake", {"action": "change", "id": made["id"], "every": {"cron": "0 7 * * *"}})
+    saved = row(made["id"])
+    assert "„0 7 * * *“ (Europe/Berlin)" in changed["text"] and saved["timezone"] == "Europe/Berlin", changed["text"]
+    assert saved["next_run"].astimezone(ZoneInfo("Europe/Berlin")).hour == 7

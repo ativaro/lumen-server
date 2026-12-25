@@ -31,9 +31,8 @@ OLD = {
     # The two descriptions of the model's tools; every other line of the contract (names, the field `tiles`, schemas) stays.
     "server/tool_contract.json": ["her own start page of tiles", "each tile's id", "Save up to 50 tiles", "A tile without an id", "a tile without a logo",
                                   "the tile's own", "tiles on the person's"],
-    "docs/apps.md": ["## Bookmarks", "Kacheln mit Adresse", "Bookmarks misst nichts selbst", "wenn Lumen die Kacheln liest", "einer Kachel",
-                     "Kachel; nur die Person", "Kacheln gehören nur", "bleibt die Kachel", "vorhandene Kacheln"],
-    "docs/assistant-tools.md": ["a tile without a logo", "up to 50 tiles", "names the Infrastructure system a tile", "(apps.md#bookmarks)"],
+    "docs/apps.md": ["a tile", "the tile", "one tile", "tiles with", "tiles belong", "existing tiles", "reads the tiles"],
+    "docs/assistant-tools.md": ["a tile without a logo", "up to 50 tiles", "names the Infrastructure system a tile"],
     "tests/test_bookmarks.py": ["the person's tiles"],
 }
 

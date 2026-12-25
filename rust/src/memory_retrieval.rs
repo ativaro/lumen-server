@@ -481,7 +481,7 @@ pub(crate) async fn search(
         .await?
         .commit()
         .await?;
-    let _slot = crate::notes::work_slot().await?;
+    let slot = crate::notes::work_slot().await?;
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
         .await?;
@@ -499,20 +499,29 @@ pub(crate) async fn search(
                 .collect(),
             mode: "browse".into(),
         }
+    } else if let Some(mut found) = candidates(&mut tx, Kind::Memory, None, &args.q).await? {
+        // The model ranks with neither a work place nor a transaction; who asks is proven again after.
+        let actor = tx.session.id;
+        tx.commit().await?;
+        drop(slot);
+        let scores = scored(actor, Kind::Memory, &args.q, &mut found).await;
+        tx = db
+            .begin(&headers, &Method::GET, Scope::Area("memory_sync"))
+            .await?;
+        fence(&mut tx, Kind::Memory).await?;
+        let selection = Selection {
+            query: &args.q,
+            offset: args.offset as usize,
+            limit: 51,
+            category: args.category.as_deref(),
+            shape: Shape::Human,
+        };
+        selected(&mut tx, Kind::Memory, None, selection, found, scores).await?
     } else {
-        query(
-            &mut tx,
-            Kind::Memory,
-            None,
-            Selection {
-                query: &args.q,
-                offset: args.offset as usize,
-                limit: 51,
-                category: args.category.as_deref(),
-                shape: Shape::Human,
-            },
-        )
-        .await?
+        Matches {
+            rows: vec![],
+            mode: "disabled".into(),
+        }
     };
     let more = if browse {
         result.rows.len() == 100

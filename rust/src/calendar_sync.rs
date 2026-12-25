@@ -1,27 +1,21 @@
 //! Refresh one due private calendar portion without keeping unused ranges alive.
 use crate::{
     access::Database,
+    account_sign_in,
     api::{ApiError, invalid},
     mail_folders::Principal,
+    mail_oauth::Store,
 };
+use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) async fn enqueue(db: &Database) -> Result<bool, ApiError> {
-    Ok(db.calendar_sync_candidate(None).await?.is_some())
+    Ok(db.calendar_sync_candidate(None, &[]).await?.is_some())
 }
-pub(crate) async fn process(db: &Database, account: Option<Uuid>) -> Result<bool, ApiError> {
-    let Some(mut guard) = db.source_read_guard("calendar-worker", Uuid::nil()).await? else {
-        return Ok(false);
-    };
-    sqlx::query("SET LOCAL idle_in_transaction_session_timeout='65s'")
-        .execute(&mut *guard)
-        .await?;
-    let Some(work) = db.calendar_sync_candidate(account).await? else {
-        return Ok(false);
-    };
-    let actor = crate::drive_edit::id(&work, "actor")?.ok_or_else(invalid)?;
-    let id = crate::drive_edit::id(&work, "id")?.ok_or_else(invalid)?;
-    let principal = Principal::Actor(actor);
+/// One account's calendar list or one shown range. The caller holds the account's place (`crate::due_work`).
+pub(crate) async fn portion(db: &Database, actor: Uuid, work: &Value) -> Result<bool, ApiError> {
+    let id = crate::drive_edit::id(work, "id")?.ok_or_else(invalid)?;
+    let principal = Principal::Sync(actor);
     let result = if work["kind"] == "account" {
         crate::calendar_accounts::sync_in(db, principal, id).await
     } else {
@@ -40,12 +34,16 @@ pub(crate) async fn process(db: &Database, account: Option<Uuid>) -> Result<bool
         )
         .await
     };
-    if result.is_err() {
+    if let Err(error) = result {
+        crate::worker::log("sync.calendar_failed", &error.0.as_u16().to_string());
         let mut tx = db.mcp_actor(actor).await?;
+        let account = crate::drive_edit::id(work, "account")?.ok_or_else(invalid)?;
+        account_sign_in::failing(&mut tx, Store::Calendar, account).await?;
+        let ended = account_sign_in::is_ended(&error).then_some(error.1);
         if work["kind"] == "account" {
-            sqlx::query("UPDATE calendar_accounts SET checked_at=now(),connection_error='Kalenderabgleich fehlgeschlagen. Kontoverbindung prüfen.' WHERE id=$1 AND revision=$2 AND NOT revoked").bind(id).bind(work["revision"].as_i64().ok_or_else(invalid)? as i32).execute(tx.connection()).await?;
+            sqlx::query("UPDATE calendar_accounts SET checked_at=now(),connection_error=$3 WHERE id=$1 AND revision=$2 AND NOT revoked").bind(id).bind(work["revision"].as_i64().ok_or_else(invalid)? as i32).bind(ended.unwrap_or("Kalenderabgleich fehlgeschlagen. Kontoverbindung prüfen.")).execute(tx.connection()).await?;
         } else {
-            let rows=sqlx::query("UPDATE calendar_external_ranges SET last_error='Kalenderabgleich fehlgeschlagen. Erneut abgleichen.',refresh_after=now()+interval '5 minutes' WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND account_revision=$5").bind(id).bind(work["start"].as_str().ok_or_else(invalid)?).bind(work["end"].as_str().ok_or_else(invalid)?).bind(work["timezone"].as_str().ok_or_else(invalid)?).bind(work["revision"].as_i64().ok_or_else(invalid)? as i32).execute(tx.connection()).await?.rows_affected();
+            let rows=sqlx::query("UPDATE calendar_external_ranges SET last_error=$6,refresh_after=now()+(SELECT least(greatest(now()-failing_since,interval '5 minutes'),interval '1 hour') FROM account_sign_ins WHERE account_id=$7 AND store='calendar') WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4 AND account_revision=$5").bind(id).bind(work["start"].as_str().ok_or_else(invalid)?).bind(work["end"].as_str().ok_or_else(invalid)?).bind(work["timezone"].as_str().ok_or_else(invalid)?).bind(work["revision"].as_i64().ok_or_else(invalid)? as i32).bind(ended.unwrap_or("Kalenderabgleich fehlgeschlagen. Erneut abgleichen.")).bind(account).execute(tx.connection()).await?.rows_affected();
             if rows > 0 {
                 sqlx::query("UPDATE calendar_external_collections SET content_revision=content_revision+1 WHERE id=$1").bind(id).execute(tx.connection()).await?;
             }

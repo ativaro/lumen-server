@@ -66,6 +66,10 @@ def imap_server(request, monkeypatch, tmp_path):
                         return
                     # 'rtt' and 'login_delay' (seconds) stand for a provider's round trip and its slow sign-in.
                     time.sleep(state.get('rtt', 0) + (state.get('login_delay', 0) if verb == b'LOGIN' else 0))
+                    # 'refuse' names commands the provider turns down with a tagged NO, e.g. while it throttles.
+                    if (command.split()[1].upper() if verb == b'UID' else verb) in state.get('refuse', ()):
+                        stream.sendall(tag + b' NO try again later\r\n')
+                        continue
                     if verb == b'STARTTLS':
                         stream.sendall(tag + b' OK start TLS\r\n')
                         reader.close()
@@ -82,7 +86,8 @@ def imap_server(request, monkeypatch, tmp_path):
                         assert verb == b'EXAMINE' or state.get('allow_write')
                         selected_folder=command.split(b' ',1)[1].decode().strip(chr(34))
                         validity=str(state.get('validity',8 if state.get('allow_move') and selected_folder!='INBOX' else 7)).encode()
-                        stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* 40 EXISTS\r\n* OK [UIDVALIDITY '+validity+b'] stable\r\n'+tag+b' OK selected\r\n')
+                        exists=b'40' if 'read_mail' in state or state.get('messages') else b'0'
+                        stream.sendall(b'* FLAGS (\\Seen \\Flagged)\r\n* '+exists+b' EXISTS\r\n* OK [UIDVALIDITY '+validity+b'] stable\r\n'+tag+b' OK selected\r\n')
                     elif command.upper().startswith(b'UID SEARCH '):
                         state.setdefault('searches',[]).append(command)
                         messages=state['read_mail'](selected_folder) if 'read_mail' in state else {uid:{'header':raw,'structure':state.get('bodystructure'),'parts':state.get('body_parts',{})} for uid,raw in state.get('messages',{}).items()}
@@ -209,16 +214,21 @@ def test_folder_protocol_matches_existing_api(imap_server, rust_server, monkeypa
 
 def test_folder_limits_auth_and_certificate_failure_are_closed(imap_server, rust_server, monkeypatch, tmp_path):
     owner, _, _, path = mailbox(imap_server, monkeypatch, tmp_path)
-    for flag in ('reject', 'oversized', 'wrong_certificate'):
+    def closed(flag, status):
         imap_server[flag] = True
         result = rust_server.get(path, headers=auth(owner))
-        assert result.status_code == 502, result.text
+        assert result.status_code == status, result.text
         assert SECRET not in result.text and '524288000' not in result.text
         imap_server[flag] = False
+
+    closed('oversized', 502)
+    closed('wrong_certificate', 502)
     imap_server['count'] = 201
     result = rust_server.get(path, headers=auth(owner))
     assert result.status_code == 200, result.text
     assert len(result.json()['folders']) == 200 and result.json()['truncated']
+    # Last, because a refused password ends the sign-in until she gives a new one or checks the connection.
+    closed('reject', 424)
 
 
 def test_folder_read_rechecks_revocation_and_serializes_readers(imap_server, rust_server, monkeypatch, tmp_path):

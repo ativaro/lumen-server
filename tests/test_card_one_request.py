@@ -7,6 +7,7 @@ answer left the other steps on the card, and the conversation was never woken: i
 the request of a single step). Where one step is refused the card stops there: the ones before stay answered, the rest stays."""
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -229,7 +230,7 @@ def state(who, run, row):
 
 
 def long_step(who, other, name):
-    """A step of somebody else that takes four seconds in the database: it holds one of the two work places all that time."""
+    """A step of somebody else that takes four seconds in the database (`slow_inserts` on the folders)."""
     run = others_words_read(who, other)
     holds(run, "lumen_drive_create_folder", dict(name=name))
     (row,) = steps(who, run)
@@ -237,56 +238,60 @@ def long_step(who, other, name):
     return run, row
 
 
-def test_the_card_gives_its_work_place_back_between_its_steps(isolated_database, rust_server, people):
-    """Every step takes a work place of the server for itself (two for all writes, `notes::work_slot`) and gives it back, as a request
-    of its own did: a card of slow steps does not keep one of the two for as long as it lasts. The other place is taken by a long
-    step of somebody else; a write of a third person that has to wait for a place gets the one the card gives back between two of
-    its steps, and is not turned away after its two seconds."""
-    anna, ben, cleo = people
-    run, made = card(anna, ben, TITLES + ["Vier"])
-    lang, long = long_step(ben, anna, "Lang")
-    short = others_words_read(cleo, anna)
+def between_step(who, other):
+    """A step that is made at once: nothing of it is slowed down."""
+    run = others_words_read(who, other)
     due = (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    holds(short, "lumen_notification_remind", dict(title="Dazwischen", due=due))
-    (between,) = steps(cleo, short)
-    ended(short)
-    # Each note of the card takes a second; the long step takes four.
-    slow_inserts("documents", 1)
+    holds(run, "lumen_notification_remind", dict(title="Dazwischen", due=due))
+    (row,) = steps(who, run)
+    ended(run)
+    return row
+
+
+def answered_at_once(server, who, row):
+    began = time.monotonic()
+    answer = posting(server, who)(f"/api/acts/{row['id']}/decision", dict(allow=True))
+    waited = time.monotonic() - began
+    print(f"a third person's write: {answer.status_code} after {waited:.2f} s")
+    assert answer.status_code == 200 and answer.json()["state"] == "done", answer.text
+    assert waited < 2, waited
+
+
+def test_two_long_steps_are_made_and_a_third_person_writes_at_once(isolated_database, rust_server, people):
+    """Only reading her answer takes one of the two places every write goes through (`notes::work_slot`), making the step does not:
+    two long steps of two people, and a third one is answered at once, not turned away after two seconds."""
+    anna, ben, cleo = people
+    lang, first = long_step(ben, anna, "Lang eins")
+    other, second = long_step(cleo, anna, "Lang zwei")
+    between = between_step(anna, ben)
+    slow_inserts("file_folders", 4)
+    with ThreadPoolExecutor(2) as pool:
+        one = pool.submit(posting(rust_server, ben), f"/api/acts/{first['id']}/decision", dict(allow=True))
+        two = pool.submit(posting(rust_server, cleo), f"/api/acts/{second['id']}/decision", dict(allow=True))
+        assert until(lambda: state(ben, lang, first) == "executing" and state(cleo, other, second) == "executing")
+        with connection() as db:
+            # Both hold their step on the same connection: one for the process, however many are being made.
+            assert db.execute("SELECT count(*) AS n FROM pg_stat_activity WHERE datname=current_database() AND application_name='lumen-step'").fetchone()["n"] == 1
+        answered_at_once(rust_server, anna, between)
+        assert one.result().status_code == 200 and two.result().status_code == 200
+    assert state(ben, lang, first) == "done" and state(cleo, other, second) == "done"
+
+
+def test_a_card_of_long_steps_keeps_no_work_place(isolated_database, rust_server, people):
+    """The same for a card: it is answered beside another long step, and neither takes a place away from a third person."""
+    anna, ben, cleo = people
+    run = others_words_read(anna, ben)
+    for name in ("Karte eins", "Karte zwei"):
+        holds(run, "lumen_drive_create_folder", dict(name=name))
+    made = steps(anna, run)
+    ended(run)
+    lang, long = long_step(ben, anna, "Lang")
+    between = between_step(cleo, anna)
     slow_inserts("file_folders", 4)
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(posting(rust_server, ben), f"/api/acts/{long['id']}/decision", dict(allow=True))
-        assert until(lambda: state(ben, lang, long) == "executing")
         whole = pool.submit(posting(rust_server, anna), "/api/acts/decision", dict(ids=[row["id"] for row in made], allow=True))
-        assert until(lambda: any(row["state"] == "executing" for row in steps(anna, run)))
-        answer = posting(rust_server, cleo)(f"/api/acts/{between['id']}/decision", dict(allow=True))
-        assert answer.status_code == 200 and answer.json()["state"] == "done", answer.text
+        assert until(lambda: state(ben, lang, long) == "executing" and any(row["state"] == "executing" for row in steps(anna, run)))
+        answered_at_once(rust_server, cleo, between)
         assert whole.result().status_code == 200 and first.result().status_code == 200
-    assert [row["state"] for row in steps(anna, run)] == ["done"] * 4 and len(turns(run)) == 2
-    assert state(ben, lang, long) == "done"
-
-
-def test_a_step_that_gets_no_work_place_stops_the_card_where_it_is(isolated_database, rust_server, people):
-    """The place the card gives back after its first step is taken by somebody who was waiting for it, and the other one is held by
-    a long step: the next step of the card is turned away after two seconds like a request of its own (503), and the card stops
-    there like at a refusal: the step before stays answered, the rest stays on the card, nothing is woken. The rest is answered
-    the next time."""
-    anna, ben, cleo = people
-    run, made = card(anna, ben)
-    lang, first = long_step(ben, anna, "Lang eins")
-    _, second = long_step(cleo, anna, "Lang zwei")
-    slow_inserts("documents", 1.5)
-    slow_inserts("file_folders", 4)
-    with ThreadPoolExecutor(3) as pool:
-        one = pool.submit(posting(rust_server, ben), f"/api/acts/{first['id']}/decision", dict(allow=True))
-        assert until(lambda: state(ben, lang, first) == "executing")
-        whole = pool.submit(posting(rust_server, anna), "/api/acts/decision", dict(ids=[row["id"] for row in made], allow=True))
-        assert until(lambda: any(row["state"] == "executing" for row in steps(anna, run)))
-        # It waits for the place of the card, which the card gives back after its first step; the next step of the card finds none.
-        two = pool.submit(posting(rust_server, cleo), f"/api/acts/{second['id']}/decision", dict(allow=True))
-        turned_away = whole.result()
-        assert one.result().status_code == 200 and two.result().status_code == 200
-    assert turned_away.status_code == 503 and "beschäftigt" in turned_away.json()["detail"], turned_away.text
-    assert [row["state"] for row in steps(anna, run)] == ["done", "proposed", "proposed"] and len(turns(run)) == 1
-    rest = posting(rust_server, anna)("/api/acts/decision", dict(ids=[row["id"] for row in made[1:]], allow=True))
-    assert rest.status_code == 200 and [row["state"] for row in rest.json()] == ["done"] * 2
-    assert len(turns(run)) == 2
+    assert [row["state"] for row in steps(anna, run)] == ["done"] * 2

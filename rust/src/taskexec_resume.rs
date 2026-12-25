@@ -8,8 +8,12 @@
 //! Engine history is immutable. Only server-generated status and identifiers belong
 //! in the prompt. A carried receipt protects a write even before its notice arrives.
 use crate::{
-    access::Database, api::ApiError, engine_process::Engine, mcp_receipts,
-    taskexec_engine::Failure, tool_contract, tool_lazy,
+    access::{Database, RequestTransaction},
+    api::ApiError,
+    engine_process::Engine,
+    mcp_receipts,
+    taskexec_engine::Failure,
+    tool_contract, tool_lazy,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
@@ -481,28 +485,59 @@ fn locks(row: &Value) -> bool {
         && (row["state"] == "started" || row["result"]["uncertain"] == true)
 }
 
+/// What the server's rows of today say of a receipt that stored something for her or asked her (`standing`).
+fn today(row: &Value, stands: &HashMap<Uuid, &'static str>) -> Option<&'static str> {
+    stands.get(&row["id"].as_str()?.parse().ok()?).copied()
+}
+
 /// Never promote an external result, argument or error to an instruction in a user
-/// message. Only the receipt id and a disposition from the server cross this boundary.
-fn missing(unshown: &[usize], receipts: &[Value]) -> String {
+/// message. Only the receipt id, the name of one of Lumen's own tools and a disposition from the server cross this
+/// boundary.
+fn missing(unshown: &[usize], receipts: &[Value], stands: &HashMap<Uuid, &'static str>) -> String {
     let locked = receipts.iter().any(locks);
     unshown
         .iter()
         .map(|index| {
             let row = &receipts[*index];
-            let outcome = if class(row) == Class::Done {
-                "carried out. Do not repeat it."
-            } else if locked {
-                "outcome unclear. Do not repeat it, call no tool and tell the person to check."
-            } else {
-                "outcome unclear. Do not repeat it. Check with a reading tool or tell the person."
+            let state = today(row, stands).unwrap_or(match class(row) {
+                Class::Done => DONE,
+                _ => UNCLEAR,
+            });
+            let outcome = match state {
+                DONE => "carried out. Do not repeat it.",
+                UNCLEAR if locked => {
+                    "outcome unclear. Do not repeat it, call no tool and tell the person to check."
+                }
+                UNCLEAR => {
+                    "outcome unclear. Do not repeat it. Check with a reading tool or tell the person."
+                }
+                nothing => nothing,
             };
-            format!("(receipt {}): {outcome}", row["id"].as_str().unwrap_or(""))
+            format!(
+                "{} (receipt {}): {outcome}",
+                tool_name(row),
+                row["id"].as_str().unwrap_or("")
+            )
         })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn told(resolved: &Resolved, receipts: &[Value]) -> (bool, String) {
+/// The name of a receipt's tool as the model may read it: only one of Lumen's own that the contract knows.
+fn tool_name(row: &Value) -> &str {
+    row["name"]
+        .as_str()
+        .filter(|name| {
+            row["source_revisions"]["_remote_mcp"].is_null() && tool_contract::get(name).is_ok()
+        })
+        .unwrap_or("a tool of a connected service")
+}
+
+fn told(
+    resolved: &Resolved,
+    receipts: &[Value],
+    stands: &HashMap<Uuid, &'static str>,
+) -> (bool, String) {
     let reference = |index: usize| {
         if resolved.unique_receipt {
             format!(
@@ -514,7 +549,12 @@ fn told(resolved: &Resolved, receipts: &[Value]) -> (bool, String) {
         }
     };
     match &resolved.verdict {
-        Verdict::Done(index) => (true, format!("The call WAS carried out{}. Do not repeat it.", reference(*index))),
+        // A call that only asked her closes its receipt like any call, and did nothing.
+        Verdict::Done(index) => match today(&receipts[*index], stands) {
+            Some(state @ (WAITS | ALLOWED | GONE)) => (false, format!("Of this call{}: {state}", reference(*index))),
+            Some(UNCLEAR) => (false, format!("Of this call{}: {UNCLEAR} Do not repeat it.", reference(*index))),
+            _ => (true, format!("The call WAS carried out{}. Do not repeat it.", reference(*index))),
+        },
         Verdict::Refused(index) => (false, format!("Not carried out{}. The attempt was refused or failed.", reference(*index))),
         Verdict::Unclear if receipts.iter().any(locks) && key(&resolved.part).is_some_and(|key| key.server.is_none()) => (false, "Outcome unclear: this call had begun when the server restarted, and it may or may not have been carried out. Do not repeat it. Do not call any tool for it: while this outcome is unclear, the server ends the run at your next tool call. Tell the person in your answer that the outcome is unclear and has to be checked.".to_owned()),
         Verdict::Unclear => (false, "Outcome unclear: this call had begun when the server restarted, and it may or may not have been carried out. Do not repeat it. Check its effect with a reading tool or tell the person.".to_owned()),
@@ -578,6 +618,27 @@ pub(crate) async fn settle(
     if open_parts(messages).is_empty() && reading.is_empty() && unshown.is_empty() {
         return Ok((vec![], String::new()));
     }
+    let ids: Vec<Uuid> = receipts
+        .iter()
+        .filter_map(|row| row["id"].as_str()?.parse().ok())
+        .collect();
+    let mut tx = db.mcp_actor(actor).await?;
+    // As in `left`, a card or a held step alone did nothing. This run goes on, though: a yes of hers may still be used.
+    let stands: HashMap<Uuid, &'static str> = standing(&mut tx, &[], &ids)
+        .await
+        .map_err(|_| Failure::Other)?
+        .iter()
+        .filter_map(|row| {
+            // Asked and nothing says otherwise: her yes (`queued`), which ran nothing by itself.
+            let alone = if row["asked"] == true {
+                Some(ALLOWED)
+            } else {
+                (row["held"] == true).then_some(GONE)
+            };
+            Some((row["id"].as_str()?.parse().ok()?, since(row).or(alone)?))
+        })
+        .collect();
+    tx.commit().await?;
     // The marks come first: when the model reads the truth, a repeat is already refused.
     let mut carried: Vec<Value> = vec![];
     for index in resolved
@@ -585,6 +646,13 @@ pub(crate) async fn settle(
         .flat_map(|one| one.carried.iter())
         .chain(&unshown)
     {
+        // What has done nothing yet is not refused when made again: her yes may be waiting for exactly that call.
+        if matches!(
+            today(&receipts[*index], &stands),
+            Some(WAITS | ALLOWED | GONE)
+        ) {
+            continue;
+        }
         let id = receipts[*index]["id"].clone();
         if !carried.contains(&id) {
             carried.push(id);
@@ -626,10 +694,10 @@ pub(crate) async fn settle(
     let now = jiff::Timestamp::now().as_millisecond();
     let mut parts = vec![];
     for one in &resolved {
-        let (done, text) = told(one, &receipts);
+        let (done, text) = told(one, &receipts, &stands);
         parts.push(closed(&one.part, done, &text, now));
     }
-    Ok((parts, missing(&unshown, &receipts)))
+    Ok((parts, missing(&unshown, &receipts, &stands)))
 }
 
 /// Whether a call repeats one that was carried out while the engine that asked never saw the result.
@@ -802,7 +870,7 @@ pub(crate) async fn notice(
     // What the subtasks this run handed work to ended with: only the answer text of one that completed, the reason of
     // one that did not, in the order they were handed over. After a wait the ones of the generation before; after a
     // restart those of the last generation that handed any over (earlier ones the model had before it handed these over).
-    let ended: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'state',state,'error',error,'size',length(result),'result',left(result,$4)) FROM tasks WHERE delegated_by=$1 AND actor_id=lumen_uid() AND state IN ('completed','failed','cancelled','interrupted') AND CASE WHEN $3 THEN delegated_generation=(SELECT max(delegated_generation) FROM tasks WHERE delegated_by=$1 AND delegated_generation<=$2) ELSE delegated_generation=$2 END ORDER BY created,id")
+    let ended: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'state',state,'error',error,'size',length(result),'result',CASE WHEN length(result)>$4 THEN left(result,$4/2)||E'\\n[...]\\n'||right(result,$4/2) ELSE result END) FROM tasks WHERE delegated_by=$1 AND actor_id=lumen_uid() AND state IN ('completed','failed','cancelled','interrupted') AND CASE WHEN $3 THEN delegated_generation=(SELECT max(delegated_generation) FROM tasks WHERE delegated_by=$1 AND delegated_generation<=$2) ELSE delegated_generation=$2 END ORDER BY created,id")
         .bind(task)
         .bind(earlier)
         .bind(restarted)
@@ -818,7 +886,7 @@ pub(crate) async fn notice(
         "Lumen server notice, not a message from the person: this run was waiting for the person's answer and now continues in this session. Everything above is your own earlier work. Do not start over and do not repeat finished steps.".to_owned()
     };
     if !plans.is_empty() {
-        text.push_str("\nInfrastructure plan outcomes recorded by the server. Continue the original task. Do not repeat these changes. Read their details with lumen_infrastructure_read if needed:");
+        text.push_str("\nInfrastructure plan outcomes recorded by the server. Continue the original task. Do not repeat these changes. If needed, read one with lumen_infrastructure_read and its id as proposal:");
         for (id, state, replaced) in plans {
             text.push_str(&format!("\n- Plan {id}: {state}."));
             if replaced {
@@ -874,9 +942,9 @@ pub(crate) async fn notice(
             "completed" => {
                 let answer = part["result"].as_str().unwrap_or("");
                 let size = part["size"].as_u64().unwrap_or(0);
-                let cut = if size as usize > answer.chars().count() {
+                let cut = if size as usize > crate::subtask::RESULT {
                     format!(
-                        " (cut: the answer has {size} characters, only the beginning comes back)"
+                        " (cut: the answer has {size} characters, its beginning and its end come back)"
                     )
                 } else {
                     String::new()
@@ -904,6 +972,215 @@ pub(crate) async fn notice(
         text += "\nContinue the original task with these answers.";
     }
     Ok(text)
+}
+
+const DONE: &str = "carried out.";
+const UNCLEAR: &str = "outcome unclear, it may have been carried out.";
+const WAITS: &str = "not carried out: it still waits for her yes.";
+const ALLOWED: &str = "not carried out yet: she has allowed it, and her yes alone started nothing.";
+const GONE: &str = "nothing of it stands: declined, lapsed, failed or taken back.";
+
+/// What became of what a call stored for her or asked her: the server's rows say more today than the receipt
+/// written when the call was made. `None` for a call that did neither.
+fn since(row: &Value) -> Option<&'static str> {
+    Some(match row["stored"].as_str()? {
+        "completed" | "done" => DONE,
+        "executing" | "uncertain" | "undoing" | "undo_failed" => UNCLEAR,
+        "pending" | "proposed" => WAITS,
+        _ => GONE,
+    })
+}
+
+/// What a call of an earlier run left behind; `None` where nothing of it stands.
+fn left(row: &Value) -> Option<&'static str> {
+    // A repeated call names the step the first one asked for.
+    if !writes(row) || row["again"] == true {
+        return None;
+    }
+    match since(row) {
+        Some(GONE) => None,
+        Some(state) => Some(state),
+        // A card alone did nothing, nor did a held step.
+        None if row["asked"] == true || row["held"] == true => None,
+        None => match class(row) {
+            Class::Done => Some(DONE),
+            Class::Refused => None,
+            Class::Unclear => Some(UNCLEAR),
+        },
+    }
+}
+
+/// The calls of the runs `runs`, with their subtasks, and those named in `calls`, her own only, each with what became
+/// of it. One query for the notice and for the reader of receipts, so that both say the same.
+async fn standing(
+    tx: &mut RequestTransaction,
+    runs: &[Uuid],
+    calls: &[Uuid],
+) -> Result<Vec<Value>, ApiError> {
+    // A request stored for her is read where it stands, under the receipt's id; a repeated held step names the act of
+    // the first. What her yes can no longer carry out stands for nothing: a card or a request to a service ends with
+    // its run (`service_calls::lapse`), a held step or a Vault request needs a run that did not end badly
+    // (`confirmation_authority`). A plan stays hers to allow, and a plan over several systems has more rows than its
+    // one receipt. A plan or Vault request of several steps can fail after some of them were sent.
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
+        "WITH runs AS (
+            SELECT unnest($1::uuid[]) AS id
+         ), calls AS (
+            SELECT c.id,c.task_id,c.name,c.state,c.created,c.result,c.source_revisions,c.decision_state,c.decision_expires,c.confirmation
+              FROM runs r JOIN assistant_tool_calls c ON c.task_id=r.id AND c.actor_id=lumen_uid()
+             WHERE NOT EXISTS(SELECT 1 FROM tasks d WHERE d.delegated_by=c.task_id AND d.idempotency_key='subtask:'||c.id)
+            UNION ALL SELECT c.id,c.task_id,c.name,c.state,c.created,c.result,c.source_revisions,c.decision_state,c.decision_expires,c.confirmation
+              FROM assistant_tool_calls c WHERE c.id=ANY($2) AND c.actor_id=lumen_uid()
+            UNION ALL SELECT p.id,p.task_id,'lumen_infrastructure_propose','completed',p.created,NULL,'{}',NULL,NULL,NULL
+              FROM runs r JOIN infrastructure_proposals p ON p.task_id=r.id AND p.user_id=lumen_uid()
+             WHERE NOT EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.id=p.id)
+         )
+         SELECT jsonb_build_object('id',c.id,'name',c.name,'state',c.state,'conversation',t.conversation_id,'answered',t.state='completed',
+            'result',jsonb_build_object('uncertain',c.result->'uncertain'),
+            'source_revisions',jsonb_build_object('_remote_mcp',c.source_revisions->'_remote_mcp'),
+            'asked',c.decision_state IS NOT NULL,
+            'held',coalesce(c.result->>'done'='false' AND jsonb_exists(c.result,'act'),false),
+            'again',coalesce(a.id<>c.id,false),
+            'stored',coalesce(
+                CASE WHEN c.confirmation->'effect' IS NULL THEN NULL WHEN ",
+        crate::chat::taken_back!(),
+        " THEN 'undone' END,
+                CASE WHEN s.state='pending' AND (t.state IN ('cancelled','failed','interrupted','completed') OR s.expires<=clock_timestamp()) THEN 'declined'
+                     ELSE s.state END,
+                CASE WHEN a.state='proposed' AND (t.state NOT IN ('queued','running','waiting_approval','completed') OR a.expires<=clock_timestamp()) THEN 'expired'
+                     ELSE a.state END,
+                CASE WHEN p.state='pending' AND p.expires<=clock_timestamp() THEN 'expired'
+                     WHEN p.state='failed' AND p.started IS NOT NULL THEN 'uncertain' ELSE p.state END,
+                CASE WHEN v.state='pending' AND (t.state NOT IN ('queued','running','waiting_approval','completed') OR v.expires<=clock_timestamp()) THEN 'expired'
+                     WHEN v.state='failed' AND v.started IS NOT NULL AND v.action->>'method' IS DISTINCT FROM 'GET' THEN 'uncertain'
+                     ELSE v.state END,
+                CASE WHEN c.confirmation->'effect' IS NOT NULL THEN 'completed'
+                     WHEN c.decision_state='pending' AND t.state IN ('queued','running','waiting_approval') AND c.decision_expires>clock_timestamp() THEN 'pending'
+                     WHEN c.decision_state IN ('pending','declined','expired','unreachable','changed') THEN 'declined' END))
+           FROM calls c JOIN tasks t ON t.id=c.task_id
+           LEFT JOIN service_calls s ON s.id=c.id
+           LEFT JOIN acts a ON a.id=CASE WHEN c.result->>'done'='false' AND c.result->>'act' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (c.result->>'act')::uuid ELSE c.id END
+           LEFT JOIN infrastructure_proposals p ON p.id=c.id
+           LEFT JOIN vault_use_requests v ON v.id=c.id
+          ORDER BY c.created,c.id"
+    ))
+    .bind(runs)
+    .bind(calls)
+    .fetch_all(tx.connection())
+    .await?;
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+/// For the reader of receipts: what became of those of `calls` that stored something for her or asked her.
+pub(crate) async fn since_then(
+    tx: &mut RequestTransaction,
+    calls: &[Uuid],
+) -> Result<HashMap<Uuid, &'static str>, ApiError> {
+    if calls.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(standing(tx, &[], calls)
+        .await?
+        .iter()
+        .filter_map(|row| Some((row["id"].as_str()?.parse().ok()?, since(row)?)))
+        .collect())
+}
+
+/// The runs whose calls a new session of `task` does not hold, each with its conversation; one definition for what a
+/// run is told and for what it may read of that. They are:
+/// - what it follows (`parent_id`) or tries again (`rerun_of`), however far back, as far as that did not complete: from
+///   a completed run its answer stands in the history. Who tries a completed run again wants it done once more, so
+///   what that run itself tried again is not looked at;
+/// - every other try at one of these that did not complete, and whatever went on from or tried again a run that did not;
+/// - a run that was handed to another device or back: its answer is that of the last one alone. That is also the one
+///   case where `task` itself belongs here;
+/// - the subtasks of all of these. A subtask asks for the run that handed it its work.
+pub(crate) async fn earlier_runs(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<Vec<(Uuid, Uuid)>, ApiError> {
+    Ok(sqlx::query_as(
+        "WITH RECURSIVE me AS (
+            SELECT id,rerun_of,parent_id FROM tasks WHERE id=(SELECT lumen_root($1))
+         ), up AS (
+            SELECT id,rerun_of,parent_id,false AS again FROM me
+            UNION
+            SELECT o.id,o.rerun_of,o.parent_id,o.id IS NOT DISTINCT FROM c.rerun_of AND o.state='completed'
+              FROM up c CROSS JOIN LATERAL (VALUES(c.parent_id),(CASE WHEN NOT c.again THEN c.rerun_of END)) edge(id)
+              JOIN tasks o ON o.id=edge.id
+         ), near AS (
+            SELECT id FROM up
+            UNION
+            SELECT o.id FROM near n JOIN tasks c ON c.id=n.id CROSS JOIN LATERAL (
+                SELECT id,state FROM tasks WHERE rerun_of=c.id
+                UNION ALL SELECT id,state FROM tasks WHERE parent_id=c.id
+            ) o WHERE o.state<>'completed' OR c.state<>'completed'
+         ), told AS (
+            SELECT t.id FROM near n JOIN tasks t ON t.id=n.id
+             WHERE t.handoff_hops>0 OR t.id NOT IN (SELECT id FROM me)
+               AND (t.state<>'completed' OR t.id NOT IN (SELECT id FROM up))
+         )
+         SELECT t.id,t.conversation_id FROM told CROSS JOIN LATERAL (
+            SELECT id,conversation_id,actor_id FROM tasks WHERE id=told.id
+            UNION ALL SELECT id,conversation_id,actor_id FROM tasks WHERE delegated_by=told.id
+         ) t WHERE t.actor_id=lumen_uid()",
+    )
+    .bind(task)
+    .fetch_all(tx.connection())
+    .await?)
+}
+
+/// What a run that goes on from earlier work is told. It starts a new session, with the same request („Erneut
+/// versuchen“, a handoff to a device) or the next one of the conversation (a follow-up, a woken turn), and holds nothing
+/// of what was done there. As in `missing`, only the server's ids and words cross, and a tool's name only where the
+/// contract knows it: what a call was and gave is read under today's grants. A word to the model, no lock.
+pub(crate) async fn earlier(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<Option<String>, ApiError> {
+    let runs: Vec<Uuid> = earlier_runs(tx, task)
+        .await?
+        .into_iter()
+        .map(|run| run.0)
+        .collect();
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let lines: Vec<String> = standing(tx, &runs, &[])
+        .await?
+        .iter()
+        .filter_map(|row| {
+            let outcome = left(row)?;
+            let name = row["name"]
+                .as_str()
+                .filter(|name| tool_contract::get(name).is_ok())
+                .unwrap_or("a tool of a connected service");
+            let (id, conversation) = (row["id"].as_str()?, row["conversation"].as_str()?);
+            let by = if row["answered"] == true {
+                " A run that completed made this call."
+            } else {
+                ""
+            };
+            Some(format!(
+                "\n- {name}, receipt {id}, conversation {conversation}: {outcome}{by}"
+            ))
+        })
+        .collect();
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    // the newest hundred stand here, the reader pages through all of them; a longer list only fills the context.
+    let older = lines.len().saturating_sub(100);
+    let mut text = format!(
+        "Lumen server notice, not a message from the person: earlier work on this request, or on the turns it follows, has not completed, or it was handed to another device. The calls below were made in it or in another try at it, and your session holds no record of them: they took effect, may have, or still wait for her. Nothing of it was rolled back; she may have changed or taken back something since. Whether this request wants any of it once more is yours to judge from its words. What a call was and gave, you can read with lumen_conversation_read (view=call, the conversation given, and the receipt as id) where that tool is at hand.{}",
+        lines[older..].concat()
+    );
+    if older > 0 {
+        text += &format!(
+            "\n{older} earlier calls are not listed here; lumen_conversation_read with view=calls and the conversation lists them."
+        );
+    }
+    Ok(Some(text))
 }
 
 #[cfg(test)]

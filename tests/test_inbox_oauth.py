@@ -20,9 +20,8 @@ from test_auth import account
 
 @pytest.fixture
 def provider(monkeypatch, isolated_database):
-    for name in ("GOOGLE", "MICROSOFT"):
-        monkeypatch.setenv("LUMEN_INBOX_" + name + "_CLIENT_ID", "synthetic-client")
-        monkeypatch.setenv("LUMEN_INBOX_" + name + "_CLIENT_SECRET", "synthetic-client-secret")
+    monkeypatch.setenv("LUMEN_INBOX_MICROSOFT_CLIENT_ID", "synthetic-client")
+    monkeypatch.setenv("LUMEN_INBOX_MICROSOFT_CLIENT_SECRET", "synthetic-client-secret")
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
     jwk["kid"] = "fixture-key"
@@ -40,12 +39,9 @@ def provider(monkeypatch, isolated_database):
                 "expires_in": 3600,
                 **state.get("token_changes", {}),
             }
-        google = "googleapis.com" in url
         tid = "00000000-1111-2222-3333-444444444444"
         claims = {
-            "iss": "https://accounts.google.com"
-            if google
-            else "https://login.microsoftonline.com/" + tid + "/v2.0",
+            "iss": "https://login.microsoftonline.com/" + tid + "/v2.0",
             "aud": "synthetic-client",
             "sub": state["subject"],
             "nonce": state["nonce"],
@@ -70,9 +66,13 @@ def provider(monkeypatch, isolated_database):
         # Native test seam: debug builds send `https://host/path` to `LUMEN_TEST_OAUTH_PROVIDER/host/path`.
         def answer(self, data):
             try:
-                body, status = json.dumps(request("https:/" + self.path, data)).encode(), 200
+                body, status = request("https:/" + self.path, data), 200
+                # What the provider answers a renewal with instead: (status, body).
+                if data and data.get("grant_type") == "refresh_token" and state.get("refused"):
+                    status, body = state["refused"]
             except Exception:
-                body, status = b"{}", 400
+                body, status = {}, 400
+            body = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -96,7 +96,7 @@ def provider(monkeypatch, isolated_database):
     server.server_close()
 
 
-def begin(client, state, name="google", account_id=None):
+def begin(client, state, name="microsoft", account_id=None):
     result = client.post("/api/inbox/oauth/" + name + "/start", json={"account_id": account_id})
     assert result.status_code == 200, result.text
     flow = result.json()
@@ -109,7 +109,7 @@ def begin(client, state, name="google", account_id=None):
     return flow, browser, params
 
 
-def finish_callback(browser, params, name="google"):
+def finish_callback(browser, params, name="microsoft"):
     return browser.get(
         "/api/inbox/oauth/callback/" + name,
         params={"state": params["state"][0], "code": "synthetic-single-use-code"}, follow_redirects=False,
@@ -125,7 +125,6 @@ def finish_callback(browser, params, name="google"):
         {"iss": "https://evil.invalid"},
         {"aud": "another-client"},
         {"exp": 1},
-        {"email_verified": False},
     ],
 )
 def test_identity_verification_fails_closed(provider, changes):
@@ -147,9 +146,9 @@ def test_identity_verification_fails_closed(provider, changes):
 
 
 @pytest.mark.parametrize("name,scope", [
-    ("google", "openid email"),
-    ("google", ""),
-    ("google", None),
+    ("microsoft", "openid email"),
+    ("microsoft", ""),
+    ("microsoft", None),
     ("microsoft", "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"),
 ])
 def test_partial_mail_consent_never_creates_a_connected_account(provider, name, scope):
@@ -189,7 +188,7 @@ def test_flow_expiry_cancel_session_and_client_binding(provider, monkeypatch):
     finish_callback(browser, params)
     assert client.get("/api/inbox/oauth/flows/" + flow["id"]).status_code == 410
     flow, browser, params = begin(client, provider)
-    monkeypatch.setenv("LUMEN_INBOX_GOOGLE_CLIENT_ID", "another-registration")
+    monkeypatch.setenv("LUMEN_INBOX_MICROSOFT_CLIENT_ID", "another-registration")
     finish_callback(browser, params)
     assert client.get("/api/inbox/oauth/flows/" + flow["id"]).json()["state"] == "failed"
     assert not provider["calls"]
@@ -198,11 +197,14 @@ def test_flow_expiry_cancel_session_and_client_binding(provider, monkeypatch):
 
 def test_unconfigured_and_invalid_provider_never_begin(provider, monkeypatch):
     client, _ = account()
-    monkeypatch.delenv("LUMEN_INBOX_GOOGLE_CLIENT_SECRET")
+    monkeypatch.delenv("LUMEN_INBOX_MICROSOFT_CLIENT_SECRET")
     status = client.get("/api/inbox/oauth/providers")
     assert status.status_code == 200 and not status.json()[0]["configured"]
+    # Lumen has no Google sign-in of its own.
+    assert [row["id"] for row in status.json()] == ["microsoft"]
     assert "synthetic-client" not in status.text
-    assert client.post("/api/inbox/oauth/google/start", json={}).status_code == 503
+    assert client.post("/api/inbox/oauth/microsoft/start", json={}).status_code == 503
+    assert client.post("/api/inbox/oauth/google/start", json={}).status_code == 422
     assert client.post("/api/inbox/oauth/evil/start", json={}).status_code == 422
     assert client.get("/api/inbox/oauth/launch/" + uuid4().hex).status_code == 404
 
@@ -212,7 +214,7 @@ def test_ready_return_is_private_to_starting_session_until_confirmation(provider
     client,user=account()
     other,_=account()
     flow,browser,params=begin(client,provider)
-    callback=browser.get('/api/inbox/oauth/callback/google',params={'state':params['state'][0],'code':'synthetic-code'},follow_redirects=False)
+    callback=browser.get('/api/inbox/oauth/callback/microsoft',params={'state':params['state'][0],'code':'synthetic-code'},follow_redirects=False)
     assert callback.status_code==303
     assert callback.headers['location']=='/?app=inbox&area=accounts&oauth=review'
     assert callback.headers['referrer-policy']=='no-referrer'

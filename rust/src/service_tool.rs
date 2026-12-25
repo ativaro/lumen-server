@@ -69,14 +69,18 @@ async fn request(
     let (task, generation) = call.run().ok_or_else(invalid)?;
     let step = serde_json::from_value(json!({"id":receipt,"operation":operation,"body":body}))
         .map_err(|_| invalid())?;
-    let slot = crate::notes::work_slot().await?;
-    let sent = service_calls::propose_as(
-        db.clone(),
-        Caller::Worker(task, generation),
-        service,
-        step,
-        slot,
-    );
+    // The work place is taken after the call has let go of its transaction: the wait for one may take seconds.
+    let sent = async {
+        let slot = crate::notes::work_slot().await?;
+        service_calls::propose_as(
+            db.clone(),
+            Caller::Worker(task, generation),
+            service,
+            step,
+            slot,
+        )
+        .await
+    };
     let (call, answer) = crate::tool::unlocked(db, call, proof, sent).await?;
     call.finish().await?;
     Ok(answer)

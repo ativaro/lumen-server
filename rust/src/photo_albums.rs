@@ -1,6 +1,6 @@
 //! Album pages aggregate only currently visible originals, with one bounded page of album IDs.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     file_read,
     photo_catalog::mimes,
@@ -24,7 +24,7 @@ pub(crate) async fn albums(
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
     let detail = uri.path().strip_prefix("/api/photos/albums/");
-    if detail.is_some() && matches!(tx.session.device, Device::Mobile(_)) {
+    if detail.is_some() && tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let Query(params) =
@@ -76,10 +76,10 @@ pub(crate) async fn collections(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
-    let counts:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('library',count(*) FILTER(WHERE NOT f.trashed),'trash',count(*) FILTER(WHERE f.trashed),'favorites',count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family))) FROM files f WHERE f.purpose='user' AND f.current AND f.mime=ANY($1) AND lumen_photo_contains(f.data_owner,f.folder_id)")
+    let counts:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('library',count(*) FILTER(WHERE NOT f.trashed),'trash',count(*) FILTER(WHERE f.trashed),'favorites',count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family))) FROM files f WHERE f.purpose='user' AND f.current AND f.mime=ANY($1) AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))")
         .bind(mimes()).fetch_one(tx.connection()).await?;
     Ok(Json(counts.0))
 }
@@ -112,7 +112,7 @@ pub(crate) async fn edit(
     let method = request.method().clone();
     let uri = request.uri().clone();
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -183,7 +183,7 @@ pub(crate) async fn edit(
         false
     };
     let mut tx = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     if method == Method::POST {

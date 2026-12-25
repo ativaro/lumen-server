@@ -28,6 +28,7 @@ LGPL and MPL programs that ship in our images is offered in `licenses/SOURCE-OFF
 
 - **Debian** and **Alpine Linux**, **PostgreSQL**, **Caddy** (Apache-2.0), **Tesseract** (Apache-2.0),
   **ImageMagick**, **LibRaw** and **ONNX Runtime** (MIT) do the heavy lifting in our images.
+- **LiveKit** (Apache-2.0) carries sound, picture and shared screens in meetings.
 - **FFmpeg** with x264, x265 and Xvid (GPL) and **libheif** with **libde265** (LGPL) read and write
   photos and videos. Video formats such as H.264 and H.265 are covered by patents in some countries.
   The programs' licenses are met by our source offer; patent licenses are a separate matter that we do

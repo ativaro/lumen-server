@@ -162,6 +162,10 @@ fn message_matches(row: &Value, session: &str, id: &str, text: &str) -> bool {
             .is_some_and(|p| p.len() == 1 && p[0]["type"] == "text" && p[0]["text"] == text)
 }
 
+/// Every message with which the server itself lets a run go on begins so (`taskexec_later::NOTICE`,
+/// `taskexec_resume::notice`).
+const CONTINUED: &str = "Lumen server notice";
+
 fn replied(rows: &[Value], session: &str, since: usize, said: &[Said]) -> (bool, bool) {
     // A response to the last of several consecutive messages acknowledges
     // them together. An unrelated later id or a provider error is no proof.
@@ -173,13 +177,22 @@ fn replied(rows: &[Value], session: &str, since: usize, said: &[Said]) -> (bool,
             continue;
         }
         if info["role"] == "user" {
-            parent = info["id"].as_str().filter(|id| {
-                said.iter().any(|e| {
-                    e.message.as_deref() == Some(*id) && message_matches(row, session, id, &e.text)
-                })
+            // What the run goes on with after a wait or a restart belongs to the group: the model
+            // has the whole session then, the hints included.
+            let goes_on = row["parts"].as_array().is_some_and(|parts| {
+                parts
+                    .iter()
+                    .any(|p| p["text"].as_str().is_some_and(|s| s.starts_with(CONTINUED)))
             });
-            // A continuation prompt or another user's message ends this
-            // group. A reply further down cannot acknowledge older hints.
+            parent = info["id"].as_str().filter(|id| {
+                goes_on
+                    || said.iter().any(|e| {
+                        e.message.as_deref() == Some(*id)
+                            && message_matches(row, session, id, &e.text)
+                    })
+            });
+            // Another user's message ends this group. A reply further down
+            // cannot acknowledge older hints.
             if parent.is_none() {
                 break;
             }
@@ -291,21 +304,21 @@ impl Delivery {
         let Some(turn) = self.turn.as_ref().filter(|t| t.session == session) else {
             return Ok(());
         };
-        let Some(start) = rows.iter().position(|r| {
+        if !rows.iter().any(|r| {
             r["info"]["role"] == "user"
                 && r["info"]["id"] == turn.id
                 && r["info"]["sessionID"] == session
-        }) else {
+        }) {
             return Ok(());
-        };
+        }
         let said = kept.load().await?;
         let mut read = Vec::new();
         for hint in said.iter().filter(|s| !s.read) {
             if let Some(id) = hint.message.as_deref()
-                && let Some(i) = rows[start + 1..]
+                && let Some(i) = rows
                     .iter()
                     .position(|r| message_matches(r, session, id, &hint.text))
-                && replied(rows, session, start + 1 + i, &said).0
+                && replied(rows, session, i, &said).0
             {
                 read.push(Said {
                     read: true,
@@ -548,7 +561,7 @@ mod tests {
     }
 
     #[test]
-    fn a_continuation_separates_groups_of_hints() {
+    fn a_continuation_of_the_server_keeps_the_hints_and_another_message_does_not() {
         let t = bound("continuation");
         let mut a = entry("a");
         let mut b = entry("b");
@@ -560,8 +573,18 @@ mod tests {
             held(&b),
             reply("answer", "msg_b", true),
         ];
-        let check = step(&[a, b], &rows, &t).unwrap();
+        let check = step(&[a.clone(), b.clone()], &rows, &t).unwrap();
         assert!(check.send.is_empty() && !check.said[0].read && check.said[1].read);
+        // The model answers what the run goes on with: it has had the hint before it.
+        for notice in [
+            crate::taskexec_later::NOTICE,
+            "Lumen server notice, not a message from the person: the server restarted.",
+        ] {
+            let mut goes_on = user(&t.id);
+            goes_on["parts"] = json!([{"type":"text","text":notice}]);
+            let rows = [held(&a), goes_on, reply("answer", &t.id, true)];
+            assert!(step(std::slice::from_ref(&a), &rows, &t).unwrap().said[0].read);
+        }
     }
 
     #[tokio::test]

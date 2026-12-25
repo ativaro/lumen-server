@@ -16,7 +16,7 @@ export function InboxOfflinePanel({userId,trigger=0}:{userId?:string;trigger?:nu
  function close(){setOpen(false);setPassword('');setConfirm('');setError('');setRemove(false);}
  async function enable(){setBusy(true);setError('');try{
   const profile=await api<{user:{id:string}}>('/me');if(profile.user.id!==userId)throw Error('Die Anmeldung hat sich geändert. Inbox neu öffnen.');
-  const accounts=await api<OfflineAccount[]>('/inbox/accounts');
+  const accounts=(await api<(OfflineAccount&{service_id?:string|null})[]>('/inbox/accounts')).filter(a=>!a.service_id);
   if(!exists&&(!consent||password!==confirm))throw Error('Passphrase bestätigen und der lokalen Speicherung zustimmen.');
   await keepApp();
   if(exists)await unlockInboxOffline(await offlineOwner(userId!,location.origin),password);else await createInboxOffline(userId!,accounts,password);

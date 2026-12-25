@@ -1,232 +1,227 @@
-# Lumen: native Gedächtniswerkzeuge
+# Lumen: native memory tools
 
-Dieses Dokument beschreibt den Quellvertrag vom 22.10.2026 für den nativen
-Standardpfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
-als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneute
-Live-Modellabnahme. Die persönlichen Schalter sind unter [Server-Lernen](memory/learning.md) beschrieben.
-Der native Pfad ist der einzige Weg normaler Assistant-Aufträge mit Werkzeugen.
-Der historische Name dieses Dokuments beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
+This document describes the source contract of 2026-10-22 for the native
+default path of normal assistant tasks. Earlier acceptances are marked off below
+as historical evidence; they prove no installation and no renewed
+live model acceptance. The personal switches are described under [server learning](memory/learning.md).
+The native path is the only path of normal assistant tasks with tools.
+The historical name of this document does not restrict the current catalog to memory tools.
 
-## Ablauf und Einbauorte
+## Flow and places in the code
 
-`rust/src/taskexec.rs` (`connected`) wählt für Assistant-Aufträge mit aktivierten Werkzeugen den nativen
-Pfad, auch wenn die Person dem Auftrag Dienste übergeben hat (deren Werkzeuge:
-[Dienstzugänge](service-access.md)); für Routinen gilt die Auftragsberechtigung (`mcp_tasks::tool_connection`).
-Der nachgelagerte Lerner wird dadurch nicht auf einen anderen Ausführungspfad umgestellt.
+`rust/src/taskexec.rs` (`connected`) chooses the native path for assistant tasks with activated tools,
+also when the person has handed services to the task (for their tools see
+[service access](service-access.md)); for routines the task permission applies (`mcp_tasks::tool_connection`).
+The follow-up learner is not moved to a different execution path by this.
 
-`rust/src/engine_process.rs` startet unter `engines/<user>/account/native/<lauf-id>` ein
-eigenes temporäres Engine-Profil mit dem gewöhnlichen
-`skill`-Werkzeug und einem MCP-Server. Die freigegebenen Skills `lumen-memory`,
-`lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.
-Die Engine führt die Modell-/Werkzeug-
-Schritte selbst aus.
-Lumens Systemtext steht in diesem Profil als `config/lumen-system.md`, das die Engine vor jedem
-Modellschritt liest (`instructions`). So gilt er auch weiter, nachdem die Engine die Sitzung verdichtet hat.
+`rust/src/engine_process.rs` starts its own temporary engine profile under
+`engines/<user>/account/native/<run-id>` with the ordinary
+`skill` tool and one MCP server. The approved skills `lumen-memory`,
+`lumen-audio` and `lumen-service-access` are discovered as fits the task.
+The engine carries out the model and tool
+steps itself.
+Lumen’s system text is in this profile as `config/lumen-system.md`, which the engine reads before each
+model step (`instructions`). So it keeps applying even after the engine has compacted the session.
 
-`rust/src/tool_dispatch.rs` veröffentlicht denselben aktuell berechtigten
-Server-App-Katalog wie sein `catalogue`, einschließlich
-beispielsweise Diagnose, Systemstatus und Routinen. Es gibt keine zweite starre
-Teilmenge. Auflistung und Aufruf prüfen die bestehenden Geräte-, Gedächtnis-,
-Projekt-, Code- und Auftragsrechte; `execute` prüft sie bei der tatsächlichen
-Ausführung erneut. Code-Dateiwerkzeuge erscheinen nicht außerhalb ihres
-vorhandenen privaten Code-Auftrags. Dies behauptet keine Verfügbarkeit aller
-lokalen Desktop-Werkzeuge auf dem Server. Vault-Anfragen
-übernehmen keine Zugangswerte ins Modell und benötigen ihren eigenen expliziten
-Erlaubnisschritt.
-Ein serverseitig erzeugter Zugang bindet die Verbindung an genau Auftrag,
-Generation und Konto. Das interne Speicherziel des Auftrags dient der bestehenden
-Zugriffs- und Empfängerprüfung; es ist kein globaler Produktkontext und kein
-Modellparameter. Die Sandbox erlaubt den zugewiesenen Werkzeugport und die
-ausdrücklich konfigurierten Ports persönlicher Remote-MCP-Verbindungen;
-[Dienstgrenzen und Widerruf](remote-mcp.md) gelten zusätzlich. Der Zugang und
-das temporäre Profil enden mit dem Lauf.
+`rust/src/tool_dispatch.rs` publishes the same currently authorized
+server app catalog as its `catalogue`, including
+for example diagnostics, system status and routines. There is no second rigid
+subset. Listing and calling check the existing device, memory,
+project, code and task rights; `execute` checks them again at the actual
+execution. Code file tools do not appear outside their
+existing private code task. This claims no availability of all
+local desktop tools on the server. Vault requests
+do not carry access values into the model and need their own explicit
+permission step.
+A server-generated access token binds the connection to exactly task,
+generation and account. The internal storage target of the task serves the existing
+access and recipient check; it is not a global product context and not a
+model parameter. The sandbox allows the assigned tool port and the
+explicitly configured ports of personal remote MCP connections;
+[service limits and revocation](remote-mcp.md) apply in addition. The access and
+the temporary profile end with the run.
 
-Der native Skill-Lader verwendet OpenCodes normalen Ripgrep-Unterprozess.
-Der Starter (`lumen-backend isolate`) erlaubt dafür ausschließlich in diesem nativen Pfad bereits
-verbundene AF_UNIX-SOCK_STREAM-Paare als Prozess-Pipes, optional mit CLOEXEC/NONBLOCK.
-Datagramm-/SEQPACKET-Paare und die normale Erzeugung von Unix-Sockets bleiben
-gesperrt. Diese engere Grenze ist ab Landlock ABI 6 möglich und wurde auf dem
-Talos-Kernel mit ABI 7 geprüft; die früher breite Socketpaar-Freigabe benötigte ABI 9.
-Bestehende und Offline-Pfade behalten ihre vollständige Socketpaar-Sperre.
+The native skill loader uses OpenCode’s normal ripgrep subprocess.
+For this, the starter (`lumen-backend isolate`) allows, in this native path only, already
+connected AF_UNIX-SOCK_STREAM pairs as process pipes, optionally with CLOEXEC/NONBLOCK.
+Datagram and SEQPACKET pairs and the normal creation of Unix sockets stay
+blocked. This narrower boundary is possible from Landlock ABI 6 and was checked on the
+Talos kernel with ABI 7; the earlier broad socket pair permission needed ABI 9.
+Existing and offline paths keep their complete socket pair block.
 
-Die Gedächtniswerkzeuge in `rust/src/memory_tool.rs` prüfen das Ziel und die Rechte im aktuellen Lauf.
-Sie verwenden dieselbe Prüfung und denselben Schreibvorgang wie bereits erlaubte Vorschläge.
-Bei einer Korrektur ist die erwartete Revision erforderlich. Unter der Antwort zeigt das Web
-die noch gültige Änderung mit „Zurücknehmen“. Eine zwischenzeitliche Änderung hat Vorrang.
+The memory tools in `rust/src/memory_tool.rs` check the target and the rights in the current run.
+They use the same check and the same write operation as proposals that have already been allowed.
+A correction requires the expected revision. Under the answer, the web shows
+the still valid change with “Take back”. A change made in between takes precedence.
 
-Für alte Vorschläge gelten weiterhin die bisherigen Rechte und die Frist von sieben Tagen.
-Erreicht ein Ziel mehr Leser als das Gespräch,
-bleibt der Vorschlag manuell und zeigt einen Veröffentlichungshinweis. Eine erst
-nach Erstellung erweiterte Leserschaft einer unmarkierten Vorschau verlangt einen
-neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weitergabe.
+For old proposals, the previous rights and the deadline of seven days still apply.
+If a target reaches more readers than the conversation,
+the proposal stays manual and shows a publication notice. A readership extended only
+after an unmarked preview was created requires a
+new proposal (409). Account-wide read rights allow no automatic passing on.
 
-## Kontext und Cache
+## Context and cache
 
-Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
-Auftragsdaten getrennt. Jeder Lauf bekommt beim Start die Gedächtnis-Einträge, die zu seinem
-Auftrag passen (höchstens sechs, zusammen höchstens 12 000 Zeichen, `MEMORY_CHARS` in
-`rust/src/taskexec.rs`; je Gedächtnis-Eintrag sein Text bis 1 900 Zeichen, nicht der Ausschnitt des
-Suchmodells), und hat daneben die Gedächtnis-Werkzeuge; pauschal vorangestellt
-wird nichts. Eine Anleitung ist ein Gedächtnis-Eintrag der Art `solution`
-([Server-Lernen](memory/learning.md#eigene-anleitungen)). Es gelten die Rechte des Laufs: nichts bei ausgeschaltetem Gedächtnis, ohne
-Gedächtnisrecht des Geräts, in der Frage eines Mitglieds, in Projektgesprächen
-und in Ablaufschritten, die nur lokale Inhalte lesen. Mitgegebene Gedächtnis-Einträge
-zählen nicht als gelesenes Privates (außer einer, die selbst Fremdes enthält): Ein Lauf ohne Zuschauer
-behält mit ihnen und Fremdem seine Dienste und das Netz ([Handeln](acts.md)); mitgegebene Notizen zählen. Ein nur geänderter
-Gedächtnis-Eintrag beendet weder Lauf noch Gespräch; eine gelöschte oder entzogene beendet beide,
-auch wenn der Lauf in seiner Engine-Sitzung fortsetzen würde, und der Auftrag sagt das und
-dass ein neues Gespräch beginnt (`MEMORY_GONE`). Notizen bekommt nur ein Lauf
-ohne Werkzeuge mit; die anderen suchen sie selbst.
-Die Werkzeuge verwenden `rust/src/memory_retrieval.rs`: begrenzte Textsuche mit
-Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
-das geprüfte Modell samt gepinnter ONNX-Runtime-Bibliothek bereits unter `/opt/lumen-memory` mit;
-der native Worker lädt es beim Start in seinem Speicherbudget (`rust/src/worker/encoder.rs`).
-Es gibt dabei keinen Download. Das Modell bleibt zwischen Anfragen geladen;
-API und Worker nutzen denselben privaten Unix-Socket unter dem Datenverzeichnis.
-Das Modell läuft im Worker-Prozess selbst; nach einem Worker-Neustart wird es neu geladen.
-Ein explizites `LUMEN_MEMORY_HOME` hat Vorrang (Tests, eigene Builds); eine
-Einrichtung zur Laufzeit gibt es auf dem Server nicht. Der Modell-Lock liegt bei Nutzung des Pakets
-auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
-Suchmodell. Pro Anfrage gelten Frame-/Zeit-/Quellenlimits. Der Modellprozess
-erhält keine Datenbankzugänge. Autorisierte Snapshots werden ausschließlich im
-Aufrufer unter dem bestehenden ACL-Lock vorbereitet; der Dienst prüft vor jedem
-Indexschritt Revision und Digest. Widerruf entwertet damit auch wartende Arbeit.
-Ein begrenzter Hintergrundabschnitt setzt den Index fort; Suchanfragen haben
-Vorrang. Fehlende oder fehlerhafte Dienste behalten Textsuche.
-Gedächtniseinstellungen und KI-Freigaben werden dadurch nicht aktiviert.
-Der Desktop hat seine eigene lokale Suche; der Server-Encoder ist nativ
-(`rust/src/memory_encoder.rs`), der Python-Dienst `memory_service.py` ist entfernt.
-Das Standardimage wird auf einem unterstützten Linux-x86_64-AVX2-Buildhost gebaut;
-andernfalls bricht der Build ab, statt ein unvollständiges Suchpaket auszuliefern.
-Die Datenbank liefert
-aktuell zugängliche und für KI freigegebene Quellen; bei geteilten Antworten
-werden ungeeignete Kandidaten vor Ranking und Seitennavigation ausgeschlossen.
-Revision, Einwilligung und Rechte werden vor Verwendung erneut geprüft. Der
-Suchcache liegt unter `memory-index/accounts/<user>`; Widerruf invalidiert auch
-die erhaltenen Alt-Caches. Cachetreffer erteilen keine zusätzlichen Leserechte.
+Stable agent instructions, skill description and persona are separated from changing
+task data. Each run gets at its start the memories that fit its
+task (at most six, together at most 12 000 characters, `MEMORY_CHARS` in
+`rust/src/taskexec.rs`; for each memory its text up to 1 900 characters, not the excerpt of the
+search model), and has the memory tools besides; nothing is put in front
+across the board. A guide is a memory of type `solution`
+([server learning](memory/learning.md#own-guides)). The rights of the run apply: nothing with memory switched off, without
+the device’s memory right, in a member’s run in the shared stock, in project conversations
+and in workflow steps that only read local content. Memories passed along
+do not count as private data that has been read (except one that itself contains outside content): an unattended run
+keeps its services and the network with them and outside content ([acting](acts.md)); notes passed along count. A memory that has only been changed
+ends neither run nor conversation; a deleted or withdrawn one ends both,
+even if the run would continue in its engine session, and the task says so and
+that a new conversation begins (`MEMORY_GONE`). Notes are passed along only to a run
+without tools; the others search for them themselves.
+The tools use `rust/src/memory_retrieval.rs`: limited text search with
+paging and a local meaning model. Supported server packages ship
+the checked model including the pinned ONNX Runtime library already under `/opt/lumen-memory`;
+the native worker loads it at start in its memory budget (`rust/src/worker/encoder.rs`).
+There is no download in the process. The model stays loaded between requests;
+API and worker use the same private Unix socket under the data directory.
+The model runs in the worker process itself; after a worker restart it is loaded again.
+An explicit `LUMEN_MEMORY_HOME` takes precedence (tests, own builds); there is no
+setup at run time on the server. When the package is used, the model lock is
+on the shared data volume; API and worker together load at most one
+search model. Frame, time and source limits apply per request. The model process
+receives no database access. Authorized snapshots are prepared exclusively in the
+caller under the existing ACL lock; before each
+index step, the service checks revision and digest. Revocation thus also voids waiting work.
+A limited background section continues the index; search requests have
+priority. Missing or faulty services keep text search.
+Memory settings and AI approvals are not activated by this.
+The desktop has its own local search; the server encoder is native
+(`rust/src/memory_encoder.rs`), the Python service `memory_service.py` has been removed.
+The standard image is built on a supported Linux x86_64 AVX2 build host;
+otherwise the build aborts instead of shipping an incomplete search package.
+The database supplies
+sources that are currently accessible and approved for AI; for shared answers,
+unsuitable candidates are excluded before ranking and paging.
+Revision, consent and rights are checked again before use. The
+search cache is under `memory-index/accounts/<user>`; revocation also invalidates
+the retained old caches. Cache hits grant no additional read rights.
 
-Engine und Provider übernehmen ihr normales Prompt-Caching. `tasks.engine_trace`
-(Migration 068) speichert native Werkzeugzustände, geladene Skillnamen und die
-gemeldeten Tokenwerte. Es speichert keine zusätzlichen Quelltexte oder Zugangsdaten.
-Fehlende Nutzungsdaten sind unbekannt; Null ist kein belegter Treffer. Cache ersetzt
-weder die Datenbank noch Kontextgrenzen. Wiederverwendung zwischen unabhängigen
-Läufen ist providerabhängig und wird nicht aus Treffern innerhalb eines Laufs abgeleitet.
+Engine and provider take over their normal prompt caching. `tasks.engine_trace`
+(migration 068) stores native tool states, loaded skill names and the
+reported token values. It stores no additional source texts or credentials.
+Missing usage data is unknown; zero is no proven hit. The cache replaces
+neither the database nor context limits. Reuse between independent
+runs depends on the provider and is not derived from hits within one run.
 
-## Prüfwege für den aktuellen Quellvertrag
+## Ways to check the current source contract
 
-- `tests/test_native_tools.py`: echter MCP-HTTP-Transport, falscher/abgelaufener
-  Zugang, fremdes Konto, Quellenwiderruf, Generation, Rolle und Gerät, identischer
-  Wiederholungsaufruf, konkurrierende Vorschauen, unklarer Schreibausgang und
-  Aufräumen nach fehlgeschlagenem Engine-Start, Standardaktivierung/Opt-out,
-  vollständiger berechtigter Katalog samt Schemas, echter Systemstatus und
-  abgewiesene Geräte-/Projekt-/Code-/unbekannte Werkzeuge.
-- `tests/test_sandbox.py` und `tests/test_native_pipes.py`: echte Kernelprüfung des
-  einzelnen Werkzeugports; andere Aufgaben-/API-/Datenbankports bleiben gesperrt.
-  Nur verbundene Stream-Paare sind zulässig. Fremde benannte/abstrakte Sockets sind
-  vor und nach `fork`, Schließen und Shutdown nicht erreichbar; ein Paar wird
-  auch nach Bind/Listen nicht zum von außen erreichbaren Listener.
-- `tests/test_native_tools_live.py`: explizite isolierte Modellqualifikation,
-  mit normalen Nutzerprompts ohne Skillnamen, echter Vorschauübernahme und frischem Lauf.
-  Benötigt die `LUMEN_LIVE_MODEL_*`- und `LUMEN_LIVE_ENGINE_BIN`-Testparameter.
-  `LUMEN_LIVE_PROVIDER_CONFIG` kann die ausdrücklich freigegebene bestehende
-  Anbieterkonfiguration ausschließlich für den synthetischen Testprozess übergeben.
-  Optional wählt `LUMEN_LIVE_NATIVE_MODEL=opencode/<Modell>` explizit ein
-  OpenCode-Modell für die synthetische Prüfung; es gibt keinen automatischen Fallback.
-- Browser: deutsche/englische Vorschau, Aufklappen des bisherigen Inhalts,
-  Übernahme und Rücklesen derselben ID mit Revision 2 und geändertem Inhalt.
+- `tests/test_native_tools.py`: real MCP HTTP transport, wrong or expired
+  access, another account, source revocation, generation, role and device, identical
+  repeated call, competing previews, unclear write outcome and
+  cleanup after a failed engine start, default activation/opt-out,
+  the complete authorized catalog including schemas, real system status and
+  rejected device, project, code and unknown tools.
+- `tests/test_sandbox.py` and `tests/test_native_pipes.py`: real kernel check of the
+  single tool port; other task, API and database ports stay blocked.
+  Only connected stream pairs are permitted. Foreign named or abstract sockets are
+  not reachable before and after `fork`, close and shutdown; a pair does not become
+  a listener reachable from outside even after bind/listen.
+  Optionally, `LUMEN_LIVE_NATIVE_MODEL=opencode/<model>` explicitly chooses an
+  OpenCode model for the synthetic check; there is no automatic fallback.
+- Browser: German and English preview, unfolding the previous content,
+  adoption and reading back of the same ID with revision 2 and changed content.
 
-`tests/test_account_assistant_context.py` ergänzt kontoweite RLS-/Freigabeprüfungen,
-geteilte Quellen mit privaten Suchkandidaten, Empfängererweiterung vor/nach einer
-Vorschau und Zugriffsentzug vor Freigabe oder Wiederverwendung von Quellenbelegen.
-Für den Account-Kandidaten wurden Backend-/Browserprüfungen durchgeführt;
-eine neue externe Modellinferenz gehört nicht zu diesem Nachweis.
+`tests/test_account_assistant_context.py` adds account-wide RLS and approval checks,
+shared sources with private search candidates, extension of recipients before and after a
+preview, and withdrawal of access before approval or reuse of source evidence.
+Backend and browser checks were carried out for the account candidate;
+a new external model inference is not part of this evidence.
 
-## Historische native Abnahme vom 08.10.2026
+## Historical native acceptance of 2026-10-08
 
-Die folgenden Modell-, Cache- und Testzahlen beziehen sich auf den damaligen
-opt-in Quellstand vor der Account-Umstellung.
+The following model, cache and test figures refer to the opt-in source state of that time,
+before the account conversion.
 
-Mit OpenCode 1.18.34 und der vorhandenen Ollama-Cloud-Verbindung
-`ollama/deepseek-v4.1-flash` bestand der Live-Test in 15,47 Sekunden auf Landlock
-ABI 10. Beide Läufe luden den Skill erfolgreich über das native Werkzeug.
-Der erste Lauf las die bestätigte Reisepräferenz und erstellte die Korrektur
-„Bus → Zug“ für genau ihre bestehende ID. Bis zur Vorschauübernahme blieb der
-Gedächtnis-Eintrag unverändert. Ein neuer Engine-Prozess und eine neue Sitzung lasen
-anschließend „Zug“; es blieb genau ein Gedächtnis-Eintrag. Zugang und private
-Engine-Profile wurden am Laufende entfernt. Ausschließlich synthetische Daten
-wurden verwendet; die produktive Anbieterkonfiguration wurde nur gelesen.
+With OpenCode 1.18.34 and the existing Ollama Cloud connection
+`ollama/deepseek-v4.1-flash`, the live test passed in 15.47 seconds on Landlock
+ABI 10. Both runs loaded the skill successfully through the native tool.
+The first run read the confirmed travel preference and created the correction
+“bus → train” for exactly its existing ID. Until the preview was adopted, the
+memory stayed unchanged. A new engine process and a new session then read
+“train”; there was still exactly one memory. Access and private
+engine profiles were removed at the end of the run. Only synthetic data
+was used; the production provider configuration was only read.
 
-Die Engine meldete im Korrekturlauf 1.536 und 2.048 gelesene Cache-Token, im
-Abruflauf 1.398 und 1.974. Der erste Modellschritt beider Läufe meldete jeweils
-null Cache-Token. Belegt ist damit Cache-Nutzung innerhalb der Läufe, keine
-Wiederverwendung zwischen unabhängigen Läufen.
+The engine reported 1,536 and 2,048 cache tokens read in the correction run, and 1,398 and 1,974 in the
+retrieval run. The first model step of both runs reported
+zero cache tokens each. This proves cache use within the runs, not
+reuse between independent runs.
 
-Dieser Nachweis gilt für den geprüften Ablauf und diese Modellkonfiguration.
-Das lokale `Qwen3 4B Instruct Awq` übersprang den Skill auch bei ausdrücklicher
-Aufforderung und bleibt unqualifiziert. Die zusätzlich geprüften kostenlosen
-OpenCode-Modelle verweigerten den Zugriff mit HTTP 403. Es gibt keinen
-automatischen Modellwechsel und keine Modellfähigkeiten simulierende Sonderlösung.
+This evidence applies to the checked flow and this model configuration.
+The local `Qwen3 4B Instruct Awq` skipped the skill even when explicitly
+asked and stays unqualified. The free OpenCode models checked in addition
+refused access with HTTP 403. There is no
+automatic model switch and no special solution simulating model abilities.
 
-233 Regressionstests bestanden, 15 opt-in Fälle übersprungen; der echte
-DeepSeek-Test wurde separat ausgeführt und bestand ebenfalls. Build, Ruff und
-die Browserprüfung bestanden. Das unabhängige Code-Review gab den opt-in Quellstand
-einschließlich der nativen Prozess-Pipes nach behobenen Findings frei; eine
-Produktivinstallation ist damit nicht erfolgt. Lokale Belege:
+233 regression tests passed, 15 opt-in cases skipped; the real
+DeepSeek test was run separately and passed as well. Build, Ruff and
+the browser check passed. The independent code review cleared the opt-in source state
+including the native process pipes after the findings were fixed; a
+production installation has not happened with this. Local evidence:
 `.runtime/native-memory-tests-final.log`, `.runtime/native-memory-deepseek-live.log`,
 `.runtime/native-memory-ipc.log`,
 `.runtime/native-memory-browser.log`, `.runtime/native-memory-preview-de.png`
-und `.runtime/native-memory-applied-en.png`.
+and `.runtime/native-memory-applied-en.png`.
 
-## Verwendete native Schnittstellen
+## Native interfaces used
 
 - [OpenCode Agent Skills](https://opencode.ai/docs/skills/)
-- [OpenCode MCP-Server](https://opencode.ai/docs/mcp-servers/)
-- [OpenCode Server-API](https://opencode.ai/docs/server/)
-- [Skill-Werkzeug der gepinnten Version 1.18.34](https://github.com/anomalyco/opencode/blob/v1.18.34/packages/opencode/src/tool/skill.ts)
-- [Landlock: Netzwerk- und Unix-Socket-Isolation](https://docs.kernel.org/userspace-api/landlock.html)
+- [OpenCode MCP servers](https://opencode.ai/docs/mcp-servers/)
+- [OpenCode server API](https://opencode.ai/docs/server/)
+- [Skill tool of the pinned version 1.18.34](https://github.com/anomalyco/opencode/blob/v1.18.34/packages/opencode/src/tool/skill.ts)
+- [Landlock: network and Unix socket isolation](https://docs.kernel.org/userspace-api/landlock.html)
 
-Kein Modelltraining, keine selbstgeschriebenen Skills durch das Modell, kein
-eigener KV-Cache und keine automatische Ausweitung auf andere Apps oder Rechte.
+No model training, no skills written by the model itself, no
+own KV cache and no automatic extension to other apps or rights.
 
-## Verwendung der serverseitigen Bedeutungssuche
+## Use of server-side semantic search
 
-`memory_retrieval.documents()` führt KI-Suchen nach freigegebenen Notizen und
-bestätigten Gedächtnis-Einträgen zusammen. `assistant_tools.lumen_notes_search` und
-`lumen_memory_list` verwenden sie über native Werkzeuge, MCP-Serverkatalog und
-mobile Aufträge. Der strukturierte Worker-Recall verwendet denselben Adapter,
-wie auch `/bridge/knowledge-context` für gekoppelte Desktops. Leere Anfragen
-blättern ohne Bedeutungsbewertung. Bestehende Geräte-/Bereichsrechte gelten.
+`memory_retrieval.documents()` combines AI searches for approved notes and
+confirmed memories. `lumen_notes_search` and
+`lumen_memory_list` use them through native tools, the MCP server catalog and
+mobile tasks. The structured worker recall uses the same adapter,
+as does `/bridge/knowledge-context` for paired desktops. Empty queries
+page through without a meaning rating. Existing device and area rights apply.
 
-Normale Suchfelder in Notizlisten (`/api/documents`), die Suche über alle Apps
-(`/api/search`: Chat & Meet, Notes, Gedächtnis, Drive, E-Mail, Kalender, Projekte und Aufgaben) und Projekt-/Ressourcenlisten
-(`project_collections.py`) bleiben Textsuche. Der Dienst fügt keine semantische Datei-/Projektindexierung
-hinzu. Die lokale Offline-Suche des Desktops verwendet weiterhin dessen eigenen
-Suchprozess; sie wird durch diesen Serverdienst nicht umgestellt.
+Normal search fields in note lists (`/api/documents`), the search across all apps
+(`/api/search`: Chat & Meet, Notes, memory, Drive, email, calendar, projects and tasks) and project and resource lists
+(`rust/src/project_collections.rs`) remain text search. The service adds no semantic file or project
+indexing. The local offline search of the desktop keeps using its own
+search process; it is not changed over by this server service.
 
-Die gemeinsame Suche verwendet für die neuen Bereiche den vorhandenen
-Ressourcen-Suchweg `project_sources::matching`. Sie durchsucht gespeicherte
-Mail-Betreffzeilen und Adressen, gespeicherte Kalendertexte, Projektnamen und
--notizen sowie Inbox-Aufgabentitel, Projektaufgaben und sichtbare Aufträge.
-Mailtexte und extern gespeicherte Inbox-Aufgabentexte werden dabei nicht geladen;
-es gibt keinen Anbieterabruf oder neuen Index. Zeitfilter beziehen sich auf den
-Zeitstempel der vorhandenen Metadatensuche (bei Mail auf das erste Speichern,
-sonst auf die letzte Änderung). Die vorhandenen Zeilenrechte gelten vor jeder
-Ausgabe; archivierte Projekte und Aufgaben, gelöschte Termine und widerrufene
-Mailkonten werden ausgelassen. Aufträge passieren zusätzlich denselben Leser
-mit Quellen- und App-Rechten wie ihre Detailansicht; interne Hintergrundaufträge
-bleiben wie in der Aufgabenliste ausgeblendet.
+The shared search uses the existing
+resource search path `project_sources::matching` for the new areas. It searches stored
+mail subjects and addresses, stored calendar texts, project names and
+notes, as well as Inbox task titles, project tasks and visible tasks.
+Mail bodies and externally stored Inbox task texts are not loaded in the process;
+there is no provider request and no new index. Time filters refer to the
+timestamp of the existing metadata search (for mail the first storing,
+otherwise the last change). The existing row rights apply before every
+output; archived projects and tasks, deleted events and revoked
+mail accounts are left out. Tasks additionally pass the same reader
+with source and app rights as their detail view; internal background tasks
+stay hidden as in the task list.
 
-`lumen_notes_search` benutzt auf seiner ersten nicht leeren Suchseite denselben
-Ressourcen-Suchweg. Die zusätzlichen Treffer erscheinen nur bei einem privaten
-Ziel und mit den bestehenden Bereichs-/Geräterechten. Ihre `kind`- und
-Eltern-IDs führen zu den bestehenden Lesewerkzeugen und Web-Detailansichten.
-Der Agent verwendet dabei wieder `lumen_memory::Ranking`: Schon passende Teile
-einer mehrteiligen Anfrage oder verwandte Wortformen liefern Treffer, die besten
-zuerst. Je Bereichsgruppe (Projekte/Projektaufgaben, Inbox, Aufträge) werden die
-neuesten 5000 lesbaren Einträge mit bis zu 20.000 Textzeichen (bei Projektaufgaben
-zuzüglich Projektname) bewertet und danach
-höchstens zehn Treffer mit kurzen Ausschnitten ausgegeben. Die Browsersuche
-behält ihren wörtlichen Filter über alle Suchwörter und die Reihenfolge nach Datum.
-Ressourcentreffer werden nicht als Notes-Quellen gebunden; Inbox-Inhalte bleiben wie bei den bestehenden Lesewerkzeugen
-fremde Inhalte. `offset` zählt weiterhin nur Notizen; die Bedeutungssuche für
-Notizen und Gedächtnis bleibt erhalten. Es gibt kein zusätzliches Werkzeug.
+`lumen_notes_search` uses the same
+resource search path on its first non-empty search page. The additional hits appear only for a private
+target and with the existing area and device rights. Their `kind` and
+parent IDs lead to the existing read tools and web detail views.
+The agent again uses `lumen_memory::Ranking`: already matching parts
+of a multi-part query or related word forms deliver hits, the best
+first. For each area group (projects/project tasks, Inbox, tasks), the
+newest 5000 readable entries are rated with up to 20,000 characters of text (for project tasks
+plus the project name), and then
+at most ten hits with short excerpts are returned. The browser search
+keeps its literal filter over all search words and the order by date.
+Resource hits are not bound as Notes sources; Inbox content stays outside content, as with the existing
+read tools. `offset` still counts only notes; the semantic search for
+notes and memory is kept. There is no additional tool.

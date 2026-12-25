@@ -1,17 +1,21 @@
-"""Lumen ändert das Haus mit `lumen_house_call` (`rust/src/acts_house.rs`, `rust/src/acts.rs`).
+"""Lumen changes the house with `lumen_house_call` (`rust/src/acts_house.rs`, `rust/src/acts.rs`).
 
-Ein Werkzeug wie jedes andere, das etwas ändert: In einem Lauf, dem niemand zuschaut, bietet `acts::offered` es an, `acts::hold`
-hält es auf das Ja der Person, und nach dem Ja ruft Lumen genau dieses Werkzeug des Hauses mit genau diesen Angaben auf. Das Haus kennt
-kein Zurücknehmen, darum wartet der Aufruf immer auf das Ja, auch bei einer gespeicherten Stufe „ohne Rückfrage“. Das Haus ist ein
-Dienst mit eigenen Werkzeugen (die Attrappe `house` aus test_lumen_acts.py), kein echtes Haus.
+A tool like any other that changes something: in a run nobody watches `acts::offered` offers it, `acts::hold`
+holds it for the person's yes, and after the yes Lumen calls exactly this tool of the house with exactly these arguments. The house knows
+no taking back, so the call always waits for the yes, also with a stored level „ohne Rückfrage“. The house is a
+service with tools of its own (the stand-in `house` from the acts tests), no real house.
 """
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import pytest
 from fastapi import HTTPException
 
 import native_worker
 from database import connection
 from test_auth import account
-from test_lumen_acts import connected_house, house as house, levels  # noqa: F401
+from test_lumen_acts import connected_house, house as house, levels, waits_for_provider  # noqa: F401
 from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_tool_rights import READS, autonomous, names, read_all, refused, routine_task, step_of
 import tool_dispatch
@@ -143,6 +147,31 @@ def test_an_unclear_answer_of_the_house_is_never_repeated(house, rust_server):
         assert db.execute("SELECT kind FROM notifications WHERE source_key=%s", (f"act:{held['act']}",)).fetchone()["kind"] == "problem"
 
 
+@pytest.mark.parametrize("held_row", ["while the house answers", "after its answer"])
+def test_a_database_taken_for_a_moment_costs_a_house_call_no_result(house, rust_server, held_row):
+    """As where no connection is free or the database starts anew: a row held longer than a statement waits for it. The
+    proof of the call is asked again, the house never. While the house answers, the person's row holds up every proof;
+    after its answer, the run's holds up only the one that follows the wait."""
+    client, user, home, run = house_run(house)
+    held = hold(run)
+    end(run)
+    house["hold"] = threading.Event()
+    after = held_row == "after its answer"
+    with ThreadPoolExecutor(1) as pool:
+        deciding = pool.submit(decide, client, held["act"])
+        assert house["asked"].wait(10)
+        with connection() as db:
+            db.execute(f"SELECT 1 FROM {'tasks' if after else 'users'} WHERE id=%s FOR UPDATE",
+                       (run["id"] if after else user["id"],))
+            if after:
+                house["hold"].set()
+            time.sleep(3)
+        house["hold"].set()
+        done = deciding.result(30)
+    assert done.status_code == 200 and done.json()["state"] == "done", done.text
+    assert [name for name, _ in house["calls"]] == ["HassClimateSetTemperature"]
+
+
 def test_a_house_removed_before_her_yes_is_called_no_more(house, rust_server):
     client, user, home, run = house_run(house)
     held = hold(run)
@@ -205,3 +234,23 @@ def test_the_notice_and_the_step_name_no_tool_of_the_contract(house, rust_server
     with pytest.raises(HTTPException) as error:
         tool_dispatch.invoke(run, "lumen_house_call", dict(arguments={}))
     assert error.value.status_code < 500
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_a_house_call_reaches_the_house_once_while_its_run_waits_for_the_provider(house, rust_server, when):
+    client, user, home, run = house_run(house)
+    held = hold(run)
+    if when == "before":
+        waits_for_provider(run)
+        done = decide(client, held["act"])
+    else:  # the run gives up its place while the house is still answering her yes
+        house["hold"] = threading.Event()
+        with ThreadPoolExecutor(1) as pool:
+            answer = pool.submit(decide, client, held["act"])
+            assert house["asked"].wait(60)
+            waits_for_provider(run)
+            house["hold"].set()
+            done = answer.result(60)
+    assert done.status_code == 200 and done.json()["state"] == "done", done.text
+    assert house["calls"] == [("HassClimateSetTemperature", dict(name="Bad", temperature=7))]
+    assert decide(client, held["act"]).status_code == 409

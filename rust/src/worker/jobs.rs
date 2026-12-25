@@ -1,10 +1,19 @@
 //! Queue owners. Every Procrastinate task name used by Lumen is claimed here; nothing else
 //! consumes `procrastinate_jobs`. Every body is native.
 use super::{Shared, log};
-use crate::queue::{Claim, Error, Outcome, Queue};
+use crate::{
+    due_work::Work,
+    queue::{Claim, Error, Outcome, Queue},
+};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::{Notify, watch};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, Semaphore, watch},
+    task::{JoinError, JoinSet},
+};
 use uuid::Uuid;
 
 pub(crate) struct Spec {
@@ -18,22 +27,71 @@ pub(crate) struct Spec {
 /// Retries of an explicitly retryable job, and of jobs whose body never answered.
 pub(crate) const ATTEMPTS: i32 = 3;
 
-/// Runs at once at most (`LUMEN_JOB_CONCURRENCY`). Every place takes about half a GiB of the worker's memory and holds
-/// two of the database's connections.
-// a ceiling against a typo, not a capacity statement: above it PostgreSQL's 100 connections come first.
-const PLACES: usize = 16;
+const MIB: u64 = 1024 * 1024;
+/// What one run takes of the worker's memory: its engine and what it holds of the answer. Measured with a stand-in
+/// model and no tools: 130 to 150 MiB with 3 and 16 at once; the rest is room for tools and long conversations.
+const RUN: u64 = 256 * MIB;
+/// What the worker needs beside its runs: 420 MiB idle (measured), and 2 GiB for the one picture or speech model that
+/// runs beside them (`clock::job_of`).
+const BESIDE: u64 = 2560 * MIB;
+/// The most places a worker takes on its own, however much memory it has: as many as were measured.
+pub(super) const MOST: usize = 32;
+
+/// Runs at once: what the worker's memory carries. `LUMEN_JOB_CONCURRENCY` names another number.
+pub(super) fn places() -> usize {
+    static PLACES: LazyLock<usize> = LazyLock::new(|| {
+        std::env::var("LUMEN_JOB_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map_or_else(|| carried(memory()), |named| named.max(1))
+    });
+    *PLACES
+}
+
+/// The places a worker with this much memory takes.
+pub(super) fn carried(memory: u64) -> usize {
+    usize::try_from(memory.saturating_sub(BESIDE) / RUN)
+        .unwrap_or(MOST)
+        .clamp(1, MOST)
+}
+
+/// The memory this process may use: its control group's limit. Without one it shares the machine and takes half.
+fn memory() -> u64 {
+    let machine = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|text| {
+            let line = text
+                .lines()
+                .find_map(|line| line.strip_prefix("MemTotal:"))?;
+            line.split_whitespace().next()?.parse::<u64>().ok()
+        })
+        .map_or(0, |kib| kib.saturating_mul(1024));
+    // The second place is that of the older control groups, which write a number beyond every machine for no limit.
+    [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .find_map(|path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        text.trim().parse::<u64>().ok()
+    })
+    .filter(|limit| *limit < machine)
+    .unwrap_or(machine / 2)
+}
+
+/// The places one person's runs hold at once: all but a quarter, so that whoever asks next finds one free. Below four
+/// places nothing is held back: the next free place still goes to whoever has fewer waiting (`clock::enqueue`).
+pub(super) fn share(places: usize) -> usize {
+    (places - places / 4).max(1)
+}
 
 pub(crate) fn specs() -> Vec<Spec> {
-    let default = std::env::var("LUMEN_JOB_CONCURRENCY")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1)
-        .clamp(1, PLACES);
     vec![
         Spec {
             queue: "default",
             tasks: &["lumen.execute"],
-            concurrency: default,
+            concurrency: places(),
             delete: false,
         },
         Spec {
@@ -69,6 +127,26 @@ pub(crate) fn specs() -> Vec<Spec> {
     ]
 }
 
+/// The most database connections of one queue's claimer and its jobs.
+fn connections(concurrency: usize) -> u32 {
+    if concurrency > 1 { 6 } else { 2 }
+}
+
+/// Of all queues together, with more than one run at once (`database_budget`).
+#[cfg(test)]
+pub(crate) fn queue_connections() -> u32 {
+    specs()
+        .iter()
+        .map(|spec| {
+            connections(if spec.queue == "default" {
+                2
+            } else {
+                spec.concurrency
+            })
+        })
+        .sum()
+}
+
 enum Result_ {
     Done,
     Failed,
@@ -82,6 +160,14 @@ fn task_args(claim: &Claim) -> Option<(Uuid, i64)> {
         value => value.as_i64().filter(|g| *g > 0)?,
     };
     Some((id, generation))
+}
+
+/// The one job of a kind of account work reads until nothing is due (`crate::due_work`).
+async fn synced(shared: &Shared, work: Work) -> Result_ {
+    match crate::due_work::all(&shared.db, work, &shared.stopping).await {
+        Ok(()) => Result_::Done,
+        Err(_) => Result_::Failed,
+    }
 }
 
 async fn body(shared: &Shared, claim: &Claim) -> Result_ {
@@ -99,21 +185,17 @@ async fn body(shared: &Shared, claim: &Claim) -> Result_ {
             }
         }
         // taskexec: the queue keeps one run at a time; failures were not retried before either.
-        "lumen.inbox.process" => match crate::taskexec_inbox::process(&shared.db).await {
-            Ok(()) => Result_::Done,
-            Err(error) => {
-                log("inbox.process_failed", &error.0.as_u16().to_string());
-                Result_::Failed
+        "lumen.inbox.process" => {
+            match crate::taskexec_inbox::process(&shared.db, &shared.stopping).await {
+                Ok(()) => Result_::Done,
+                Err(error) => {
+                    log("inbox.process_failed", &error.0.as_u16().to_string());
+                    Result_::Failed
+                }
             }
-        },
-        "lumen.inbox.sync" => match crate::inbox_sync_job::process(&shared.db, None).await {
-            Ok(_) => Result_::Done,
-            Err(_) => Result_::Failed,
-        },
-        "lumen.calendar.sync" => match crate::calendar_sync::process(&shared.db, None).await {
-            Ok(_) => Result_::Done,
-            Err(_) => Result_::Failed,
-        },
+        }
+        "lumen.inbox.sync" => synced(shared, Work::Mail).await,
+        "lumen.calendar.sync" => synced(shared, Work::Calendar).await,
         "lumen.document.prepare" => {
             let args = claim.args();
             let Some(file) = args["file_id"]
@@ -187,18 +269,41 @@ pub(crate) async fn process(shared: &Shared, queue: &Queue, claim: Claim, delete
     acknowledge(queue, &claim, result, delete).await;
 }
 
+/// A job's panic, to be the consumer's own once the other jobs had their time: the worker treats that as its end.
+fn panicked(job: Result<(), JoinError>) -> Option<Box<dyn std::any::Any + Send>> {
+    job.err()
+        .filter(JoinError::is_panic)
+        .map(JoinError::into_panic)
+}
+
+/// The one claimer of a queue: it claims while a place is free and runs the job beside the others. One connection pool
+/// and one worker registration for all of them.
 async fn consume(
     shared: Arc<Shared>,
     spec: &'static Spec,
     wake: Arc<Notify>,
     mut stopped: watch::Receiver<bool>,
 ) {
-    let mut queue = None;
+    let places = Arc::new(Semaphore::new(spec.concurrency));
+    let mut running = JoinSet::new();
+    let mut queue: Option<Arc<Queue>> = None;
     let mut beat = std::time::Instant::now();
+    let connections = connections(spec.concurrency);
+    let mut broken = None;
     while !*stopped.borrow() {
+        while let Some(job) = running.try_join_next() {
+            broken = broken.or(panicked(job));
+        }
+        if broken.is_some() {
+            break;
+        }
+        let place = tokio::select! {
+            place = places.clone().acquire_owned() => place.expect("places stay open"),
+            _ = stopped.wait_for(|stop| *stop) => break,
+        };
         if queue.is_none() {
-            match Queue::connect_tasks(&shared.url, spec.queue, spec.tasks, 2).await {
-                Ok(value) => queue = Some(value),
+            match Queue::connect_tasks(&shared.url, spec.queue, spec.tasks, connections).await {
+                Ok(value) => queue = Some(Arc::new(value.per_person(share(spec.concurrency)))),
                 Err(_) => {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(5)) => {}
@@ -209,25 +314,30 @@ async fn consume(
             }
         }
         let current = queue.as_ref().expect("connected queue");
+        // Also between jobs that follow each other without a pause: the clock takes the jobs of a worker that was
+        // silent for 30 s away from it.
+        if beat.elapsed() >= Duration::from_secs(10) {
+            beat = std::time::Instant::now();
+            if current.heartbeat().await == Err(Error::LostOwnership) {
+                queue = None;
+                continue;
+            }
+        }
         // Created before the look into the queue: what arrives during it still wakes this consumer.
         let woken = wake.notified();
         let idle = match current.claim().await {
             Ok(Some(claim)) => {
-                process(&shared, current, claim, spec.delete).await;
-                if spec.queue == "photo-previews" {
-                    shared.photos.notify_one();
-                }
+                let (shared, current) = (shared.clone(), current.clone());
+                running.spawn(async move {
+                    process(&shared, &current, claim, spec.delete).await;
+                    if spec.queue == "photo-previews" {
+                        shared.photos.notify_one();
+                    }
+                    drop(place);
+                });
                 false
             }
-            Ok(None) => {
-                if beat.elapsed() >= Duration::from_secs(10) {
-                    beat = std::time::Instant::now();
-                    if current.heartbeat().await == Err(Error::LostOwnership) {
-                        queue = None;
-                    }
-                }
-                true
-            }
+            Ok(None) => true,
             Err(Error::LostOwnership) => {
                 queue = None;
                 true
@@ -240,12 +350,29 @@ async fn consume(
         if idle {
             tokio::select! {
                 _ = woken => {}
+                // A job's end frees what a waiting one was held back by (`lock`): look again at once.
+                Some(job) = running.join_next() => broken = broken.or(panicked(job)),
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                 _ = stopped.wait_for(|stop| *stop) => break,
             }
         }
     }
-    if let Some(queue) = queue {
+    let rest = async {
+        while let Some(job) = running.join_next().await {
+            broken = broken.take().or(panicked(job));
+        }
+    };
+    // Told to stop, the worker keeps its own time for the rest. After a panic nobody else does yet.
+    let told = *stopped.borrow();
+    if told {
+        rest.await;
+    } else {
+        drop(tokio::time::timeout(Duration::from_secs(25), rest).await);
+    }
+    if let Some(panic) = broken {
+        std::panic::resume_unwind(panic);
+    }
+    if let Some(queue) = queue.and_then(Arc::into_inner) {
         let _ = queue.close().await;
     }
 }
@@ -313,15 +440,13 @@ pub(crate) async fn start(
         if spec.queue == "default" {
             crate::engine_process::widen(spec.concurrency);
         }
-        // Each consumer handles one claim through acknowledgement before taking another.
-        for _ in 0..spec.concurrency {
-            running.push(tokio::spawn(consume(
-                shared.clone(),
-                spec,
-                wake.clone(),
-                stopped.clone(),
-            )));
-        }
+        // Each place handles one claim through acknowledgement before the next is taken for it.
+        running.push(tokio::spawn(consume(
+            shared.clone(),
+            spec,
+            wake.clone(),
+            stopped.clone(),
+        )));
     }
     Ok(running)
 }

@@ -1,6 +1,6 @@
 //! Document writes retain the existing rows, CAS and durable receipt preimages.
 use crate::{
-    access::{Database, Device, RequestTransaction, Scope},
+    access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
     file_upload::Owner,
 };
@@ -332,8 +332,17 @@ pub(crate) async fn create(
     }
     let area = crate::documents::area(&kind)?;
     let mut tx = db.begin(&headers, &Method::POST, Scope::Area(area)).await?;
-    if matches!(&tx.session.device,Device::Desktop{app,..} if app!="notes" || kind!="note") {
+    if tx
+        .session
+        .device
+        .app_window()
+        .is_some_and(|(_, app)| app != "notes" || kind != "note")
+    {
         return Err(crate::access::Error::Scope.into());
+    }
+    // A memory written as confirmed counts from now on, as one confirmed in `memory_preferences::permissions`.
+    if kind == "memory" && body.payload["confirmed"] == true {
+        crate::task_approvals::needs_key(&mut tx).await?;
     }
     let (row, _) = create_in(&mut tx, body).await?;
     if let Some(message) = from {

@@ -15,9 +15,21 @@ pub(crate) struct Record {
     pub task: Uuid,
     actor: Uuid,
     generation: i32,
-    rpc: Value,
+    pub rpc: Value,
     meta: Value,
+    /// What the engine asked, as the receipt keeps it.
+    pub arguments: Value,
     reserved: AtomicBool,
+}
+/// Her answer to a question the service asked about this very call in this run (`mcp_questions`).
+pub(crate) enum Answered {
+    Yes(Value),
+    No,
+}
+/// Whether a service's question of this run waits for her.
+pub(crate) async fn asked(tx: &mut RequestTransaction, task: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND jsonb_exists(confirmation,'question'))")
+        .bind(task).fetch_one(tx.connection()).await?)
 }
 /// The receipt text of a call the Infrastructure guard refused; shown to the owner as it is.
 pub(crate) const REFUSED: &str =
@@ -37,14 +49,18 @@ impl Outcome {
     }
     /// Refused before anything was sent: nothing happened at the service.
     pub fn refused() -> Self {
+        Self::without_effect("refused")
+    }
+    /// Nothing happened at the service: refused here, or the service asked before it did anything.
+    pub fn without_effect(status: &'static str) -> Self {
         Self {
-            status: "refused",
+            status,
             uncertain: false,
             body: None,
         }
     }
 }
-/// The fingerprint of a call: its tool and arguments under the server key. A receipt keeps only this.
+/// The fingerprint of a call: its tool and arguments under the server key. A repeated request is told by it.
 pub(crate) fn request_hash(name: &str, arguments: &Value, secret: &[u8]) -> String {
     let payload = file_upload::python_compact(&json!([name, arguments]));
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret);
@@ -60,6 +76,9 @@ pub(crate) fn request_hash(name: &str, arguments: &Value, secret: &[u8]) -> Stri
 }
 
 impl Record {
+    pub fn tool(&self) -> &str {
+        self.meta["tool"].as_str().unwrap_or("")
+    }
     pub fn prepare(
         actor: Uuid,
         task: Uuid,
@@ -111,17 +130,23 @@ impl Record {
             json!([connection, rpc])
         };
         let identity = file_upload::python_ascii(&file_upload::python_json(&identity));
+        // Kept like the arguments of Lumen's own tools. The service's key is a header the relay adds; it is not
+        // among them. jsonb keeps no NUL, so the copy has a replacement sign there; the call goes out as it is.
+        let kept = serde_json::from_str(&arguments.to_string().replace("\\u0000", "\\ufffd"))
+            .map_err(|_| bad())?;
         Ok(Self {
             id: Uuid::new_v5(&task, identity.as_bytes()),
             actor,
             task,
             generation,
             rpc: rpc.clone(),
+            arguments: kept,
             reserved: AtomicBool::new(false),
             meta: json!({"id":connection,"revision":revision,"origin":origin,"generation":generation,"tool":name,"request_hash":hash}),
         })
     }
-    pub async fn reserve(&self, mut tx: RequestTransaction) -> Result<(), ApiError> {
+    /// Persists the intent; says what she answered if the service asked about this very call before.
+    pub async fn reserve(&self, mut tx: RequestTransaction) -> Result<Option<Answered>, ApiError> {
         if tx.session.id != self.actor {
             return Err(invalid());
         }
@@ -160,12 +185,33 @@ impl Record {
             self.meta["id"].as_str().ok_or_else(invalid)?,
             self.meta["tool"].as_str().ok_or_else(invalid)?
         );
-        sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions,delivered_foreign) SELECT $1,id,data_owner,actor_id,$3,'{}',$4,false FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
-            .bind(self.id).bind(self.task).bind(name).bind(Json(json!({"_remote_mcp":self.meta}))).execute(tx.connection()).await?;
+        sqlx::query("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,source_revisions,delivered_foreign) SELECT $1,id,data_owner,actor_id,$3,$5,$4,false FROM tasks WHERE id=$2 AND actor_id=lumen_uid()")
+            .bind(self.id).bind(self.task).bind(name).bind(Json(json!({"_remote_mcp":self.meta}))).bind(Json(&self.arguments)).execute(tx.connection()).await?;
+        let answered = self.answered(&mut tx).await?;
         self.event(&mut tx).await?;
         tx.commit().await?;
         self.reserved.store(true, Ordering::Release);
-        Ok(())
+        Ok(answered)
+    }
+    /// The latest card of this call: the same connection as she saw it, tool and arguments. Her yes goes with one
+    /// call, so it is marked used with the reservation.
+    async fn answered(&self, tx: &mut RequestTransaction) -> Result<Option<Answered>, ApiError> {
+        let same = json!({"_remote_mcp":{"id":self.meta["id"],"revision":self.meta["revision"],
+            "origin":self.meta["origin"],"request_hash":self.meta["request_hash"]}});
+        let card: Option<(Uuid, String, bool, Json<Value>)> = sqlx::query_as("SELECT id,decision_state,jsonb_exists(confirmation,'used'),confirmation FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND jsonb_exists(confirmation,'question') AND decision_state IS NOT NULL AND source_revisions@>$2 ORDER BY created DESC,id DESC LIMIT 1 FOR UPDATE")
+            .bind(self.task).bind(Json(same)).fetch_optional(tx.connection()).await?;
+        let Some((card, state, used, Json(plan))) = card else {
+            return Ok(None);
+        };
+        if state == "declined" || state == "expired" {
+            return Ok(Some(Answered::No));
+        }
+        if state != "queued" || used {
+            return Ok(None);
+        }
+        sqlx::query("UPDATE assistant_tool_calls SET confirmation=confirmation||jsonb_build_object('used',$2::uuid) WHERE id=$1 AND actor_id=lumen_uid()")
+            .bind(card).bind(self.id).execute(tx.connection()).await?;
+        Ok(Some(Answered::Yes(plan)))
     }
     async fn event(&self, tx: &mut RequestTransaction) -> Result<(), ApiError> {
         sqlx::query("INSERT INTO events(data_owner,kind,payload) SELECT data_owner,'task.changed',$2 FROM tasks WHERE id=$1 AND actor_id=lumen_uid()")
@@ -235,6 +281,9 @@ impl Record {
             .bind(match outcome.status {
                 "success" => None,
                 "refused" => Some(REFUSED),
+                "asked" => Some("Der Dienst fragt nach; noch nichts ausgeführt."),
+                "declined" => Some("Nicht ausgeführt: abgelehnt oder nicht beantwortet."),
+                "unanswered" => Some("Der Dienst verlangt etwas, das Lumen nicht weiterreicht; nichts ausgeführt."),
                 _ => Some("MCP-Ausführung fehlgeschlagen oder Ausgang unklar."),
             }).execute(tx.connection()).await?.rows_affected();
         if updated == 1 {
@@ -435,6 +484,12 @@ mod tests {
             record.id.to_string(),
             "d98a2487-36a3-51c6-b7c3-71f3274718f6"
         );
+    }
+    #[test]
+    fn a_receipt_keeps_the_arguments_and_no_nul() {
+        assert_eq!(record().arguments["space"], "a : b, c");
+        let nul = Record::prepare(Uuid::new_v4(),Uuid::new_v4(),1,&json!({"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","revision":1,"origin":"https://example.com"}),&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write","arguments":{"text":"a\u{0}b"}}}),b"synthetic-test-key").unwrap_or_else(|_|panic!("prepare"));
+        assert_eq!(nul.arguments, json!({"text":"a\u{fffd}b"}));
     }
     #[test]
     fn receipts_require_matching_complete_valid_results() {

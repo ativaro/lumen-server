@@ -15,7 +15,7 @@ export function NotificationDecision({notice,close,changed}:{notice:Notice;close
     catch(e){await load();setError((e as Error).message);}finally{pending.current=false;setBusy(false);}
   }
   return <dialog ref={dialog} className="notification-decision" aria-labelledby="notification-review-title" onCancel={e=>{if(busy)e.preventDefault();else close();}}>
-    <span className="eyebrow">Lumen Notification</span><h2 id="notification-review-title">{tr('Konkrete Anfrage prüfen')}</h2>
+    <span className="eyebrow">{tr('Mitteilungen')}</span><h2 id="notification-review-title">{tr('Konkrete Anfrage prüfen')}</h2>
     {review&&<><h3>{review.call.title}</h3><p className="muted">{review.call.origin}</p>
       {review.call.current?<><p className="notification-request"><strong>{review.call.method}</strong> {review.call.path}</p><pre>{JSON.stringify(review.call.body,null,2)}</pre></>:<p>{tr('Der Dienst wurde geändert. Diese Anfrage kann nicht mehr ausgeführt werden.')}</p>}
       <p className="muted">{tr('Gültig bis')} {new Date(review.call.expires).toLocaleString(locale())}</p>

@@ -35,8 +35,8 @@ async fn account(
     Ok(tx)
 }
 pub(crate) async fn public(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
-    let value: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('revision',coalesce(s.revision,0),'folders_total',coalesce(jsonb_array_length(s.folders),0),'folders_done',c.n,'complete',coalesce(s.discovered IS NOT NULL AND c.n=jsonb_array_length(s.folders) AND NOT s.folders_truncated AND s.last_error='',false),'limited',coalesce(s.folders_truncated,false),'error',coalesce(s.last_error,''),'updated',s.discovered,'requested',coalesce(s.requested,false)) FROM (SELECT $1::uuid id) a LEFT JOIN inbox_sync_state s ON s.account_id=a.id CROSS JOIN LATERAL (SELECT count(*) n FROM inbox_sync_folders f WHERE f.account_id=s.account_id AND f.complete AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.folders) v WHERE v->>'id'=f.folder)) c")
-        .bind(id).fetch_one(tx.connection()).await?;
+    let value: SqlJson<Value> = sqlx::query_scalar("SELECT jsonb_build_object('sign_in_ended',a.moved OR lumen_sign_in_ended(a.id,'mail'),'revision',coalesce(s.revision,0),'folders_total',coalesce(jsonb_array_length(s.folders),0),'folders_done',c.n,'complete',coalesce(s.discovered IS NOT NULL AND c.n=jsonb_array_length(s.folders) AND NOT s.folders_truncated AND s.last_error='' AND NOT a.moved AND NOT lumen_sign_in_ended(a.id,'mail'),false),'limited',coalesce(s.folders_truncated,false),'error',CASE WHEN a.moved THEN $3 WHEN lumen_sign_in_ended(a.id,'mail') THEN $2 ELSE coalesce(s.last_error,'') END,'updated',s.discovered,'requested',coalesce(s.requested,false)) FROM (SELECT $1::uuid id,EXISTS(SELECT 1 FROM mail_accounts m WHERE m.id=$1 AND m.auth_provider='google') moved) a LEFT JOIN inbox_sync_state s ON s.account_id=a.id CROSS JOIN LATERAL (SELECT count(*) n FROM inbox_sync_folders f WHERE f.account_id=s.account_id AND f.complete AND EXISTS(SELECT 1 FROM jsonb_array_elements(s.folders) v WHERE v->>'id'=f.folder)) c")
+        .bind(id).bind(crate::account_sign_in::ENDED.1).bind(crate::account_sign_in::MOVED.1).fetch_one(tx.connection()).await?;
     Ok(crate::drive::public_row(value))
 }
 

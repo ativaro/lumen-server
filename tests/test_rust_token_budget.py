@@ -1,8 +1,8 @@
-"""Das KI-Budget zählt die verbrauchte Textmenge (Token) der automatischen Läufe der letzten 24 Stunden, nicht ihre Starts.
+"""The AI budget counts the text used (tokens) by the automatic runs of the last 24 hours, not their starts.
 
-Eine Regel an einer Stelle (`automation_policy::budget`): Ein unfertiger Lauf hält zurück, was ein Lauf höchstens verbrauchen darf
-(`RUN`), ein fertiger zählt, was er verbrauchte, mindestens `LEAST`. Routine, Mail-Auslöser, Chat-Wache, Teilauftrag, Wecken,
-Infrastruktur und Code-Schritt fragen dieselbe Stelle; ihre Fälle stehen bei ihren Tests, hier die Zählung selbst."""
+One rule in one place (`automation_policy::budget`): an unfinished run holds back what a run may use at most
+(`RUN`), a finished one counts what it used, at least `LEAST`. Routine, mail trigger, chat watch, subtask, wake,
+Infrastructure and Code step ask the same place; their cases stand with their tests, here the counting itself."""
 from datetime import datetime, timedelta
 
 import pytest

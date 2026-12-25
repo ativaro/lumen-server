@@ -89,12 +89,19 @@ def peer(request, monkeypatch, tmp_path):
             self.end_headers()
             self.wfile.write(payload)
         def do_GET(self):
+            if state.get('gate'):
+                return self.reply(*state['gate'](self.headers))
             state.setdefault('metadata_requests', []).append(self.path)
             transient = state.get('discovery_failure')
             if not state.get('oauth'):
                 self.reply(405,{})
             elif transient == 'unavailable' or (transient in ('resource','both') and self.path == '/.well-known/oauth-protected-resource') or (transient in ('authorization','both') and self.path == '/.well-known/oauth-authorization-server'):
                 self.reply(503,{})
+            elif state.get('own') and self.path.startswith('/.well-known/oauth-protected-resource'):
+                # A slash the issuer below does not have.
+                self.reply(200,dict(resource=state['origin']+'/mcp',authorization_servers=[state['origin']+'/'],scopes_supported=state.get('scopes',['read'])))
+            elif state.get('own') and self.path == '/.well-known/oauth-authorization-server':
+                self.reply(200,dict(issuer=state['origin'],authorization_endpoint=state['origin']+'/authorize',token_endpoint=state['origin']+'/token',response_types_supported=['code'],token_endpoint_auth_methods_supported=['client_secret_post','client_secret_basic'],authorization_response_iss_parameter_supported=True))
             elif self.path.startswith('/.well-known/oauth-protected-resource'):
                 self.reply(200,dict(resource=state['origin']+'/mcp',authorization_servers=[state['origin']],scopes_supported=['read']))
             elif self.path in ('/.well-known/oauth-authorization-server','/.well-known/openid-configuration'):
@@ -103,7 +110,7 @@ def peer(request, monkeypatch, tmp_path):
                 self.reply(404,{})
         def do_PATCH(self):
             assert self.path == '/api/item/1'
-            assert self.headers.get('Authorization') == 'Bearer synthetic-mcp-secret'
+            assert self.headers.get('Authorization') == state.get('bearer', 'Bearer synthetic-mcp-secret')
             body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             state.setdefault('service_writes',[]).append(body)
             state['call_ready'].set()
@@ -118,12 +125,51 @@ def peer(request, monkeypatch, tmp_path):
                 return
             self.reply(state.get('service_status',200),{'ok':True,'secret':'synthetic-mcp-secret','number':12,'body':body})
 
+        def own_client(self):
+            """A service that signs up no program: its client was created by hand. It also answers the
+            handshake without a login, and only with the header of the newest protocol does discovery work."""
+            own = state['own']
+            if self.path == '/register':
+                self.rfile.read(int(self.headers['Content-Length']))
+                state['registrations'] = state.get('registrations', 0) + 1
+                self.reply(400, {})
+            elif self.path == '/token':
+                import base64
+                import hashlib
+                from urllib.parse import parse_qs, quote
+                body = parse_qs(self.rfile.read(int(self.headers['Content-Length'])).decode())
+                basic = f"{quote(own['id'], safe='')}:{quote(own['secret'], safe='')}"
+                if self.headers.get('Authorization') != 'Basic ' + base64.b64encode(basic.encode()).decode():
+                    state['refused'] = state.get('refused', 0) + 1
+                    self.reply(401, {'error': 'invalid_client', 'error_description': self.headers.get('Authorization')})
+                elif body['grant_type'] == ['authorization_code']:
+                    digest = hashlib.sha256(body['code_verifier'][0].encode()).digest()
+                    assert base64.urlsafe_b64encode(digest).decode().rstrip('=') == state['challenge']
+                    state['code_exchanges'] = state.get('code_exchanges', 0) + 1
+                    self.reply(200, dict(access_token='synthetic-mcp-secret', token_type='Bearer',
+                                         refresh_token='synthetic-refresh', expires_in=3600))
+                else:
+                    assert body['grant_type'] == ['refresh_token'] and body['refresh_token'] == ['synthetic-refresh']
+                    state['refreshes'] += 1
+                    self.reply(200, dict(access_token='synthetic-mcp-secret', expires_in=3600))
+            elif not self.headers.get('Authorization'):
+                value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                if value['method'] == 'server/discover' and not self.headers.get('Mcp-Method'):
+                    self.reply(400, {'jsonrpc': '2.0', 'id': value['id'], 'error': {'code': -32020, 'message': 'Header mismatch'}})
+                else:
+                    self.reply(200, {'jsonrpc': '2.0', 'id': value['id'], 'result': {'protocolVersion': '2025-11-25', 'capabilities': {}}})
+            else:
+                return False
+            return True
+
         def do_POST(self):
             if state.get('model_proxy'):
                 raw = self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 state.setdefault('model_requests', []).append(dict(path=self.path, headers=dict(self.headers), body=raw))
                 self.reply(state.get('model_status', 200), {'result': 'model-result', 'secret': state.get('model_echo', '')},
                            [('Location', state['origin']+'/must-not-follow')] if state.get('model_status') == 302 else [])
+                return
+            if state.get('own') and self.own_client():
                 return
             if self.path=='/register' and state.get('oauth'):
                 body=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -146,6 +192,8 @@ def peer(request, monkeypatch, tmp_path):
                     return
                 assert body['grant_type'] == ['refresh_token'] and body['refresh_token'] == ['synthetic-refresh']
                 assert body['client_id'] == ['synthetic-client']
+                if state.get('refresh_barrier'):
+                    state['refresh_barrier'].wait(20)
                 state['refreshes'] += 1
                 payload = json.dumps({'error': 'invalid_grant', 'secret': 'synthetic-refresh'} if state['reject_refresh'] else {'access_token': 'synthetic-mcp-secret', 'expires_in': 3600}).encode()
                 self.send_response(400 if state['reject_refresh'] else 200)
@@ -160,6 +208,9 @@ def peer(request, monkeypatch, tmp_path):
                 return
             assert self.headers.get('Authorization') == 'Bearer synthetic-mcp-secret'
             value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            # A test whose service asks the person (`test_rust_mcp_questions`) answers those calls itself.
+            if state.get('question') and state['question'](self, value):
+                return
             method = value['method']
             state['methods'].append(method)
             result, error = {}, None
@@ -200,6 +251,12 @@ def peer(request, monkeypatch, tmp_path):
                     state['call_ready'].set()
                     if not state['call_release'].wait(4):
                         return
+                if state.get('rpc_error'):
+                    self.reply(200, {'jsonrpc': '2.0', 'id': value['id'], 'error': state['rpc_error']})
+                    return
+                if state.get('tool_error'):
+                    self.reply(200, {'jsonrpc': '2.0', 'id': value['id'], 'result': {'content': [{'type': 'text', 'text': state['tool_error']}], 'isError': True}})
+                    return
                 if state['fail_call']:
                     self.send_response(500)
                     self.send_header('Content-Length', '0')

@@ -26,7 +26,7 @@ is retained over proxy streaming. Only protocol headers cross this relay.
 After consent, start a new ordinary turn to discover the connection's tools.
 There is no automatic replay of the proposal task or an uncertain write.
 Renewal creates a fresh one-use request for the same connection plus revision.
-Revocation stops further connector work; it cannot undo an already accepted
+Revocation stops further connector work; it cannot take back an already accepted
 remote mutation. Configuration authorization is not evidence of remote success.
 
 This first Vault-reference mode supports personal Bearer tokens, HTTPS and MCP

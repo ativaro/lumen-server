@@ -327,7 +327,8 @@ const METADATA: &[libc::c_long] = &[
 ];
 
 /// Landlock does not mediate file metadata mutations. They are denied here for every path unless the
-/// scope allows them; the cross-process and SysV IPC calls no helper needs are denied always.
+/// scope allows them; the cross-process and SysV IPC calls no helper needs are denied always, and a resource limit
+/// may be read or set only as the caller's own (pid 0): `kill` is closed to others, a limit of nought is not.
 /// Everything else stays allowed.
 fn filter(
     network: bool,
@@ -399,6 +400,13 @@ fn filter(
     for number in denied {
         program.extend([jump(EQUAL, number as u32, 0, 1), stmt(RETURN, DENY)]);
     }
+    program.extend([
+        jump(EQUAL, libc::SYS_prlimit64 as u32, 0, 4),
+        stmt(LOAD, ARGUMENT),
+        jump(EQUAL, 0, 1, 0),
+        stmt(RETURN, DENY),
+        stmt(LOAD, NUMBER),
+    ]);
     if network {
         // No inherited sockets. Deny AF_UNIX creation; the kernel reads the domain as an int.
         program.extend([

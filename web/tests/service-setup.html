@@ -1,0 +1,61 @@
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/lumen-brand.css"><title>Known services · synthetic data</title></head><body><div id="root"></div>
+<script>const asked=new URLSearchParams(location.search);if(asked.get('lang')==='en')localStorage.setItem('lumen-language','en');else localStorage.removeItem('lumen-language');if(asked.has('theme'))document.documentElement.dataset.theme=asked.get('theme');</script>
+<script type="module">
+// The directory is the server's real file; the server, the provider and the mailbox behind it are made up here.
+import React from 'react';import {createRoot} from 'react-dom/client';import {Inbox} from '../src/inbox.tsx';import {Services} from '../src/services.tsx';
+import {textsReady} from '../src/i18n.tsx';
+import listed from '../../server/service_directory.json';
+import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
+const options=new URLSearchParams(location.search);
+const redirect='https://lumen.example/api/services/mcp/oauth/callback';
+const state=window.fixture={posted:[],allowed:new Set(),connections:[],flows:{},accounts:[],calendars:[],unknown:[],
+  preferences:{revision:1,notify_mail:false,mail_notice_mode:'all',notify_calendar:false,notify_followup:false,auto_analyze:false,load_images:false,poll_minutes:0,week_start:'monday',default_account:null,contact_service_id:null,templates:[],saved_searches:[]},
+  // The person has finished at the provider: whatever waits is signed in.
+  approve(){for(const c of state.connections)if(state.flows[c.id]?.status==='waiting'){state.flows[c.id]={status:'ready',url:null};c.oauth_ready=true;}}};
+// A service that needs nothing special, to see that the page knows none of them by name.
+const plain={id:'beispiel',title:'Beispieldienst',about:'Ein Dienst ohne eigene Schritte.',url:'https://dienst.example/mcp',scopes:['read']};
+const entries=()=>[...listed.entries,plain].map(({guide,...entry})=>{
+  const steps=listed.guides[guide];
+  return {...entry,https:!!steps?.https,steps:steps?.steps??null,
+    missing:[new URL(entry.url).origin,...(steps?.targets??[])].filter(target=>!state.allowed.has(target)),
+    unfinished:state.connections.find(c=>c.url===entry.url&&!c.oauth_ready)?.id??null};});
+const metadata=({url,...c})=>({...c,origin:new URL(url).origin,has_headers:false,allow_plaintext:false,target_approval_required:false,credential_source:'stored',project_ids:[],code_ids:[],routine_ids:[]});
+const rows=Array.from({length:3},(_,i)=>({reference_id:'mail-'+i,reference_revision:1,account_id:'',folder:'INBOX',uid:40-i,validity:'1',subject:['Probenplan für Januar','Rückfrage zur Rechnung 1042','Einladung: Jahresessen'][i],
+  sender:'Kim Beispiel <kim@example.test>',to:'post@example.test',cc:'',sent:'2026-12-23T0'+(9-i)+':10:00Z',unread:i<2,favorite:false,has_attachments:false,snoozed_until:null,followup_at:null,wait_for_reply:false,labels:[],view_url:'https://mail.example/'+i}));
+window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname.slice(4),method=init.method||'GET';
+ const body=init.body?JSON.parse(init.body):null;
+ if(method!=='GET')state.posted.push({path:p,method,body});
+ if(p==='/services/directory')return Response.json({redirect,may_allow:!options.has('member'),entries:entries()});
+ if(p==='/services/origins'){if(method==='POST')state.allowed.add(body.origin);return Response.json(method==='POST'?{ok:true}:[...state.allowed].map(origin=>({origin,host_managed:false})));}
+ if(p==='/services/mcp'&&method==='POST'){state.connections.push({id:body.id,revision:1,title:body.title,url:body.url,enabled:true,allow_tools:body.allow_tools,oauth:true,oauth_ready:false});return Response.json(metadata(state.connections.at(-1)));}
+ if(p==='/services/mcp')return Response.json(state.connections.map(metadata));
+ const sign=p.match(/^\/services\/mcp\/([^/]+)\/oauth$/);
+ if(sign){const connection=state.connections.find(c=>c.id===sign[1]);
+  if(method==='GET')return Response.json(state.flows[connection.id]);
+  const own=state.connections.find(c=>c.own&&c.id!==connection.id);
+  if(body.client_id||body.reuse){connection.own=true;state.flows[connection.id]={status:'waiting',url:'https://accounts.example/authorize?for='+connection.id,redirect};}
+  else if(connection.url===plain.url)state.flows[connection.id]={status:'waiting',url:'https://accounts.example/authorize?for='+connection.id};
+  else state.flows[connection.id]={status:'client_required',url:null,redirect,...(own?{reuse:[{id:own.id,title:own.title}],issuer:'https://accounts.google.com'}:{})};
+  return Response.json({status:'starting',url:null});}
+ if(p==='/services'||p==='/services/calls')return Response.json([]);
+ if(p==='/inbox/accounts/service'){state.accounts.push({...body,imap_target:null,smtp_target:null,preferences:{},revision:1});return Response.json(state.accounts.at(-1));}
+ if(p==='/inbox/accounts')return Response.json(state.accounts);
+ if(p==='/calendar/accounts/connection'){state.calendars.push({id:body.id,title:body.title,service_id:body.service_id,revision:1});return Response.json(state.calendars.at(-1));}
+ if(p==='/calendar/accounts')return Response.json(state.calendars);
+ if(p.endsWith('/sync'))return Response.json({});
+ if(p==='/inbox/preferences'){if(method==='PUT')state.preferences={...body,revision:body.revision+1};return Response.json(state.preferences);}
+ if(p.endsWith('/messages')&&p.startsWith('/inbox/accounts/'))return Response.json({messages:rows,validity:'1',before:null,hidden:0,folders:[{id:'INBOX',name:'Posteingang',system:true}],truncated:false});
+ if(p==='/inbox/oauth/providers')return Response.json([{id:'microsoft',configured:false,redirect_uri:redirect}]);
+ if(p==='/inbox/oauth/ready'||p==='/inbox/targets'||p==='/inbox/projects')return Response.json([]);
+ if(p==='/inbox/labels')return Response.json({items:[]});
+ if(p==='/inbox/chat')return Response.json(null);
+ if(p==='/chats/linked')return Response.json({places:[],chats:[],names:{}});
+ state.unknown.push(method+' '+p);return Response.json({detail:'Unexpected fixture request '+p},{status:404});
+};
+await textsReady;
+// The shell the app puts around a page: Panorama styles hang on it.
+const page=options.get('view')==='settings'
+  ?React.createElement('div',{className:'shell panorama','data-page':'settings'},React.createElement('main',{className:'content'},React.createElement(Services,{admin:!options.has('member'),action:async fn=>{await fn();}})))
+  :React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement(Inbox,{canCreate:true,admin:!options.has('member'),onDirty:()=>{}})));
+createRoot(document.getElementById('root')).render(page);
+</script></body></html>

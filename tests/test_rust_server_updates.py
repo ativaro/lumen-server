@@ -4,13 +4,17 @@ import json
 from pathlib import Path
 import re
 import socket
+import subprocess
 import threading
+import time
 
 import pytest
 
 from database import connection
-from native_worker import step
+from native_worker import apply_schema, binary, environment, step
 from test_auth import account
+from test_rust_api import rust_server as rust_server
+from test_rust_mobile_push import push_settings as push_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -109,7 +113,7 @@ def test_refusals_carry_the_service_text_and_a_missing_service_is_unavailable(co
     (control / "control.sock").write_text("")  # present but not a listening socket
     response = client.post("/api/server-updates", json={"action": "check"})
     assert (response.status_code, response.json()["detail"]) == (
-        503, "Update-Dienst ist nicht erreichbar. Host-Einrichtung prüfen.")
+        503, "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.")
 
 
 def test_maintenance_holds_writes_but_not_reads_or_the_update_controls(control, isolated_database):
@@ -118,7 +122,7 @@ def test_maintenance_holds_writes_but_not_reads_or_the_update_controls(control, 
     try:
         held = client.post("/api/notes", json={"title": "held"})
         assert (held.status_code, held.json()["detail"]) == (
-            503, "Lumen wird aktualisiert. Bitte anschließend erneut versuchen.")
+            503, "Lumen installiert gerade ein Update. Bitte gleich noch einmal versuchen.")
         assert held.headers["retry-after"] == "30"
         assert client.get("/api/notifications").status_code == 200
         assert client.get("/api/server-updates").status_code != 503
@@ -171,7 +175,88 @@ def test_a_chosen_way_back_is_not_reported_as_a_disturbance(control, isolated_da
         updater.close()
 
 
+def test_a_failed_check_never_reports_the_installed_version(control, isolated_database):
+    # What the compose update service says when the newest version is installed and a later check failed.
+    release = {"sequence": 11, "version": "1.4"}
+    status = {"manager": "docker", "phase": "ready", "candidate": release, "current": release,
+              "held_sequence": None, "held_by_choice": False, "outcome": ""}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        admin()
+        socket_env = {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")}
+        for status["phase"] in ("ready", "failed"):
+            step("updates", socket_env)
+        with connection() as db:
+            assert db.execute("SELECT title FROM notifications WHERE source_key='server-update:11' AND NOT resolved"
+                              ).fetchall() == []
+    finally:
+        updater.close()
+
+
+def alive():  # what `worker --health` asks
+    with connection() as db:
+        return db.execute("SELECT 1 FROM service_health WHERE name='worker' AND seen>now()-interval '45 seconds'"
+                          ).fetchone() is not None
+
+
+def wait(condition):
+    for _ in range(150):
+        if condition():
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def test_nothing_acts_on_its_own_while_the_marker_is_there(isolated_database, push_settings, monkeypatch, tmp_path,
+                                                          request):
+    # The release tool lays this marker before the new version starts and removes it when the stage opens.
+    marker = tmp_path / "server-updates" / "maintenance"
+    marker.parent.mkdir()
+    marker.write_text("")
+    monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(marker.with_name("control.sock")))
+    request.getfixturevalue("rust_server")  # the API with its push sender
+    log = tmp_path / "worker.log"
+
+    def sending():  # the push sender holds this lock while it leads
+        with connection() as db:
+            if not db.execute("SELECT pg_try_advisory_lock(hashtextextended('lumen-vault-use-push',0)) AS free"
+                              ).fetchone()["free"]:
+                return True
+            db.execute("SELECT pg_advisory_unlock(hashtextextended('lumen-vault-use-push',0))")
+        return False
+
+    with log.open("w") as out:
+        worker = subprocess.Popen([str(binary()), "worker"], env=environment(), stdout=out, stderr=out)
+    try:
+        assert wait(alive), log.read_text()
+        time.sleep(3)
+        assert "ready mode=worker" not in log.read_text()
+        assert not sending()
+        marker.unlink()
+        assert wait(lambda: "ready mode=worker" in log.read_text() and sending()), log.read_text()
+    finally:
+        worker.terminate()
+        worker.wait(timeout=60)
+
+
+def test_a_resting_worker_stops_when_told(isolated_database, monkeypatch, tmp_path):
+    # It is process 1 of its container: there the signal has no effect without a handler, and the way back would wait
+    # for the whole grace period. Outside a container the exit status tells the two apart.
+    marker = tmp_path / "server-updates" / "maintenance"
+    marker.parent.mkdir()
+    marker.write_text("")
+    monkeypatch.setenv("LUMEN_UPDATER_SOCKET", str(marker.with_name("control.sock")))
+    worker = subprocess.Popen([str(binary()), "worker"], env=environment())
+    try:
+        assert wait(alive)
+        worker.terminate()
+        assert worker.wait(timeout=10) == 0
+    finally:
+        worker.kill()
+
+
 def test_no_docker_access_and_the_api_reads_the_marker_only():
+    assert "docker.sock" not in (ROOT / "compose.yaml").read_text()
     compose = (ROOT / "deploy/container/compose.yaml").read_text()
     assert "/var/run/docker.sock" not in compose.split("  code-runtime:")[0]
     assert "target: /run/lumen-updater, read_only: true" in compose
@@ -206,3 +291,137 @@ def test_the_gateway_is_never_stopped_without_a_deadline():
         assert "self.stop_web().await?;" in code[: call.start()].rsplit("async fn", 1)[1]
     # Only named core services go without a deadline: one that a version or the operator adds must not hold up a switch.
     assert not [call for call in calls if '"-1"' in call and not ('"worker"' in call)]
+
+
+def test_one_window_is_scoped_to_an_offer_and_only_an_admin_can_book(control, isolated_database):
+    with connection() as db:
+        apply_schema(db)
+    booking = {"action": "schedule", "offer": "a" * 64, "confirmed": True, "start": 1900000000}
+    updater = Updater(control, lambda req: {"ok": True, "data": {"planning": True, "available": True}
+                                           if req["action"] == "status" else {"accepted": True}})
+    try:
+        client, _ = admin()
+        other, _ = account()
+        for req in (booking, {"action": "cancel", "id": "test"}):
+            assert other.post("/api/server-updates", json=req).status_code == 403
+        for invalid in (dict(booking, confirmed=False), dict(booking, command="ignored"), {"action": "claim"},
+                        {"action": "report"}, {"action": "offer"}, {"action": "cancel", "id": ""}):
+            assert client.post("/api/server-updates", json=invalid).status_code == 422
+        assert updater.seen == []
+        assert client.post("/api/server-updates", json=booking).status_code == 200
+        assert updater.seen == [booking]
+        status = client.get("/api/server-updates").json()
+        assert status["devices"] == [] and status["active"] == 0
+    finally:
+        updater.close()
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_managed_offer_to_browser_booking_to_single_claim_and_readback(control, isolated_database, monkeypatch, paired):
+    import os
+    import subprocess
+    import time
+    from native_worker import binary
+    from database import database_url
+
+    with connection() as db:
+        apply_schema(db)
+    monkeypatch.setenv("LUMEN_DATA", str(control.parent / "data"))
+    monkeypatch.setenv("LUMEN_DEPLOYMENT_MANAGER", "helm")
+    client, _ = admin()
+    path = "/api/server-updates"
+
+    def command(action, **data):
+        result = subprocess.run([binary(), "update-probe", "managed"],
+                                env={**os.environ, "LUMEN_DATABASE_URL": database_url(os.environ["LUMEN_DATABASE_URL"])},
+                                input=json.dumps(dict(action=action, **data)), capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    def version(n):
+        return dict(revision=str(n)*40, version=str(n), sequence=n, notes="", schema=n)
+
+    pin = "a"*64
+    release = dict(offer=pin, current=version(1), candidate=version(2), expires=int(time.time())+7200, returnable=False)
+    if paired:
+        def services(version):
+            return dict(proton_mail=dict(version=version, storage=1, protocol=1),
+                        proton_dav=dict(version="1.0", storage=2, protocol=1))
+
+        release["current"]["bridges"] = services("3.1")
+        release["candidate"].update(bridges=services("3.2"), revision=release["current"]["revision"], schema=1)
+        release["candidate"]["bridges"]["proton_dav"]["storage"] = 3
+        with pytest.raises(subprocess.CalledProcessError):
+            command("offer", release=release)
+        release["candidate"]["bridges"] = services("3.2")
+    assert command("offer", release=release)["phase"] == "downloaded"
+    if paired:
+        assert client.get(path).json()["candidate"]["bridges"] == services("3.2")
+    assert client.get(path).json()["offer"] == pin
+    assert client.post(path, json={"action": "install", "sequence": 2}).status_code == 409
+    booking = dict(action="schedule", offer=pin, confirmed=True)
+    assert client.post(path, json=dict(booking, offer="b"*64)).status_code == 409
+    assert client.post(path, json=booking).json()["accepted"]
+    old = client.get(path).json()["plan"]
+    assert client.post(path, json=dict(action="cancel", id=old["id"])).json()["accepted"]
+    assert client.post(path, json=booking).json()["accepted"]
+    assert client.post(path, json=dict(action="cancel", id=old["id"])).status_code == 409
+    window = command("offer", release=release)["window"]
+    assert window["id"] != old["id"]
+    assert command("claim", offer=pin, id=old["id"])["phase"] == "scheduled"
+    receipt = command("claim", offer=pin, id=window["id"])
+    assert receipt["phase"] == "claimed" and receipt["window"]["id"] != old["id"]
+    assert "window" not in command("claim", offer=pin, id=window["id"])
+    assert client.get(path).json()["busy"]
+    assert command("report", offer=pin, id=receipt["window"]["id"], passed=True)["phase"] == "complete"
+    assert client.get(path).json()["current"]["sequence"] == 2
+    if paired:
+        assert client.get(path).json()["current"]["bridges"] == services("3.2")
+        assert client.get(path).json()["previous"]["bridges"] == services("3.1")
+
+
+def test_a_cluster_offer_that_no_longer_applies_takes_its_notice_along(control, isolated_database):
+    status = {"manager": "helm", "candidate": {"sequence": 11, "version": "1.4"}, "current": {"sequence": 10}}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+
+    def notices():
+        with connection() as db:
+            return [(r["title"], r["resolved"]) for r in db.execute(
+                "SELECT title,resolved FROM notifications WHERE source_key='server-update:11'").fetchall()]
+
+    try:
+        admin()
+        socket_env = {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")}
+        step("updates", socket_env)
+        assert notices() == [("Neue Lumen-Version: 1.4", False)]
+        # A failed check stays a problem, also while the new version is the one that runs.
+        status.update(phase="failed", current={"sequence": 11})
+        step("updates", socket_env)
+        assert notices() == [("Update angehalten: 1.4", False)]
+        # The way back, or a version installed from elsewhere: there is no offer left to report.
+        status.update(phase="recovered", candidate=None, current={"sequence": 10})
+        step("updates", socket_env)
+        assert notices() == [("Update angehalten: 1.4", True)]
+    finally:
+        updater.close()
+
+
+def test_the_release_build_tells_the_program_its_commit():
+    build = (ROOT / "deploy/Dockerfile.rust").read_text().split(" AS build\n")[1].split("\nFROM ")[0]
+    assert "\nARG LUMEN_SOURCE_REVISION\n" in build
+    assert build.index("ARG LUMEN_SOURCE_REVISION") < build.index("cargo build")
+
+
+def test_expired_window_calls_for_one_new_decision(control, isolated_database):
+    status = {"candidate": {"sequence": 3, "version": "3"}, "phase": "missed", "last_plan": {"id": "first"}}
+    updater = Updater(control, lambda request: {"ok": True, "data": status})
+    try:
+        _, chief = admin()
+        env = {"LUMEN_UPDATER_SOCKET": str(control / "control.sock")}
+        step("updates", env)
+        step("updates", env)
+        with connection() as db:
+            rows = db.execute("SELECT title, attention FROM notifications WHERE user_id=%s AND NOT resolved",
+                              (chief["id"],)).fetchall()
+            assert [(r["title"], r["attention"]) for r in rows] == [("Update nicht installiert: 3", True)]
+    finally:
+        updater.close()

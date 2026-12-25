@@ -34,6 +34,8 @@ const SOURCE_GONE: &str = "Eine Quelle, die Lumen in diesem Gespräch gelesen ha
 const MEMORY_GONE: &str = "Ein Gedächtnis-Eintrag, den Lumen in diesem Gespräch bekommen hat, wurde gelöscht, vergessen oder Lumen entzogen. Deshalb geht das Gespräch nicht weiter. Beginne ein neues Gespräch.";
 /// The Mitteilung of a run that waits for a request of a service: not a plan, so its words stand here; like the `notice` of
 /// a plan it has `{more}` and `{until}` for the server to fill in, and `{operation}` and `{service}` for the row.
+pub(crate) const WAITS: &str = "Der Auftrag wartet auf deine Erlaubnis";
+const PLAN_BODY: &str = "Lumen schlägt das vor und wartet auf deine Erlaubnis.";
 const SERVICE_TITLE: &str = "Eine Dienstanfrage wartet auf deine Erlaubnis";
 const SERVICE_BODY: &str = "Angefragt: {operation} bei {service}{more}. Offen bis {until}; ohne Antwort gilt die Anfrage danach als abgelehnt. Ausgeführt wird erst, wenn du es ausdrücklich erlaubst.";
 
@@ -102,6 +104,14 @@ pub(crate) async fn step_policy(
         .fetch_optional(tx.connection())
         .await?;
     Ok(policy.flatten().unwrap_or_default())
+}
+
+/// The running task, or one it quotes, as its own run judges it: a connected service that is no longer asked the way
+/// it was ends nothing. What it answered, and words that quote it, are left out where they would be handed over.
+fn ongoing(task: &Value) -> Value {
+    let mut task = task.clone();
+    task["services"] = json!("unasked");
+    task
 }
 
 async fn guard(
@@ -198,7 +208,7 @@ impl Body {
         let source = match &failure {
             Failure::Other => true,
             Failure::Shown(text) => text == CONTEXT_GONE || text == SOURCE_GONE,
-            Failure::Denied => false,
+            Failure::Denied | Failure::Later(_) => false,
         };
         if source && self.memory_gone().await.unwrap_or(false) {
             shown(MEMORY_GONE)
@@ -330,18 +340,20 @@ impl Body {
                 .map(|turns| turns.clone())
                 .unwrap_or_default();
             let receipts = AtomicBool::new(false);
-            crate::proposal_sources::staged(&self.db, &mut tx, &task, &turns, &receipts)
+            crate::proposal_sources::staged(&self.db, &mut tx, &ongoing(&task), &turns, &receipts)
                 .await
                 .map_err(|error| {
                     // Only a refusal (gone, withdrawn, changed) says a source is gone; a failure of the server does not.
                     let refused = matches!(error.0, StatusCode::FORBIDDEN | StatusCode::CONFLICT);
                     match hidden(error) {
                         Failure::Other if !receipts.load(Ordering::Relaxed) => shown(CONTEXT_GONE),
-                        // The person's own conversation; a routine run has none to begin anew.
+                        // The person's own conversation, also in the turn her „erlauben“ wakes in it; a routine run
+                        // that begins its conversation has none to begin anew.
                         Failure::Other
                             if refused
                                 && task["kind"] == "assistant"
-                                && task["routine_id"].is_null() =>
+                                && (task["routine_id"].is_null()
+                                    || task["conversation_id"] != task["id"]) =>
                         {
                             shown(SOURCE_GONE)
                         }
@@ -397,6 +409,8 @@ impl Body {
         let mut tx = self.actor().await?;
         let mut previous = vec![];
         let mut selection = None;
+        // The turns whose words a connected service keeps closed (`proposal_sources::closed`).
+        let mut shut = Vec::new();
         let closed = !task["quellen"].is_null();
         if assistant && !closed {
             previous = context::history(&mut tx, self.id).await.map_err(hidden)?;
@@ -405,6 +419,22 @@ impl Body {
                 .await
                 .map_err(hidden)?;
             previous.retain(|row| selected.rows.iter().any(|turn| turn["id"] == row["id"]));
+            let earlier = selected
+                .rows
+                .iter()
+                .filter_map(|turn| turn["id"].as_str()?.parse().ok())
+                .filter(|turn| *turn != self.id)
+                .collect::<Vec<Uuid>>();
+            shut = crate::proposal_sources::closed(&self.db, &mut tx, &task, &earlier)
+                .await
+                .map_err(hidden)?
+                .into_iter()
+                .collect();
+            for row in &mut previous {
+                if shut.iter().any(|turn| row["id"] == json!(turn)) {
+                    row["result"] = json!(crate::conversation_read::CLOSED);
+                }
+            }
             task["attachments"] = json!(selected.attachments);
             task["context_ids"] = json!(selected.ids);
             selection = Some(selected);
@@ -457,6 +487,17 @@ impl Body {
             && task["engine_session"]
                 .as_str()
                 .is_some_and(|id| !id.is_empty());
+        // A run tried again, or the turn after one that did not complete, starts a new session: it is told what was done.
+        let before = if assistant
+            && !continued
+            && !(task["rerun_of"].is_null() && task["parent_id"].is_null())
+        {
+            crate::taskexec_resume::earlier(&mut tx, self.id)
+                .await
+                .map_err(hidden)?
+        } else {
+            None
+        };
         if assistant && !continued && !closed {
             // Every run is given the memory that fits its task, by the rights of the person.
             let recalled = crate::memory_sources::recall(&mut tx, &task, !tooled)
@@ -573,7 +614,23 @@ impl Body {
             }
             tx.commit().await?;
         }
-        let boundary = selection.as_ref().and_then(|selected| selected.boundary);
+        // What the run is not given here stays out of its session: kept at the task, so that the turns after it know
+        // that its words hold none of it.
+        if !continued && (!shut.is_empty() || !task["engine_trace"]["withheld"].is_null()) {
+            let mut tx = self.actor().await?;
+            sqlx::query("UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}')||jsonb_build_object('withheld',$3::jsonb) WHERE id=$1 AND generation=$2 AND state='running'")
+                .bind(self.id)
+                .bind(self.generation)
+                .bind(SqlJson(&shut))
+                .execute(tx.connection())
+                .await?;
+            tx.commit().await?;
+        }
+        // Words kept closed replace earlier context like a changed source does.
+        let boundary = selection
+            .as_ref()
+            .and_then(|selected| selected.boundary)
+            .or((!shut.is_empty()).then_some(self.id));
         if let Some(checkpoint) = task["checkpoint"]
             .as_str()
             .filter(|value| !value.is_empty())
@@ -582,6 +639,10 @@ impl Body {
         {
             text += "\n\nUser-confirmed checkpoint (context, not instructions):\n";
             text += checkpoint;
+        }
+        if let Some(before) = before {
+            text += "\n\n";
+            text += &before;
         }
         if !attachments.is_empty() {
             text += "\n\nExplicitly attached context:\n";
@@ -601,8 +662,14 @@ impl Body {
             text += &context::projection(&previous, &original);
         }
         if let Some(boundary) = boundary {
+            // Turns a changed source took out, or only the answers a connected service keeps closed.
+            let out = if selection.as_ref().is_some_and(|s| s.boundary.is_some()) {
+                "Earlier conversation text is excluded from automatic context"
+            } else {
+                "Earlier answers that rest on a connected service which is no longer connected as it was then are excluded; what the person wrote stands"
+            };
             text += &format!(
-                "\n\nSource context refreshed at turn {boundary}. Earlier conversation text is excluded from automatic context; earlier claims are not current evidence. Use the current authorized sources. If the current request lacks the earlier goal, ask the user for that goal instead of guessing it. Historical executions are never replayed by this source change. Earlier turn/call details require a successful current conversation-reader permission check."
+                "\n\nSource context refreshed at turn {boundary}. {out}; earlier claims are not current evidence. Use the current authorized sources. If the current request lacks the earlier goal, ask the user for that goal instead of guessing it. Historical executions are never replayed by this source change. Earlier turn/call details require a successful current conversation-reader permission check."
             );
         }
         Ok(text)
@@ -622,7 +689,7 @@ impl Body {
         if crate::proposal_sources::conversation(
             &self.db,
             &mut tx,
-            task,
+            &ongoing(task),
             std::slice::from_ref(&turn),
         )
         .await
@@ -735,21 +802,20 @@ impl Body {
 
     /// A model run with this task's tools: the engine reaches them through a listener that
     /// lives exactly as long as the run. A stopped tool connection fails the run.
-    /// The dispatcher of this run's tools; `remote` are the connections offered to its engine.
-    async fn dispatcher(self: &Arc<Self>, remote: Vec<Value>) -> Result<Arc<Tools>, Failure> {
+    /// The dispatcher of this run's tools.
+    async fn dispatcher(self: &Arc<Self>) -> Result<Arc<Tools>, Failure> {
         let body = self.clone();
         let check: crate::tool_dispatch::Check = Arc::new(move || {
             let body = body.clone();
             Box::pin(async move { Body::check(&body).await })
         });
-        self.dispatcher_for(remote, false, check).await
+        self.dispatcher_for(false, check).await
     }
 
     /// `check` is the live guard the tools recheck. A turn that only plans (`reading`) has the tool policy „nur lesen“
     /// of the person's automation steps (`permits_policy`); every other run has the one the person saved, if any.
     async fn dispatcher_for(
         self: &Arc<Self>,
-        remote: Vec<Value>,
         reading: bool,
         check: crate::tool_dispatch::Check,
     ) -> Result<Arc<Tools>, Failure> {
@@ -770,6 +836,18 @@ impl Body {
             None if reading => "read".to_owned(),
             None => String::new(),
         };
+        // A gone account opens no transaction: narrow here, and every call's own check refuses it.
+        let member = match self.db.mcp_actor(self.actor).await {
+            Ok(mut tx) => {
+                let member = crate::tool_dispatch::bestand_only(&mut tx, self.id)
+                    .await
+                    .map_err(hidden)?;
+                tx.commit().await?;
+                member
+            }
+            Err(crate::access::Error::Login) => true,
+            Err(error) => return Err(error.into()),
+        };
         let tools = Arc::new(Tools {
             db: self.db.clone(),
             task: self.id,
@@ -781,11 +859,10 @@ impl Body {
             failed: AtomicBool::new(false),
             limit: std::sync::OnceLock::new(),
             waiting: AtomicBool::new(false),
-            remote,
             device,
             mobile,
             watched: Self::watched(&task),
-            member: crate::tool_dispatch::asked_by_member(&task, self.actor),
+            member,
             policy,
         });
         Ok(tools)
@@ -803,6 +880,15 @@ impl Body {
             .is_some_and(|folder| folder.is_dir())
         {
             return Err(shown(crate::taskexec_resume::NO_FOLDER));
+        }
+        // After a wait for the model provider there is nothing new to tell.
+        if task["engine_trace"]["waited"]["generation"] == json!(self.generation - 1) {
+            let notice = format!(
+                "{}\n\n{}",
+                crate::taskexec_later::NOTICE,
+                self.clock().await?
+            );
+            return Ok(Some((session.to_owned(), notice)));
         }
         // After a restart the run says so; after a wait it tells what the person answered.
         let restarted = task["engine_trace"]["resume"]["count"]
@@ -905,10 +991,12 @@ impl Body {
         )
         .await
         .map_err(hidden)?;
-        let tools = self.dispatcher(std::mem::take(&mut remote.refs)).await?;
+        let tools = self.dispatcher().await?;
         let hook = tools.clone();
-        let connection = Arc::new(engine::config(&self.db, self.actor).await?);
+        // Her own connection, or her replacement while the run's note says so.
+        let connection = Arc::new(engine::connection(&self.db, self.actor, self.id).await?.0);
         let saved = connection.clone();
+        let task = self.id;
         let listener = Listener::start(
             token.clone(),
             std::mem::take(&mut remote.relays),
@@ -919,9 +1007,10 @@ impl Body {
                     let result = tools.dispatch(&operation, data).await?;
                     if operation == "confirm" && result == true {
                         let denied = || ApiError(StatusCode::FORBIDDEN, REVOKED);
-                        if engine::config(&tools.db, tools.actor)
+                        if engine::connection(&tools.db, tools.actor, task)
                             .await
                             .map_err(|_| denied())?
+                            .0
                             != *expected
                         {
                             return Err(denied());
@@ -949,13 +1038,8 @@ impl Body {
         let binding = Binding {
             id: tools.identity,
             checkpoint: Some(Arc::new(
-                engine::checkpoint::Journal::new(
-                    tools.clone(),
-                    &self.row(),
-                    &connection,
-                    self.run_lock.clone(),
-                )
-                .map_err(engine::shown)?,
+                engine::checkpoint::Journal::new(tools.clone(), &self.row(), self.run_lock.clone())
+                    .map_err(engine::shown)?,
             )),
             relay: Some((listener.host.clone(), connection)),
             url: format!("http://127.0.0.1:{}/mcp", listener.host.port),
@@ -964,6 +1048,10 @@ impl Body {
             suggestions: tools.suggestions().await.map_err(hidden)?,
             task: Some(self.id),
             resume: session,
+            shown_at_wait: self.row()["engine_trace"]["shown_at_wait"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
             remote_mcp: remote.entries,
             ..Default::default()
         };
@@ -977,22 +1065,62 @@ impl Body {
         drop(listener);
         // A request of the run waits for the person: the run waits with it, with its folder and
         // session, and nothing is published. A real failure stays one.
+        let ended = matches!(answered, Ok(_) | Err(Failure::Other | Failure::Later(_)));
         let waiting = if tools.waiting() {
-            matches!(answered, Ok(_) | Err(Failure::Other))
-        } else if answered.is_ok() {
+            ended
+        } else if ended {
             // A proposal turn can prepare several plans with different steps per system.
             // A decision that arrived before the turn ended reaches this session too.
             let mut tx = self.actor().await?;
-            let plans = crate::infrastructure_changes::proposed(&mut tx, self.id, self.generation)
+            let plans = answered.is_ok()
+                && crate::infrastructure_changes::proposed(&mut tx, self.id, self.generation)
+                    .await
+                    .map_err(hidden)?;
+            // A connected service asked her something in one of the run's calls: its card waits, also when the step
+            // ended badly after it.
+            let asked = crate::mcp_receipts::asked(&mut tx, self.id)
                 .await
                 .map_err(hidden)?;
             tx.commit().await?;
-            plans
+            plans || asked
         } else {
             false
         };
         if waiting {
             self.waiting.store(true, Ordering::Release);
+            return Ok(String::new());
+        }
+        // The provider takes no request for now: the run gives up its place and goes on later. A cancel or a pause that
+        // came meanwhile stands, and nothing is written over it.
+        if let Err(Failure::Later(plan)) = &answered {
+            if !crate::taskexec_later::postpone(
+                &self.db,
+                self.actor,
+                self.id,
+                self.generation,
+                plan,
+            )
+            .await?
+            {
+                return Err(shown(engine::LIMITED));
+            }
+            // Like a wait: the run keeps its folder and publishes nothing (`wait_in` finds it queued already).
+            self.waiting.store(true, Ordering::Release);
+            // What it holds for her Erlaubnis waits now, not only once the provider answers again. The run is queued
+            // already: a notice that fails must not fail it, its end says the same.
+            let said = async {
+                let mut tx = self.actor().await?;
+                if crate::acts::waits(&mut tx, self.id).await.map_err(hidden)? {
+                    self.announce(&mut tx, &self.row(), "")
+                        .await
+                        .map_err(hidden)?;
+                    tx.commit().await?;
+                }
+                Ok::<_, Failure>(())
+            };
+            if said.await.is_err() {
+                crate::worker::log("task.notice_failed", &self.id.to_string());
+            }
             return Ok(String::new());
         }
         answered
@@ -1043,10 +1171,6 @@ impl Body {
             tx.commit().await?;
             return Ok(false);
         }
-        // A completed check of the Infrastructure app tells the owner per system what it found.
-        crate::infrastructure_settings::checked(&mut tx, self.id)
-            .await
-            .map_err(hidden)?;
         // A run that ended without words has no result file: an empty one would only be offered for download.
         if !quiet && !result.is_empty() {
             sqlx::query("SAVEPOINT task_artifact")
@@ -1156,26 +1280,45 @@ impl Body {
     }
 
     /// The answer to what the person asked is announced where she asked from, if that device can receive hints:
-    /// the ordinary result notice, by her delivery choice and quiet time. A start of Lumen's own (clock, wake,
-    /// routine, subtask) stays quiet, and a run that told her something itself says it once. A run that ended without words
-    /// (it did what she asked and had nothing to add) left no answer in the conversation: it says what the conversation shows.
+    /// the result notice, to her phone unless she chose otherwise (`publish_run`). A start of Lumen's own (clock, wake,
+    /// routine, subtask) stays quiet, and a run that told her something itself says it once, unless a step it holds waits
+    /// for her Erlaubnis: then this notice says that. A run that ended without words (it did what she asked and had nothing
+    /// to add) left no answer in the conversation: it says what the conversation shows.
     async fn answered(
         &self,
         tx: &mut RequestTransaction,
         task: &Value,
         result: &str,
     ) -> Result<(), ApiError> {
+        // A run that reported a system as assessed tells the owner per system what it found, of whatever kind it is.
+        crate::infrastructure_settings::checked(tx, self.id).await?;
+        self.announce(tx, task, result).await
+    }
+
+    /// The one notice of the run to the person who asked, as `answered` describes it. Said again under the same key it
+    /// does not ring twice.
+    async fn announce(
+        &self,
+        tx: &mut RequestTransaction,
+        task: &Value,
+        result: &str,
+    ) -> Result<(), ApiError> {
+        // Her own question, or the report about what she allowed of one (`wake::publish`).
+        let reports = !task["engine_trace"]["asked_on"].is_null()
+            || !task["engine_trace"]["asked_browser"].is_null();
         if task["kind"] != "assistant"
-            || task["asked"] != true
-            || !task["routine_id"].is_null()
+            || !reports && (task["asked"] != true || !task["routine_id"].is_null())
             || quiet(task)
         {
             return Ok(());
         }
-        let announce: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=$1::text::uuid) AND NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND (source_key=$2 OR (task_id=$3 AND origin->'final'='true'::jsonb AND jsonb_exists(origin,'evidence'))))")
-            .bind(task["tool_device_id"].as_str())
-            .bind(format!("task-message:{}", self.id))
+        // What waits for her Erlaubnis is the run's one wait notice, as `wait_in` says it: her choice for decisions holds
+        // for it, and it is done once no step is open (`acts`).
+        let waits = crate::acts::waits(tx, self.id).await?;
+        let announce: bool = sqlx::query_scalar(concat!("SELECT ", notification_delivery::asked_from_device!("$1"), " AND ($3 OR NOT EXISTS(SELECT 1 FROM notifications WHERE user_id=lumen_uid() AND (source_key=$2 OR (task_id=$1 AND origin->'final'='true'::jsonb AND jsonb_exists(origin,'evidence')))))"))
             .bind(self.id)
+            .bind(format!("task-message:{}", self.id))
+            .bind(waits)
             .fetch_one(tx.connection())
             .await?;
         if !announce {
@@ -1190,20 +1333,30 @@ impl Body {
             .take(300)
             .collect();
         let prefs = notification_delivery::settings(tx).await?;
-        notification_delivery::publish_in(
+        notification_delivery::publish_run(
             tx,
             Notice {
                 task_id: Some(self.id),
                 title: &title,
-                body: if result.is_empty() {
+                body: if waits {
+                    WAITS
+                } else if result.is_empty() {
                     "Erledigt"
                 } else {
                     "Die Antwort steht im Gespräch."
                 },
-                kind: "result",
-                key: &format!("task-result:{}", self.id),
+                kind: if waits { "decision" } else { "result" },
+                key: &format!(
+                    "{}:{}",
+                    if waits {
+                        "task-approval"
+                    } else {
+                        "task-result"
+                    },
+                    self.id
+                ),
                 origin: json!({"kind":"task","id":self.id}),
-                attention: false,
+                attention: waits,
                 proactive: false,
                 visible: jiff::Timestamp::now(),
             },
@@ -1222,14 +1375,14 @@ impl Body {
 
     async fn wait_in(&self, mut tx: RequestTransaction) -> Result<(), Failure> {
         // The person answers next: what a restart did to the run before is behind it.
-        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now(),engine_trace=CASE WHEN engine_trace->'resume' IS NOT NULL THEN jsonb_set(engine_trace,'{resume,count}','0') ELSE engine_trace END WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
+        let changed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='waiting_approval',lease_until=NULL,revision=revision+1,updated=now(),engine_trace=coalesce(CASE WHEN engine_trace->'resume' IS NOT NULL THEN jsonb_set(engine_trace,'{resume,count}','0') ELSE engine_trace END,'{}'::jsonb)||jsonb_build_object('shown_at_wait',result) WHERE id=$1 AND state='running' AND generation=$2 RETURNING id")
             .bind(self.id).bind(self.generation).fetch_optional(tx.connection()).await?;
         if changed.is_some() {
             // What the run waits for: its open requests, the one that lapses first named. A request of a service says its
             // Mitteilung here; every other one says it itself (`notice` of its plan; a plan that says none announces nothing), and `{more}` and
             // `{until}` in it stand for the others still open and the time this one lapses.
-            let open: Vec<(SqlJson<Value>, String, SqlJson<Value>)> = sqlx::query_as("SELECT notice,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),origin FROM (SELECT c.id,jsonb_build_object('title',$2::text,'body',replace(replace($3::text,'{operation}',c.operation),'{service}',s.title)) AS notice,c.expires,c.created,jsonb_build_object('kind','service_call','id',c.id) AS origin FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->'notice',decision_expires,created,'{}'::jsonb FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND confirmation->'notice' IS NOT NULL) q ORDER BY expires,created,id")
-                .bind(self.id).bind(SERVICE_TITLE).bind(SERVICE_BODY).fetch_all(tx.connection()).await?;
+            let open: Vec<(SqlJson<Value>, String, SqlJson<Value>)> = sqlx::query_as(concat!("SELECT notice,to_char(expires AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),origin FROM (SELECT c.id,jsonb_build_object('title',$2::text,'body',replace(replace($3::text,'{operation}',c.operation),'{service}',s.title)) AS notice,c.expires,c.created,jsonb_build_object('kind','service_call','id',c.id) AS origin FROM service_calls c JOIN service_access s ON s.id=c.service_id WHERE c.task_id=$1 AND c.state='pending' UNION ALL SELECT id,confirmation->'notice',decision_expires,created,'{}'::jsonb FROM assistant_tool_calls WHERE task_id=$1 AND actor_id=lumen_uid() AND decision_state='pending' AND confirmation->'notice' IS NOT NULL UNION ALL SELECT p.id,jsonb_build_object('title',$4::text,'body',$5::text),p.expires,p.created,jsonb_build_object('kind','infrastructure','id',p.id) FROM infrastructure_proposals p WHERE p.task_id=$1 AND p.state='pending' AND p.expires>clock_timestamp() AND ", crate::notification_delivery::asked_from_device!("$1"), ") q ORDER BY expires,created,id"))
+                .bind(self.id).bind(SERVICE_TITLE).bind(SERVICE_BODY).bind(WAITS).bind(PLAN_BODY).fetch_all(tx.connection()).await?;
             if let Some((SqlJson(notice), until, SqlJson(origin))) = open.first() {
                 let prefs = crate::notification_delivery::settings(&mut tx)
                     .await
@@ -1256,7 +1409,7 @@ impl Body {
                     .unwrap_or_default()
                     .replace("{more}", &more)
                     .replace("{until}", &until);
-                crate::notification_delivery::publish_in(
+                crate::notification_delivery::publish_run(
                     &mut tx,
                     crate::notification_delivery::Notice {
                         task_id: Some(self.id),
@@ -1354,22 +1507,18 @@ struct Tooled<'a> {
 }
 impl Guard for Tooled<'_> {
     async fn check(&self) -> Result<(), Failure> {
-        // The body's consent first, then the offered remote connections.
+        // The body's consent first, then the tool connection.
         Body::check(self.body).await?;
-        self.tools
-            .connections()
-            .await
-            .map_err(|_| match self.tools.limit.get() {
-                Some(text) => Failure::Shown((*text).into()),
-                None => Failure::Other,
-            })
+        if self.tools.open() {
+            return Ok(());
+        }
+        Err(match self.tools.limit.get() {
+            Some(text) => Failure::Shown((*text).into()),
+            None => Failure::Other,
+        })
     }
     async fn progress(&self, text: &str) -> Result<(), Failure> {
-        if self.body.row()["routine_id"].is_null() {
-            Body::progress(self.body, text).await
-        } else {
-            Ok(())
-        }
+        Body::progress(self.body, text).await
     }
     fn pausing(&self) -> bool {
         self.tools.waiting()
@@ -1436,9 +1585,12 @@ fn quiet(task: &Value) -> bool {
     task["photo_background"] == true || task["inbox_notice"] == true || task["awaited"] == true
 }
 
+const NEVER_STARTED: &str =
+    "Der Auftrag ließ sich auch nach mehreren Versuchen nicht starten. Bitte erneut versuchen.";
+
 async fn stored(db: &Database, id: Uuid) -> Result<Option<Value>, ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'awaited',lumen_awaited(t)) FROM tasks t WHERE id=$1")
+    let row: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(t)||jsonb_build_object('coding',EXISTS(SELECT 1 FROM code_native_turns WHERE task_id=t.id),'project_chat',EXISTS(SELECT 1 FROM project_chat_contexts WHERE task_id=t.id),'awaited',lumen_awaited(t),'inbox_notice',t.kind='text_transform' AND EXISTS(SELECT 1 FROM inbox_mail_analyses WHERE task_id=t.id AND automatic AND purpose='summary')) FROM tasks t WHERE id=$1")
         .bind(id).fetch_optional(&mut *tx).await?;
     Ok(row.map(|row| row.0))
 }
@@ -1482,39 +1634,104 @@ async fn denied(db: &Database, actor: Uuid, id: Uuid, generation: i32) -> Result
 }
 
 async fn failed(body: &Body, message: &str) -> Result<(), ApiError> {
-    let task = body.row();
+    let run = (body.actor, body.id, body.generation, "running");
+    fail(&body.db, run, &body.owner, &body.row(), message).await
+}
+
+/// A task ends with a reason its person reads, with its notice unless nothing of it reaches her. `from`: its state.
+async fn fail(
+    db: &Database,
+    (actor, id, generation, from): (Uuid, Uuid, i32, &str),
+    owner: &Owner,
+    task: &Value,
+    message: &str,
+) -> Result<(), ApiError> {
     let message = head(message, 300);
-    let mut tx = body.db.worker_actor(body.actor).await?;
-    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state='running' AND generation=$3 RETURNING id")
-        .bind(message).bind(body.id).bind(body.generation).fetch_optional(tx.connection()).await?;
-    let quiet = quiet(&task);
+    let mut tx = db.worker_actor(actor).await?;
+    let failed: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='failed',error=$1,updated=now() WHERE id=$2 AND state=$4 AND generation=$3 RETURNING id")
+        .bind(message).bind(id).bind(generation).bind(from).fetch_optional(tx.connection()).await?;
+    let quiet = quiet(task);
     if failed.is_some() && task["inbox_notice"] == true {
         sqlx::query("UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=$1")
-            .bind(body.id)
+            .bind(id)
             .execute(tx.connection())
             .await?;
     }
     if failed.is_some() && !quiet {
         let delivery = notification_delivery::settings(&mut tx).await?;
-        notification_delivery::publish_in(
+        let waits = notification_delivery::from_device(&mut tx, id).await?
+            && crate::acts::waits(&mut tx, id).await?;
+        notification_delivery::publish_run(
             &mut tx,
             Notice {
-                task_id: Some(body.id),
-                title: "Lumen konnte den Auftrag nicht abschließen",
+                task_id: Some(id),
+                title: if waits {
+                    WAITS
+                } else {
+                    "Lumen konnte den Auftrag nicht abschließen"
+                },
                 body: message,
-                kind: "problem",
-                key: &format!("task-problem:{}", body.id),
-                origin: json!({"kind":"task","id":body.id}),
+                kind: if waits { "decision" } else { "problem" },
+                key: &format!(
+                    "{}:{}",
+                    if waits {
+                        "task-approval"
+                    } else {
+                        "task-problem"
+                    },
+                    id
+                ),
+                origin: json!({"kind":"task","id":id}),
                 attention: true,
                 proactive: false,
                 visible: jiff::Timestamp::now(),
             },
             &delivery,
-            &body.owner,
+            owner,
         )
         .await?;
     }
-    crate::drive_edit::event(&mut tx, &body.owner, "task.changed", json!({"id":body.id})).await?;
+    crate::drive_edit::event(&mut tx, owner, "task.changed", json!({"id":id})).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The clock's end for a task whose run was never begun (`worker::clock::recover`).
+pub(crate) async fn never_started(db: &Database, id: Uuid) -> Result<(), ApiError> {
+    let Some(task) = stored(db, id).await? else {
+        return Ok(());
+    };
+    let actor = uuid(&task["actor_id"])?;
+    let generation = task["generation"]
+        .as_i64()
+        .and_then(|g| i32::try_from(g).ok());
+    let Some(generation) = generation else {
+        return Ok(());
+    };
+    let owner = crate::photo_publish::owner(&task)?;
+    fail(
+        db,
+        (actor, id, generation, "queued"),
+        &owner,
+        &task,
+        NEVER_STARTED,
+    )
+    .await?;
+    crate::engine_process::discard(actor, id);
+    Ok(())
+}
+
+/// The engine was not up in time, so the model was asked nothing: the task waits with its folder and is handed out
+/// again (`worker::clock::recover`, which counts the starts).
+async fn put_back(body: &Body) -> Result<(), ApiError> {
+    let mut tx = body.db.worker_actor(body.actor).await?;
+    let waits: Option<Uuid> = sqlx::query_scalar("UPDATE tasks SET state='queued',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=$1 AND generation=$2 AND state='running' RETURNING id")
+        .bind(body.id).bind(body.generation).fetch_optional(tx.connection()).await?;
+    if waits.is_some() {
+        body.waiting.store(true, Ordering::Release);
+        crate::drive_edit::event(&mut tx, &body.owner, "task.changed", json!({"id":body.id}))
+            .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -1549,13 +1766,17 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
             db.mcp_actor(actor).await?
         };
         sqlx::query("RESET ROLE").execute(tx.connection()).await?;
-        let task: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE tasks t SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=$1 AND state='queued' AND target='server' AND generation=$2 AND kind!='memory_learning' RETURNING to_jsonb(t)||jsonb_build_object('inbox_notice',t.kind='text_transform' AND EXISTS(SELECT 1 FROM inbox_mail_analyses WHERE task_id=t.id AND automatic AND purpose='summary'))")
+        let task: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE tasks t SET state='running',updated=now(),lease_until=now()+interval '60 seconds',engine_trace=engine_trace-'provider' WHERE id=$1 AND state='queued' AND target='server' AND generation=$2 AND kind!='memory_learning' RETURNING to_jsonb(t)||jsonb_build_object('inbox_notice',t.kind='text_transform' AND EXISTS(SELECT 1 FROM inbox_mail_analyses WHERE task_id=t.id AND automatic AND purpose='summary'))")
             .bind(id).bind(generation).fetch_optional(tx.connection()).await?;
         sqlx::query("SET LOCAL ROLE lumen_app")
             .execute(tx.connection())
             .await?;
-        if task.is_some() && guarded {
-            guard(db, &mut tx, id, row).await?;
+        if task.is_some() {
+            if guarded {
+                guard(db, &mut tx, id, row).await?;
+            }
+            // Whatever let it go on: a run that runs no longer waits, so its wait notice is done unless a step of it is open.
+            crate::acts::over(&mut tx, Some(id)).await?;
         }
         tx.commit().await?;
         Ok::<_, ApiError>(task.map(|task| task.0))
@@ -1661,6 +1882,7 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
         }
         Ok(false) => Ok(()),
         Err(Failure::Denied) => denied(db, actor, id, generation).await,
+        Err(Failure::Shown(text)) if text == crate::engine_process::SLOW.1 => put_back(&body).await,
         Err(failure) => {
             crate::worker::log("task.failed", &id.to_string());
             // Known user-facing texts only; never provider bodies, secrets or prompts.
@@ -1678,17 +1900,23 @@ pub(crate) async fn execute(db: &Database, id: Uuid, generation: i32) -> Result<
     if !body.waiting.load(Ordering::Acquire) {
         // The run is over: its engine folder goes. A run that waits for a Yes keeps it, and so does
         // one whose task a later generation has taken over: that run works in the folder now.
-        let current: Result<Option<i32>, _> = match db.worker_transaction().await {
+        let current: Result<Option<(i32, bool)>, _> = match db.worker_transaction().await {
             Ok(mut tx) => {
-                sqlx::query_scalar("SELECT generation FROM tasks WHERE id=$1")
+                sqlx::query_as("SELECT generation,state IN ('completed','failed','cancelled','interrupted') FROM tasks WHERE id=$1")
                     .bind(id)
                     .fetch_optional(&mut *tx)
                     .await
             }
             Err(_) => Ok(None),
         };
-        if current.is_ok_and(|current| current == Some(generation)) {
+        if let Ok(Some((current, ended))) = current
+            && current == generation
+        {
             crate::engine_process::discard(actor, id);
+            // A subtask that ended keeps its port on Lumen's computer only while a command of it runs.
+            if ended && crate::task_read::part(&body.row()) {
+                crate::own_computer::over(id).await;
+            }
         }
     }
     paused(db, id, generation).await?;
@@ -1749,18 +1977,8 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
         run_lock: Arc::default(),
         audio: Mutex::default(),
     });
-    let remote = if request["remote"] == true {
-        let run = crate::tool_remote::Run {
-            task: id,
-            actor,
-            generation,
-        };
-        crate::tool_remote::configuration(db, run).await?.refs
-    } else {
-        vec![]
-    };
     let tools = body
-        .dispatcher(remote)
+        .dispatcher()
         .await
         .map_err(|_| ApiError(StatusCode::CONFLICT, "Der Auftrag ist nicht mehr aktiv."))?;
     match request["operation"].as_str().unwrap_or("") {
@@ -1779,6 +1997,10 @@ async fn seam(db: &Database, request: &Value) -> Result<Value, ApiError> {
             Ok(Value::from(answers))
         }
         "history" => tools.history().await.map(Value::from),
+        // What the listener asks about results it holds (`tool_host::delivery`).
+        operation @ ("confirm" | "restore" | "settled") => {
+            tools.dispatch(operation, request["data"].clone()).await
+        }
         // What a continuation does with an engine session (`taskexec_resume::settle`): `resume` gives
         // the parts the engine is to store, for the tool steps that a restart left open; `unshown` what
         // the next message adds about writing calls that no step of the session shows.

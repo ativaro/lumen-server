@@ -10,6 +10,7 @@ use std::time::Duration;
 const DAV: &str = "DAV:";
 const CAL: &str = "urn:ietf:params:xml:ns:caldav";
 const LIMIT: usize = 4 * 1024 * 1024;
+pub(crate) mod contacts;
 mod write;
 fn invalid() -> ApiError {
     ApiError(
@@ -137,6 +138,8 @@ pub(crate) struct Client {
     base: reqwest::Url,
     http: reqwest::Client,
     authorization: String,
+    /// The local Proton bridge: it refuses a password too while it is signed out or starting.
+    bridge: bool,
 }
 fn origin(target: &Value) -> Result<String, ApiError> {
     let host = target["host"].as_str().ok_or_else(invalid)?;
@@ -201,7 +204,13 @@ impl Client {
         {
             return Err(invalid());
         }
-        let http = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder();
+        let slot = crate::inbox_bridge::pool::host(host)?;
+        let bridge = slot.is_some();
+        if let Some(slot) = slot {
+            builder = slot.client(builder)?;
+        }
+        let http = builder
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -212,6 +221,7 @@ impl Client {
             .build()
             .map_err(|_| invalid())?;
         Ok(Self {
+            bridge,
             base,
             http,
             authorization: format!(
@@ -251,6 +261,9 @@ impl Client {
             .send()
             .await
             .map_err(|_| invalid())?;
+        if response.status() == 401 && !self.bridge {
+            return Err(crate::account_sign_in::ENDED);
+        }
         if response.status() != 207 || response.content_length().is_some_and(|n| n > LIMIT as u64) {
             return Err(invalid());
         }
@@ -267,6 +280,7 @@ impl Client {
         let mut rows = vec![];
         for response in root.children.into_iter().filter(|v| v.is(DAV, "response")) {
             let path = self.path(response.text(DAV, "href").trim())?;
+            let previous = rows.len();
             for mut propstat in response
                 .children
                 .into_iter()
@@ -282,18 +296,32 @@ impl Client {
                     return Err(invalid());
                 }
             }
+            if report.is_some() && rows.len() == previous {
+                return Err(invalid());
+            }
         }
         Ok(rows)
     }
-    pub async fn collections(&self, path: &str) -> Result<Vec<Value>, ApiError> {
-        let names = "<d:current-user-principal/><c:calendar-home-set/><d:resourcetype/><d:displayname/><d:current-user-privilege-set/>";
-        let rows = self.properties(path, names, "0", None).await?;
-        let direct = calendars(&rows);
-        if !direct.is_empty() {
-            return Ok(direct);
+    async fn discover(
+        &self,
+        path: &str,
+        namespace: &str,
+        home_name: &str,
+        kind: &str,
+    ) -> Result<Vec<(String, Xml)>, ApiError> {
+        let home_prop = format!("<h:{home_name} xmlns:h=\"{namespace}\"/>");
+        let names = format!(
+            "<d:current-user-principal/>{home_prop}<d:resourcetype/><d:displayname/><d:current-user-privilege-set/>"
+        );
+        let rows = self.properties(path, &names, "0", None).await?;
+        if rows.iter().any(|(_, v)| {
+            v.child(DAV, "resourcetype")
+                .is_some_and(|v| v.has(namespace, kind))
+        }) {
+            return Ok(rows);
         }
         let mut home = rows.iter().find_map(|(_, v)| {
-            v.child(CAL, "calendar-home-set")
+            v.child(namespace, home_name)
                 .map(|v| v.text(DAV, "href").to_owned())
         });
         if home.is_none() {
@@ -304,22 +332,24 @@ impl Client {
                         .map(|v| v.text(DAV, "href"))
                 })
                 .ok_or_else(invalid)?;
-            let rows = self
-                .properties(principal, "<c:calendar-home-set/>", "0", None)
-                .await?;
+            let rows = self.properties(principal, &home_prop, "0", None).await?;
             home = rows.iter().find_map(|(_, v)| {
-                v.child(CAL, "calendar-home-set")
+                v.child(namespace, home_name)
                     .map(|v| v.text(DAV, "href").to_owned())
             });
         }
+        self.properties(
+            &home.ok_or_else(invalid)?,
+            "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/>",
+            "1",
+            None,
+        )
+        .await
+    }
+    pub async fn collections(&self, path: &str) -> Result<Vec<Value>, ApiError> {
         Ok(calendars(
             &self
-                .properties(
-                    &home.ok_or_else(invalid)?,
-                    "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/>",
-                    "1",
-                    None,
-                )
+                .discover(path, CAL, "calendar-home-set", "calendar")
                 .await?,
         ))
     }

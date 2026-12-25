@@ -22,8 +22,18 @@ pub(crate) async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
 }
 pub(crate) async fn account_values(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
     lock(tx).await?;
-    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'address',address,'imap_target',imap_target,'smtp_target',smtp_target,'preferences',preferences,'revision',revision,'checked_at',checked_at,'connection_error',connection_error,'auth_provider',auth_provider) FROM mail_accounts WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created").fetch_all(tx.connection()).await?;
-    Ok(rows.into_iter().map(crate::drive::public_row).collect())
+    let rows:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'title',title,'address',address,'imap_target',imap_target,'smtp_target',smtp_target,'preferences',preferences,'revision',revision,'checked_at',checked_at,'connection_error',connection_error,'auth_provider',auth_provider,'service_id',service_id) FROM mail_accounts WHERE user_id=lumen_uid() AND NOT revoked ORDER BY created").fetch_all(tx.connection()).await?;
+    let mut rows: Vec<Value> = rows.into_iter().map(crate::drive::public_row).collect();
+    // An ended sign-in, and why the stored mail of that account is old, for whoever reads it. Only those carry these.
+    for stale in crate::account_sign_in::stale(tx, None).await? {
+        for row in &mut rows {
+            if row["id"] == stale["account_id"] {
+                row["sign_in_ended"] = true.into();
+                row["last_error"] = stale["note"].clone();
+            }
+        }
+    }
+    Ok(rows)
 }
 
 #[derive(Default, Deserialize)]

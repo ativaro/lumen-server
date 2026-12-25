@@ -508,11 +508,13 @@ FIXED = "Lumen: Neue Mitteilungen warten auf dich."
     "case",
     [
         "group", "mention", "direct", "meeting_group", "meeting_direct", "meeting_set", "meeting_english", "english",
-        "renamed", "left", "deleted", "digest", "long_name", "odd_name",
+        "renamed", "left", "deleted", "digest", "long_name", "odd_name", "no_chat_right",
     ],
 )
 def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_api, case):
-    """Apple is given who wrote (a direct chat) or where (a group), who calls (a meeting): never what was written."""
+    """Apple is given who wrote (a direct chat) or where (a group), who calls (a meeting): never what was written.
+    A message of a chat she is in also gets the category under which the app offers the field "Antworten", with the
+    chat to send into; a meeting, a digest, a chat she left and a phone without the right "chat" get neither."""
     api, _ = push_api
     owner, user = account()
     _, other = account()
@@ -576,6 +578,8 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
         ).fetchone()["id"]
         if case == "renamed":
             db.execute("UPDATE chats SET name=%s WHERE id=%s", (where, chat))
+        if case == "no_chat_right":
+            db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'chat') WHERE id=%s", (device,))
         if case == "left":
             db.execute("DELETE FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"]))
         if case == "deleted":
@@ -585,7 +589,54 @@ def test_native_the_hint_names_the_chat_or_the_person_but_never_the_words(push_a
         "database_delivery_contract",
         user=user["id"], device=device, notice=notice, case="digest" if case == "digest" else "accepted",
         badge=badge, alert=expected, absent=word,
+        reply=str(chat) if case in ("group", "mention", "direct", "english", "renamed", "long_name", "odd_name") else "",
     )
+
+
+def test_an_answer_from_the_hint_is_stored_once_and_counts_the_chat_as_read(push_api):
+    """What the iPhone relies on when she answers from a hint: the chat's own way of sending, with the rights of the
+    phone and a key of the answer's own. The same key again stores nothing twice, the chat is read and the number of
+    the app drops; a chat she left and a phone without the right "chat" are refused."""
+    api, _ = push_api
+    owner, user = account()
+    _, other = account()
+    phone = mobile(user)
+    chat, key = uuid4(), uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO chats(id,kind,name,icon,created_by) VALUES(%s,'group','Umzug Büro','house',%s)", (chat, other["id"]))
+        for member in (other["id"], user["id"]):
+            db.execute("INSERT INTO chat_members(chat_id,user_id) VALUES(%s,%s)", (chat, member))
+        db.execute("INSERT INTO chat_messages(chat_id,sender_id,body) VALUES(%s,%s,'Kommst du?')", (chat, other["id"]))
+        db.execute(
+            "INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,origin) VALUES(%s,%s,'Neu','','message',%s,%s::jsonb)",
+            (user["id"], user["data_owner"], f"chat:{chat}", json.dumps({"kind": "chat", "id": str(chat)})),
+        )
+
+    def unread():
+        return api.get("/api/notifications/count", headers=auth(owner)).json()["unread"]
+
+    def answer():
+        return api.post(f"/api/chats/{chat}/messages", headers=auth(phone), json={"text": "Ja, bis gleich", "key": str(key)})
+
+    assert unread() == 1
+    first, again = answer(), answer()
+    assert first.status_code == 200, first.text
+    assert again.status_code == 200 and again.json() == first.json()
+    with connection() as db:
+        sent = db.execute("SELECT body,reply_to FROM chat_messages WHERE chat_id=%s AND sender_id=%s", (chat, user["id"])).fetchall()
+        read = db.execute("SELECT read FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"])).fetchone()["read"]
+    assert [(row["body"], row["reply_to"]) for row in sent] == [("Ja, bis gleich", None)]
+    assert read == first.json()["seq"]
+    assert unread() == 0
+
+    key = uuid4()
+    with connection() as db:
+        db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'chat') WHERE user_id=%s AND kind='mobile'", (user["id"],))
+    assert answer().status_code == 403
+    with connection() as db:
+        db.execute("UPDATE devices SET capabilities=array_append(capabilities,'chat') WHERE user_id=%s AND kind='mobile'", (user["id"],))
+        db.execute("DELETE FROM chat_members WHERE chat_id=%s AND user_id=%s", (chat, user["id"]))
+    assert answer().status_code == 404
 
 
 def run_native(name, **values):

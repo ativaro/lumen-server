@@ -1,0 +1,155 @@
+async (page, screenshot) => {
+  const assert = (value, reason) => { if (!value) throw Error(reason); };
+  const at = query => 'http://127.0.0.1:18999/tests/inbox-gmail.html?' + query;
+  const button = name => page.getByRole('button', {name, exact: true});
+  const shot = async label => { await page.evaluate(() => document.fonts.ready); if (screenshot) await screenshot(label); };
+  const labels = {de: 'Die Ordner sind deine Gmail-Labels. Neue anlegen und löschen kannst du in Gmail.',
+    en: 'The folders are your Gmail labels. In Gmail you can create new ones and delete them.'};
+  const whole = {de: 'Gmail leitet die ganze Originalmail mit allen Anhängen weiter und setzt den Betreff selbst.',
+    en: 'Gmail forwards the whole original with all its attachments and sets the subject itself.'};
+  const asks = 'Google fragt nach, bevor es diese Mail sendet. Antworte in der Mitteilung; danach geht sie hinaus.';
+  const composer = () => page.locator('section.li-compose');
+  const forward = async name => {
+    await page.locator('.li-split summary').click();
+    await page.locator('.li-message-menu').getByRole('button', {name, exact: true}).click();
+  };
+  const changes = () => page.evaluate(() => window.posted.filter(row => row.path === '/api/inbox/messages/actions').map(row => row.body));
+  const open = () => page.locator('.li-message-open').first().waitFor();
+  await page.setViewportSize({width: 1440, height: 900});
+  // Connecting: her own service connections, only those that are switched on.
+  await page.goto(at('empty&area=accounts'));
+  await button('Konto hinzufügen').click();
+  await page.getByRole('textbox', {name: 'E-Mail-Adresse'}).first().fill('post@gmail.com');
+  const choice = page.getByRole('combobox', {name: 'Dienstzugang'});
+  await choice.selectOption('service-1');
+  assert(!(await choice.locator('option', {hasText: 'Abgeschaltet'}).count()), 'A connection that is switched off is not offered');
+  await shot('connect-wide');
+  await page.setViewportSize({width: 390, height: 844});
+  await choice.scrollIntoViewIfNeeded();
+  await shot('connect-390');
+  await page.setViewportSize({width: 1440, height: 900});
+  await button('Gmail-Postfach verbinden').click();
+  await page.getByText('Gmail-Postfach verbunden.', {exact: true}).waitFor();
+  const posted = await page.evaluate(() => window.posted.find(row => row.path === '/api/inbox/accounts/service').body);
+  assert(posted.service_id === 'service-1' && posted.address === 'post@gmail.com' && Object.keys(posted).sort().join() === 'address,id,service_id,title', 'Only the connection and the address are sent');
+  for (const [theme, width, height] of [['graphite', 1440, 900], ['atelier', 1440, 900], ['midnight', 390, 844], ['glass', 390, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.goto(at('theme=' + theme));
+    await open();
+    assert(await page.getByText(labels.de, {exact: true}).isVisible(), 'The list says what the folders are');
+    assert(await page.locator('.li-message-row input[type=checkbox]').count() === 6, 'Mails can be selected');
+    assert(await page.locator('.li-message-row .li-icon[aria-pressed=true]').count() === 1, 'One mail is starred');
+    await page.getByText('Mindestens 3 ausgeblendet. Google gibt sie nicht heraus; in Gmail siehst du sie.', {exact: true}).waitFor();
+    await shot(theme + '-list-' + width);
+    await page.locator('.li-message-open').first().click();
+    await page.getByText('probenplan.pdf', {exact: true}).waitFor();
+    for (const name of ['Antworten', 'Archivieren', 'In den Papierkorb']) assert(await button(name).isVisible(), name + ' is offered');
+    assert(await button('Mit Lumen besprechen').isVisible(), 'Talking about the mail stays');
+    const outside = page.getByRole('link', {name: 'In Gmail öffnen', exact: true});
+    assert((await outside.getAttribute('href')) === 'https://mail.google.com/mail/u/0/#inbox/thread-0' && (await outside.getAttribute('rel')).includes('noopener'), 'Attachments are opened in Gmail');
+    await page.getByText('2 Nachrichten im Verlauf', {exact: true}).waitFor();
+    await page.locator('.li-contribution > summary', {hasText: 'Gesendet'}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No sideways scrolling at ' + width);
+    assert(!(await page.evaluate(() => window.unknown)), 'Unexpected requests: ' + await page.evaluate(() => (window.unknown || []).join(' | ')));
+    await shot(theme + '-mail-' + width);
+    const calls = await page.evaluate(() => window.calls);
+    assert(!calls.some(call => /\/ahead|ahead=|\/sync/.test(call)), 'Nothing is read ahead: ' + calls.join(' | '));
+    const opened = await changes();
+    assert(opened.length === 1 && opened[0].action === 'read' && opened[0].messages.length === 1 && !opened[0].source, 'Opening an unread mail marks it read at Google, nothing else');
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(at('theme=graphite'));
+  await open();
+  const choose = async name => {
+    await page.locator('.li-list-more > summary').click();
+    await page.getByRole('combobox', {name: 'Mailordner'}).selectOption({label: name});
+    await page.locator('.li-list-more > summary').click();
+  };
+  const mark = async (...indexes) => { for (const index of indexes) await page.locator('.li-message-row input[type=checkbox]').nth(index).check(); };
+  const picked = name => page.locator('.li-selection').getByRole('button', {name, exact: true});
+  const done = () => page.getByText('Auswahl aktualisiert.', {exact: true}).waitFor();
+  await choose('Verein');
+  await open();
+  await mark(0, 1);
+  await shot('label-selected');
+  await picked('Archiv').click();
+  await done();
+  let sent = await changes();
+  assert(sent.length === 1 && sent[0].destination === 'QVJDSElWRQ' && !sent[0].source && sent[0].messages.length === 1, 'Archiving under a label keeps the label and skips what is archived: ' + JSON.stringify(sent));
+  assert(await page.locator('.li-message-open').count() === 6, 'Archived mail stays under its label');
+  await mark(2, 3);
+  await picked('Verschieben').click();
+  const targets = await page.getByRole('combobox', {name: 'Zielordner'}).locator('option').allTextContents();
+  assert(!['Markiert', 'Wichtig', 'Gesendet'].some(name => targets.includes(name)), 'Gmail decides these folders itself: ' + targets.join());
+  await page.getByRole('combobox', {name: 'Zielordner'}).selectOption({label: 'Posteingang'});
+  await button('Auswahl verschieben').click();
+  await done();
+  sent = await changes();
+  assert(sent[1].source === 'TGFiZWxfMQ' && sent[1].destination === 'INBOX' && sent[1].messages.length === 2, 'A move takes the mail out of the listed label: ' + JSON.stringify(sent[1]));
+  await choose('Posteingang');
+  await open();
+  await mark(0, 1);
+  await picked('Papierkorb').click();
+  await done();
+  sent = await changes();
+  assert(sent.slice(2).map(body => body.messages.length).join() === '1,1' && sent[2].destination === 'VFJBU0g', 'One mail for one of Google\'s questions: ' + JSON.stringify(sent.slice(2)));
+  for (const [theme, width, height] of [['graphite', 1440, 900], ['atelier', 390, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.goto(at('en&theme=' + theme));
+    await open();
+    assert(await page.getByText(labels.en, {exact: true}).isVisible(), 'The list says it in English');
+    await mark(0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No sideways scrolling in English at ' + width);
+    await shot('en-' + theme + '-' + width);
+  }
+  // Writing: a reply waits for Google's question, a forward takes the original along by itself.
+  for (const [theme, width, height] of [['graphite', 1440, 900], ['atelier', 390, 844]]) {
+    await page.setViewportSize({width, height});
+    await page.goto(at('theme=' + theme));
+    await open();
+    await page.locator('.li-message-open').first().click();
+    await button('Antworten').click();
+    await composer().locator('[contenteditable=true]').click();
+    await page.keyboard.type('Gern, ich bin dabei.');
+    await composer().getByRole('button', {name: 'Senden', exact: true}).click();
+    await composer().getByRole('heading', {name: 'Noch nicht gesendet'}).waitFor();
+    await composer().getByText(asks, {exact: true}).waitFor();
+    assert(await composer().getByRole('button', {name: 'Zurücknehmen'}).isVisible(), 'It can be taken back while it waits');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No sideways scrolling at ' + width);
+    await shot(theme + '-reply-waits-' + width);
+    await page.goto(at('theme=' + theme));
+    await open();
+    await page.locator('.li-message-open').first().click();
+    await forward('Weiterleiten');
+    const hint = composer().getByText(whole.de, {exact: true});
+    await hint.waitFor();
+    await hint.scrollIntoViewIfNeeded();
+    await shot(theme + '-forward-' + width);
+    assert(!(await composer().getByText('Anhänge der Originalmail', {exact: true}).count()), 'No attachment to copy by hand');
+    assert(!(await page.evaluate(() => window.unknown)), 'Unexpected requests: ' + await page.evaluate(() => (window.unknown || []).join(' | ')));
+  }
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(at('en&theme=graphite'));
+  await open();
+  await page.locator('.li-message-open').first().click();
+  await forward('Forward');
+  await composer().getByText(whole.en, {exact: true}).waitFor();
+  await composer().getByText(whole.en, {exact: true}).scrollIntoViewIfNeeded();
+  await shot('en-forward');
+  await page.goto(at('theme=graphite'));
+  await open();
+  await button('Neue Nachricht').click();
+  await composer().getByRole('textbox', {name: 'Betreff'}).waitFor();
+  assert(!(await page.getByRole('alert').count()), 'A new mail can be written from such a mailbox');
+  await shot('new-mail');
+  await page.goto(at('area=accounts&ended'));
+  await page.getByText('Gmail über einen Dienstzugang', {exact: false}).first().waitFor();
+  assert(!(await button('Verbindung prüfen').count()), 'There are no mail servers to check');
+  assert((await page.getByRole('link', {name: 'Neu anmelden'}).getAttribute('href')) === '/?app=settings&section=connections&connection=service-1', 'Signing in again happens at the connection');
+  await shot('accounts-ended');
+  await button('Verwalten').click();
+  await page.getByRole('textbox', {name: 'Kontoname'}).waitFor();
+  assert(!(await page.locator('input[type=password]').count()), 'No password for a mailbox over a connection');
+  await shot('accounts-manage');
+  return {connect: true, changed: true, sending: true, english: true};
+}

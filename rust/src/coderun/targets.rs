@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -349,11 +349,16 @@ impl Registry {
 
     pub(super) fn directory(&self) -> Outcome<PathBuf> {
         let unavailable = || value("Das geschützte SSH-Verzeichnis ist nicht verfügbar.");
-        let root = self
-            .root
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .join(".ssh-targets");
+        let code = self.root.as_ref().ok_or_else(unavailable)?;
+        let root = code.join(".ssh-targets");
+        // A command on Lumen's computer may have shut it (`projects::unlock`), or opened it so far that the
+        // check below refuses it for everybody.
+        super::projects::unlock(code, &root);
+        if std::fs::symlink_metadata(&root)
+            .is_ok_and(|info| info.is_dir() && info.mode() & 0o077 != 0)
+        {
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+        }
         match std::fs::DirBuilder::new().mode(0o700).create(&root) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -391,8 +396,12 @@ impl Registry {
         if !named {
             return Err(value("Ungültige Buildrechner-Kennung."));
         }
+        let file = self.directory()?.join(format!("{identity}.json"));
+        if let Some(code) = &self.root {
+            super::projects::unlock(code, &file);
+        }
         let mut source = std::fs::File::from(open(
-            self.directory()?.join(format!("{identity}.json")),
+            file,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?);
@@ -619,6 +628,10 @@ impl Registry {
 
     /// The execution target a project selected, if any.
     pub(crate) fn selected(&self, project: &Path) -> Outcome<Option<(String, Value)>> {
+        // A shut folder above would read as "no target selected" (`projects::unlock`).
+        if let Some(code) = &self.root {
+            super::projects::unlock(code, project);
+        }
         let path = project.join(".execution.json");
         let identity = if path.exists() {
             serde_json::from_slice::<Value>(&std::fs::read(path)?)
@@ -854,6 +867,36 @@ mod tests {
             Err(other) => panic!("unexpected failure {other:?}"),
             Ok(_) => panic!("unexpected success"),
         }
+    }
+
+    #[test]
+    fn a_mode_that_a_command_changed_is_given_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (root, registry, target) = managed();
+        let created = registry.create(&target).expect("create");
+        let project = root
+            .path()
+            .join(target["owner"].as_str().expect("owner"))
+            .join("entry");
+        std::fs::create_dir_all(&project).expect("project");
+        let selection = json!({"target":created["id"]}).to_string();
+        std::fs::write(project.join(".execution.json"), selection).expect("selection");
+        let folder = root.path().join(".ssh-targets");
+        // Shut, opened so far that the check would refuse it, one machine's file and the code root itself shut.
+        let file = folder.join(format!("{}.json", created["id"].as_str().expect("id")));
+        for (path, mode) in [
+            (&file, 0o000),
+            (&folder, 0o000),
+            (&folder, 0o777),
+            (&root.path().into(), 0o000),
+        ] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+            assert_eq!(registry.stored().expect("stored").len(), 1, "{mode:o}");
+        }
+        // A project's selection is still seen: a shut code root must not read as "no target".
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o000))
+            .expect("mode");
+        assert!(!matches!(registry.selected(&project), Ok(None)));
     }
 
     #[test]

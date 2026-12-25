@@ -57,7 +57,7 @@ Notifications, Code and Vault do not gain complete event coverage. Current answe
 updates fetch the current task rather than all earlier conversation messages;
 this is not bytewise text streaming. This foreground transport itself does not
 provide APNs/background delivery. Separate optional push is now implemented in
-[notification delivery](notifications.md#gemeinsamer-kommunikationseingang-23102026)
+[notification delivery](notifications.md#shared-communication-inbox-23102026)
 and [Vault requests](vault-mobile-unlock.md); it requires explicit grants and
 registration and does not provide background file synchronization.
 

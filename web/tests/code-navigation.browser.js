@@ -19,6 +19,11 @@ async page => {
       ...(desktop ? { desktop_app: 'code', capabilities: ['code'], device_id: '60000000-0000-4000-8000-000000000001' } : {}),
     }, can_create: true });
     if (path === '/api/health') return send({ worker: true });
+    if (path === '/api/chats') return send({ chats: [], names: {} });
+    if (path === '/api/meetings') return send({ on: false, meetings: [] });
+    if (path === '/api/notifications/count') return send({ unread: 0, next_change: null });
+    if (path === '/api/automation-budget') return send({ used: 0, limit: 1000000, revision: 0 });
+    if (path === '/api/persona') return send({ profile: { preset: '', traits: {}, note: '' }, revision: 0, presets: [], fields: [] });
     if (path === '/api/sync-preferences') return send({ profile: { language: 'de', appearance: 'graphite' }, enabled: false, revision: 0 });
     if (path === '/api/notifications/preferences') return send({ proactive_push: false, revision: 0 });
     if (path === '/api/conversations' || path === '/api/code-library') return send({ items: [], next: null });
@@ -55,6 +60,7 @@ async page => {
   assert(await main.getByRole('button', { name: 'Neue Routine', exact: true }).isVisible(), 'Routine creation became unreachable');
 
   await page.getByRole('button', { name: 'Einstellungen', exact: true }).click();
+  await main.getByRole('navigation', { name: 'Einstellungsgruppen', exact: true }).getByRole('button', { name: 'Verbindungen und Geräte', exact: true }).click();
   await main.getByRole('navigation', { name: 'Einstellungen', exact: true }).getByRole('button', { name: 'Geräte', exact: true }).click();
   await main.getByRole('heading', { name: 'Deine Geräte.', exact: true }).waitFor();
   assert(await main.locator('.settings-layout').isVisible(), 'Devices must open inside Settings');

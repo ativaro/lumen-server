@@ -6,6 +6,7 @@ from database import connection
 from test_project_chat import setup
 from test_auth import account
 from test_rust_api import auth, rust_server as rust_server
+from test_native_tools import web as web
 from native_worker import execute
 from test_taskexec_audio import media as media
 from test_taskexec_tools import call,value
@@ -353,14 +354,16 @@ def test_bound_desktop_can_read_export_and_loses_it_with_source_grant(rust_serve
     assert rust_server.get(path+'/content',headers=auth(app)).status_code==403
 
 
-def test_research_requires_a_real_opened_web_page(rust_server,monkeypatch):
+def test_research_requires_a_real_opened_web_page(web,rust_server,monkeypatch):
     # The request names the page: after the search answered, the reader takes only an address the conversation has seen.
     owner,user,project,note=setup();task=start(rust_server,owner,project,note,'research',question='What does https://example.com/ say about itself?')
     document=output('research',note);document['citations']=[{'kind':'web','url':'https://example.com/','title':'Example Domain'}]
     document['content']['sections'][0]['text']='The opened page identifies itself as Example Domain.'
     def respond(run,*a):
-        value(call(run['_native'],'lumen_web_search',{'query':'IANA example domains public documentation'},2))
-        value(call(run['_native'],'lumen_web_read',{'url':'https://example.com/'},3))
+        found=value(call(run['_native'],'lumen_web_search',{'query':'IANA example domains public documentation'},2))
+        read=value(call(run['_native'],'lumen_web_read',{'url':'https://example.com/'},3))
+        # Both were answered by the stand-in: nothing left the machine.
+        assert 'Ein Stand-in-Treffer' in str(found) and 'Stand-in für https://example.com/' in str(read)
         return hand_in(run,document)
     monkeypatch.setattr('native_worker.respond',respond)
     execute(UUID(task['id']))

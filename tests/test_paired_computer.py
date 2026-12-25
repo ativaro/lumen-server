@@ -28,6 +28,7 @@ from test_rust_mcp_paired import call as program, value
 from test_rust_task_approvals import device as seated
 from test_run_continuity import folder, keep, settle, started
 from test_taskexec import submit
+from test_taskexec_code import project as project
 from test_taskexec_routine import due
 from test_taskexec_tools import receipts
 from test_vault_remote_unlock import mobile
@@ -159,7 +160,7 @@ def test_without_a_routine_only_the_watched_conversation_and_never_a_subtask_or_
         part = running_task(user, watched=False, delegated_by=running_task(user)["id"], delegated_generation=1)
         refused(part, desk["id"], "Teilaufträgen", name="lumen_computer_status", id="")
         # A member's question in the owner's shared Bestand gets none of the owner's tools, as everywhere.
-        refused(running_task(user, initiator_id=other["id"]), desk["id"], "Mitglied", "nichts Persönliches")
+        refused(running_task(user, initiator_id=other["id"]), desk["id"], "betreuten Bestand", "nichts Persönliches")
         assert host.requests == []
 
 
@@ -482,10 +483,12 @@ def test_the_device_list_says_which_computer_is_there_and_may_be_used(rust_serve
     owner, user = account()
     made = {name: owner.post("/api/devices", json={"name": name, "capabilities": ["desktop", "system_read", "tasks"]}).json()
             for name in ("An", "Aus", "Weg")}
-    with pc(rust_server, made["An"]), pc(rust_server, made["Aus"], switched_on=False):
+    # Paired without the right to its system state: Lumen may use it all the same.
+    made["Knapp"] = owner.post("/api/devices", json={"name": "Knapp", "capabilities": ["tasks"]}).json()
+    with pc(rust_server, made["An"]), pc(rust_server, made["Aus"], switched_on=False), pc(rust_server, made["Knapp"]):
         rows = {row["name"]: row for row in tool_dispatch.invoke(running_task(user), "lumen_devices_list", {})}
     state = {name: (row["reachable"], row["lumen_may_use"]) for name, row in rows.items()}
-    assert state == {"An": (True, True), "Aus": (True, False), "Weg": (False, False)}
+    assert state == {"An": (True, True), "Aus": (True, False), "Weg": (False, False), "Knapp": (True, True)}
 
 
 # Her one yes per run.
@@ -525,6 +528,29 @@ def request_of(task):
 
 def decide(server, headers, task, request, allow, prefix="/api"):
     return server.post(f"{prefix}/tasks/{task['id']}/approvals/tool/{request}", headers=headers, json={"allow": allow})
+
+
+def test_the_question_for_her_computer_stands_again_after_a_wait_for_the_provider(rust_server):
+    owner, user, desk = person()
+    routine = routine_of(owner)
+    with pc(rust_server, desk) as host:
+        task = after_mail(user, routine)
+        refused(task, desk["id"], NEEDS_YES)
+        with connection() as db:  # the provider takes no request for now (`taskexec_later::postpone`)
+            db.execute("UPDATE tasks SET state='queued',generation=generation+1,lease_until=NULL WHERE id=%s", (task["id"],))
+            db.execute("INSERT INTO outbox(task_id) VALUES(%s)", (task["id"],))
+        request = request_of(task)["id"]
+        # Not offered and not taken while the run waits for the provider, and still open.
+        assert asking(rust_server, owner, task) == []
+        assert decide(rust_server, auth(owner), task, request, True).status_code == 409
+        assert request_of(task)["decision_state"] == "pending"
+        # Due again, the run waits for her without asking the model.
+        step("outbox")
+        native_worker.drain("default")
+        row, = asking(rust_server, owner, task)
+        reply = decide(rust_server, auth(owner), task, row["id"], True)
+        assert reply.status_code == 200 and reply.json() == {"state": "queued"}, reply.text
+        assert host.requests == []
 
 
 def test_one_yes_holds_for_the_whole_run_and_the_next_run_asks_again(rust_server):
@@ -806,21 +832,23 @@ def test_an_ended_wake_stays_while_its_run_waits_for_the_yes_or_still_works(rust
     assert swept()
 
 
-@pytest.mark.parametrize("banner", ["", "SSH-2.0"])
-def test_wake_in_an_infrastructure_conversation_counts_actual_content(rust_server, monkeypatch, banner):
-    from test_infrastructure import start
+@pytest.mark.parametrize("read_first", [False, True])
+def test_wake_in_an_infrastructure_conversation_counts_actual_content(rust_server, monkeypatch, read_first):
+    from test_infrastructure import a_system, order
 
-    owner, _, desk = person()
+    owner, user, desk = person()
     no_quiet(owner)
     seen = []
 
     def respond(task, context, check):
         if not task["routine_id"]:
+            if read_first:
+                receipt(task, "lumen_infrastructure_read")
             at = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
             seen.append(tool_dispatch.invoke(task, "lumen_wake",
                         {"action": "set", "titel": "Nachsehen", "auftrag": "Sieh nach dem Befehl.", "at": at})["id"])
         else:
-            if not banner:
+            if not read_first:
                 assert run(task, desk["id"])["exit_code"] == 0
                 receipt(task, "lumen_infrastructure_read")
             refused(task, desk["id"], NEEDS_YES)
@@ -828,8 +856,7 @@ def test_wake_in_an_infrastructure_conversation_counts_actual_content(rust_serve
         return "Fertig."
 
     monkeypatch.setattr(native_worker, "run", respond)
-    about = dict(kind="server", user="reader", software=banner)
-    turn = start(owner, "key", about=about).json()["id"]
+    turn = order(owner, "aufgabe-entwerfen", [a_system(user)], prompt="Gerät").json()["id"]
     execute(turn)
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (seen[0],))
@@ -839,4 +866,179 @@ def test_wake_in_an_infrastructure_conversation_counts_actual_content(rust_serve
     assert str(woken["conversation_id"]) == turn and not woken["watched"]
     with pc(rust_server, desk) as host:
         execute(woken["id"])
-        assert seen[1:] == ["wait"] and len(host.requests) == (0 if banner else 1)
+        assert seen[1:] == ["wait"] and len(host.requests) == (0 if read_first else 1)
+
+
+def listener(task, *calls):
+    """One listener of the run, as the engine reaches it: each call's answer before the listener holds it."""
+    return tool_dispatch._dispatch(task, "calls", data=[{"id": number, "name": name, "arguments": arguments}
+                                                        for number, (name, arguments) in enumerate(calls)])
+
+
+def restored(task, *calls):
+    """What a later listener of the run reads back for the references of these calls."""
+    return tool_dispatch._dispatch(task, "restore", data=list(calls))
+
+
+def settled(task, call, delivered):
+    tool_dispatch._dispatch(task, "settled", data={"calls": [call], "delivered": delivered})
+
+
+def test_a_later_listener_of_the_run_reads_a_held_result_back_from_its_receipt(rust_server):
+    owner, user, desk = person()
+    no_quiet(owner)
+    task = running_task(user, UUID(desk["id"]))
+    with pc(rust_server, desk):
+        first, second = listener(task, ("lumen_computer_run", {"computer": desk["id"], "command": "echo hallo"}),
+                                 ("lumen_computer_run", {"computer": desk["id"], "command": "echo zwei"}))
+        call = first["_delivery"][0]
+        read, = listener(task, ("lumen_conversation_read", {"view": "call", "id": call}))
+    other = second["_delivery"][0]
+    # The computer is off now: reading a receipt back asks nobody. The text is the same, to the byte.
+    for answer in (first, read):
+        held, computers = answer["_delivery"]
+        kept, = restored(task, held)
+        assert kept == {"call": held, "devices": computers, "text": answer["content"][0]["text"], "delivered": False}
+    # After a permission or a restart the run goes on in its next generation, and the marks go with the task.
+    settled(task, call, True)
+    settled(task, call, False)  # delivered once, it stays delivered
+    settled(task, other, False)
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s RETURNING *", (task["id"],)).fetchone()
+    kept = {row["call"]: row for row in restored(task, call, other, str(uuid4()))}
+    assert kept[call]["delivered"] is True and kept[call]["text"] == first["content"][0]["text"]
+    assert kept[other]["delivered"] is False and kept[other]["text"] is None  # refused once: it never leaves
+    assert len(kept) == 2
+    # A reference opens receipts of the same run and the same person only.
+    _, stranger, theirs = person()
+    assert restored(running_task(user, UUID(desk["id"])), call) == []
+    assert restored(running_task(stranger, UUID(theirs["id"])), call) == []
+    # A wake is another run with an engine session of its own: nothing of the earlier one is in its history.
+    woken = woken_by(task)
+    assert not woken["engine_session"] and restored(woken, call) == []
+    detail = rust_server.get(f"/api/tasks/{task['id']}", headers=auth(owner))
+    assert detail.status_code == 200 and "delivery" not in (detail.json().get("engine_trace") or {})
+
+
+def test_a_held_result_survives_the_wait_for_her_yes_and_lumens_own_words_are_never_held(rust_server):
+    owner, user, desk = person()
+    routine = routine_of(owner)
+    with pc(rust_server, desk) as host:
+        task = after_mail(user, routine)
+        looked, asked, waiting = listener(
+            task, ("lumen_computer_status", {"computer": desk["id"], "id": uuid4().hex}),
+            ("lumen_computer_run", {"computer": desk["id"], "command": "rm alte.log"}),
+            ("lumen_computer_run", {"computer": desk["id"], "command": "echo noch einer"}))
+        assert looked["_delivery"][1] == [desk["id"]]
+        # That her permission is missing, or that the run already waits, holds nothing of her computer.
+        assert "_delivery" not in asked and "Noch nicht ausgeführt" in asked["content"][0]["text"]
+        assert "_delivery" not in waiting and "Not executed" in waiting["content"][0]["text"]
+        parked(task)
+        row, = asking(rust_server, owner, task)
+        assert decide(rust_server, auth(owner), task, row["id"], True).status_code == 200
+        task = resumed(task)
+        kept, = restored(task, looked["_delivery"][0])
+        assert kept["text"] == looked["content"][0]["text"] and kept["delivered"] is False
+        assert [request["computer"]["op"] for request in host.requests] == ["status"]
+
+
+def test_the_model_reads_what_went_wrong_at_her_computer(rust_server):
+    _, user, desk = person()
+    task = running_task(user, UUID(desk["id"]))
+    ran = ("lumen_computer_run", {"computer": desk["id"], "command": "ls Steuer"})
+    absent, = listener(task, ran)  # an absent computer could never agree to being told that it is absent
+    assert "_delivery" not in absent and "nicht verfügbar" in absent["content"][0]["text"] and absent["isError"]
+
+    def answer(computer, request):
+        if request["op"] == "run":
+            return {"error": "Diesen Ordner gibt es hier nicht: Steuer 2025"}
+        return None  # it took the question and says nothing
+
+    with pc(rust_server, desk, answer=answer):
+        said, silent = listener(task, ran, ("lumen_computer_status", {"computer": desk["id"], "id": uuid4().hex}))
+    # The computer's own words keep waiting for its yes, and are read back from the receipt.
+    assert said["_delivery"][1] == [desk["id"]] and "Steuer 2025" in said["content"][0]["text"]
+    kept, = restored(task, said["_delivery"][0])
+    assert kept["text"] == said["content"][0]["text"]
+    assert "_delivery" not in silent and "Ausgang ist unklar" in silent["content"][0]["text"]
+    # Reading the receipts of Lumen's own words back asks no computer either.
+    again, = listener(task, ("lumen_conversation_read", {"view": "call", "id": silent_call(task)}))
+    assert "_delivery" not in again and "Ausgang ist unklar" in again["content"][0]["text"]
+
+
+def silent_call(task):
+    """The receipt of the status call that got no answer."""
+    return next(str(row["id"]) for row in receipts(task["id"]) if row["name"] == "lumen_computer_status")
+
+
+def test_only_a_computer_that_says_no_refuses_a_held_result(rust_server):
+    _, user, desk = person()
+    task = running_task(user, UUID(desk["id"]))
+    with pytest.raises(HTTPException) as silent:  # not connected: no answer, so no refusal to keep
+        tool_dispatch._dispatch(task, "confirm", data=[desk["id"]])
+    assert silent.value.status_code == 503
+    with pc(rust_server, desk, switched_on=False):
+        assert tool_dispatch._dispatch(task, "confirm", data=[desk["id"]]) is False
+
+
+def test_an_unpaired_computer_says_no_for_good(rust_server):
+    owner, user, desk = person()
+    other = device(owner, "Zweiter")
+    task = running_task(user)
+    assert owner.delete(f"/api/devices/{desk['id']}").status_code == 200
+    # Not an absent computer, which might still agree later: this one never does.
+    assert tool_dispatch._dispatch(task, "confirm", data=[desk["id"]]) is False
+    with pc(rust_server, other):
+        assert tool_dispatch._dispatch(task, "confirm", data=[desk["id"], other["id"]]) is False
+        assert tool_dispatch._dispatch(task, "confirm", data=[other["id"]]) is True
+
+
+def test_a_follow_up_in_the_same_code_session_reads_what_an_earlier_turn_got(project, rust_server):
+    owner = project["client"]
+    no_quiet(owner)
+    desk = device(owner)
+    entry = owner.post("/api/code-library", json={"kind": "code", "title": "Zweites"}).json()
+    elsewhere = "/api/code-library/" + entry["id"] + "/runtime"
+    assert owner.post(elsewhere + "/create", json={"entry_revision": 1}).status_code == 200
+
+    def follow_up(session="ses_turn", base=project["base"]):
+        """The next turn of a conversation, taken up by a worker and still at work."""
+        reply = owner.post(base + "/turns", json=dict(entry_revision=1, attachments=[], prompt="Weiter.",
+                                                      mode="build", session_id=session, idempotency_key=str(uuid4())))
+        assert reply.status_code == 200, reply.text
+        with connection() as db:
+            return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '10 minutes' "
+                              "WHERE id=%s RETURNING *", (reply.json()["id"],)).fetchone()
+
+    def ended(task):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='completed',result='Antwort',lease_until=NULL WHERE id=%s",
+                       (task["id"],))
+
+    def read(task, *calls):
+        return {row["call"]: row for row in restored(task, *calls)}
+
+    with pc(rust_server, desk):
+        first = follow_up()
+        answers = listener(first, *(("lumen_computer_run", {"computer": desk["id"], "command": "echo " + word})
+                                    for word in ("eins", "zwei", "drei")))
+    passed, waiting, denied = (answer["_delivery"][0] for answer in answers)
+    settled(first, passed, True)
+    ended(first)
+    second = follow_up()
+    kept = read(second, passed, waiting, denied)
+    assert kept[passed]["delivered"] is True and kept[passed]["text"] == answers[0]["content"][0]["text"]
+    # Never passed on: her computer is asked first, also by a later turn.
+    assert [kept[call]["delivered"] for call in (waiting, denied)] == [False, False] and kept[waiting]["text"]
+    settled(second, waiting, True)
+    settled(second, denied, False)
+    ended(second)
+    third = follow_up()
+    kept = read(third, passed, waiting, denied)
+    assert kept[waiting]["delivered"] is True and kept[denied]["text"] is None  # her no stays in the conversation
+    ended(third)
+    # Another conversation, the same session name in another project, a run of hers outside, another person.
+    _, stranger = account()
+    for task in (follow_up("ses_other"), follow_up(base=elsewhere), running_task(project["user"]),
+                 running_task(stranger)):
+        assert restored(task, passed, waiting) == []

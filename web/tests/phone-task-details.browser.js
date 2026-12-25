@@ -88,7 +88,7 @@ async page => {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(300);
   const decision = conversation.getByRole('heading', {name: 'Befehl auf deinem Rechner erlauben?'});
-  assert((await box(decision)).bottom <= (await box(conversation.locator('.conversation-current-turn .conversation-message--user'))).top, 'A waiting decision stands above the long message');
+  assert((await box(decision)).top >= (await box(conversation.locator('.conversation-current-turn .conversation-message--user'))).bottom, 'A waiting decision stands below the long message it answers');
   assert((await box(decision)).top < 844 && (await box(decision)).top >= 0, 'The waiting decision is not in view');
   await shot('gespraech-wartend');
   assert(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) === 0, 'Sideways scrolling at 390 px');

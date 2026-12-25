@@ -953,7 +953,8 @@ def killed_during(request, monkeypatch, tmp_path, name, arguments, stuck):
         worker.kill()
         worker.wait(timeout=5)
         with connection() as db:
-            db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE wait_event='PgSleep'")
+            db.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                       "WHERE datname=current_database() AND wait_event='PgSleep'")
             db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (identity,))
         worker = start()
         wait_for(lambda: settle(identity)["state"] in ("completed", "failed", "interrupted"))
@@ -1360,10 +1361,10 @@ def test_a_write_the_session_lost_is_named_and_not_made_again(monkeypatch, tmp_p
     assert tool_dispatch._dispatch(task, "resume", messages=session()) == []
     assert trace(identity)["resume"]["carried"] == [str(created["id"]), str(sent["id"])]
     told = tool_dispatch._dispatch(task, "unshown", messages=session())
-    assert f"(receipt {created['id']}): carried out." in told, told
+    assert f"lumen_notes_create (receipt {created['id']}): carried out." in told, told
     assert "Synthetic lost note" not in told and seen["note"]["id"] not in told
-    assert f"(receipt {sent['id']}): carried out." in told, told
-    assert "Written" not in told and seen["alias"] not in told and "lumen_notes_create" not in told and "lumen_notes_search" not in told
+    assert f"a tool of a connected service (receipt {sent['id']}): carried out." in told, told
+    assert "Written" not in told and seen["alias"] not in told and "write_state" not in told and "lumen_notes_search" not in told
     # Both are refused when asked for again; another request goes out.
     queued(identity)
     keep(folder(tmp_path, user, identity))
@@ -1436,9 +1437,40 @@ def test_a_lost_write_with_an_unclear_outcome_is_named_as_unclear(isolated_datab
         db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state) VALUES(%s,%s,%s,%s,'lumen_notes_create',%s,'started')",
                    (identity, task["id"], task["data_owner"], user["id"], Jsonb({"title": "Synthetic doubt"})))
     told = tool_dispatch._dispatch(task, "unshown", messages=session())
-    assert f"(receipt {identity}): outcome unclear" in told and "Synthetic doubt" not in told and "lumen_notes_create" not in told, told
+    assert f"lumen_notes_create (receipt {identity}): outcome unclear" in told and "Synthetic doubt" not in told, told
     assert "call no tool" in told and "): carried out." not in told
     assert trace(task["id"])["resume"]["carried"] == [str(identity)]
+
+
+def test_a_call_she_declined_or_has_not_allowed_is_not_named_as_carried_out(isolated_database, rust_server):
+    """The receipt of a call that asked her is closed; what became of it says the server's rows of today."""
+    import tool_dispatch
+
+    client, user = account()
+    task = native_worker.running_task(user, generation=2)
+    ids = {case: str(uuid4()) for case in ("declined", "waits", "allowed", "done")}
+    with connection(user["id"]) as db:
+        for case, decision in [("declined", "declined"), ("waits", "pending"), ("allowed", "queued"), ("done", None)]:
+            db.execute(
+                "INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,result,state,finished,"
+                "confirmation,decision_state,decision_generation,decision_expires) "
+                "VALUES(%s,%s,%s,%s,'lumen_chat_write',%s,'{}','completed',now(),%s,%s,%s,now()+%s::interval)",
+                (ids[case], task["id"], task["data_owner"], user["id"], Jsonb({"text": "Synthetic " + case}),
+                 Jsonb({}) if decision else None, decision, 1 if decision else None, "1 hour" if decision else None))
+    told = tool_dispatch._dispatch(task, "unshown", messages=session())
+    assert f"lumen_chat_write (receipt {ids['declined']}): nothing of it stands: declined" in told, told
+    assert f"lumen_chat_write (receipt {ids['waits']}): not carried out: it still waits for her yes." in told, told
+    # Her yes alone: the call that asked her sent nothing.
+    assert f"lumen_chat_write (receipt {ids['allowed']}): not carried out yet: she has allowed it" in told, told
+    assert f"lumen_chat_write (receipt {ids['done']}): carried out. Do not repeat it." in told, told
+    assert "Synthetic" not in told
+    # Only what was carried out is refused when asked for again.
+    assert trace(task["id"])["resume"]["carried"] == [ids["done"]]
+    # A step the session kept without its result is closed with the same truth.
+    (part,) = tool_dispatch._dispatch(task, "resume", messages=session(
+        step("lumen_lumen_chat_write", "running", text="Synthetic declined")))
+    assert part["state"]["status"] == "error" and "nothing of it stands: declined" in part["state"]["error"], part
+    assert trace(task["id"])["resume"]["carried"] == [ids["done"]]
 
 
 def test_a_lost_command_on_lumens_computer_is_not_made_again(isolated_database, rust_server):

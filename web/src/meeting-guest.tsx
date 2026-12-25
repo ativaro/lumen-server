@@ -1,12 +1,13 @@
 // What a guest link opens (/gast#key): no account and no sign-in, this one meeting and nothing else of Lumen.
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { api } from "./api";
 import { GuestChat } from "./chat-guests";
 import { locale, tr } from "./i18n";
 import { Loading } from "./loading";
+import { later } from "./ui";
 import "./meeting.css";
 
-const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
+const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 
 export function Guest() {
   const key = location.hash.slice(1);

@@ -1,6 +1,7 @@
 // Create through the target app and keep the reference to the source message.
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api } from "./api";
+import { isDesktopPresentation } from "./app-routes";
 import { calendarInput } from "./calendar-layout";
 import type { CalendarInfo } from "./calendar-sharing";
 import { calendarEventBody } from "./calendar-write";
@@ -34,6 +35,8 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
   const [accounts, setAccounts] = useState<InboxAccount[] | null>(null), [account, setAccount] = useState("");
   const [systems, setSystems] = useState<ManagedSystem[] | null>(null), [system, setSystem] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  // A window of Lumen Desktop shows Chat only, and the vault is a page of its own: there the message opens in the browser.
+  const outside = choice === "vault" && isDesktopPresentation();
   // The same dialog creates one thing: trying again after a failure repeats it instead of adding another.
   const operation = useRef(crypto.randomUUID());
   // A tile and an entry in Geräte & Verträge have no such repeat: what already exists is only recorded again.
@@ -45,11 +48,19 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
     // The group's project counts only for who may write into it.
     if (project?.id) void api<{ project: Project }>("/project-collections/" + project.id)
       .then(found => { if (found.project.role !== "reader" && !found.project.archived) setOwner(found.project); }, () => undefined);
-    void api<CalendarInfo[]>("/calendar/local").then(rows => {
+  }, [project?.id]);
+
+  // Asked for only when she picks an appointment: a device without the right hears of it then, not on opening.
+  useEffect(() => {
+    if (choice !== "event" || calendars) return;
+    const controller = new AbortController();
+    void api<CalendarInfo[]>("/calendar/local", undefined, undefined, controller.signal).then(rows => {
+      if (controller.signal.aborted) return;
       const mine = rows.filter(row => !row.archived && (row.role === "owner" || row.role === "editor"));
       setCalendars(mine); setCalendar(mine[0]?.id ?? "");
-    }, e => setError((e as Error).message));
-  }, [project?.id]);
+    }, e => { if (!controller.signal.aborted) setError((e as Error).message); });
+    return () => controller.abort();
+  }, [choice, calendars]);
 
   useEffect(() => {
     if (choice !== "mail_draft" || accounts) return;
@@ -145,6 +156,7 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
   const hint = choice === "task" ? owner ? say("Entsteht in Projekte, {0}. Mitglieder des Projekts sehen sie.", owner.title) : tr("Entsteht als deine Aufgabe in Inbox. Nur du siehst sie.")
     : choice === "note" ? tr("Entsteht in deinen Notes. Nur du siehst sie.")
     : choice === "memory" ? tr("Entsteht in deinem Gedächtnis. Lumen nutzt sie erst, wenn du sie dort freigibst.")
+    : outside ? tr("Den Tresor zeigt dieses Fenster nicht. Wähle im Browser bei der Nachricht noch einmal „Daraus anlegen“.")
     : choice === "vault" ? tr("Im persönlichen Tresor kannst du die Notiz vor dem Speichern bearbeiten.")
     : choice === "incident" ? tr(systems?.length === 0 ? "Du verwaltest kein System." : "Die Nachricht wird als Systemalarm gemeldet. Ein offener Störfall wird fortgeschrieben.")
     : choice === "contact" ? tr("Die Nachricht wird als Notiz im eigenen Adressbuch gespeichert.")
@@ -157,7 +169,9 @@ export function MakeDialog({ path, chat, message, text, links, project, close, d
     : say("Entsteht im Kalender „{0}“. Wer den Kalender sieht, sieht den Termin.", calendars?.find(row => row.id === calendar)?.title ?? "");
 
   return <Modal title={tr("Daraus anlegen")} close={close}
-    action={<button className="primary" form="ch-make" disabled={busy || choice === "event" && !calendar || choice === "mail_draft" && !account || choice === "incident" && !system}>{tr(choice === "vault" ? "Im Tresor öffnen" : choice === "incident" ? "Melden" : "Anlegen")}</button>}>
+    action={outside ? <a className="primary" href={`/?app=chat&chat=${chat}&message=${message}`} target="_blank" rel="noopener noreferrer"
+      onClick={() => setTimeout(close)}>{tr("Im Browser öffnen")}</a>
+      : <button className="primary" form="ch-make" disabled={busy || choice === "event" && !calendar || choice === "mail_draft" && !account || choice === "incident" && !system}>{tr(choice === "vault" ? "Im Tresor öffnen" : choice === "incident" ? "Melden" : "Anlegen")}</button>}>
     <form id="ch-make" onSubmit={make}>
       <label className="ch-field">{tr("Was")}<select value={choice} disabled={busy} onChange={event => { setChoice(event.target.value as Choice); setError(""); }}>
         <option value="task">{tr("Aufgabe")}</option>

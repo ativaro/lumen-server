@@ -42,18 +42,22 @@ INSERTS = {
 # it keeps the default of `asked` (below).
 STARTS = {
     # task_create.rs: a message (submit, also the reply to a notice), a repeat, an Inbox handoff and chat, a Code
-    # turn and Code authoring: the person starts and sees them (6); `mark` writes `asked` from it (1). A routine and the
-    # audio tool's child task and a subtask a run hands work to are the server's own (3): not asked, never watched.
+    # turn and Code authoring: the person starts and sees them (6); `mark` writes `asked` from it (1). A routine, the audio
+    # tool's child task and a subtask a run hands work to are the server's own (3): not asked, never watched. A question
+    # about the systems is a message like any other.
     "task_create.rs": (7, 3),
+    # What the Infrastructure app begins says who began it: her own button is hers like her typed question; the window of
+    # a Dauerfreigabe and a member's button are not (`infrastructure.rs`), nor is the run for a threshold or an event, or
+    # the report of a Störfall.
+    "infrastructure.rs": (1, 2),
+    "infrastructure_metrics.rs": (0, 1),
+    "infrastructure_incidents.rs": (0, 1),
     "translate.rs": (1, 0),               # the translation she asks for
     "code_block_runs.rs": (3, 0),         # the draft of an automation she describes
     "code_flow.rs": (0, 1),               # the step of an automation that asks the model (`block:`): its trigger starts it
     "inbox_calendar.rs": (1, 1),          # the analysis she asks for / the check of mail that arrived
     "routine_jobs.rs": (0, 1),            # a routine's clock, an event, a webhook
     "wake.rs": (0, 1),                    # a wake of Lumen's own
-    "infrastructure.rs": (1, 2),          # the question she types in the app / a button of the app, the schedule and the window of a Dauerfreigabe
-    "infrastructure_metrics.rs": (0, 1),  # a threshold breach and an event a system sends: both here, nobody watches
-    "infrastructure_incidents.rs": (0, 1),  # the report of a closed Störfall
     "task_rerun.rs": (1, 1),              # „Wiederholen“: the same kind of start as the original
     "project_question.rs": (1, 0),        # a question in a project conversation
     "chat.rs": (1, 0),                    # „@Lumen“ in a chat and „Nur ich“: the question she writes, browser only (`chat::begin`)
@@ -67,7 +71,7 @@ BY_DEFAULT = {"compose_pdf.rs", "photo_submit.rs"}
 def counted(pattern, suffix="*.rs", root=RUST):
     found = {}
     for path in sorted(root.rglob(suffix)):
-        text = path.read_text().split("#[cfg(test)]\nmod tests")[0]
+        text = path.read_text().split("#[cfg(test)]\nmod tests {")[0]  # `mod tests;` can stand above the code
         n = len(re.findall(pattern, text))
         if n:
             found[path.name] = n
@@ -130,14 +134,24 @@ def test_the_desktop_application_is_watched_only_over_its_own_key_and_only_at_th
     # ...and the routes that confirm, release or send for her through a device or an app session of her desktop ask
     # for it first (`task_approvals::needs_key`): the two decisions of the bridge, the proposals of the Code app, the
     # release of a mail draft, the approval of a calendar change, the yes in a chat window to a chat message Lumen
-    # wants to send (`tool_approval`) and the yes or the way back of a held change (`acts::begin_steps`, for the chat window
-    # of a device with `tasks`). A new such route is a new line here.
+    # wants to send (`tool_approval`), the yes or the way back of a held change (`acts::begin`), her service connections and
+    # her yes to a call (`service_access::begin`): the chat
+    # window holds what its device holds and reaches these too. Proton in Inbox asks the same way: before a pair is reserved or checked (`pool.rs`), its
+    # sign-in page opens (`portal.rs`), its mail or calendar is connected (`inbox_bridge.rs`), its contacts are linked
+    # (`contacts.rs`) or the managed account is removed (`inbox_accounts.rs`). A new such route is a new line here.
+    # What lets another person in or counts for her runs asks for it too: confirming a memory (`memory_preferences.rs`,
+    # `document_write.rs`), adding to a project (`project_members.rs`), sharing a calendar or a shared vault
+    # (`calendar_shared.rs`, `vault_shared.rs`), adding to a group chat or letting someone manage it (`chat.rs`).
+    # So does her answer to what a connected service asks back (`service_questions.rs`).
     assert code(r"\bneeds_key\(") == {"task_approvals.rs": 2, "tool_approval.rs": 1, "acts.rs": 1,
-                                       "inbox_send.rs": 1, "calendar_proposals.rs": 1}
+                                       "inbox_send.rs": 1, "calendar_proposals.rs": 1, "pool.rs": 1, "portal.rs": 1,
+                                       "contacts.rs": 1, "inbox_accounts.rs": 1, "inbox_bridge.rs": 3,
+                                       "service_access.rs": 1, "memory_preferences.rs": 1, "document_write.rs": 1,
+                                       "project_members.rs": 1, "calendar_shared.rs": 2, "vault_shared.rs": 1,
+                                       "chat.rs": 2, "service_questions.rs": 1}
     assert code(r"lumen\.seat\b") == {"access.rs": 4, "task_create.rs": 3}
-    # The held case of the chat window (`Scope::Held`) is a transitional special case of its session class; this is all of it
-    # (`access.rs`, the steps of `acts.rs`, the house of `acts_house.rs`), so that it can be taken out without a rest.
-    assert code(r"Scope::Held\(") == {"access.rs": 2, "acts.rs": 2, "acts_house.rs": 1}
+    # The chat window has no scope of its own: it holds what its device holds, as a phone does.
+    assert code(r"Scope::Held\b") == {}
     assert counted(r"\bcreate_by_program\(") == {"paired_tasks.rs": 1, "task_create.rs": 1}, "the MCP transport takes the device token alone"
 
 
@@ -266,7 +280,7 @@ def test_a_repeat_is_the_same_kind_of_start_as_its_original(isolated_database, r
     # An event of a system carries its text in the order: repeated, it is still Lumen's own run.
     event = native_worker.running_task(user, watched=False, asked=False, idempotency_key=f"infrastructure-event:{uuid4()}:x")
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (event["id"], user["id"]))
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id) VALUES(%s,%s)", (event["id"], user["id"]))
     again = rerun(finished(event["id"]))
     assert again["watched"] is False and again["initiator_id"] is None and again["asked"] is False
     # What the person typed herself, repeated by her, is still hers.
@@ -282,32 +296,33 @@ def test_a_repeat_is_the_same_kind_of_start_as_its_original(isolated_database, r
     assert again["asked"] is True and again["watched"] is False and again["initiator_id"] is None
 
 
-def test_a_button_of_the_infrastructure_app_is_a_run_nobody_watches_and_only_the_typed_question_is(peer, isolated_database, rust_server):
-    from test_infrastructure import connect, enter, start
+def test_a_button_of_the_infrastructure_app_is_watched_like_the_typed_question(peer, isolated_database, rust_server):
+    from test_infrastructure import connect, enter, examine, follow_up
 
     owner, user = account()
     assert enter(owner, connect(owner, peer["origin"])).status_code == 200
-    button = start(owner, "check")
+    button = examine(owner)
     assert button.status_code == 200, button.text
     row = task(button.json()["id"])
-    assert row["watched"] is False and row["initiator_id"] is None and row["asked"] is False
-    typed = start(owner, "ask", prompt="Wie geht es dem System?")
+    assert row["watched"] is True and row["initiator_id"] == user["id"] and row["asked"] is True
+    typed = follow_up(owner, "Wie geht es dem System?")
     assert typed.status_code == 200, typed.text
     row = task(typed.json()["id"])
     assert row["watched"] is True and row["initiator_id"] == user["id"] and row["asked"] is True
 
 
 def test_a_member_continues_only_a_conversation_of_her_own(peer, isolated_database, rust_server):
-    from test_infrastructure import connect, enter, start
+    from test_infrastructure import connect, enter, examine
 
-    owner, user = account()
+    owner, _ = account()
     member, who = account()
     assert enter(owner, connect(owner, peer["origin"])).status_code == 200
     assert owner.post("/api/infrastructure/shares", json=dict(email=who["email"], role="change")).status_code == 200
-    mine = start(owner, "ask", prompt="Wie geht es dem System?").json()
+    mine = examine(owner).json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (mine["id"],))
     # The owner's earlier turns are not hers to read: she does not continue them.
-    follow = member.post(f"/api/infrastructure/tasks?owner={user['id']}", json=dict(
-        kind="ask", prompt="Und weiter?", parent_id=mine["id"], idempotency_key=str(uuid4())))
+    follow = member.post("/api/tasks", json=dict(prompt="Und weiter?", parent_id=mine["id"], idempotency_key=str(uuid4())))
     assert follow.status_code == 404, follow.text
     with connection() as db:
         assert db.execute("SELECT count(*) n FROM tasks WHERE parent_id=%s", (mine["id"],)).fetchone()["n"] == 0
@@ -340,4 +355,4 @@ def test_a_project_conversation_reads_only_its_project_and_a_member_none_of_the_
     owner.post("/api/infrastructure/shares", json=dict(email=who["email"], role="change")).raise_for_status()
     member = infrastructure_task(user, initiator_id=who["id"])
     status, text = refused(member, "lumen_project_read", {"project_id": project["id"]})
-    assert status == 403 and "Mitglied" in text
+    assert status == 403 and "betreuten Bestand" in text

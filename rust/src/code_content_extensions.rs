@@ -120,6 +120,8 @@ pub(crate) async fn inventory(
             "approval_required"
         } else if value["oauth"] == true && value["oauth_ready"] != true {
             "auth_required"
+        } else if value["allow_tools"] != true {
+            "not_granted"
         } else {
             "configured"
         };

@@ -20,14 +20,16 @@ carries the label of another revision. For images that may be published:
            (the revision of the release and `latest`: the source offer names the image without a tag); pushing it is a
            separate step
 
-The database image is not built here. DB names the unchanged upstream image; the package names its copy in the registry
-of the other images, so that an installation downloads from that one registry only. Before the first release that copy
-has to be made once, by hand (not done by this tool):
+The database image and the one of the meeting service (LiveKit) are not built here. DB and deploy/container/compose.yaml
+name the unchanged upstream images; an installation loads their copies in the registry of the other images, so that it
+downloads from that one registry only. Before the first release with such an image its copy has to be made once, by hand
+(not done by this tool):
   docker buildx imagetools create --tag REGISTRY/postgres:18.7-bookworm postgres:18.7-bookworm@sha256:<digest of DB>
   docker buildx imagetools inspect REGISTRY/postgres:18.7-bookworm    # must show exactly the digest of DB
-then set the package to public like the other images. Not `docker pull` and `docker push`: that writes a new manifest with
-another digest (seen in the installation check). The package refers to the copy by that digest: a copy with a
-different digest makes every installation fail with "manifest unknown".
+and the same for livekit/livekit-server with the tag and digest in compose.yaml (REGISTRY/livekit-server:TAG), then set
+the packages to public like the other images and give both to `sources`. Not `docker pull` and `docker push`: that writes
+a new manifest with another digest (seen in the installation check). The copies are named by that digest: a copy with a
+different digest makes every installation fail with "manifest unknown" (the meeting one: Lumen runs without meetings).
 """
 
 import argparse
@@ -84,11 +86,15 @@ ENVELOPE = {"index.json", "manifest.json", "repositories", "oci-layout"}  # of `
 IMAGE = r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[a-f0-9]{64}"
 
 
+BRIDGE_ROLES = {"proton_mail", "proton_dav"}
+
+
 def validate(images, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("A fixed source revision is required")
     # The update service is one of them: it replaces itself with the one the signed release names.
-    if set(images) != {"api", "web", "db", "rest", "code_runtime", "updater"} or any(
+    core = {"api", "web", "db", "rest", "code_runtime", "updater"}
+    if set(images) not in (core, core | BRIDGE_ROLES) or any(
         not re.fullmatch(IMAGE, v) for v in images.values()
     ):
         raise ValueError("All images must use immutable SHA-256 digests")
@@ -573,6 +579,10 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
     }
     files["README.md"] = files["README.md"].replace(b"../../docs/", b"docs/")
     files["docs/server-updates.md"] = (root / "docs/server-updates.md").read_bytes()
+    if BRIDGE_ROLES <= images.keys():
+        if not release:
+            raise ValueError("Managed bridges require a signed release")
+        files["docs/inbox-bridges.md"] = (root / "docs/inbox-bridges.md").read_bytes()
     for folder in ("updater", "updater-tools"):
         for path in (root / "licenses" / folder).rglob("*"):
             if path.is_file():
@@ -607,7 +617,7 @@ def pack(destination, images, revision, release=None, root=ROOT, update_source=N
     return dict(archive=str(archive), sha256=checksum, revision=revision, files=len(files))
 
 
-def sign(images, revision, *, version, sequence, schema, expires, notes, signing_key):
+def sign(images, revision, *, version, sequence, schema, expires, notes, signing_key, bridges=None):
     """Sign an image cohort; uploading to the private package registry is separate."""
     validate(images, revision)
     if not (0 < sequence < 2**63 and 0 < schema < 2**32 and expires > datetime.now(timezone.utc).timestamp()):
@@ -621,7 +631,20 @@ def sign(images, revision, *, version, sequence, schema, expires, notes, signing
     public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], stderr=subprocess.DEVNULL)
     if len(public) != 44 or public[:12] != bytes.fromhex("302a300506032b6570032100"):
         raise ValueError("An Ed25519 key is required")
-    payload = json.dumps(dict(format=2, sequence=sequence, version=version, revision=revision, schema=schema, expires=expires, notes=notes, images=images), sort_keys=True).encode()
+    record = dict(format=2, sequence=sequence, version=version, revision=revision, schema=schema,
+                  expires=expires, notes=notes, images=images)
+    if bridges is not None or BRIDGE_ROLES <= images.keys():
+        if (not isinstance(bridges, dict) or set(bridges) != BRIDGE_ROLES or not BRIDGE_ROLES <= images.keys()
+                or images["proton_mail"] == images["proton_dav"]):
+            raise ValueError("Both bridge images and their contracts are required")
+        for item in bridges.values():
+            if not (isinstance(item, dict) and set(item) == {"protocol", "storage", "version"}
+                    and type(item["protocol"]) is int and item["protocol"] == 1
+                    and type(item["storage"]) is int and 0 < item["storage"] < 2**32
+                    and isinstance(item["version"], str) and re.fullmatch(r"[a-zA-Z0-9._+-]{1,64}", item["version"])):
+                raise ValueError("Invalid bridge contract")
+        record["bridges"] = bridges
+    payload = json.dumps(record, sort_keys=True).encode()
     with tempfile.TemporaryDirectory(prefix="lumen-channel-") as folder:
         path = Path(folder) / "payload"
         path.write_bytes(payload)
@@ -645,6 +668,7 @@ def main(arguments=None):
     p.add_argument("--schema", type=int)
     p.add_argument("--expires", type=int, help="UTC Unix time")
     p.add_argument("--notes-file", type=Path)
+    p.add_argument("--bridges-file", type=Path, help="Managed mail and DAV images and compatibility contracts")
     p.add_argument("--signing-key", type=Path)
     p.add_argument("--channel", help="address of release.json; with --public-key the package brings its update source")
     p.add_argument("--public-key", type=Path)
@@ -652,6 +676,16 @@ def main(arguments=None):
     revision = clean_revision()
     images = dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, rest=a.rest_image,
                   updater=a.updater_image, db=db_image(a.api_image.rsplit("/", 1)[0]))
+    bridges = None
+    if a.bridges_file:
+        bridges = json.loads(a.bridges_file.read_text())
+        if not (a.signing_key and isinstance(bridges, dict) and set(bridges) == BRIDGE_ROLES):
+            p.error("Managed bridges require a signed pair")
+        for role in BRIDGE_ROLES:
+            component = bridges[role]
+            if not isinstance(component, dict) or not isinstance(component.get("image"), str):
+                p.error("Expected an immutable bridge image")
+            images[role] = component.pop("image")
     signed = [a.version, a.sequence, a.schema, a.expires, a.notes_file, a.signing_key]
     if any(value is not None for value in signed) and not all(value is not None for value in signed):
         p.error("Signing requires version, sequence, schema, expires, notes-file and signing-key")
@@ -661,7 +695,7 @@ def main(arguments=None):
     check_revision(revision, dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, updater=a.updater_image))
     release = None
     if a.signing_key:
-        release = sign(images, revision, version=a.version, sequence=a.sequence, schema=a.schema, expires=a.expires, notes=a.notes_file.read_text(), signing_key=a.signing_key)
+        release = sign(images, revision, version=a.version, sequence=a.sequence, schema=a.schema, expires=a.expires, notes=a.notes_file.read_text(), signing_key=a.signing_key, bridges=bridges)
     with tempfile.TemporaryDirectory(prefix="lumen-package-") as folder:
         # The same tree as in `build`, notice with its revision included.
         export, _ = export_source(folder, revision)

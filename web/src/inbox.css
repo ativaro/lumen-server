@@ -46,7 +46,7 @@
 .li-avatar{display:grid;place-items:center;flex-shrink:0;width:34px;height:34px;border-radius:50%;background:var(--soft);font-size:12px;color:var(--muted)}
 .li-preferences{container-type:inline-size;min-width:0}.li-settings{margin:0}.li-settings>fieldset{border:0;padding:0;margin:0;min-width:0}.li-settings>fieldset>p{margin:16px 0}.li-preference-tabs{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:24px;margin-bottom:24px;border-bottom:1px solid var(--line)}.li-preference-tabs button{background:transparent;border:0;justify-content:flex-start;text-align:left}.li-preference-tabs button[aria-pressed=true]{background:var(--soft)}
 .li-preference-heading{margin-bottom:24px}.li-preference-heading h3{margin:0 0 8px}.li-preference-heading p{color:var(--muted);margin:0}.li-preference-row{display:flex!important;flex-direction:row!important;align-items:center;justify-content:space-between;gap:24px!important;padding:20px 0!important;margin:0!important;border-bottom:1px solid var(--line)}.li-preference-row>span{display:grid;gap:6px;max-width:76ch}.li-preference-row strong{font-size:14px;font-weight:500}.li-preference-row small,.li-preference-fields small{color:var(--muted);font-size:12px;line-height:1.6}.li-preference-row>input{flex:0 0 auto;width:20px!important;height:20px;accent-color:var(--accent)}
-.li-preference-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:24px}.li-preference-fields label{min-width:0;margin:0}.li-preference-fields input,.li-preference-fields select{width:100%;min-width:0}.li-preference-template{padding:16px 0 24px;border-bottom:1px solid var(--line);margin-bottom:24px}.li-preference-template>button{margin-top:12px}.li-preference-save{position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;margin-top:32px;padding:16px 0;background:var(--window);border-top:1px solid var(--line)}.li-preference-save>div:first-child{font-size:12px;color:var(--muted)}.li-preference-save summary{cursor:pointer;min-height:32px;padding-top:8px}.li-preference-save ul{margin:8px 0;padding-left:20px}
+.li-preference-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:24px;margin-top:24px}.li-preference-fields label{min-width:0;margin:0}.li-preference-fields input,.li-preference-fields select{width:100%;min-width:0}.li-preference-template{padding:16px 0 24px;border-bottom:1px solid var(--line);margin-bottom:24px}.li-preference-template>button{margin-top:12px}.li-preference-save{position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:16px;margin-top:32px;padding:16px 0;background:var(--window);border-top:1px solid var(--line)}.li-preference-save>div:first-child{font-size:12px;color:var(--muted)}.li-preference-save summary{cursor:pointer;min-height:32px;padding-top:8px}.li-preference-save ul{margin:8px 0;padding-left:20px}
 @container(max-width:600px){.li-preference-fields{grid-template-columns:minmax(0,1fr)}.li-preference-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}.li-preference-tabs button{font-size:12px!important;white-space:normal}.li-preference-row{gap:16px!important}.li-preference-save>.inline-actions{width:100%;justify-content:flex-end}}
 
 .inbox-app{border:1px solid var(--line);border-radius:var(--radius);overflow:clip;background:var(--window)}
@@ -116,6 +116,7 @@
 /* Progressive disclosure keeps connection setup focused on address and sign-in. */
 .li-connect{max-width:560px}.li-connect-details{margin:24px 0;border-top:1px solid var(--line);padding-top:16px}.li-connect-details>summary{cursor:pointer;min-height:38px;align-content:center;color:var(--muted);margin-bottom:12px}.li-connect-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .li-connect fieldset{border:0;margin:0;padding:0;min-width:0}
+.li-connect-calendar p{margin:12px 0;overflow-wrap:anywhere}
 .inbox-app .li-connect-panel{padding:24px}.li-connect-panel code{overflow-wrap:anywhere}.li-connect-panel button{max-width:100%;white-space:normal}
 
 /* Content and its conversation share one view; the message list stays one click away. */
@@ -200,7 +201,7 @@
 .li-compose-result{padding:32px 20px}.li-compose-result button{margin:8px 8px 0 0}.li-compose-result p{overflow-wrap:anywhere}
 .li-original:not([open])>summary{padding-bottom:12px;border-bottom:1px solid var(--line)}
 
-@media(max-width:600px){.li-compose-head{flex-wrap:wrap;gap:8px}.li-compose-saved{order:3;flex-basis:100%}.li-compose-inline .li-compose-head{padding:12px}.li-compose-inline .li-compose-fields{padding:0 12px}.li-compose-inline .li-mail-rich{padding:20px 12px}.li-compose-inline .li-compose-footer{padding:12px}.li-compose-footer>span{flex-basis:calc(100% - 44px);order:2}.li-compose-footer>button{margin-left:auto}.inbox-app .li-compose-fields input,.inbox-app .li-compose-fields select{font-size:16px}.li-compose-fields :is(label,.li-compose-address){gap:8px!important}.li-compose-fields :is(label,.li-compose-address)>span{flex-basis:28px}.li-compose-fields .li-compose-subject>span{flex-basis:46px}.li-compose-to{gap:0}.li-compose-to>button{padding:4px;min-width:32px}.li-compose-focus>.li-pagehead{gap:12px}.li-compose-focus>.li-pagehead h2{font-size:22px}.li-compose-menu{right:-4px}.li-compose-send>button{padding:10px 12px!important}}
+@media(max-width:600px){.li-compose-head{flex-wrap:wrap;gap:8px}.li-compose-saved{order:3;flex-basis:100%}.li-compose-inline .li-compose-head{padding:12px}.li-compose-inline .li-compose-fields{padding:0 12px}.li-compose-inline .li-mail-rich{padding:20px 12px}.li-compose-inline .li-compose-footer{padding:12px}.li-compose-footer>span{flex-basis:calc(100% - 44px);order:2}.li-compose-footer>button{margin-left:auto}.inbox-app .li-compose-fields input,.inbox-app .li-compose-fields select{font-size:16px}.li-compose-fields :is(label,.li-compose-address){gap:8px!important}.li-compose-fields :is(label,.li-compose-address)>span{flex-basis:28px}.li-compose-fields .li-compose-subject>span{flex-basis:46px}.li-compose-to{gap:0}.li-compose-to>button{padding:4px;min-width:32px}.li-compose-focus>.li-pagehead{gap:12px}.li-compose-focus>.li-pagehead h2{font-size:22px}.li-compose-menu{right:-4px}.li-compose-send>button{padding:10px 12px!important}.li-compose-focus>.li-pagehead{position:relative}.li-compose-focus>.li-pagehead .li-compose-send{position:static}.li-compose-focus>.li-pagehead .li-compose-menu{left:0;right:0;width:auto;max-width:none}}
 
 .li-compose-top-actions{display:flex;align-items:center;gap:12px}.li-compose-top-actions>button{border:0;background:transparent;padding:8px}.li-compose-focus>.li-pagehead{align-items:center;border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:0}.li-compose-focus>.li-pagehead h2{margin-bottom:8px}
 .li-recipient-field{position:relative;flex:1;min-width:0}.li-recipient-field>input{width:100%}
@@ -314,7 +315,7 @@
 .inbox-app .li-oauth-review{display:grid;gap:12px;max-width:72ch}
 .inbox-app .li-oauth-review :is(h4,p){margin:0;overflow-wrap:anywhere}
 
-/* Inbox nach dem freigegebenen Entwurf vom 21.11.2026: Bereiche im Kopf, Ordner links, Liste und Mail nebeneinander. */
+/* Inbox after the approved draft of 21.11.2026: areas in the header, folders on the left, list and mail side by side. */
 .li-header>.li-area-links{display:flex;gap:2px;padding:2px;margin-inline:8px auto;border:1px solid var(--line);border-radius:calc(var(--radius)*.7)}
 .li-area-links button{border:0;background:transparent;min-height:32px;padding:4px 12px;font-size:14px;white-space:nowrap}
 .li-setup,.li-list-more,.li-mail-search,.li-message-actions details{position:relative}
@@ -339,7 +340,9 @@
 .li-mail-search{margin-bottom:8px}
 .inbox-app .li-mail-search form{flex-wrap:nowrap}
 .li-search-filters .li-filter-fields{position:absolute;z-index:3;inset-inline:0;top:calc(100% + 4px);grid-template-columns:minmax(0,1fr);padding:16px;background:var(--window);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 32px #0004}
-.li-list-head{display:flex;align-items:center;gap:8px;min-height:40px;margin-bottom:4px;padding-left:8px}
+.li-list-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-height:40px;margin-bottom:4px;padding-left:8px}
+/* Anything longer than „Aktuell“ takes its own row, so that the folder's name is never cut off beside it. */
+.li-list-head .li-sync:has(>[data-current=false]:not(:empty)){order:1;flex-basis:100%}
 .li-list-head h2{margin:0 auto 0 0!important;font-size:16px!important;font-weight:500;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .li-sync>span[data-current=true]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#5fbf8f}
 .li-selection{border-top:0;padding:8px;margin-bottom:8px;background:var(--window);border-radius:calc(var(--radius)*.7);font-size:13px}
@@ -347,10 +350,11 @@
 .li-selection>div{display:flex;flex-wrap:wrap;gap:4px;flex-basis:100%}
 .li-selection>div button{font-size:12px;padding:6px 8px;min-height:32px}
 .li-save-search{padding:8px;margin-bottom:8px}
+.li-readonly{margin:0 8px 10px;font-size:12px}
 .li-pick{position:relative;display:grid;place-items:center;width:34px;height:34px;margin:0;cursor:pointer}
 .inbox-app .li-pick input{position:absolute;width:17px;height:17px;padding:0;opacity:0}
 .li-message-row:hover .li-pick input,.li-pick input:focus-visible,.li-pick input:checked,.inbox-list:has(.li-pick input:checked) .li-pick input{opacity:1}
-.li-message-row:hover .li-avatar,.li-pick:has(input:focus-visible) .li-avatar,.li-pick:has(input:checked) .li-avatar,.inbox-list:has(.li-pick input:checked) .li-pick .li-avatar{visibility:hidden}
+.li-message-row:hover label .li-avatar,.li-pick:has(input:focus-visible) .li-avatar,.li-pick:has(input:checked) .li-avatar,.inbox-list:has(.li-pick input:checked) .li-pick .li-avatar{visibility:hidden}
 .inbox-app .li-message-open{grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:2px;border-radius:0}
 .li-message-open strong{grid-column:1/-1;grid-row:2;font-size:13px;color:var(--muted);-webkit-line-clamp:1}
 .li-message-open small{grid-column:2;grid-row:1;white-space:nowrap}
@@ -398,7 +402,7 @@
 .li-always-proposal li p{margin:2px 0 10px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .li-always-proposal strong{font-weight:500}
 .li-always-safe{display:flex;gap:8px;margin:0 0 16px;font-size:12px;color:var(--muted)}
-/* Wenig Platz: eine Ansicht zur Zeit – Liste oder Mail. */
+/* Little room: one view at a time – list or mail. */
 @media(max-width:1000px){.inbox-app .li-mail-columns[data-reading=true] .li-mobile-back{display:inline-flex;margin-bottom:16px}.inbox-app .li-mail-columns[data-reading=true] .li-message-nav{display:flex}.inbox-app .li-mail-columns>.inbox-list{position:static;max-height:none}}
 @media(min-width:1001px) and (max-width:1500px){
  .inbox-app .li-mail-columns[data-chat-open=true][data-reading=true]{grid-template-columns:minmax(0,1fr) minmax(320px,380px)}

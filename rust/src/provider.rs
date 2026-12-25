@@ -195,6 +195,10 @@ pub(crate) async fn prepare(
     {
         cfg["vision"] = image_config(previous);
     }
+    // Her replacement model is a connection of its own and stays until she changes it.
+    if let Some(fallback) = previous.get("fallback") {
+        cfg["fallback"] = fallback.clone();
+    }
     Ok(cfg)
 }
 
@@ -225,7 +229,7 @@ pub(crate) async fn get(
     let approved = url.is_empty() || address_allowed(&mut tx, url).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":public_image(&image_config(&cfg)),"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
+        json!({"provider":text(&cfg,"provider"),"model":text(&cfg,"model"),"vision":public_image(&image_config(&cfg)),"fallback":public_image(&cfg["fallback"]),"has_key":!text(&cfg,"api_key").is_empty(),"base_url":text(&cfg,"base_url"),"address_approved":approved,"model_name":text(&cfg,"model_name"),"verified_at":cfg.get("verified_at").cloned().unwrap_or(Value::Null),"configured":!text(&cfg,"provider").is_empty() && !anonymous(&cfg)}),
     ))
 }
 
@@ -256,6 +260,7 @@ pub(crate) async fn store(
     cfg: &Value,
     exists: bool,
 ) -> Result<(), ApiError> {
+    let (_, before) = config(tx, false).await?;
     let cipher =
         crate::file_storage::encrypt_config(&serde_json::to_vec(&cfg).map_err(|_| invalid())?)?;
     let user = tx.session.id;
@@ -278,6 +283,14 @@ pub(crate) async fn store(
             StatusCode::CONFLICT,
             "Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.",
         ));
+    }
+    let connection = ["provider", "model", "api_key", "base_url"];
+    if connection
+        .iter()
+        .any(|key| text(&before, key) != text(cfg, key))
+        || before.get("fallback") != cfg.get("fallback")
+    {
+        crate::taskexec_later::wake(tx).await?;
     }
     Ok(())
 }

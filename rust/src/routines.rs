@@ -502,10 +502,11 @@ async fn save(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<V
     } else {
         None
     };
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    zone_named(&mut tx, &mut value, id).await?;
     let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
         .await
         .map_err(|_| invalid())??;
-    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
     let value = save_value(&mut tx, id, body, revision, None).await?;
     tx.commit().await?;
     Ok(Json(value))
@@ -529,7 +530,7 @@ pub(crate) async fn preview(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, mut value, _slot) = crate::notes::input(
         &db,
         request,
         256 * 1024,
@@ -537,13 +538,28 @@ pub(crate) async fn preview(
         "tasks",
     )
     .await?;
+    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
+    zone_named(&mut tx, &mut value, None).await?;
     let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
         .await
         .map_err(|_| invalid())??;
-    let mut tx = db.begin(&headers, &method, Scope::Area("tasks")).await?;
     let value = preview_value(&mut tx, body).await?;
     tx.commit().await?;
     Ok(Json(value))
+}
+/// No zone named: the routine edited keeps its own, a new one gets the person's.
+async fn zone_named(
+    tx: &mut RequestTransaction,
+    value: &mut Value,
+    id: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if value["timezone"].as_str().unwrap_or_default().is_empty() {
+        value["timezone"] = match id {
+            Some(id) => writable(tx, id).await?.0["timezone"].clone(),
+            None => json!(crate::notification_delivery::settings(tx).await?.zone()),
+        };
+    }
+    Ok(())
 }
 async fn preview_value(tx: &mut RequestTransaction, body: Routine) -> Result<Value, ApiError> {
     let owner = crate::file_upload::Owner(tx.session.id, None).sql();
@@ -1002,6 +1018,7 @@ pub(crate) async fn control_tool(
         value["kind"] = json!("assistant");
         value["trigger"] = json!(start);
     }
+    zone_named(&mut call.request, &mut value, identity).await?;
     let body = tokio::task::spawn_blocking(move || Routine::parse(value, Timestamp::now()))
         .await
         .map_err(|_| invalid())??;

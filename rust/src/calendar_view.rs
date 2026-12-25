@@ -42,13 +42,19 @@ pub(crate) async fn collection(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<Option<Value>, ApiError> {
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(c)||jsonb_build_object('provider',a.provider,'connection_error',a.connection_error) FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id WHERE c.id=$1 AND c.active AND NOT a.revoked AND c.account_revision=a.revision FOR SHARE OF c,a").bind(id).fetch_optional(tx.connection()).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(c)||jsonb_build_object('provider',a.provider,'service_id',a.service_id,'connection_error',a.connection_error,'sign_in_ended',lumen_sign_in_ended(a.id,'calendar')) FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id WHERE c.id=$1 AND c.active AND NOT a.revoked AND c.account_revision=a.revision FOR SHARE OF c,a").bind(id).fetch_optional(tx.connection()).await?;
     let Some(row) = row else { return Ok(None) };
     let account = row.0["account_id"]
         .as_str()
         .and_then(|s| s.parse().ok())
         .ok_or_else(invalid)?;
     crate::calendar_remote::state(tx, account).await?;
+    if crate::account_sign_in::moved(&row.0) {
+        return Err(crate::account_sign_in::MOVED);
+    }
+    if row.0["sign_in_ended"] == true {
+        return Err(crate::account_sign_in::ENDED);
+    }
     if row.0["connection_error"]
         .as_str()
         .is_some_and(|s| !s.is_empty())
@@ -186,7 +192,8 @@ pub(crate) async fn read_mode(
     }
     let binding = json!({"collection":id,"user":tx.session.id,"account":selected["account_id"],"revision":selected["account_revision"],"start":window.start,"end":window.end,"timezone":window.timezone});
     let previous:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(r)||jsonb_build_object('fresh',refreshed_at>clock_timestamp()-interval '5 minutes') FROM calendar_external_ranges r WHERE collection_id=$1 AND start_date=$2::text::date AND end_date=$3::text::date AND timezone=$4").bind(id).bind(start.to_string()).bind(end.to_string()).bind(&window.timezone).fetch_optional(tx.connection()).await?;
-    let cached = !fresh
+    // Google counts every call of a connection: there „fresh“ is what is not older than five minutes.
+    let cached = (!fresh || !selected["service_id"].is_null())
         && previous.as_ref().is_some_and(|r| {
             r.0["fresh"] == true
                 && r.0["last_error"] == ""

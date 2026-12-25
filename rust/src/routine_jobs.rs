@@ -154,8 +154,6 @@ async fn tick(db: &Database, now: Timestamp) -> Result<usize, ApiError> {
             json!({"event":"wake.purge_failed","status":error.0.as_u16()})
         );
     }
-    // The scheduled tasks of the Infrastructure app share this clock and its one ticker.
-    count += crate::infrastructure::due(db, now).await?;
     // The Messwerte of the app are read on the same clock; the lines go out beside it.
     match crate::infrastructure_metrics::due(db).await {
         Ok(claimed) => count += claimed,

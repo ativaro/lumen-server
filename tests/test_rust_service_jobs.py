@@ -169,7 +169,9 @@ def test_mcp_catalogue_uses_native_metadata_with_only_services_permission(peer, 
     actual, _ = mcp_catalogue(owner)
     assert [row["id"] for row in actual] == [cfg["id"]]
     assert set(actual[0]) == {"id", "title", "origin", "revision", "revoked", "always_on", "unlocked", "operations"}
-    assert actual == rust_server.get("/api/services", headers=auth(owner)).json()
+    # The page's list says in addition how each token is sent; the model's catalogue does not.
+    listed = rust_server.get("/api/services", headers=auth(owner)).json()
+    assert actual == [{k: v for k, v in row.items() if k != "sent"} for row in listed]
     assert "synthetic-mcp-secret" not in json.dumps(actual)
     assert not peer.get("metadata_requests")
 

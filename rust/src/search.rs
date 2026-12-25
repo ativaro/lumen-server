@@ -17,6 +17,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// The groups of an answer, in the order the page shows them.
@@ -27,7 +28,7 @@ const APPS: [&str; 8] = [
 const FIRST: usize = 5;
 const PAGE: usize = 20;
 /// Characters of text around the first word of a hit.
-const AROUND: &str = "CASE WHEN strpos(lower({text}),lower($1))>61 THEN '…' ELSE '' END||substring({text} FROM greatest(1,strpos(lower({text}),lower($1))-60) FOR 200)";
+pub(crate) const AROUND: &str = "CASE WHEN strpos(lower({text}),lower($1))>61 THEN '…' ELSE '' END||substring({text} FROM greatest(1,strpos(lower({text}),lower($1))-60) FOR 200)";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -204,6 +205,25 @@ async fn messages(
     .bind(most as i32)
     .fetch_all(tx.connection())
     .await?;
+    // What stands in the files and things these messages let the person read is found too, with the passage.
+    let mut inside: HashMap<i64, Value> = HashMap::new();
+    if !asked.q.is_empty() {
+        let look = chat_links::Inside {
+            words: &asked.q,
+            chat: asked.chat,
+            person: asked.person,
+            from: asked.from.as_deref(),
+            to: asked.to.as_deref(),
+            after: 0,
+            below: asked.before,
+            lumen: None,
+        };
+        for hit in chat_links::found(tx, &look, most).await? {
+            inside.insert(hit.seq, hit.found);
+        }
+    }
+    let both: BTreeSet<i64> = found.into_iter().chain(inside.keys().copied()).collect();
+    let found: Vec<i64> = both.into_iter().rev().take(most).collect();
     // Read under row security: whatever the search found, only what the person may read comes out.
     let query = format!(
         "SELECT jsonb_build_object('id',m.id,'chat',m.chat_id,'seq',m.seq,'sender',m.sender_id,'lumen',m.lumen,'text',{},'file',m.file-'id','voice',m.voice,'links',m.links,'created',m.created,'group',c.kind='group','name',c.name,'icon',c.icon,'peer',(SELECT o.user_id FROM chat_members o WHERE o.chat_id=c.id AND c.kind='direct' AND o.user_id<>lumen_uid())) FROM chat_messages m JOIN chats c ON c.id=m.chat_id WHERE m.seq=ANY($2) ORDER BY m.seq DESC",
@@ -214,7 +234,15 @@ async fn messages(
         .bind(found)
         .fetch_all(tx.connection())
         .await?;
-    Ok(rows.into_iter().map(|row| row.0).collect())
+    Ok(rows
+        .into_iter()
+        .map(|SqlJson(mut row)| {
+            if let Some(thing) = row["seq"].as_i64().and_then(|seq| inside.remove(&seq)) {
+                row["found"] = thing;
+            }
+            row
+        })
+        .collect())
 }
 
 /// Notes or memories: every word stands in the title or the text.

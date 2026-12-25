@@ -1,22 +1,22 @@
-# Dateien, Versionen und Serverquellen
+# Files, versions and server sources
 
-Uploads liegen als unveränderliche UUID-Objekte auf dem Server. Gleicher Name ist
-ein Konflikt; eine bestätigte neue Fassung benötigt die aktuelle Datei-ID.
-Parallele Änderungen überschreiben sich nicht. Frühere Fassungen bleiben
-herunterladbar und zählen weiter zur Benutzer-Dateiquote
-(`LUMEN_USER_QUOTA_BYTES`, standardmäßig 10 GiB). Fehlgeschlagene Uploads
-entfernen ihren temporären Inhalt.
-Datei- und Ordnerfreigaben beschreibt [Lumen Drive](files.md).
+Uploads are stored on the server as immutable UUID objects. The same name is
+a conflict; a confirmed new version needs the current file ID.
+Parallel changes do not overwrite each other. Earlier versions stay
+downloadable and still count towards the user file quota
+(`LUMEN_USER_QUOTA_BYTES`, 10 GiB by default). Failed uploads
+remove their temporary content.
+File and folder shares are described in [Lumen Drive](files.md).
 
-## Server-/NAS-Quellen bereitstellen
+## Providing server/NAS sources
 
-Für optionale NAS-Quellen zuerst einen dauerhaften lokalen Stamm einrichten,
-z. B. `/srv/lumen/source-roots`, und das NAS gezielt als Unter-Mount `photos`
-bereitstellen. Nicht den optionalen NAS-Mount selbst zum erforderlichen
-Container-Bind machen. Der [Speichervertrag](storage.md#festplatte-smb-oder-nfs)
-erklärt Mount-Propagation und Verfügbarkeitsgrenzen. Nur gewünschte Unterpfade
-werden im Quellenkatalog freigegeben. Für Browserzugriff genügt `api`; für
-Fotoimporte benötigt auch `worker` dieselbe Freigabe. Beispiel-Override:
+For optional NAS sources, first set up a permanent local root,
+for example `/srv/lumen/source-roots`, and mount the NAS specifically as the sub-mount `photos`
+below it. Do not make the optional NAS mount itself the required
+container bind. The [storage contract](storage.md#disk-smb-or-nfs)
+explains mount propagation and availability limits. Only the subpaths you want
+are released in the source catalog. For browser access, `api` is enough; for
+photo imports, `worker` also needs the same release. Example override:
 
 ```yaml
 services:
@@ -44,33 +44,33 @@ services:
       LUMEN_SOURCE_ROOTS: '{"photos":{"path":"/sources/photos","title":"NAS · Fotos"}}'
 ```
 
-Der lokale Stamm muss vor dem Containerstart existieren und für die benötigte
-Mount-Propagation eingerichtet sein. `create_host_path: false` verhindert eine
-stille Hostordner-Neuanlage; fehlt der Stamm, verhindert das den Containerstart.
-Ein direktes Bind des optionalen NAS wäre deshalb keine Verfügbarkeitslösung.
-Die Änderung wird beim erneuten Erstellen der betreffenden Container wirksam.
-Beim fertigen Containerpaket liegt der Override im privaten Installationsordner;
-anschließend den ausgegebenen Lumen-Starter mit `start` verwenden. Quellinstallationen
-verwenden ihren bestehenden Compose-Aufruf. Vorhandene Mounts nicht ungeprüft ersetzen.
+The local root must exist before the containers start and be set up for the
+required mount propagation. `create_host_path: false` prevents the host
+folder from being silently created again; if the root is missing, this stops the containers from starting.
+A direct bind of the optional NAS would therefore not solve availability.
+The change takes effect when the affected containers are recreated.
+With the ready-made container package, the override is in the private installation folder;
+then use the printed Lumen starter with `start`. Source installations
+use their existing Compose call. Do not replace existing mounts without checking them.
 
-Die Serveradministration wählt in **Lumen Drive → Herkunft → Quelle verbinden**
-einen der bereitgestellten Namen. `POST /api/sources` akzeptiert nur `root_key`
-und ordnet die Quelle dem persönlichen Konto des Administrators zu. Freie
-Serverpfade werden nicht im Browser eingegeben. Andere
-Konten erhalten dadurch keinen Zugriff. `GET /api/source-options` ist ebenfalls
-administrativ; Listen und Inhalte prüfen die vorhandenen Ressourcenrechte.
+In **Lumen Drive → Origin → Connect a source**, the server administration chooses
+one of the provided names. `POST /api/sources` only accepts `root_key`
+and assigns the source to the administrator’s personal account. Free
+server paths are not entered in the browser. Other
+accounts get no access through this. `GET /api/source-options` is also
+administrative; lists and contents check the existing resource rights.
 
-Die Oberfläche zeigt Herkunft, relative Ordner und Größen. Vorschau/Download
-folgen keinen Symlinks; absolute Pfade und `..` werden zurückgewiesen. Pro Ordner
-werden höchstens 1.000 Einträge geliefert; größere Listen sind als gekürzt markiert.
-Der direkte Web-Quellendownload ist auf 64 MiB begrenzt. Große reguläre Drive-Dateien
-und Fotoimporte haben eigene [Quelllese- und Arbeitsbudgets](large-sources.md).
-Die Quelle bleibt lesend. Fehlende/nicht lesbare konfigurierte Pfade melden einen
-Fehler. **Grenze:** der reine Quellenleser prüft keinen Mountmarker; ein nach
-NAS-Unmount noch vorhandener leerer Ordner kann daher wie eine leere Quelle
-aussehen. Er legt selbst keinen Ersatzordner an. Die Markerprüfung verwalteter
-[Speicherziele](storage.md) ist ein anderer Vertrag. SMB/NFS/WebDAV werden durch diesen Quellenendpunkt
-nicht auf dem Host gemountet. Zugangsdaten gehören in die private Mount-/Vault-
-Konfiguration, nicht in die veröffentlichte Quellenbeschreibung.
+The interface shows origin, relative folders and sizes. Preview and download
+do not follow symlinks; absolute paths and `..` are rejected. At most
+1,000 entries are delivered per folder; larger lists are marked as truncated.
+The direct web source download is limited to 64 MiB. Large regular Drive files
+and photo imports have their own [source reading and work budgets](large-sources.md).
+The source stays read-only. Missing or unreadable configured paths report an
+error. **Limit:** the plain source reader checks no mount marker; an empty
+folder that still exists after the NAS is unmounted can therefore look like an empty
+source. It does not create a replacement folder itself. The marker check of managed
+[storage targets](storage.md) is a different contract. SMB/NFS/WebDAV are not mounted on the host
+by this source endpoint. Credentials belong in the private mount or Vault
+configuration, not in the published source description.
 
-Quellvertrag: `rust/src/project_source.rs`; Prüfungen: `tests/test_sources.py`.
+Source contract: `rust/src/project_source.rs`; checks: `tests/test_sources.py`.

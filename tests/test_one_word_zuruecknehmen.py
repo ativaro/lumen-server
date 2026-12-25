@@ -15,12 +15,10 @@ OLD = re.compile(r"(?i)rückgängig")
 SCANNED = ("web/src", "rust/src", "server/skills", "docs", "web/tests", "tests")
 SELF = "tests/test_one_word_zuruecknehmen.py"
 
-# Where "Rückgängig" stays, with the reason: the editors' own Undo, and a docstring of a file whose lines may only get stricter.
+# Where "Rückgängig" stays, with the reason: the editors' own Undo.
 ALLOWED = {
     "web/src/note-editor.tsx": ['button("Rückgängig", <Undo2'],
     "web/src/mail-text.tsx": ["button('Rückgängig',<Undo2"],
-    "docs/notes-rich-web.md": ["Rückgängig/Wiederholen"],
-    "tests/test_one_run_path.py": ['"""Rückgängig kommt aus dem Werkzeug'],
 }
 # The English words of the places that name this one thing.
 EDITORS_UNDO = {"Rückgängig": "Undo"}
@@ -44,6 +42,21 @@ def test_no_visible_text_says_rueckgaengig_for_taking_a_change_back():
             if OLD.search(line) and not any(part in line for part in ALLOWED.get(name, [])):
                 found.append(f"{name}:{number}: {line.strip()[:120]}")
     assert not found, "Taking back is „Zurücknehmen“ (English Take back), not „Rückgängig“:\n" + "\n".join(found)
+
+
+# The documents are English: "take back", not "undo". "Undo" stays for the editors and the masks, which step back through what
+# was just typed or marked; names in code (`undo`, `/undo`) are machine names.
+EDITORS_DOCS = {"docs/inbox.md": "undo and redo", "docs/notes-rich-web.md": "undo", "docs/pictus-integration/editing.md": "undo"}
+
+
+def test_no_document_says_undo_for_taking_a_change_back():
+    found = []
+    for path in sorted((ROOT / "docs").rglob("*.md")):
+        name = path.relative_to(ROOT).as_posix()
+        text = re.sub(r"```.*?```|`[^`]*`", " ", path.read_text(encoding="utf-8"), flags=re.S)
+        found += [f"{name}: {line.strip()[:120]}" for line in text.splitlines()
+                  if re.search(r"(?i)\bundo(es|ne|ing)?\b", line) and not (name in EDITORS_DOCS and EDITORS_DOCS[name] in line.lower())]
+    assert not found, "Taking back is “take back”, not “undo”:\n" + "\n".join(found)
 
 
 def test_the_english_texts_say_take_back_where_the_german_says_zuruecknehmen():

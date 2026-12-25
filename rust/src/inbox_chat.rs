@@ -37,7 +37,7 @@ const FIELD_HELP: [(&str, &str); 7] = [
     ),
     (
         "notify_calendar",
-        "Terminerinnerungen in Lumen Notification.",
+        "Terminerinnerungen unter „Mitteilungen“.",
     ),
     (
         "notify_followup",
@@ -294,9 +294,9 @@ pub(crate) async fn source(
                 // A connected calendar's server answers without a transaction of the reader,
                 // who is proven again afterwards.
                 Some(day) => {
-                    let actor = tx.session.id;
+                    let reader = crate::mail_folders::Principal::Actor(tx.session.id);
                     tx.commit().await?;
-                    let page = read::external_page(db, actor, calendar, day).await?;
+                    let page = read::external_page(db, reader, calendar, day).await?;
                     tx = who.begin(db).await?;
                     read::external_value(&mut tx, calendar, id, occurrence, &page).await?
                 }
@@ -349,7 +349,7 @@ pub(crate) async fn source(
                 .find(|r| r["id"] == json!(id))
                 .ok_or(ApiError(StatusCode::NOT_FOUND, "Mailkonto nicht gefunden."))?;
             title = text(row, "title");
-            value = pick(row, &["id", "title", "address", "checked_at"]);
+            value = pick(row, &["id", "title", "address", "checked_at", "last_error"]);
         }
         ("preferences", _) | ("rules", _) => {}
         _ if !metadata => {
@@ -464,7 +464,7 @@ pub(crate) async fn send(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 64 * 1024, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Turn = serde_json::from_value(value).map_err(|_| invalid())?;
     let scope = ChatScope {

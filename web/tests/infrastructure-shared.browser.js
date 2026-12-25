@@ -22,7 +22,7 @@ async (page, screenshot) => {
     result: null, action: "", object_id: null, part: null, series: "", queued: false, finding_id: null, unasked: false, allowance_id: null,
     steps: [{kind: "changes", line: "systemctl restart postfix", hash: "", guide: "Wartung", state: "waiting", free: false}]};
   const base = {access: "confirm", findings: [], plans: [], log: [], stopped: false, stopped_name: "", objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
     metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   let people = [{id: ali, name: "Ali Demir", email: "ali@example.test", role: "read", notify: true, added_name: "Infra QA", added: at(600)}];
   let role = "read", decided = false;
@@ -36,7 +36,7 @@ async (page, screenshot) => {
   const shared = () => ({...base, desired: [soll], systems: [hers], proposals: [decided ? {...pending, state: "completed", decided_name: "Infra QA", decided: at(0), finished: at(0)} : pending],
     bestand: {owner: {id: ada, name: "Ada Owner"}, me, own: false, role, people: [{id: me, name: "Infra QA", email: "qa@example.test", role, notify: true, added_name: "Ada Owner", added: at(900)},
       {id: ali, name: "Ali Demir", email: "ali@example.test", role: "manage", notify: false, added_name: "Ada Owner", added: at(800)}], shared: []}});
-  const calls = [];
+  const calls = [], tasks = new Map();
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method(), owner = url.searchParams.get("owner") ?? "";
@@ -49,6 +49,8 @@ async (page, screenshot) => {
       people = [...people.filter(row => row.email !== input.email), {id: id("3", 9), name: "Bo Bauer", email: input.email, role: input.role, notify: input.notify, added_name: "Infra QA", added: at(0)}];
       return send({id: id("3", 9), name: "Bo Bauer", role: input.role, notify: input.notify});
     }
+    if (path === `/infrastructure/systems/${hers.id}/secret` && owner === ada && role === "manage")
+      return input.check ? send({detail: "Der Dienst hat den Schlüssel nicht angenommen. Der bisherige bleibt gespeichert."}, 424) : send({ok: true});
     if (path === `/infrastructure/proposals/${pending.id}/approve` && owner === ada && role !== "read") { decided = true; return send({id: pending.id, state: "executing"}); }
     if (path === `/infrastructure/outposts/${station.id}/scan` && method === "POST")
       return send({host_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeySynthetic", fingerprint: "SHA256:SyntheticHostKeyOfWerk01"});
@@ -60,6 +62,15 @@ async (page, screenshot) => {
       outposts = outposts.map(row => row.id === id("6", 2) ? {...row, revoked: at(0), revoked_name: "Infra QA", connected: false} : row);
       return send({ok: true});
     }
+    // Her question: an ordinary task of her own.
+    if (path === "/tasks" && method === "POST") {
+      const task = {id: id("7", tasks.size + 1), title: "Frage", prompt: input.prompt, state: "queued", result: null, error: null, revision: 1, created: at(0), kind: "assistant", can_write: true};
+      tasks.set(task.id, task);
+      return send(task);
+    }
+    const followed = /^\/tasks\/([^/]+)(\/tools)?$/.exec(path);
+    if (followed && method === "GET" && tasks.has(followed[1]) && !owner)
+      return send(followed[2] ? [] : {...tasks.get(followed[1]), state: "completed", result: "Alles läuft, Antwort " + [...tasks.keys()].indexOf(followed[1]) + "."});
     return route.fulfill({status: 403, json: {detail: "No other fixture data"}});
   });
   const view = page.locator(".infra-view");
@@ -98,6 +109,19 @@ async (page, screenshot) => {
   const made = calls.find(row => row.path === "/infrastructure/shares");
   assert(JSON.stringify(made.input) === JSON.stringify({email: "bo@example.test", role: "change", notify: false}) && made.owner === "", "Shared: " + JSON.stringify(made));
   await everyTheme("mitbetreuen", section.getByRole("heading", {name: "Wer den Bestand mitbetreut"}));
+  // „verwalten“ says what it means before it is given: under the form, and asked for a person already added.
+  const means = section.getByText("sieht die Person alle Läufe dieses Bestands");
+  assert(!await means.count(), "Nothing to tell for another role");
+  await section.getByRole("combobox", {name: "Rolle", exact: true}).selectOption("manage");
+  await means.waitFor();
+  await everyTheme("verwalten", means);
+  await section.getByRole("combobox", {name: "Rolle", exact: true}).selectOption("read");
+  const picker = section.getByRole("combobox", {name: "Rolle von Ali Demir"}), before = calls.length;
+  let asked = "";
+  page.once("dialog", dialog => { asked = dialog.message(); void dialog.dismiss(); });
+  await picker.selectOption("manage");
+  await page.waitForTimeout(200);
+  assert(asked.includes("sieht die Person alle Läufe") && calls.length === before && await picker.inputValue() === "read", "Asked first, left as it was: " + asked);
 
   // Außenposten: connected, with its key; the system it reaches names it; a new one shows its token and outpost.json once; revoked.
   const outpostSection = view.locator("section").filter({has: page.getByRole("heading", {name: "Außenposten", exact: true})});
@@ -162,6 +186,23 @@ async (page, screenshot) => {
   const yes = calls.find(row => row.path.endsWith("/approve"));
   assert(yes && yes.owner === ada && yes.input.plan === "b".repeat(64), "The yes names the Bestand and the plan: " + JSON.stringify(yes));
   await dialog.getByRole("button", {name: "Schließen"}).first().click();
+  // A question in a shared Bestand is hers: an ordinary task without `?owner=`, read and typed on as her own, with the
+  // Bestand's id in it and never a name.
+  const side = page.locator(".infra-side");
+  await side.getByText("Eine Frage zeigt nur den gespeicherten Stand. Für einen frischen Blick oder zum Ändern nimm die Knöpfe auf der Seite.").waitFor();
+  await side.getByLabel("Frage an Lumen").fill("Wie steht es?");
+  await side.getByRole("button", {name: "Senden"}).click();
+  await side.locator(".answer").filter({hasText: "Antwort 0."}).waitFor();
+  // A finished question may still hold a step that waits for her: the way to it stays.
+  assert(await side.getByRole("link", {name: "Gespräch öffnen"}).getAttribute("href") === "/?app=conversations&task=" + [...tasks.keys()][0], "The way to her conversation");
+  await everyTheme("geteilt-frage");
+  await side.getByLabel("Frage an Lumen").fill("Und gestern?");
+  await side.getByRole("button", {name: "Senden"}).click();
+  await side.locator(".answer").filter({hasText: "Antwort 1."}).waitFor();
+  const [first, second] = calls.filter(row => row.path === "/tasks");
+  assert(first.owner === "" && !("parent_id" in first.input)
+    && first.input.prompt === `Wie steht es?\n\n(Frage aus der Infrastruktur-App, geteilter Bestand ${ada}. Lade zuerst die Anleitung lumen-infrastructure.)`, "Her question names the Bestand: " + JSON.stringify(first));
+  assert(second.owner === "" && second.input.prompt === "Und gestern?" && second.input.parent_id === [...tasks.keys()][0], "And the next one is typed on in it: " + JSON.stringify(second));
   await page.locator(".infra-tabs").getByRole("button", {name: "Verlauf"}).click();
   await view.getByText("Infra QA").first().waitFor();
   // Back to one's own Bestand from the banner.
@@ -169,5 +210,27 @@ async (page, screenshot) => {
   await banner.getByRole("button", {name: "Zu deinem Bestand"}).click();
   await page.locator(".infra-shared").getByText("Mit dir geteilt").waitFor();
   assert(!new URL(page.url()).searchParams.get("owner"), "The address names no other Bestand any more");
+  // Who manages a shared Bestand replaces a web system's key at the system: the owner's access is not in their settings.
+  role = "manage";
+  Object.assign(hers, {via: "api", ssh: null, service_id: id("6", 9), service: {id: id("6", 9), title: "Lesekonto mail-01", origin: "https://mail.example.test", usable: true}});
+  await page.goto(origin + `/?app=infrastructure&owner=${ada}`);
+  await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();
+  await view.getByRole("button", {name: "mail-01", exact: true}).click();
+  await view.getByRole("button", {name: "Einstellungen"}).click();
+  await view.getByRole("heading", {name: "Zugang"}).waitFor();
+  assert(await view.getByRole("link", {name: "In den Dienstzugängen ändern"}).count() === 0, "No link into settings that do not hold the access");
+  await view.getByRole("button", {name: "Token ersetzen …"}).click();
+  const swap = view.locator("form.infra-fix");
+  await swap.getByLabel("Neuer Token").fill("synthetic-new-token-1");
+  await swap.getByRole("button", {name: "Prüfen und speichern"}).click();
+  await swap.getByRole("alert").waitFor();
+  assert(await swap.getByLabel("Neuer Token").inputValue() === "synthetic-new-token-1", "A refused key stays in the field");
+  assert(await swap.evaluate(form => form.getBoundingClientRect().bottom - form.querySelector(".infra-links").getBoundingClientRect().bottom < 40), "The frame ends below its buttons");
+  await everyTheme("token-ersetzen", swap.getByRole("alert"));
+  await swap.getByRole("button", {name: "Trotzdem speichern"}).click();
+  await page.locator(".infra-said").filter({hasText: "ohne den Schlüssel zu prüfen"}).waitFor();
+  const swaps = calls.filter(row => row.path.endsWith("/secret")).map(row => row.input);
+  assert(JSON.stringify(swaps) === JSON.stringify([true, false].map(check => ({token_secret: "synthetic-new-token-1", keep: true, check}))) && await swap.count() === 0,
+    "Tried first, then stored by the person's word: " + JSON.stringify(swaps));
   return "shared: ok";
 };

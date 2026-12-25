@@ -18,14 +18,14 @@ def isolated_case(isolated_database):
     yield
 
 
-def setup(peer):
+def setup(peer, allow_tools=True):
     peer["oauth"] = True
     owner, user = account()
     identity = str(uuid4())
     reply = owner.post(
         "/api/services/mcp",
         json=dict(
-            id=identity, title="Native OAuth", url=peer["origin"] + "/mcp", oauth=True, allow_tools=True
+            id=identity, title="Native OAuth", url=peer["origin"] + "/mcp", oauth=True, allow_tools=allow_tools
         ),
     )
     reply.raise_for_status()
@@ -44,12 +44,18 @@ def wait(rust_server, owner, identity, state):
     pytest.fail("Native OAuth did not reach " + state)
 
 
-def test_native_pkce_callback_persistence_and_current_session(peer, rust_server):
-    owner, user, identity = setup(peer)
+# A connection without the switch (only the apps use it) signs in the same way.
+@pytest.mark.parametrize("allow_tools", [True, False])
+def test_native_pkce_callback_persistence_and_current_session(peer, rust_server, allow_tools):
+    owner, user, identity = setup(peer, allow_tools)
     start = rust_server.post("/api/services/mcp/" + identity + "/oauth", headers=auth(owner))
     assert start.status_code == 200, start.text
     flow = wait(rust_server, owner, identity, "waiting")
     values = parse_qs(urlsplit(flow["url"]).query)
+    # A service that signs Lumen up by itself sees nothing of the own-client path.
+    assert "access_type" not in values and "redirect" not in flow
+    # Without a mailbox over the connection there is no account to name.
+    assert "login_hint" not in values
     assert values["code_challenge_method"] == ["S256"] and values["scope"] == ["read offline_access"]
     assert values["resource"] == [peer["origin"] + "/mcp"]
     peer["challenge"] = values["code_challenge"][0]
@@ -78,7 +84,7 @@ def test_native_pkce_callback_persistence_and_current_session(peer, rust_server)
     assert cfg["oauth_data"]["tokens"]["scope"] == "read offline_access"
     assert "synthetic-mcp-secret" not in row["config_cipher"]
     listed = rust_server.get("/api/services/mcp", headers=auth(owner))
-    assert listed.json()[0]["oauth_ready"]
+    assert listed.json()[0]["oauth_ready"] and "oauth_own" not in listed.json()[0]
     assert "synthetic-mcp-secret" not in listed.text
     # A valid saved token should not trigger another registration or consent exchange.
     rust_server.post("/api/services/mcp/" + identity + "/oauth", headers=auth(owner)).raise_for_status()
@@ -163,6 +169,99 @@ def test_failed_or_declined_code_keeps_existing_encrypted_configuration(peer, ru
         ]
     assert after == before
     assert peer.get("code_exchanges", 0) == (0 if decline else 1)
+
+
+CALLBACK = "http://testserver/api/services/mcp/oauth/callback"
+
+
+def ends(rust_server, owner, identity, state):
+    end = time.monotonic() + 8
+    while time.monotonic() < end:
+        value = rust_server.get("/api/services/mcp/" + identity + "/oauth", headers=auth(owner))
+        value.raise_for_status()
+        if value.json()["status"] == state:
+            return value.json()
+        time.sleep(0.02)
+    pytest.fail("Native OAuth did not end as " + state + ": " + value.text)
+
+
+def stored(user, identity):
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT * FROM service_access WHERE id=%s", (identity,)).fetchone()
+    return row, service_keys.service_config(row)
+
+
+def test_own_client_for_a_service_without_sign_up(peer, rust_server):
+    owner, user, identity = setup(peer)
+    own = peer["own"] = dict(id="own-client.apps.example", secret="own/secret+value")
+    path = "/api/services/mcp/" + identity + "/oauth"
+    post = lambda **body: rust_server.post(path, headers=auth(owner), **body)
+    seen = []
+
+    def sign_in(secret):
+        assert post(json=dict(client_id=f" {own['id']} ", client_secret=secret)).status_code == 200
+        flow = wait(rust_server, owner, identity, "waiting")
+        # The fields stay reachable while the service shows a page of its own.
+        assert flow["redirect"] == CALLBACK
+        values = parse_qs(urlsplit(flow["url"]).query)
+        assert values["client_id"] == [own["id"]] and values["redirect_uri"] == [CALLBACK]
+        # Without these a service that issues renewal tokens only on request would end the sign-in within an hour.
+        assert values["access_type"] == ["offline"] and values["prompt"] == ["consent"]
+        assert values["scope"] == ["read"] and "client_secret" not in values
+        peer["challenge"] = values["code_challenge"][0]
+        params = dict(code="synthetic-code", state=values["state"][0], iss=peer["origin"])
+        seen.append(rust_server.get("/api/services/mcp/oauth/callback", headers=auth(owner), params=params).text)
+
+    post().raise_for_status()
+    assert ends(rust_server, owner, identity, "client_required") == dict(
+        status="client_required", url=None, redirect=CALLBACK, scopes=["read"], chosen=None
+    )
+    before = stored(user, identity)[0]["config_cipher"]
+
+    sign_in("wrong-secret")
+    assert ends(rust_server, owner, identity, "failed") == dict(
+        status="failed", url=None, redirect=CALLBACK, scopes=["read"], chosen=None
+    )
+    assert peer["refused"] == 1 and stored(user, identity)[0]["config_cipher"] == before
+
+    sign_in(own["secret"])
+    seen.append(json.dumps(ends(rust_server, owner, identity, "ready")))
+    row, cfg = stored(user, identity)
+    client = cfg["oauth_data"]["client"]
+    assert client["client_secret"] == own["secret"] and client["own"] is True
+    assert client["token_endpoint_auth_method"] == "client_secret_basic" and client["issuer"] == peer["origin"]
+    assert cfg["oauth_data"]["tokens"]["refresh_token"] == "synthetic-refresh"
+    listed = rust_server.get("/api/services/mcp", headers=auth(owner))
+    entry = listed.json()[0]
+    assert entry["oauth_ready"] and entry["oauth_own"] and entry["oauth_redirect"] == CALLBACK
+    seen += [listed.text, row["config_cipher"]]
+
+    # An expired token is renewed with the saved identifier and secret, without a new consent.
+    cfg["oauth_data"]["expires_at"] = 0
+    with connection(user["id"]) as db:
+        db.execute(
+            "UPDATE service_access SET config_cipher=%s WHERE id=%s",
+            (service_keys.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), identity),
+        )
+    post().raise_for_status()
+    ends(rust_server, owner, identity, "ready")
+    assert peer["refreshes"] == 1 and peer["code_exchanges"] == 1
+    assert stored(user, identity)[1]["oauth_data"]["client"] == client
+
+    assert all(own["secret"] not in text and "wrong-secret" not in text for text in seen)
+    owner.delete("/api/services/" + identity).raise_for_status()
+    row, cfg = stored(user, identity)
+    assert row["revoked"] and cfg["oauth_data"] == {}
+    assert own["secret"] not in json.dumps(cfg) and "synthetic" not in json.dumps(cfg["oauth_data"])
+
+
+def test_an_open_handshake_without_protected_resource_metadata_stays_refused(peer, rust_server):
+    owner, _, identity = setup(peer)
+    peer["own"] = dict(id="unused", secret="unused")
+    peer["gate"] = lambda headers: (404, {})
+    rust_server.post("/api/services/mcp/" + identity + "/oauth", headers=auth(owner)).raise_for_status()
+    assert ends(rust_server, owner, identity, "failed") == dict(status="failed", url=None)
+    assert peer.get("registrations", 0) == 0
 
 
 @pytest.mark.parametrize('failure',['resource','authorization','both','unavailable'])

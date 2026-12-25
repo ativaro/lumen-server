@@ -12,6 +12,9 @@
 //! optionally `restarted`, what it is told of her yes after a restart) and, written by whoever carries her yes out, `effect`
 //! (what it did, for the page of the run; its `line`, `what` and `subject` of it, is what stands of it under the
 //! message a run is about, like the steps of `acts` do).
+//! A question of a connected service (`mcp_questions`) is such a card too: what she fills in stands in its `lines`,
+//! and what she filled in is checked there and kept on the receipt. Her yes runs nothing by itself: the run makes the
+//! call again and the answer goes with it (`mcp_receipts`).
 use crate::{
     access::{Database, RequestTransaction, ToolCall, Yes},
     api::{ApiError, invalid},
@@ -50,6 +53,8 @@ pub(crate) struct Answer {
     /// Echoed from a card that was asked again: who it names now.
     renewed: Option<String>,
     repeat: Option<Uuid>,
+    /// What she filled in on a card with fields, one object per form of the question.
+    values: Option<Value>,
 }
 
 /// Only a worker loss establishes this boundary. Lock the previous receipt before looking
@@ -190,7 +195,7 @@ fn complete(plan: &Value) -> bool {
             .all(|answer| said(&plan["outcome"][answer]))
 }
 
-async fn request(
+pub(crate) async fn request(
     tx: &mut RequestTransaction,
     task: Uuid,
     generation: i32,
@@ -229,13 +234,15 @@ pub(crate) async fn pending(
 ) -> Result<Vec<SqlJson<Value>>, ApiError> {
     // One at a time. For the computer one answer settles every request of the run, a message to a chat only itself.
     // What she is shown is what the plan says (`title`, `body`, `lines`, `note`); `together` says that her yes may be
-    // given with the steps of the run, `code` that the body is a command; `chat` is read by the installed desktop (`desktop_backend.tool_card`).
+    // given with the steps of the run, `code` how the body is to be read (a command, or Markdown); `chat` is read by the
+    // installed desktop (`desktop_backend.tool_card`). A card with something to fill in (a line says `field`) is shown
+    // only where it can be filled in.
     Ok(sqlx::query_scalar("SELECT jsonb_build_object('kind','tool','id',c.id,'tool',c.name,'title',confirmation->>'title',
         'body',CASE WHEN jsonb_exists(confirmation,'repeat') THEN c.arguments::text ELSE confirmation->>'body' END,
-        'lines',coalesce(confirmation->'lines','[]'::jsonb),'note',confirmation->>'note','together',coalesce((confirmation->>'together')::boolean,false),'code',coalesce((confirmation->>'code')::boolean,false),
+        'lines',coalesce(confirmation->'lines','[]'::jsonb),'note',confirmation->>'note','together',coalesce((confirmation->>'together')::boolean,false),'code',coalesce(confirmation->'code','false'::jsonb),
         'device',confirmation->>'device','device_name',confirmation->>'name','chat',confirmation->>'chat') || jsonb_strip_nulls(jsonb_build_object('renewed',confirmation->>'renewed')) || CASE WHEN jsonb_exists(confirmation,'repeat') THEN jsonb_build_object('repeat',confirmation->>'repeat') ELSE '{}'::jsonb END
         FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id
-        WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation AND ($2 OR NOT jsonb_exists(confirmation,'repeat')) ORDER BY c.created,c.id LIMIT 1").bind(task).bind(show_repeat).fetch_all(tx.connection()).await?)
+        WHERE c.task_id=$1 AND c.actor_id=lumen_uid() AND decision_state='pending' AND decision_expires>clock_timestamp() AND t.state='waiting_approval' AND t.generation=decision_generation AND ($2 OR NOT jsonb_exists(confirmation,'repeat') AND NOT jsonb_path_exists(coalesce(confirmation->'lines','[]'::jsonb),'$[*].field')) ORDER BY c.created,c.id LIMIT 1").bind(task).bind(show_repeat).fetch_all(tx.connection()).await?)
 }
 
 /// The one step the chat window of a device may see and answer (`proposal_api::begin_step`): a plan that says `window`, of a
@@ -354,7 +361,14 @@ pub(crate) async fn reply(
     {
         return Err(CHANGED);
     }
-    let outcome = if answer.allow {
+    let filled = crate::mcp_questions::answered(&plan.0, answer.allow, answer.values.as_ref())?;
+    let outcome = if let Some(filled) = filled {
+        // What she filled in stays with the receipt. Nothing runs here: the call is made again by the run, under every
+        // check of a call to a service.
+        sqlx::query("UPDATE assistant_tool_calls SET confirmation=confirmation||jsonb_build_object('answer',$2::jsonb) WHERE id=$1 AND actor_id=lumen_uid()")
+            .bind(id).bind(SqlJson(filled)).execute(tx.connection()).await?;
+        "queued"
+    } else if answer.allow {
         let source =
             crate::access::confirmation_authority(&mut tx, task, generation, &name).await?;
         if repeat.is_none() {
@@ -413,7 +427,7 @@ pub(crate) async fn reply(
 
 pub(crate) async fn expire(db: &Database) -> Result<usize, ApiError> {
     let mut worker = db.worker_transaction().await?;
-    let due:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT c.id,c.actor_id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id WHERE decision_state='pending' AND (decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted')) ORDER BY decision_expires,c.id LIMIT 100").fetch_all(&mut *worker).await?;
+    let due:Vec<(Uuid,Uuid)>=sqlx::query_as("SELECT c.id,c.actor_id FROM assistant_tool_calls c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.actor_id WHERE u.active AND decision_state='pending' AND (decision_expires<=clock_timestamp() OR t.state IN ('completed','failed','cancelled','interrupted')) ORDER BY decision_expires,c.id LIMIT 100").fetch_all(&mut *worker).await?;
     worker.commit().await?;
     let mut count = 0;
     for (id, actor) in due {

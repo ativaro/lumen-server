@@ -74,6 +74,9 @@ pub(crate) const CATEGORIES: &[&str] = &[
     "screenshot",
 ];
 pub(crate) const ELIGIBLE: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)";
+/// `ELIGIBLE` for queries over the whole library in a person's request: the folders are asked for once,
+/// not once per photo.
+pub(crate) const LISTED: &str = "f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))";
 
 pub(crate) const PROJECTION: &str = "SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family) AS favorite,p.width,p.height,p.metadata,p.processed_at,p.thumbnail_id IS NOT NULL AS ready FROM files f LEFT JOIN photos p ON p.file_id=f.id";
 
@@ -132,7 +135,7 @@ pub(crate) async fn editing(
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(crate::access::Error::Scope.into());
     }
     let mut inputs = mimes()
@@ -229,33 +232,10 @@ pub(crate) async fn library(
             "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.",
         ));
     }
-    let mut sql = QueryBuilder::<Postgres>::new(format!(
-        "WITH page AS MATERIALIZED ({PROJECTION} WHERE f.current AND f.purpose='user' AND lumen_photo_contains(f.data_owner,f.folder_id) AND f.mime=ANY("
-    ));
-    sql.push_bind(
-        FORMATS
-            .iter()
-            .map(|v| v.1)
-            .chain(ALIASES.iter().map(|v| v.0))
-            .collect::<Vec<_>>(),
-    )
-    .push(") AND f.trashed=")
-    .push_bind(boolean(params.get("trash"))?);
-    if !term.is_empty() {
-        sql.push(" AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE ").push_bind(format!("%{term}%"));
-    }
-    if let Some(id) = after {
-        sql.push(" AND (f.created,f.id)<(SELECT created,id FROM files WHERE id=")
-            .push_bind(id)
-            .push(")");
-    }
-    if let Some(year) = number("year", 9999)? {
-        sql.push(" AND extract(year FROM (")
-            .push(CAPTURE_DAY)
-            .push("))=")
-            .push_bind(year);
-    }
-    if let Some(v) = params.get("anniversary") {
+    let trash = boolean(params.get("trash"))?;
+    let year = number("year", 9999)?;
+    let anniversary = params.get("anniversary");
+    if let Some(v) = anniversary {
         let valid: bool = sqlx::query_scalar(
             "SELECT $1::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND pg_input_is_valid($1,'date')",
         )
@@ -265,44 +245,113 @@ pub(crate) async fn library(
         if !valid {
             return Err(invalid());
         }
-        sql.push(" AND to_char((")
-            .push(CAPTURE_DAY)
-            .push("),'MM-DD')=to_char(")
-            .push_bind(v)
-            .push("::date,'MM-DD') AND extract(year FROM (")
-            .push(CAPTURE_DAY)
-            .push("))<extract(year FROM ")
-            .push_bind(v)
-            .push("::date)");
     }
-    if boolean(params.get("undated"))? {
-        sql.push(" AND (").push(CAPTURE_DAY).push(") IS NULL");
+    let undated = boolean(params.get("undated"))?;
+    let favorites = boolean(params.get("favorites"))?;
+    let person = uuid("person")?;
+    // One entry per library the caller sees: the personal one and each project's.
+    let spaces: Vec<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT owner_user_id,owner_project_id FROM photo_libraries WHERE enabled")
+            .fetch_all(tx.connection())
+            .await?;
+    // Each space is walked newest first along files_space_feed and stops after one page; the newest
+    // of those is the page.
+    let mut sql = QueryBuilder::<Postgres>::new(
+        "WITH library AS MATERIALIZED (SELECT ARRAY(SELECT lumen_photo_folders()) AS folders), page AS MATERIALIZED (SELECT * FROM (",
+    );
+    for (index, (owner, project)) in spaces.iter().enumerate() {
+        if index > 0 {
+            sql.push(" UNION ALL ");
+        }
+        sql.push("(")
+            .push(PROJECTION)
+            .push(" WHERE f.owner_user_id=")
+            .push_bind(*owner);
+        match project {
+            Some(id) => sql.push(" AND f.owner_project_id=").push_bind(*id),
+            None => sql.push(" AND f.owner_project_id IS NULL"),
+        };
+        // The CASE keeps the folder set a filter on the walk. As a plain comparison Postgres may gather the
+        // folders' files by their index instead and sort the whole library for every page.
+        sql.push(" AND f.current AND f.purpose='user' AND CASE WHEN f.folder_id=ANY((SELECT folders FROM library)::uuid[]) THEN true ELSE false END AND f.mime=ANY(")
+            .push_bind(
+                FORMATS
+                    .iter()
+                    .map(|v| v.1)
+                    .chain(ALIASES.iter().map(|v| v.0))
+                    .collect::<Vec<_>>(),
+            )
+            .push(") AND f.trashed=")
+            .push_bind(trash);
+        if !term.is_empty() {
+            sql.push(" AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE ").push_bind(format!("%{term}%"));
+        }
+        if let Some(id) = after {
+            sql.push(" AND (f.created,f.id)<(SELECT created,id FROM files WHERE id=")
+                .push_bind(id)
+                .push(")");
+        }
+        if let Some(year) = year {
+            sql.push(" AND extract(year FROM (")
+                .push(CAPTURE_DAY)
+                .push("))=")
+                .push_bind(year);
+        }
+        if let Some(v) = anniversary {
+            sql.push(" AND to_char((")
+                .push(CAPTURE_DAY)
+                .push("),'MM-DD')=to_char(")
+                .push_bind(v.clone())
+                .push("::date,'MM-DD') AND extract(year FROM (")
+                .push(CAPTURE_DAY)
+                .push("))<extract(year FROM ")
+                .push_bind(v.clone())
+                .push("::date)");
+        }
+        if undated {
+            sql.push(" AND (").push(CAPTURE_DAY).push(") IS NULL");
+        }
+        if let Some(v) = params.get("digest") {
+            sql.push(" AND f.sha256=").push_bind(v.clone());
+        }
+        if let Some(v) = params.get("series") {
+            sql.push(" AND (")
+                .push(SERIES)
+                .push(")=")
+                .push_bind(v.clone());
+        }
+        if favorites {
+            sql.push(" AND EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family)");
+        }
+        if let Some(id) = album {
+            sql.push(" AND EXISTS(SELECT FROM photo_album_items a WHERE a.family=f.family AND a.data_owner=f.data_owner AND a.album_id=").push_bind(id).push(")");
+        }
+        if let Some(id) = person {
+            sql.push(" AND EXISTS(SELECT FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=").push_bind(id).push(")");
+        }
+        if let Some(v) = params.get("category") {
+            sql.push(" AND EXISTS(SELECT FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories)c WHERE a.file_id=f.id AND c->>'category'=").push_bind(v.clone()).push(")");
+        }
+        if let Some(v) = params.get("place") {
+            sql.push(" AND (floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text)=").push_bind(v.clone());
+        }
+        sql.push(" ORDER BY f.owner_project_id,f.created DESC,f.id DESC LIMIT ")
+            .push_bind(limit + 1)
+            .push(")");
     }
-    if let Some(v) = params.get("digest") {
-        sql.push(" AND f.sha256=").push_bind(v);
-    }
-    if let Some(v) = params.get("series") {
-        sql.push(" AND (").push(SERIES).push(")=").push_bind(v);
-    }
-    if boolean(params.get("favorites"))? {
-        sql.push(" AND EXISTS(SELECT FROM file_favorites v WHERE v.family=f.family)");
-    }
-    if let Some(id) = album {
-        sql.push(" AND EXISTS(SELECT FROM photo_album_items a WHERE a.family=f.family AND a.data_owner=f.data_owner AND a.album_id=").push_bind(id).push(")");
-    }
-    if let Some(id) = uuid("person")? {
-        sql.push(" AND EXISTS(SELECT FROM photo_faces x WHERE x.file_id=f.id AND x.data_owner=f.data_owner AND NOT x.hidden AND x.person_id=").push_bind(id).push(")");
-    }
-    if let Some(v) = params.get("category") {
-        sql.push(" AND EXISTS(SELECT FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories)c WHERE a.file_id=f.id AND c->>'category'=").push_bind(v).push(")");
-    }
-    if let Some(v) = params.get("place") {
-        sql.push(" AND (floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text)=").push_bind(v);
-    }
-    sql.push(" ORDER BY f.created DESC,f.id DESC LIMIT ")
-        .push_bind(limit + 1)
-        .push(include_str!("photo_page_details.sql"));
-    let rows: Vec<SqlJson<Value>> = sql.build_query_scalar().fetch_all(tx.connection()).await?;
+    let rows: Vec<SqlJson<Value>> = if spaces.is_empty() {
+        Vec::new()
+    } else {
+        sql.push(") spaces ORDER BY created DESC,id DESC LIMIT ")
+            .push_bind(limit + 1)
+            .push(include_str!("photo_page_details.sql"));
+        // Planned each time, with the values: a kept statement gets a generic plan from the sixth use, and that
+        // one walks the whole library for a filter that keeps a handful.
+        sql.build_query_scalar()
+            .persistent(false)
+            .fetch_all(tx.connection())
+            .await?
+    };
     tx.commit().await?;
     let more = rows.len() > limit as usize;
     let items: Vec<_> = rows

@@ -1,53 +1,52 @@
-# Persönliche Apps und eigenständige Projekte
+# Personal apps and independent projects
 
-Drive, Photos, Notes, Inbox, Audio Studio, Haushalt und die persönlichen
-Einstellungen gehören zum angemeldeten Konto. Ein Projekt ist keine Voraussetzung
-für deren Nutzung und kein globaler Filter. Listen enthalten nur Ressourcen, die
-das Konto aktuell lesen darf. Neue Inhalte entstehen im persönlichen Ziel oder
-im ausdrücklich gewählten Ordner; vorhandene Ressourcen behalten ID und Rechte.
+Drive, Photos, Notes, Inbox, Audio Studio, Household and the personal settings
+belong to the signed-in account. A project is not a precondition for using them
+and not a global filter. Lists contain only resources that the account may
+currently read. New content is created in the personal destination or in the
+explicitly chosen folder; existing resources keep their ID and rights.
 
-Projekte verknüpfen ausgewählte Materialien, Gespräche und Aufgaben. Eine
-Projektmitgliedschaft gewährt keine zusätzlichen Rechte an Originalen. Entfernen
-einer Referenz löscht das Original nicht. Projektbezogene Fragen verwenden explizit
-gewählte Quellen und erzeugen einen persönlichen Gesprächsauftrag.
+Projects link selected materials, conversations and tasks. Project membership
+grants no additional rights to originals. Removing a reference does not delete
+the original. Project-related questions use explicitly chosen sources and create
+a personal conversation task.
 
-## Schnittstellen
+## Interfaces
 
-- `/api/me` und `/bridge/me` liefern Kontodaten und `can_create`, keine globale
-  Bereichsauswahl. Ressourcen liefern ihr eigenes `can_write`.
-- Fortsetzungen und Bearbeitungen lösen Ziel und Rechte aus der konkreten
-  Ressourcen-ID auf.
-- Unbekannte Abfrageparameter wählen kein Ziel und werden wie überall behandelt.
-  Alte gespeicherte Schreibanfragen dürfen nur ihre unveränderten Receipts
-  wiederholen oder die Gleichheit mit einem bereits ressourcenseitig bestimmten
-  Ziel prüfen.
-- KI-Listen filtern bei geteilten Antworten den Empfängerkreis vor Pagination;
-  explizite unzulässige Quellen werden abgewiesen. Veröffentlichung privater
-  Gesprächsinhalte an zusätzliche Leser benötigt eine manuelle Vorschau.
+- `/api/me` and `/bridge/me` return account data and `can_create`, no global
+  area selection. Resources return their own `can_write`.
+- Continuations and edits resolve destination and rights from the specific
+  resource ID.
+- Unknown query parameters choose no destination and are treated as everywhere
+  else. Old stored write requests may only repeat their unchanged receipts or
+  check equality with a destination already determined on the resource side.
+- In shared answers, AI lists filter the recipient group before pagination;
+  explicit sources that are not permitted are rejected. Publishing private
+  conversation content to additional readers needs a manual preview.
 
-## Bestandsmigration
+## Migration of existing data
 
-Migration 105 trennt Projektidentität und Mitgliedschaften vom Speicher;
-106 führt eigene Fotobibliothek-IDs ein; 107 trennt Albumreferenzen vom Speicher
-und prüft weiterhin Album- und Originalrechte. Keine Originale werden allein
-wegen dieser Umstellung gelöscht oder in ein anderes Konto verschoben.
+Migration 105 separates project identity and memberships from storage; 106
+introduces separate photo library IDs; 107 separates album references from
+storage and still checks album and original rights. No originals are deleted or
+moved to another account solely because of this change.
 
-Migration 159 hat die früheren Bereichstabellen und ihre Spalten entfernt,
-Migration 194 die letzten Übergangsspalten; Besitz und Rechte laufen über
-`data_owner`. Verschlüsselte Konfigurationen und alte lokale Warteschlangen
-können noch frühere Kennungen enthalten; sie wählen kein Ziel.
+Migration 159 removed the former area tables and their columns, migration 194
+the last transition columns; ownership and rights run through `data_owner`.
+Encrypted configurations and old local queues can still contain former
+identifiers; they choose no destination.
 
-Alte Desktop-Drive-Bindungen eines ganzen Bereichs ohne konkrete Ordner-ID werden
-angehalten. Dateien, Staging und Queue bleiben erhalten. Sie dürfen nicht durch
-Entfernen und Neuanlegen ersetzt werden. Der aktuelle bedienbare Migrationsweg
-mit Vorschau, Receipt und Konflikterhalt ist in [Drive-Abgleich](drive-sync.md)
-beschrieben; dessen Laufzeitabnahme bleibt releasegebunden. Neue konkrete Ordnerbindungen und
-bereits eindeutig gebundene Ressourcen sind davon getrennt.
+Old Desktop Drive bindings of a whole area without a specific folder ID are
+paused. Files, staging and queue are kept. They must not be replaced by removing
+and re-creating them. The current usable migration path with preview, receipt
+and preservation of conflicts is described in [Drive sync](drive-sync.md); its
+runtime acceptance stays tied to a release. New specific folder bindings and
+resources that are already bound unambiguously are separate from this.
 
-## Prüfstand
+## State of checks
 
-Der gemeinsame lokale Backend-/Browserstand ist geprüft; ein Quellencheck ist
-keine Bestätigung der installierten Version. Staging, Simulatoren und Produktion
-werden als zusammengehöriger Kandidat mit Sicherung und Rückweg abgenommen.
-Historische Abnahmeberichte beschreiben ihren damaligen Vertrag und sind kein
-Beleg für einen aktuellen globalen Projekt-/Arbeitsraummodus.
+The common local backend/browser state is checked; a source check is no
+confirmation of the installed version. Staging, simulators and production are
+accepted as one related candidate with a backup and a way back. Historical
+acceptance reports describe the contract of their time and are no evidence for a
+current global project/workspace mode.

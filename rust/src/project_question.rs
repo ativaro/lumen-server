@@ -59,7 +59,7 @@ pub(crate) async fn ask(
     } else {
         Some(Scope::Area("projects"))
     };
-    let (headers, mut value, slot) =
+    let (headers, mut value, _) =
         crate::notes::input(&db, request, 128 * 1024, scope, "projects").await?;
     value["project_chat"] = json!(crate::drive_edit::boolean(
         &value,
@@ -192,7 +192,7 @@ pub(crate) async fn ask(
     }
     let title = question.to_owned();
     crate::telemetry::owned_request(async move {
-        let _slot=slot;let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
+        let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         let grants=tx.project_resource_grants().await?;
         if uri.path().starts_with("/bridge/") && grants.as_ref().is_some_and(|v|!v.iter().any(|v|v=="tasks")){return Err(ApiError(StatusCode::FORBIDDEN,"Diese Gerätefähigkeit ist nicht freigegeben."));}
         let desktop=if let Device::Desktop{id,..}=tx.session.device {

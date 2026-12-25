@@ -12,7 +12,7 @@ Lumen Server works on its own in the browser. Two companions can connect to it, 
 | **Lumen Desktop** | Connects your Linux computer to the server. Source: [github.com/ativaro/lumen](https://github.com/ativaro/lumen) | GPL-3.0-only |
 | **Lumen Mobile** | A separate app. It is not part of this repository. | Lumen EULA |
 
-The interface is available in German and English. Most in-depth documentation in this repository is currently in German. The [documentation index](docs/README.md) lists all of it.
+The interface is available in German and English. The [documentation index](docs/README.md) lists the in-depth documentation.
 
 ## What works today
 
@@ -21,13 +21,13 @@ Names below are the names in the English interface. The main navigation holds Co
 - **Conversations**: talk to Lumen, continue earlier conversations, use files as context. Lumen works with the tools of the other apps under your rights. It can schedule its own later start (a "wake-up"), hand reading and research to subtasks and use a sandboxed shell of its own. [Assistant tools](docs/assistant-tools.md)
 - **Compose** (from Conversations): translate, rewrite or correct text. [Apps](docs/apps.md)
 - **Projects**: bring material, conversations and tasks together for one undertaking and share the project with other accounts. Linked originals keep their own permissions. [Projects](docs/projects.md)
-- **Notes**: rich text, collections, tags and search. Concurrent edits are detected instead of overwritten. You decide for each note whether Lumen may use it. [Notes](docs/wissen.md)
+- **Notes**: rich text, collections, tags and search. Concurrent edits are detected instead of overwritten. You decide for each note whether Lumen may use it. [Notes](docs/notes.md)
 - **Memory** (Settings → Memory & learning): confirmed memories that Lumen may use later, kept apart from notes. You can review and delete them. Search finds stored content by text and by meaning, and the meaning search runs locally on the server. [Memory and search](docs/memory/README.md)
 - **Drive**: versioned files and folders with preview, search and sharing. In Trash, review the files and versions before permanently deleting selected files or emptying your personal trash. Update connected desktops to 1.2.0-270 or later first to keep folder sync running. Keep a separate backup. [Drive](docs/drive-sync.md)
 - **Reader** (open a file in Drive): read PDFs and Office or OpenDocument files without downloading them, and save pages and passages. Macros are not run. [Document reading](docs/document-reading.md)
-- **Photos**: a library built from a Drive folder, with albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/bibliothek.md)
-- **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Sending and calendar changes need your approval of the specific draft. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
-- **Chat & Meet**: chat with other people on your server, one to one or in groups, in the browser and on connected devices that hold the right "Chat & Meet". Replies, reactions, pinned chats, and marks that group messages by topic. The manager of a group can invite a guest without an account, who reads and writes text in that group. Lumen reads a chat when you ask it to and writes there only after you allow that exact text. Meetings with audio, video and screen sharing work only where you run and configure a LiveKit server; with speech recognition set up, an optional transcript can lead to minutes. [Chat & Meet](docs/apps.md)
+- **Photos**: a library built from a Drive folder, with albums, previews, search and a separately encrypted locked folder. Recognition of people and subjects runs locally once its models are set up. [Photos](docs/pictus-integration/library.md)
+- **Inbox** and **Calendar**: mail over IMAP and SMTP, calendars over CalDAV, and native calendars you can share with other users. Gmail, Google Calendar and Google Contacts connect through your own access at Google, and Lumen guides you through setting it up. Sending and calendar changes need your approval of the specific draft. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md)
+- **Chat & Meet**: chat with other people on your server, one to one or in groups, in the browser and on connected devices that hold the right "Chat & Meet". Replies, replies in a thread, reactions, pinned chats, and marks that group messages by topic. Search also finds what is inside shared files and notes. What you send into a chat from the other apps can be read there by everyone in the chat and by their Lumen. The manager of a group can invite a guest without an account, who reads and writes text in that group. Lumen reads a chat when you ask it to and writes there only after you allow that exact text. Meetings with audio, video and screen sharing come with the installation from the one command; other installations need a LiveKit server that you run. With speech recognition set up, an optional transcript can lead to minutes. [Chat & Meet](docs/apps.md)
 - **Code & Automation**: reusable tools, small apps built in a conversation, and flows made from building blocks. Generated apps run sandboxed. They do not get network access, credentials or access to other apps automatically. [Code & Automation](docs/code-automation-v3.md)
 - **Routines** (from Code & Automation): recurring tasks that run at a time, at an interval or on supported events, also while your browser is closed. Your permissions and quiet time still apply. [Task control](docs/task-control.md)
 - **Audio Studio**: upload or record audio, transcribe it on the server once the speech model is installed, and turn text into listening scripts. [Audio](docs/media-contract.md)
@@ -73,10 +73,11 @@ There are two ways, and both end in the same installation: one command on a serv
 
 You need:
 
-- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
+- A computer with **Ubuntu 26.04 LTS (Server or Desktop) or Debian 13** (x86_64, at least 2 processor cores and 4 GB of memory). Other Linux systems with Docker Engine and Docker Compose work too. ARM and rootless Docker do not.
 - **AVX2** for the local meaning search, and Linux kernel 6.12 or newer (Landlock ABI 6) for the sandbox of the AI engine. Ubuntu 26.04 LTS and Debian 13 have a new enough kernel. In a virtual machine, set the processor type to "host".
-- Room for Docker, updates and your own content. The five images together are 5.17 GB. On a fresh Ubuntu Server, the installation uses about 7.4 GiB of disk space in total, an increase of about 5.7 GiB. The meaning search keeps about 500 MiB of memory, shared by all accounts. Other services and jobs need more.
-- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 1.7 GB, about 120 MiB of it system packages for Docker (measured on Ubuntu Server). On a fast connection the command takes about 3 minutes (2 min 50 s measured); slower connections take longer.
+- Room for Docker, updates and your own content: 20 GB of free disk space is a good start. On a fresh server the installation uses about 6.7 GiB, the seven images included. While nothing runs, the whole machine needs about 1.4 GiB of memory, about 500 MiB of it for the meaning search, which all accounts share. Tasks that run programs need more (2.4 GiB at the peak in our measurement).
+- For meetings from other devices: ports 7881/TCP and 7882/UDP reachable, besides the web port (Lumen takes the next free pair if one is in use). See [Meetings](deploy/container/README.md).
+- Internet access (GitHub and `ghcr.io`). The images are public: no account and no access key are needed, and nothing is built. A fresh installation downloads about 2.2 GB, and about 120 MiB of system packages for Docker if it is missing. Without the download the command takes about a minute on two processor cores.
 
 Copy this into a terminal on the server and press Enter. If it asks for a password, it is the one you sign in with; on a Debian without `sudo` it is the `root` password.
 
@@ -206,7 +207,7 @@ A server installed with the one command lives in `/srv/lumen`: run `lumen` from 
 
 A source build is updated by checking out the revision you want and running `./lumen install --build` again. This builds that revision and restarts your installation with its existing keys and data. The previous image references stay in `images.previous.env`. That is not a database backup and not an automatic rollback, so back up first.
 
-A server installed with the one command updates from inside Lumen. The update service is switched on by the command and reads the signed channel [`release.json`](release.json) of this repository. Under **Settings → Administration → Server updates** you check, **Download** and **Install now**. Lumen backs up data and keys first, and one click brings everything the new version changes, including the update service itself. **Return to** requires a compatible version. This release changes how Drive records permanent deletion. After upgrading, keep a version that understands those records. Restoring an older backup can bring back deleted files. Automatic installation in a daily maintenance window is off by default. `./lumen updates` offers the same on the command line (`status`, `check`, `download`, `install`). A source build has no channel of its own: its operator provides one with `./lumen updates configure --channel … --registry … --public-key …`. See [Server updates](docs/server-updates.md).
+A server installed with the one command updates from inside Lumen. The update service is switched on by the command and reads the signed channel [`release.json`](release.json) of this repository. Under **Settings → Administration → Server updates** you see what is new and choose **Install now** or **Later**. Lumen backs up data and keys first, and one update brings everything the new version changes, including the update service itself. New installations download a new version by themselves; installing waits for you unless you turn on **Automatic updates**. Returning to the previous version is only possible between versions with the same data format, and the release notes say when it is not. `./lumen updates` offers the same on the command line (`status`, `check`, `download`, `install`). A source build has no channel of its own: its operator provides one with `./lumen updates configure --channel … --registry … --public-key …`. See [Server updates](docs/server-updates.md).
 
 #### Coming from 2026.12.1
 
@@ -267,7 +268,8 @@ Bug reports are welcome as issues. Pull requests are welcome after you have acce
 - The web address is fixed at the first install.
 - Lumen needs a model provider that you set up. Answers can be wrong, so check important results and actions.
 - There is no sign-in with passkeys (they unlock the Vault only) and no single sign-on, and no account e-mail delivery. A password reset needs a recovery code you saved earlier.
-- Meetings need a LiveKit server that you run yourself.
+- The bundled meeting service comes with the update service, which the one command installs. Kubernetes and source builds without it need your own LiveKit server.
+- The Google connections through your own access are tested against a stand-in for Google, not yet against a real Google account.
 - For installations made with `./lumen install --build`, there is no ready-made server backup tool yet.
 - Lumen Server is self-hosted software for an operator and the people they invite. It is not a public multi-tenant service, its sandbox does not qualify mutually hostile tenants, and it has not had an external security audit.
 

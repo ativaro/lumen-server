@@ -343,3 +343,26 @@ export function deviceStore<T extends Outgoing & { created: string }>(name = "lu
     },
   };
 }
+
+/** What another app shared with Lumen, until she has said where it goes or discards it. `public/sw.js` writes it here
+ *  for nobody yet; the first signed-in page takes it as its account's, and no other account sees it. */
+export type Shared = { text: string; files: File[] };
+const shares = chatStore<Shared>("lumen-shared");
+// The device was too full to make it hers: it still lies there for nobody, and goes with hers.
+let unclaimed = false;
+export function takeShared(owner: string) {
+  const take = async () => {
+    const mine = await shares.get(owner, ""), fresh = await shares.get("", "");
+    if (!fresh) return mine;
+    const both = { text: [mine?.text, fresh.text].filter(Boolean).join("\n"), files: [...mine?.files ?? [], ...fresh.files] };
+    // Not written (a full device): it stays where it is for the next time.
+    unclaimed = await shares.put(owner, "", both) === undefined;
+    if (!unclaimed) await shares.put("", "", null);
+    return both;
+  };
+  // Two windows that open at once take it one after the other, not twice.
+  return navigator.locks ? navigator.locks.request("lumen-shared", take) : take();
+}
+export const dropShared = (owner: string) => Promise.all([shares.put(owner, "", null), unclaimed && shares.put("", "", null)]);
+/** "Abmelden": hers goes, and what nobody has taken yet. */
+export const forgetShared = (owner: string) => Promise.all([shares.forget(owner), shares.forget("")]);

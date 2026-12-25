@@ -8,6 +8,16 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// gets "ausgelastet" instead of a time error, and the server never works for a call nobody expects any more.
 pub(crate) const WAIT: Duration = Duration::from_secs(6);
 
+/// How long a tool of a run waits for a place of the document reader (`access::DocumentPlace`): one slice of a long
+/// reading, and with the reader's own 150 s still within the 180 s the tool host gives a call.
+pub(crate) const RUN_WAIT: Duration = Duration::from_secs(20);
+
+/// What a call of a tool waits for such a place. Without a task it comes from a program on a paired device, which
+/// gives up sooner: it waits like a page.
+pub(crate) fn of_a_tool(task: Option<uuid::Uuid>) -> Duration {
+    task.map_or(WAIT, |_| RUN_WAIT)
+}
+
 /// `SET` (or `SET LOCAL`) that lets a lock wait last `WAIT` instead of the pool's 2 s, and no statement timeout cut it.
 pub(crate) fn wait_for_locks(set: &str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(format!(

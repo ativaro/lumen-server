@@ -141,9 +141,14 @@ async fn clean_pool(db: &Database, pid: i32) {
 async fn postgres_contract() {
     let fixture = std::env::var("LUMEN_RUST_TEST_FIXTURE").expect("isolated fixture required");
     let f: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
-    let db = Database::connect_with_limit(f["url"].as_str().unwrap(), "http://testserver", 1)
-        .await
-        .unwrap();
+    let db = Database::connect_with(
+        f["url"].as_str().unwrap(),
+        "http://testserver",
+        1,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     let a = headers(&f["a"]);
     let b = headers(&f["b"]);
     let desktop = headers(&f["desktop"]);
@@ -229,10 +234,14 @@ async fn postgres_contract() {
         .await
         .unwrap();
     assert_eq!(visible(&db, &b, &ids).await, vec![ids[1]]);
-    let concurrent =
-        Database::connect_with_limit(f["url"].as_str().unwrap(), "http://testserver", 4)
-            .await
-            .unwrap();
+    let concurrent = Database::connect_with(
+        f["url"].as_str().unwrap(),
+        "http://testserver",
+        4,
+        Duration::from_secs(2),
+    )
+    .await
+    .unwrap();
     let mut reads = tokio::task::JoinSet::new();
     for index in 0..24 {
         let h = if index % 2 == 0 { a.clone() } else { b.clone() };
@@ -718,4 +727,104 @@ async fn postgres_contract() {
     clean_pool(&db, pid).await;
     admin.close().await;
     db.close().await;
+}
+
+/// No schema and no database handle: the steps' locks stand on their own connection (`Steps`).
+#[tokio::test]
+async fn one_connection_holds_every_step_of_a_process() {
+    let Ok(url) = std::env::var("LUMEN_TEST_DATABASE_URL") else {
+        eprintln!("LUMEN_TEST_DATABASE_URL is not set: skipped");
+        return;
+    };
+    let (mine, other) = (worker::Steps::new(&url), worker::Steps::new(&url));
+    let seen = PgPool::connect(&url).await.unwrap();
+    // A lock is freed a moment after it is dropped.
+    async fn soon_free(steps: &std::sync::Arc<tokio::sync::Mutex<worker::Steps>>, act: Uuid) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while StepLock::take(steps, act).await.unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the lock was left held");
+    }
+
+    let acts: Vec<Uuid> = (0..40).map(|_| Uuid::new_v4()).collect();
+    let mut asked = tokio::task::JoinSet::new();
+    for act in acts.clone() {
+        let steps = mine.clone();
+        asked.spawn(async move {
+            (
+                act,
+                StepLock::take(&steps, act).await.unwrap().expect("free"),
+            )
+        });
+    }
+    let mut running = std::collections::HashMap::new();
+    while let Some(one) = asked.join_next().await {
+        let (act, lock) = one.unwrap();
+        running.insert(act, lock);
+    }
+    let first: Vec<i32> = sqlx::query_scalar("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name='lumen-step'")
+        .fetch_all(&seen)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 1, "40 steps at once need one connection");
+
+    // Held: in the same process (where `acts::tidy` asks too) although one session gets its own lock again, and in another.
+    assert!(StepLock::take(&mine, acts[0]).await.unwrap().is_none());
+    assert!(StepLock::take(&other, acts[0]).await.unwrap().is_none());
+
+    // The connection breaks: the next step brings a new one, which holds the running ones again.
+    sqlx::query("SELECT pg_terminate_backend($1,5000)")
+        .bind(first[0])
+        .execute(&seen)
+        .await
+        .unwrap();
+    let late = Uuid::new_v4();
+    let _late = StepLock::take(&mine, late).await.unwrap().expect("free");
+    for act in [acts[0], acts[39], late] {
+        assert!(StepLock::take(&other, act).await.unwrap().is_none());
+    }
+
+    // The database may still hold a lock for the broken connection when the new one asks: it asks again.
+    sqlx::query("SELECT pg_terminate_backend(pid,5000) FROM pg_stat_activity WHERE datname=current_database() AND application_name='lumen-step' AND pid IN (SELECT pid FROM pg_locks WHERE locktype='advisory' GROUP BY pid HAVING count(*)>1)")
+        .execute(&seen)
+        .await
+        .unwrap();
+    let mut lingering = seen.acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(hashtextextended('act:'||$1::text,0))")
+        .bind(acts[0])
+        .execute(&mut *lingering)
+        .await
+        .unwrap();
+    let gone = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        sqlx::query("SELECT pg_advisory_unlock_all()")
+            .execute(&mut *lingering)
+            .await
+            .unwrap();
+    });
+    let _later = StepLock::take(&mine, Uuid::new_v4())
+        .await
+        .unwrap()
+        .expect("free");
+    gone.await.unwrap();
+    assert!(StepLock::take(&other, acts[0]).await.unwrap().is_none());
+
+    // A step that nobody holds any more is found, by another process and by this one.
+    running.remove(&acts[0]);
+    soon_free(&other, acts[0]).await;
+    soon_free(&mine, acts[0]).await;
+    assert!(StepLock::take(&other, acts[1]).await.unwrap().is_none());
+
+    // Given up while it is being asked for: nothing stays held.
+    let dropped = Uuid::new_v4();
+    tokio::select! {
+        biased;
+        _ = StepLock::take(&mine, dropped) => panic!("answered before it could be given up"),
+        () = std::future::ready(()) => {}
+    }
+    soon_free(&mine, dropped).await;
+    soon_free(&other, dropped).await;
 }

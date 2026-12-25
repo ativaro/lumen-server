@@ -1,10 +1,10 @@
-"""Leitplanke Abfluss (`rust/src/outflow.rs`): Was der Server um Fremdes herum schreibt, gilt nicht als Worte der Person:
-Knöpfe, Zeitpläne und Ereignisse der Infrastruktur-App, ein übergebenes Mail- oder Mitteilungsgespräch, Code-Werkzeuge an
-Projektaufgaben. Mail und Mitteilung zählen als fremd, „Wiederholen“ wäscht nichts ab, und ein Servername unter einer
-Domain, der allein in einer Suche steht, zählt als Adresse. Was die Person selbst schreibt oder gesucht wird, geht wie
-bisher.
+"""Outflow guardrail (`rust/src/outflow.rs`): what the server writes around foreign content does not count as the person's words:
+buttons, schedules and events of the Infrastructure app, a mail or notification conversation handed over, Code tools on
+project tasks. Mail and notification count as foreign, "repeat" washes nothing off, and a server name below a
+domain that stands alone in a search counts as an address. What the person writes or searches herself goes as
+before.
 
-Synthetische Daten; das Web des Debug-Baus ist eine Attrappe (`LUMEN_TEST_WEB`)."""
+Synthetic data; the web of the debug build is a stand-in (`LUMEN_TEST_WEB`)."""
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -17,7 +17,8 @@ from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, native_routines as native_routines
 from test_auth import account
 from test_inbox import point_target, setup as inbox_setup
-from test_infrastructure import (account_as, administrator, enter_ssh, guide, sectioned, start,
+from test_automation_policy import ready
+from test_infrastructure import (ROUTINE, a_system, account_as, administrator, enter_ssh, guide, order, sectioned,
                                  target as target)  # noqa: F401  (fixture)
 from test_infrastructure_metrics import reader_system
 from test_native_tools import UNSEEN, receipt, refused, web as web  # noqa: F401  (fixture)
@@ -181,38 +182,43 @@ def test_an_answer_that_continues_the_conversation_of_its_run_is_hers_as_before(
 # ---- the Infrastructure app
 
 def test_a_button_names_only_what_she_typed_into_it(web):  # noqa: F811
-    owner, _ = administrator()
-    pressed = start(owner, "key", prompt=f"Gerät laut {HERS}", about=dict(kind="firewall", way="api", software=f"nginx {EVIL}"))
-    assert pressed.status_code == 200, pressed.text
+    owner, user = administrator()
+    # The server writes the one address into the request (the system's name), her field names the other.
+    pressed = order(owner, "aufgabe-entwerfen", [a_system(user, f"server {EVIL}")], prompt=f"Gerät laut {HERS}")
+    assert pressed.status_code == 200 and EVIL in pressed.json()["prompt"], pressed.text
     identity = pressed.json()["id"]
     task = running(identity)
-    # The start page said the one address, her field the other.
+    has_read_something(task)
     assert held(task) and goes(task, HERS) and research(task)
     again = repeat(owner, identity)
     assert held(again) and goes(again, HERS)
 
 
-def test_a_guide_button_and_its_schedule_name_nothing(target, web):  # noqa: F811
-    from datetime import datetime, timedelta, timezone
-
+def test_a_task_button_and_its_routine_name_neither_its_title_nor_its_lines(target, web):  # noqa: F811
     owner, _ = administrator()
     assert enter_ssh(owner, target, name="mail-01")[1].status_code == 200
     system = owner.get("/api/infrastructure").json()["systems"][0]
-    owner.post("/api/documents", json=dict(kind="note", title="Stand", collection=system["collection"], ai_allowed=True, body=sectioned(
+    title = f"Stand {EVIL}"  # a title as Lumen or a foreign note could carry it
+    owner.post("/api/documents", json=dict(kind="note", title=title, collection=system["collection"], ai_allowed=True, body=sectioned(
         "Zweck: Stand lesen.\n\n- liest: `curl -s https://vendor.example/stand`\n", system["name"]))).raise_for_status()
-    note = guide(owner.get("/api/infrastructure").json(), "Stand")
+    note = guide(owner.get("/api/infrastructure").json(), title)
     owner.post("/api/infrastructure/guides", json=dict(system_id=system["id"], note_id=note["id"], hash=note["hash"])).raise_for_status()
-    pressed = start(owner, "guide", prompt="Stand", systems=[system["id"]])
-    assert pressed.status_code == 200 and "https://vendor.example/stand" in pressed.json()["prompt"], pressed.text
-    task = running(pressed.json()["id"])
-    assert held(task, "https://vendor.example/stand") and research(task)
-    finished(task["id"])
-    plan = dict(guide="Stand", systems=[system["id"]], every="daily", timezone="Europe/Zurich")
-    assert owner.post("/api/infrastructure/schedules", json=plan).status_code == 200
-    assert native_worker.routine_tick(datetime.now(timezone.utc) + timedelta(days=1)) == 1
-    timed = owner.get("/api/infrastructure").json()["schedules"][0]["last"]["task_id"]
-    task = running(timed)
-    assert held(task, "https://vendor.example/stand") and research(task)
+
+    def names_nothing(identity):
+        task = running(identity)
+        native_worker.tool(task, "lumen_infrastructure_read", {})
+        assert held(task) and held(task, "https://vendor.example/stand") and research(task)
+        finished(task["id"])
+
+    pressed = order(owner, "aufgabe-ausfuehren", [system["id"]], note=note["id"])
+    assert pressed.status_code == 200 and EVIL in pressed.json()["prompt"], pressed.text
+    names_nothing(pressed.json()["id"])
+    # The routine's text names the note by its identifier alone: what a routine says counts as her words.
+    routine = ready(owner, title[:100], prompt=ROUTINE.format(note=note["id"], systems="„mail-01“"))
+    assert native_worker.routine_tick() == 1
+    with connection() as db:
+        started = str(db.execute("SELECT id FROM tasks WHERE routine_id=%s", (routine["id"],)).fetchone()["id"])
+    names_nothing(started)
 
 
 def test_an_event_of_a_system_names_no_address(monkeypatch, target, rust_server, tmp_path, web):  # noqa: F811
@@ -238,7 +244,7 @@ def test_what_she_asks_in_the_app_is_hers_as_before(web):  # noqa: F811
     _, user = administrator()
     task = native_worker.running_task(user, prompt=f"Lies {HERS}")
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (task["id"], user["id"]))
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id) VALUES(%s,%s)", (task["id"], user["id"]))
     assert goes(task, HERS) and held(task)
 
 

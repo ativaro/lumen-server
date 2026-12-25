@@ -403,7 +403,7 @@
      "type": "string"
     },
     "timezone": {
-     "default": "Europe/Zurich",
+     "default": "",
      "title": "Timezone",
      "type": "string"
     },
@@ -488,7 +488,7 @@
      "type": "string"
     },
     "timezone": {
-     "default": "Europe/Zurich",
+     "default": "",
      "title": "Timezone",
      "type": "string"
     },
@@ -593,7 +593,7 @@
      "type": "string"
     },
     "timezone": {
-     "default": "Europe/Zurich",
+     "default": "",
      "title": "Timezone",
      "type": "string"
     },
@@ -1587,7 +1587,7 @@
   "name": "lumen_inbox_contact_archive"
  },
  {
-  "description": "Discover actual private recipient addresses/groups, including consented cached contacts. No OAuth consent, credential or send operation.",
+  "description": "Discover actual private recipient addresses/groups, from three characters also in the chosen contacts service. No OAuth consent, credential or send operation.",
   "inputSchema": {
    "properties": {
     "query": {

@@ -3,7 +3,7 @@
 The worker owns clock, outbox dispatch, queues and recovery; tests drive single clock steps with
 `worker --once STEP` or start the whole process.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import os
 from pathlib import Path
@@ -98,6 +98,8 @@ def _answer(stream, failures):
             message = {"op": "result", "text": text}
         stream.write(json.dumps(message) + "\n")
         stream.flush()
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # The worker is gone, a test ended it: nobody waits for this answer.
     except BaseException as error:  # A broken seam must fail the test, not hang the worker.
         failures.append(error)
 
@@ -127,7 +129,7 @@ def scripted():
             except OSError:
                 return
             def serve(connection=connection):
-                with connection, connection.makefile("rw") as stream:
+                with suppress(BrokenPipeError, ConnectionResetError), connection, connection.makefile("rw") as stream:
                     _answer(stream, failures)
             Thread(target=serve, daemon=True).start()
 

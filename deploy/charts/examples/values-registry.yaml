@@ -1,9 +1,10 @@
-# Lumen Server mit den fertigen Abbildern der Registry; nichts selbst bauen.
-# Die Registry gehört zu einem privaten Paketangebot (Konto und Zugriffstoken nötig) und steht nicht allgemein offen. Die öffentlichen
-# Abbilder unter ghcr.io/ativaro gehören zum Ein-Befehl-Weg (README im Repository-Stamm) und stehen hier nicht. Für alle anderen: die Images selbst bauen
-# (Chart-README, Abschnitte 1 und 2) oder die Adressen unten durch die Adressen eigener Images ersetzen.
-# Anleitung: ../lumen-server/README.md, "Installation mit den Abbildern aus der Registry".
-# Die Digests sind der Stand vom 07.12.2026. Ein neuerer Stand braucht neue Digests.
+# Lumen Server with the ready-made images of the registry; build nothing yourself.
+# The registry belongs to a private package offer (account and access token needed) and is not open to
+# everyone. The public images under ghcr.io/ativaro belong to the one-command way (README at the root of
+# the repository) and are not listed here. For everyone else: build the images yourself (chart README,
+# sections 1 and 2) or replace the addresses below with the addresses of your own images.
+# Guide: ../lumen-server/README.md, "Installation with the images from the registry".
+# The digests are as of 07.12.2026. A newer state needs new digests.
 images:
   api: git.example.com/lumen/server-api@sha256:64cca83b5980c603add49569d9ce3a4313f8c7b0d23b9c669371e35b2a9e5ff3
   web: git.example.com/lumen/server-web@sha256:ff0be5f8e0e5eae442caf4999ddff6f78bcfdbc27a57f3279072d4fd967ed7d4
@@ -12,14 +13,14 @@ images:
 imagePullSecrets:
   - name: lumen-registry
 
-# Ohne eigene Domain nichts weiter: Zugriff per port-forward auf http://localhost:18080.
-# Mit eigener Domain und vorhandenem Ingress-Controller (vor der Erst-Einrichtung festlegen):
+# Without your own domain nothing else: access by port-forward at http://localhost:18080.
+# With your own domain and an existing ingress controller (decide before the first setup):
 # server:
 #   origin: https://lumen.example.org
 # ingress:
 #   enabled: true
-#   className: ""        # z. B. traefik oder nginx; leer = Standard des Clusters
-#   tlsSecretName: ""    # leer = Standardzertifikat des Controllers
-#   # Nur bei ingress-nginx nötig, sonst scheitern Uploads über 1 MB:
+#   className: ""        # e.g. traefik or nginx; empty = the cluster's default
+#   tlsSecretName: ""    # empty = the controller's default certificate
+#   # Only needed with ingress-nginx, otherwise uploads over 1 MB fail:
 #   annotations:
 #     nginx.ingress.kubernetes.io/proxy-body-size: 130m

@@ -1,17 +1,17 @@
 //! Infrastructure Herstellermeldungen: a vendor's security notice that fits a version Lumen read.
 //!
-//! In a check Lumen reads the vendor's notices for the product and the version it read at the
+//! When it assesses a system Lumen reads the vendor's notices for the product and the version it read at the
 //! system, and records each one that fits (`lumen_infrastructure_record`, kind `advisory`): one
 //! entry per page it read, with every system it fits and the version read there. The server takes
 //! only a version that the output of a reading at that system in this conversation shows; without
 //! it the notice is not matched. A notice is data and starts nothing. Like a finding it holds until
-//! the next completed check of its system; the owner may set it aside. Preparing the update is a button
+//! a later run assessed its system completely; the owner may set it aside. Preparing the update is a button
 //! with a text that names the notice by its identifier (`infrastructure_orders.json`): one run over the
 //! systems the page names; it reads the notice itself, may propose a plan for each, and each needs its own yes.
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    infrastructure::baseline,
+    infrastructure::{baseline, holding},
     infrastructure_guides as guides,
     infrastructure_shares::Need,
 };
@@ -28,18 +28,6 @@ use uuid::Uuid;
 const NO_ADVISORY: ApiError = ApiError(StatusCode::NOT_FOUND, "Herstellermeldung nicht gefunden.");
 /// How many notices an account keeps.
 const KEPT: i64 = 500;
-
-/// A link of a notice to a system holds like a finding of it (`f`): from the latest completed
-/// check of that system on, and not while the check that recorded it is still running or failed.
-macro_rules! current {
-    () => {
-        concat!(
-            "f.created>=",
-            baseline!(),
-            " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed')"
-        )
-    };
-}
 
 /// A notice as Lumen records it for one system.
 #[derive(Deserialize)]
@@ -153,17 +141,17 @@ pub(crate) async fn record(
         .execute(tx.connection())
         .await?;
     // The oldest notices that fit no system any more go first.
-    sqlx::query(concat!("DELETE FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND a.id IN (SELECT b.id FROM infrastructure_advisories b WHERE b.user_id=lumen_uid() AND NOT EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=b.id AND ", current!(), ") ORDER BY b.updated DESC OFFSET $1)"))
+    sqlx::query(concat!("DELETE FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND a.id IN (SELECT b.id FROM infrastructure_advisories b WHERE b.user_id=lumen_uid() AND NOT EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=b.id AND ", holding!(), ") ORDER BY b.updated DESC OFFSET $1)"))
         .bind(KEPT)
         .execute(tx.connection())
         .await?;
     Ok(id)
 }
 
-/// The links a check of the system superseded, or that a check left which did not complete:
-/// removed when a new check begins, like its findings.
+/// The links a later assessment of the system superseded, or that a run left which reported one and did not complete:
+/// removed when a run completes that assessed, like its findings.
 pub(crate) async fn settle(tx: &mut RequestTransaction) -> Result<(), ApiError> {
-    sqlx::query(concat!("DELETE FROM infrastructure_advisory_systems f WHERE f.user_id=lumen_uid() AND (f.created<", baseline!(), " OR EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state IN ('failed','cancelled','interrupted')))"))
+    sqlx::query(concat!("DELETE FROM infrastructure_advisory_systems f WHERE f.user_id=lumen_uid() AND (f.created<", baseline!(), " OR EXISTS(SELECT 1 FROM infrastructure_assessed a JOIN tasks t ON t.id=a.task_id WHERE a.task_id=f.task_id AND t.state IN ('failed','cancelled','interrupted')))"))
         .execute(tx.connection())
         .await?;
     Ok(())
@@ -172,7 +160,7 @@ pub(crate) async fn settle(tx: &mut RequestTransaction) -> Result<(), ApiError> 
 /// The notices that fit a system now, each with its systems and the version read there (the latest
 /// reading of each system, also when a later run of the app recorded it once more).
 pub(crate) async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',a.id,'title',a.title,'text',a.body,'severity',a.severity,'affects',a.affects,'fixed',a.fixed,'url',a.url,'source',a.source,'read',a.read,'dismissed',a.dismissed,'systems',(SELECT jsonb_agg(jsonb_build_object('system_id',l.system_id,'version',l.version,'at',l.created) ORDER BY l.created) FROM (SELECT DISTINCT ON (f.system_id) f.system_id,f.version,f.created FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), " ORDER BY f.system_id,f.created DESC) l)) FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", current!(), ") ORDER BY a.severity='important' DESC,a.updated DESC LIMIT 200"))
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',a.id,'title',a.title,'text',a.body,'severity',a.severity,'affects',a.affects,'fixed',a.fixed,'url',a.url,'source',a.source,'read',a.read,'dismissed',a.dismissed,'systems',(SELECT jsonb_agg(jsonb_build_object('system_id',l.system_id,'version',l.version,'at',l.created) ORDER BY l.created) FROM (SELECT DISTINCT ON (f.system_id) f.system_id,f.version,f.created FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", holding!(), " ORDER BY f.system_id,f.created DESC) l)) FROM infrastructure_advisories a WHERE a.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM infrastructure_advisory_systems f WHERE f.advisory_id=a.id AND ", holding!(), ") ORDER BY a.severity='important' DESC,a.updated DESC LIMIT 200"))
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -186,7 +174,7 @@ pub(crate) async fn holds(
     advisory: Uuid,
     systems: &[Uuid],
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM infrastructure_advisories a JOIN infrastructure_advisory_systems f ON f.advisory_id=a.id WHERE a.id=$1 AND a.user_id=lumen_uid() AND a.dismissed IS NULL AND a.fixed<>'' AND f.system_id=ANY($2) AND ", current!(), ")"))
+    Ok(sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM infrastructure_advisories a JOIN infrastructure_advisory_systems f ON f.advisory_id=a.id WHERE a.id=$1 AND a.user_id=lumen_uid() AND a.dismissed IS NULL AND a.fixed<>'' AND f.system_id=ANY($2) AND ", holding!(), ")"))
         .bind(advisory)
         .bind(systems)
         .fetch_one(tx.connection())

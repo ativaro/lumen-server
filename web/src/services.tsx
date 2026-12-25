@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { KeyRound, Plus, LockKeyhole } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
@@ -13,7 +13,15 @@ type Service = {
   always_on: boolean;
   unlocked: boolean;
   operations: Operation[];
+  /** How the token is sent now; the text in front of it and an ID stay on the server. */
+  sent?: { auth: string; header: string; prefix: string; text: boolean };
 };
+const sendings: Record<string, string> = { bearer: "Bearer", api_key: "In einer eigenen Kopfzeile", token_pair: "Token-ID + Secret" };
+const saved: Record<string, string> = {
+  accepted: "Gespeichert. Der Dienst hat den Schlüssel angenommen.",
+  unclear: "Gespeichert. Die Antwort des Dienstes zeigt nicht, ob er den Schlüssel angenommen hat.",
+};
+const first = (): Operation[] => [{ id: "status", title: "", method: "GET", path: "" }];
 type Call = {
   id: string;
   service_id: string;
@@ -49,12 +57,17 @@ export function Services({
     >([]);
   const [creating, setCreating] = useState(false),
     [auth, setAuth] = useState("bearer"),
+    [address, setAddress] = useState(""),
     [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [remoteRefresh, setRemoteRefresh] = useState(0);
-  const [operations, setOperations] = useState<Operation[]>([
-    { id: "status", title: "", method: "GET", path: "" },
-  ]);
+  const [operations, setOperations] = useState<Operation[]>(first);
+  // The access that is being changed, why the service did not take the changed key, and what the last save said.
+  const [editing, setEditing] = useState<Service | null>(null),
+    [refused, setRefused] = useState(""),
+    [done, setDone] = useState("");
+  // A link from elsewhere (Infrastruktur: „In den Dienstzugängen ändern“) names the access to change.
+  const wanted = new URLSearchParams(location.search).get("connection");
   const refresh = async () => {
     const [s, c, o] = await Promise.all([
       api("/services"),
@@ -81,7 +94,34 @@ export function Services({
   useEffect(() => {
     action(refresh);
   }, []);
+  const change = (service: Service | null) => {
+    setEditing(service);
+    setCreating(false);
+    setRefused("");
+    setDone("");
+    setAuth(service ? "" : "bearer");
+    setAddress(service?.origin ?? "");
+    setOperations(service ? service.operations : first());
+    if (!service && wanted) {
+      const url = new URL(location.href);
+      url.searchParams.delete("connection");
+      history.replaceState(history.state, "", url);
+    }
+  };
+  useEffect(() => {
+    // Read anew: the access may have been made or changed after this page was loaded.
+    if (wanted)
+      void action(async () => {
+        const list = await api<Service[]>("/services");
+        setServices(list);
+        const service = list.find((row) => row.id === wanted);
+        if (service) change(service);
+      });
+  }, [wanted]);
   const httpsOrigins=origins.filter(o=>o.origin.startsWith("https://"));
+  // The stored text before the token stays with the address it was entered for: at another one it is entered anew.
+  const moved = Boolean(editing?.sent?.text) && address !== editing?.origin;
+  const way = moved && !auth ? "api_key" : auth;
   return (
     <section className="panel form-panel service-panel">
       <div className="section-heading">
@@ -273,6 +313,9 @@ export function Services({
               run={run}
             />
           ))}
+          <button className="text-button" disabled={busy} onClick={() => change(service)}>
+            {tr("Zugang ändern")}
+          </button>
           <button
             className="text-button"
             disabled={busy}
@@ -285,47 +328,61 @@ export function Services({
           </button>
         </details>
       ))}
-      {!creating ? (
-        <button className="secondary" onClick={() => setCreating(true)}>
+      {done && <p role="status">{tr(done)}</p>}
+      {!creating && !editing ? (
+        <button className="secondary" onClick={() => { change(null); setCreating(true); }}>
           <Plus size={16} />
           {tr("Dienst verbinden")}
         </button>
       ) : (
         <form
           className="service-form"
-          onSubmit={(e) => {
+          key={editing?.id ?? "new"}
+          onSubmit={(e: FormEvent<HTMLFormElement>) => {
             e.preventDefault();
             const f = e.currentTarget;
             const data = new FormData(f);
+            const anyway = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("name") === "anyway";
             const body = {
-              id: crypto.randomUUID(),
+              id: editing?.id ?? crypto.randomUUID(),
+              ...(editing ? { revision: editing.revision, keep: true, check: !anyway } : {}),
               title: data.get("title"),
               origin: data.get("origin"),
-              auth,
-              header: auth === "api_key" ? data.get("header") : "Authorization",
-              prefix: auth === "token_pair" ? data.get("prefix") : "Token",
+              auth: way,
+              header: way === "api_key" ? data.get("header") : "Authorization",
+              lead: data.get("lead") || "",
+              prefix: way === "token_pair" ? data.get("prefix") : "Token",
               token_id: data.get("token_id") || "",
               token_secret: data.get("token_secret"),
               always_on: data.get("always_on") === "on",
               operations,
             };
             // Credentials never enter component state or browser storage; clear immediately after submission.
-            f.querySelectorAll<HTMLInputElement>(
-              'input[type="password"]',
-            ).forEach((input) => (input.value = ""));
+            // A change keeps them in the form until it is stored, so that „Trotzdem speichern“ has them.
+            if (!editing)
+              f.querySelectorAll<HTMLInputElement>(
+                'input[type="password"]',
+              ).forEach((input) => (input.value = ""));
+            setRefused("");
+            setDone("");
             run(async () => {
-              await api("/services", body);
-              setCreating(false);
-              setOperations([
-                { id: "status", title: "", method: "GET", path: "" },
-              ]);
+              let answer: { checked?: string };
+              try {
+                answer = await api("/services", body);
+              } catch (cause) {
+                if ((cause as { status?: number }).status !== 424) throw cause;
+                setRefused((cause as Error).message);
+                return;
+              }
+              change(null);
+              if (editing) setDone(anyway ? "Gespeichert, ohne den Schlüssel zu prüfen." : saved[answer.checked ?? ""] ?? "Gespeichert.");
             });
           }}
         >
-          <h3>{tr("Neuer Dienstzugang")}</h3>
+          <h3>{editing ? `${tr("Dienstzugang ändern")}: ${editing.title}` : tr("Neuer Dienstzugang")}</h3>
           <label>
             {tr("Name")}
-            <input name="title" required maxLength={100} />
+            <input name="title" required maxLength={100} defaultValue={editing?.title} />
           </label>
           <label>
             {tr("Dienstziel")}
@@ -333,11 +390,13 @@ export function Services({
               aria-label={tr("Dienstziel")}
               name="origin"
               required
-              defaultValue=""
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
             >
               <option value="" disabled>
                 {tr("Erlaubtes Ziel wählen")}
               </option>
+              {editing && !httpsOrigins.some((o) => o.origin === editing.origin) && <option>{editing.origin}</option>}
               {httpsOrigins.map((o) => (
                 <option key={o.origin}>{o.origin}</option>
               ))}
@@ -352,32 +411,38 @@ export function Services({
             {tr("Anmeldung")}
             <select
               aria-label={tr("Anmeldung")}
-              value={auth}
+              value={way}
               onChange={(e) => setAuth(e.target.value)}
             >
-              <option value="bearer">Bearer</option>
-              <option value="api_key">API-Key</option>
-              <option value="token_pair">Token-ID + Secret</option>
+              {editing && <option value="" disabled={moved}>{`${tr("Wie bisher")} (${editing.sent?.auth === "api_key" ? tr("Kopfzeile „{0}“").replace("{0}", () => String(editing.sent?.header)) : tr(sendings[editing.sent?.auth ?? "bearer"])})`}</option>}
+              {Object.entries(sendings).map(([value, label]) => <option key={value} value={value}>{tr(label)}</option>)}
             </select>
           </label>
-          {auth === "api_key" && (
-            <label>
-              {tr("Header")}
-              <input
-                name="header"
-                defaultValue="X-API-Key"
-                pattern="Authorization|X-(?:[A-Za-z0-9]|-){1,60}"
-                required
-              />
-            </label>
+          {way === "api_key" && (
+            <>
+              <label>
+                {tr("Name der Kopfzeile")}
+                <input
+                  name="header"
+                  defaultValue={editing?.sent?.auth === "api_key" ? editing.sent.header : "X-API-Key"}
+                  pattern="[A-Za-z](?:[A-Za-z0-9_]|-){0,63}"
+                  required
+                />
+              </label>
+              <label>
+                {tr("Text vor dem Token (falls nötig)")}
+                <input name="lead" pattern="[ -~]*" maxLength={4000} autoComplete="off" spellCheck={false} />
+              </label>
+              {editing?.sent?.text && <p className="muted">{tr(moved ? "Der bisherige Text davor bleibt bei der alten Adresse. Trag ihn für die neue neu ein." : "Der bisherige Text davor wird nicht angezeigt. Trag ihn neu ein.")}</p>}
+            </>
           )}
-          {auth === "token_pair" && (
+          {way === "token_pair" && (
             <>
               <label>
                 {tr("Präfix")}
                 <input
                   name="prefix"
-                  defaultValue="Token"
+                  defaultValue={editing?.sent?.auth === "token_pair" ? editing.sent.prefix : "Token"}
                   required
                   pattern="(?:[A-Za-z0-9_]|-){1,30}"
                 />
@@ -388,10 +453,11 @@ export function Services({
                   name="token_id"
                   type="password"
                   autoComplete="off"
-                  required
+                  required={editing?.sent?.auth !== "token_pair"}
                   maxLength={4000}
                 />
               </label>
+              {editing?.sent?.auth === "token_pair" && <p className="muted">{tr("Leer behält die bisherige Token-ID.")}</p>}
             </>
           )}
           <label>
@@ -400,11 +466,13 @@ export function Services({
               name="token_secret"
               type="password"
               autoComplete="new-password"
-              required
+              required={!editing}
+              autoFocus={!!editing}
               minLength={8}
               maxLength={4000}
             />
           </label>
+          {editing && <p className="muted">{tr("Leer behält den bisherigen Token. Er wird nie angezeigt.")}</p>}
           <h3>{tr("Erlaubte Aktionen")}</h3>
           <p>
             {tr(
@@ -486,7 +554,7 @@ export function Services({
             </button>
           )}
           <label className="checkbox-label">
-            <input name="always_on" type="checkbox" />
+            <input name="always_on" type="checkbox" defaultChecked={editing?.always_on} />
             {tr("Auch nach Serverneustart automatisch nutzen dürfen")}
           </label>
           <p className="muted">
@@ -494,14 +562,16 @@ export function Services({
               "Ohne diese Auswahl sperrt ein Neustart den Zugang. Jede Schreibaktion erlaubst du weiterhin einzeln.",
             )}
           </p>
+          {refused && <p className="error" role="alert">{refused}</p>}
           <div className="inline-form">
-            <button className="primary" disabled={busy || !httpsOrigins.length}>
-              {tr("Verschlüsselt speichern und freigeben")}
+            <button className="primary" disabled={busy || !editing && !httpsOrigins.length}>
+              {tr(editing ? "Prüfen und speichern" : "Verschlüsselt speichern und freigeben")}
             </button>
+            {refused && <button className="secondary" name="anyway" disabled={busy}>{tr("Trotzdem speichern")}</button>}
             <button
               type="button"
               className="secondary"
-              onClick={() => setCreating(false)}
+              onClick={() => change(null)}
             >
               {tr("Abbrechen")}
             </button>

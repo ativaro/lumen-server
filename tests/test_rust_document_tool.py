@@ -1,5 +1,5 @@
 """Live receipt-bound document tools and real current/copy source authority."""
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -19,8 +19,6 @@ pytestmark = pytest.mark.usefixtures('drive_tools')
 
 def invoke(task, name, arguments):
     """Use the shipped isolated mode with a persisted receipt, without a debug dispatcher."""
-    # The dispatcher canonicalizes UUID arguments before building the child's attachment.
-    arguments = {**arguments, 'id': str(UUID(arguments['id']))}
     return rust_tools.execute(task, name, arguments, receipt(task, name, arguments))
 
 

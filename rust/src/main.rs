@@ -10,7 +10,7 @@ use tokio::{
     sync::oneshot,
 };
 
-const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | document-read | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
+const USAGE: &str = "Usage: lumen-backend api | migrate | worker [--once STEP|--health] | tool | isolate SPEC | tool-host | task-context | paired-tasks | note-create | photo-codec DIR PARENT MODE MIME | photo-raster DIR MIME MODE | speakers DIR MODEL RUNTIME | photo-publish | photo-import | pdf-codec DIR PARENT | pdf-export | text-transform | compose-pdf | memory-install DIR | code-runtime [--health] | container-install ACTION | chart-init | probe URL --status CODE [--contains TEXT] | backup-device CONTROL_DIRECTORY DEVICE_NAME FULL_UNIT [DATABASE_UNIT] | update-probe protocol|health|active|managed|bridges|capacity | diagnostics init PRIVATE_DIR HTTPS_ORIGIN LUMEN_ORIGIN | diagnostics serve PRIVATE_DIR\nLUMEN_RUST_LISTEN defaults to 127.0.0.1:8090.\nAPI and internal worker modes require LUMEN_DATABASE_URL and LUMEN_ORIGIN. The worker owns the clock and every queue. Diagnostics uses its own private configuration, without app database or model initialization.";
 
 fn main() -> Result<(), Box<dyn Error>> {
     // chromium: the browser of Lumen's computer is this program under that name.
@@ -50,6 +50,67 @@ fn main() -> Result<(), Box<dyn Error>> {
         .block_on(serve(arguments))
 }
 
+/// Answers at the API's address that it is not ready, until the sender is dropped.
+fn say_not_ready(listener: &std::net::TcpListener) -> std::io::Result<oneshot::Sender<()>> {
+    let (waiting, over) = oneshot::channel::<()>();
+    let not_ready = axum::Router::new().fallback(|| async {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(axum::http::header::CONNECTION, "close")],
+        )
+    });
+    tokio::spawn(
+        axum::serve(TcpListener::from_std(listener.try_clone()?)?, not_ready)
+            .with_graceful_shutdown(async {
+                let _ = over.await;
+            })
+            .into_future(),
+    );
+    Ok(waiting)
+}
+
+/// The database, brought up to date, as soon as it gives a connection. What no waiting mends still ends the start.
+/// While the API has to wait, it says at its address that it is not ready; until then a request simply queues.
+async fn open_database(
+    url: &str,
+    origin: &str,
+    listener: &std::net::TcpListener,
+) -> Result<Database, Box<dyn Error>> {
+    let mut not_ready = None;
+    loop {
+        // r24: the native owner brings the schema and the runtime capability up to date itself.
+        let why = match lumen_backend::migrate::run(url).await {
+            Ok(_) => {
+                lumen_backend::migrate::runtime_files()?;
+                lumen_backend::prepare_meetings();
+                match Database::connect_server(url, origin).await {
+                    Ok(database) => return Ok(database),
+                    Err(_) => "no connection for the server".to_owned(),
+                }
+            }
+            Err(error) if passing(error.as_ref()) => error.to_string(),
+            Err(error) => return Err(error),
+        };
+        if not_ready.is_none() {
+            eprintln!("lumen-backend waits for the database: {why}");
+            not_ready = Some(say_not_ready(listener)?);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// The database is not there yet, or has no connection to give.
+fn passing(error: &(dyn Error + 'static)) -> bool {
+    match error.downcast_ref::<sqlx::Error>() {
+        Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut) => true,
+        // No connection (class 08), too many of them, or the server shuts down or starts up.
+        Some(sqlx::Error::Database(error)) => error.code().is_some_and(|code| {
+            code.starts_with("08") || ["53300", "57P01", "57P02", "57P03"].contains(&code.as_ref())
+        }),
+        _ => false,
+    }
+}
+
 async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     if arguments.first().is_some_and(|mode| mode == "diagnostics") {
@@ -63,6 +124,10 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     if arguments == ["task-context"] {
         return lumen_backend::task_context::run().await;
+    }
+    #[cfg(debug_assertions)]
+    if arguments == ["service-call"] {
+        return lumen_backend::service_call_seam().await;
     }
     #[cfg(debug_assertions)]
     if arguments == ["paired-mcp-call"] {
@@ -89,9 +154,6 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     }
     if arguments.first().is_some_and(|s| s == "pdf-codec") {
         return lumen_backend::pdf_codec::run(&arguments[1..]).await;
-    }
-    if arguments == ["document-read"] {
-        return lumen_backend::document_tool::run().await;
     }
     if arguments == ["photo-import"] {
         return lumen_backend::photo_import_job::run().await;
@@ -141,11 +203,12 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     {
         std::process::exit(lumen_backend::coderun::ssh_command(command.clone()).await);
     }
-    // code-runtime: one command of a Code project on Lumen's computer.
-    if let [mode, command] = arguments.as_slice()
+    // code-runtime: one command on Lumen's computer; without an argument it comes on standard input.
+    if let [mode, command @ ..] = arguments.as_slice()
         && mode == "computer-command"
+        && command.len() <= 1
     {
-        std::process::exit(lumen_backend::own_computer::command(command.clone()).await);
+        std::process::exit(lumen_backend::own_computer::command(command.first().cloned()).await);
     }
     if arguments.first().is_some_and(|a| a == "update-probe") {
         return lumen_backend::server_updates::probe(&arguments[1..]).await;
@@ -188,19 +251,19 @@ async fn serve(arguments: Vec<String>) -> Result<(), Box<dyn Error>> {
     .map_err(|_| "LUMEN_RUST_LISTEN must be an IP address and port")?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let listener = TcpListener::bind(address).await?.tap_io(|stream| {
+    let listener = TcpListener::bind(address).await?.into_std()?;
+    let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
+    let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
+    let database = tokio::select! {
+        database = open_database(&url, &origin, &listener) => database?,
+        _ = terminate.recv() => return Ok(()),
+        _ = interrupt.recv() => return Ok(()),
+    };
+    let listener = TcpListener::from_std(listener)?.tap_io(|stream| {
         if stream.set_nodelay(true).is_err() {
             eprintln!("lumen-backend TCP_NODELAY could not be enabled");
         }
     });
-    let url = env::var("LUMEN_DATABASE_URL").map_err(|_| "LUMEN_DATABASE_URL is required")?;
-    let origin = env::var("LUMEN_ORIGIN").map_err(|_| "LUMEN_ORIGIN is required")?;
-    // r24: the native owner brings the schema and the runtime capability up to date itself.
-    lumen_backend::migrate::run(&url).await?;
-    lumen_backend::migrate::runtime_files()?;
-    let database = Database::connect_server(&url, &origin)
-        .await
-        .map_err(|_| "Database initialization failed")?;
     let router = api::router(database.clone());
     let (stop, stopped) = oneshot::channel();
     let (push_stop, push_stopped) = oneshot::channel();

@@ -3,6 +3,7 @@
 pub(crate) mod sealed;
 use super::{ApiError, Slot, SqlJson, StatusCode, Uuid, Value, json};
 use crate::{engine_process::run_folder, tool_dispatch::Tools};
+use lumen_engine::SessionSnapshot;
 use sealed::Version;
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,10 +14,21 @@ use tokio::sync::Mutex;
 
 const STOP: ApiError = ApiError(StatusCode::CONFLICT, crate::taskexec_resume::NO_SESSION);
 
+/// The saved session with `rules` as its permissions, never the ones it was saved with: an update of the server may have
+/// changed what a session is allowed, and ends no waiting run for that.
+fn ruled(sid: &str, saved: &SessionSnapshot, rules: Value) -> Result<SessionSnapshot, ApiError> {
+    let bytes = saved.encode().map_err(|_| STOP)?;
+    let mut data: Value = serde_json::from_slice(&bytes).map_err(|_| STOP)?;
+    data["info"]["permissions"] = rules;
+    let bytes = serde_json::to_vec(&data).map_err(|_| STOP)?;
+    SessionSnapshot::decode(sid, &bytes).map_err(|_| STOP)
+}
+
 pub(crate) struct Journal {
     tools: Arc<Tools>,
     binding: [u8; 32],
-    active: OnceLock<(Weak<Slot>, String)>,
+    /// The engine, its session and the model ("provider/model") of this exchange.
+    active: OnceLock<(Weak<Slot>, String, String)>,
     run_lock: Arc<OnceLock<std::fs::File>>,
     previous: Mutex<Option<Value>>,
 }
@@ -25,14 +37,14 @@ impl Journal {
     pub(crate) fn new(
         tools: Arc<Tools>,
         task: &Value,
-        cfg: &Value,
         run_lock: Arc<OnceLock<std::fs::File>>,
     ) -> Result<Self, ApiError> {
         // Include only stable inputs. In particular the per-process token, listening
-        // port and notice on continuation are not the identity of a connection.
+        // port and notice on continuation are not the identity of a connection. The model and its
+        // connection are not part of it: the person may choose another while the run waits. Nor is
+        // what a session may do: `restore` sets what this version of the server allows.
         let mut hash = Sha256::new();
         for value in [
-            cfg,
             &task["prompt"],
             &task["model"],
             &task["persona_choice"],
@@ -45,14 +57,15 @@ impl Journal {
             hash.update(serde_json::to_vec(value).map_err(|_| STOP)?);
             hash.update([0]);
         }
+        // The offered connections are not part of it: every exchange with a service is proven by itself, so a change
+        // ends no waiting run. Their empty place stays, or an update of the server would end every waiting run.
         hash.update(
             serde_json::to_vec(&(
-                &tools.remote,
+                [(); 0],
                 &tools.policy,
                 tools.mobile,
                 tools.watched,
                 tools.member,
-                include_str!("../../../server/native_skills.json"),
             ))
             .map_err(|_| STOP)?,
         );
@@ -63,6 +76,11 @@ impl Journal {
             run_lock,
             previous: Mutex::new(None),
         })
+    }
+
+    /// The run waits for her or for its subtasks: its exchange ends with this step.
+    pub(crate) fn pausing(&self) -> bool {
+        self.tools.waiting()
     }
 
     fn folder(&self) -> Result<PathBuf, ApiError> {
@@ -84,12 +102,26 @@ impl Journal {
         }
     }
 
-    pub(super) fn attach(&self, slot: &Arc<Slot>, sid: &str) -> Result<(), ApiError> {
+    /// An answer of this session that broke off, as the relay saw it (`torn_answer`).
+    pub(crate) async fn torn(&self, lost: &Value) {
+        let Some((_, sid, model)) = self.active.get() else {
+            return;
+        };
+        let t = &self.tools;
+        if crate::token_usage::torn(&t.db, t.actor, t.task, sid, model, lost)
+            .await
+            .is_err()
+        {
+            crate::worker::log("engine.usage.failed", "");
+        }
+    }
+
+    pub(super) fn attach(&self, slot: &Arc<Slot>, sid: &str, model: &str) -> Result<(), ApiError> {
         if let Some(lock) = slot.engine.retain_run_lock() {
             self.run_lock.set(lock).map_err(|_| STOP)?;
         }
         self.active
-            .set((Arc::downgrade(slot), sid.to_owned()))
+            .set((Arc::downgrade(slot), sid.to_owned(), model.to_owned()))
             .map_err(|_| STOP)
     }
 
@@ -142,31 +174,44 @@ impl Journal {
         let info = snapshot.info();
         let selected = crate::engine_session::selected_skills()?;
         let names = remote.keys().cloned().collect::<Vec<_>>();
-        let rules = crate::engine_session::rules(&selected, &names);
-        let permissions = info["permissions"].as_array().ok_or(STOP)?;
-        if rules.len()!=permissions.len() || rules.iter().zip(permissions).any(|(rule,actual)| {
-            actual != &json!({"action":rule["permission"],"effect":rule["action"],"resource":rule["pattern"]})
-        }) { return Err(STOP); }
-        if info["model"]["id"] != body["model"]["modelID"]
-            || info["model"]["providerID"] != body["model"]["providerID"]
-            || info["agent"] != body["agent"]
+        let rules = crate::engine_session::rules(&selected, &names)
+            .iter()
+            .map(|rule| json!({"action":rule["permission"],"effect":rule["action"],"resource":rule["pattern"]}))
+            .collect::<Vec<_>>();
+        if info["agent"] != body["agent"]
             || info["location"]["directory"] != profile.to_str().ok_or(STOP)?
             || self.reference(sid).await? != pointer
         {
             return Err(STOP);
         }
         self.tools.validate().await?;
+        let ruled = ruled(sid, &snapshot, rules.into())?;
         slot.engine
-            .import_session(sid, &snapshot)
+            .import_session(sid, &ruled)
             .await
             .map_err(|_| STOP)?;
+        let (provider, model) = (&body["model"]["providerID"], &body["model"]["modelID"]);
+        if info["model"]["providerID"] != *provider || info["model"]["id"] != *model {
+            let chosen = json!({"model":{"providerID":provider,"id":model}});
+            crate::engine_process::untranslated(&slot.engine)
+                .ok_or(STOP)?
+                .setup_call(
+                    axum::http::Method::POST,
+                    &format!("/api/session/{sid}/model"),
+                    Some(chosen),
+                )
+                .await
+                .ok()
+                .filter(|answer| answer.status.is_success())
+                .ok_or(STOP)?;
+        }
         *previous = Some(pointer);
         Ok(())
     }
 
     pub(crate) async fn save(&self) -> Result<(), ApiError> {
         let mut previous = self.previous.lock().await;
-        let (weak, sid) = self.active.get().ok_or(STOP)?;
+        let (weak, sid, _) = self.active.get().ok_or(STOP)?;
         let slot = weak.upgrade().ok_or(STOP)?;
         let t = &self.tools;
         let snapshot = slot.engine.export_session(sid).await.map_err(|_| STOP)?;

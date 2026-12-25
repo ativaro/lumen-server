@@ -1,132 +1,732 @@
-import {useEffect, useRef, useState} from "react";
-import {ArrowDownToLine, Check, RefreshCw, RotateCcw, ShieldCheck} from "lucide-react";
-import {api} from "./api";
-import {tr, locale} from "./i18n";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  ArrowDownToLine,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  LoaderCircle,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import { AppIcon } from "./app-icon";
+import { api } from "./api";
+import { tr, locale } from "./i18n";
 import about from "../../server/lumen_about.json";
+import { News } from "./news-list";
 import "./server-updates.css";
 
-type Release = {sequence:number; version:string; revision:string; schema:number; notes:string};
-type Status = {available:boolean; manager:string; phase?:string; message?:string; current?:Release; previous?:Release; candidate?:Release; downloaded?:number; checked_at?:number; mode?:string; hour?:number; rollback?:boolean; snapshot?:string; held_sequence?:number; busy?:boolean; renews?:boolean};
-const phases = [
-  ["downloading", "Herunterladen"], ["backing_up", "Sichern"], ["installing", "Installieren"], ["opening", "Öffnen"],
-];
-// The change list this installation ships with, the one `lumen_about` reads. Its entries are English in every interface language
-// (and marked so); the heading, the fold and the dates are the page's own, in the language of the person.
-const news = (entries: typeof about.news) => <ul className="update-news">{entries.map(entry => <li key={entry.stage}>
-  <time dateTime={entry.date}>{new Date(entry.date+"T12:00").toLocaleDateString(locale(),{day:"numeric",month:"long",year:"numeric"})}</time>
-  <p lang="en">{entry.text}</p>
-</li>)}</ul>;
-// The update service's phase → the step above that is running.
-const running: Record<string,string> = {downloading:"downloading", waiting:"backing_up", backing_up:"backing_up", installing:"installing", recovering:"installing", opening:"opening", renewing:"opening"};
+type BridgeVersions = Record<"proton_mail" | "proton_dav", { version: string }>;
+type Release = {
+  bridges?: BridgeVersions;
+  sequence: number;
+  version: string;
+  revision: string;
+  schema: number;
+  notes: string;
+  expires?: number;
+};
+type Plan = { id: string; offer: string; start: number; end: number };
+type Device = { name: string; version?: string; seen?: string };
+type Status = {
+  available: boolean;
+  /** The running build, also where no release manager offers anything. */
+  revision?: string;
+  manager: string;
+  renews?: boolean;
+  current?: Release;
+  previous?: Release;
+  candidate?: Release;
+  checked_at?: number;
+  downloaded?: number;
+  mode?: string;
+  hour?: number;
+  busy?: boolean;
+  /** A cluster: the new version answers, its last check is still on. */
+  reopened?: boolean;
+  phase?: string;
+  message?: string;
+  held_sequence?: number;
+  held_by_choice?: boolean;
+  snapshot?: string;
+  rollback?: boolean;
+  planning?: boolean;
+  invalid?: boolean;
+  offer?: string;
+  plan?: Plan;
+  last_plan?: Plan;
+  outcome?: string;
+  returnable?: boolean;
+  bridge_blocked?: boolean;
+  active?: number;
+  devices?: Device[];
+};
+type Panel = "install" | "later" | "rollback" | "policy";
+type Intent = { panel: Panel; target?: Release; offer?: string; impact?: string };
+type Body = {
+  action?: string;
+  sequence?: number;
+  start?: number;
+  confirmed?: boolean;
+  offer?: string;
+  id?: string;
+  mode?: string;
+  hour?: number;
+};
+const titles: Record<Panel, string> = {
+  install: "Update installieren",
+  later: "Später installieren",
+  rollback: "Zur vorigen Version zurück",
+  policy: "Updates von selbst",
+};
+const outcomes: Record<string, string> = {
+  missed: "Nicht installiert, die Zeit war vorbei",
+  cancelled: "Abgebrochen",
+  failed: "Nicht geklappt",
+  complete: "Installiert",
+  recovered: "Vorige Version läuft wieder",
+  started: "Läuft",
+  changed: "Andere Version installiert",
+};
+// Only what both the update service and a cluster report, so that both look the same.
+const stages = ["Auf den Start warten", "Sichern und installieren", "Lumen wieder starten"];
+const steps: Record<string, number> = {
+  scheduled: 0,
+  waiting: 0,
+  backing_up: 1,
+  installing: 1,
+  opening: 2,
+  renewing: 2,
+};
+const stamp = (time: number) =>
+  new Date(time * 1000).toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" });
+const slot = (plan: Plan) =>
+  stamp(plan.start) + " – " + new Date(plan.end * 1000).toLocaleTimeString(locale(), { timeStyle: "short" });
+// A UTC hour of the daily window, as the person's clock shows it.
+const localHour = (hour: number) =>
+  new Date(Date.UTC(2000, 0, 1, hour)).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+// A cluster calls a version by its commit: that is an identifier and stays in the technical details.
+const named = (release?: Release | null) =>
+  release?.version && !release.revision?.startsWith(release.version.split(" ").pop()!) ? release.version : "";
+function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = ref.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return (
+    <dialog className="su-dialog" ref={ref} aria-labelledby="su-title" onCancel={close}>
+      <div className="su-bar">
+        <h2 id="su-title">{tr(title)}</h2>
+        <button type="button" className="su-plain" onClick={close} aria-label={tr("Schließen")}>
+          <X size={19} />
+        </button>
+      </div>
+      {children}
+    </dialog>
+  );
+}
+function today(time: string) {
+  const [hour, minute] = time.split(":").map(Number),
+    date = new Date();
+  date.setHours(hour, minute, 0, 0);
+  if (date.getHours() !== hour || date.getMinutes() !== minute || date.getTime() <= Date.now()) return null;
+  return date.getTime() / 1000;
+}
+function desktopVersion(value?: string) {
+  const parts = value
+    ?.match(/^(\d+)\.(\d+)\.(\d+)-(\d+)$/)
+    ?.slice(1)
+    .map(Number);
+  return parts?.every(Number.isSafeInteger) ? parts : undefined;
+}
+function older(value: string | undefined, minimum?: string) {
+  const reported = desktopVersion(value),
+    required = desktopVersion(minimum);
+  if (!reported || !required) return undefined;
+  const difference = reported.findIndex((n, i) => n !== required[i]);
+  return difference !== -1 && reported[difference] < required[difference];
+}
 
-export function ServerUpdates({active: visible = true}: {active?: boolean}) {
-  const [status,setStatus] = useState<Status|null>(null), [error,setError] = useState(""), [sending,setSending] = useState(false);
-  const [confirm,setConfirm] = useState<{action:"install"|"rollback";sequence:number;version:string}|null>(null);
-  const [policy,setPolicy] = useState<{mode:string;hour:number}|null>(null);
-  const pending = useRef(false);
-  // During a switch the server closes its web access, so no answer is expected then and not an error.
-  const [offline,setOffline] = useState(false), [switching,setSwitching] = useState(false);
-  const working = useRef(false);
-  // The version that ran when this view saw work begin. If another one runs when it ends, this page is the old web app.
-  const before = useRef<number|undefined>(undefined);
-  function received(next:Status) {
-    setStatus(next);setOffline(false);working.current=!!next.busy;
-    if(next.busy){before.current??=next.current?.sequence??0;return;}
+export function ServerUpdates({ active: visible = true, before }: {
+  active?: boolean;
+  before: RefObject<number | undefined>;
+}) {
+  const [status, setStatus] = useState<Status | null>(null),
+    [error, setError] = useState(""),
+    [sending, setSending] = useState(false);
+  const [dialog, setDialog] = useState<Intent | null>(null),
+    [time, setTime] = useState("22:00");
+  const [mode, setMode] = useState("download"),
+    [hour, setHour] = useState(3);
+  const [offline, setOffline] = useState(false),
+    [switching, setSwitching] = useState(false);
+  const working = useRef(false),
+    serial = useRef(0),
+    pending = useRef(false);
+  function received(next: Status) {
+    setStatus(next);
+    setError("");
+    setOffline(false);
+    if (next.plan) setSwitching(false);
+    working.current = !!next.busy || (!!next.plan && next.plan.start <= Date.now() / 1000);
+    if (working.current || next.plan) {
+      before.current ??= next.current?.sequence ?? 0;
+      return;
+    }
     setSwitching(false);
-    const changed=before.current!==undefined&&before.current!==(next.current?.sequence??0);
-    before.current=undefined;
-    if(changed&&next.phase==="complete"){
-      const here=new URL(location.href);here.searchParams.set("app","settings");here.searchParams.set("section","updates");
+    const changed = before.current !== undefined && before.current !== (next.current?.sequence ?? 0);
+    before.current = undefined;
+    if (changed && next.phase === "complete") {
+      const here = new URL(location.href);
+      here.searchParams.set("app", "settings");
+      here.searchParams.set("section", "updates");
       location.replace(here);
     }
   }
-  function failed(e:unknown) {
-    const code = (e as {status?:number}).status;
-    if(working.current && (code === undefined || code >= 500))setOffline(true);
-    else setError((e as Error).message);
+  function failed(e: unknown) {
+    const code = (e as { status?: number }).status;
+    if (working.current && (code === undefined || code >= 500)) {
+      setOffline(true);
+    } else setError((e as Error).message);
   }
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     if (!visible) return;
-    let active = true;
+    let active = true,
+      timer: number;
     async function load() {
-      try {
-        const next = await api<Status>("/server-updates");
-        if (active) {received(next);setError("");}
-      } catch(e) {if(active)failed(e);}
+      const ticket = ++serial.current;
+      if (!pending.current) {
+        try {
+          const next = await api<Status>("/server-updates");
+          if (active && ticket === serial.current) received(next);
+        } catch (e) {
+          if (active && ticket === serial.current) failed(e);
+        }
+      }
+      if (active) timer = window.setTimeout(load, 4000);
     }
     void load();
-    const timer = setInterval(() => {void load();}, 4000);
-    return () => {active=false;clearInterval(timer);};
-  }, [visible]);
-  async function send(body:{action?:string;sequence?:number;mode?:string;hour?:number}, path="", method="POST") {
-    if(pending.current)return;
-    pending.current=true;setSending(true);setError("");
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [visible, refresh]);
+  async function send(body: Body, path = "", method = "POST") {
+    if (pending.current) return;
+    pending.current = true;
+    ++serial.current;
+    setSending(true);
+    setError("");
     try {
-      await api("/server-updates"+path,body,method);setConfirm(null);setPolicy(null);
-      if(body.action==="install"||body.action==="rollback"){setSwitching(true);working.current=true;}
+      await api("/server-updates" + path, body, method);
+      setDialog(null);
+      if (["install", "rollback", "schedule"].includes(body.action || "")) {
+        before.current = status?.current?.sequence ?? 0;
+        working.current = true;
+        setSwitching(true);
+      }
       received(await api<Status>("/server-updates"));
+    } catch (e) {
+      failed(e);
+    } finally {
+      pending.current = false;
+      setSending(false);
     }
-    catch(e){failed(e);}
-    finally{pending.current=false;setSending(false);}
   }
-  const busy = sending || switching || status?.busy || ["recovery_failed", "opening_failed"].includes(status?.phase ?? "");
-  // Right after the click the service may not have named a step yet; saving comes first.
-  const step = running[status?.phase ?? ""] ?? (switching ? "backing_up" : undefined);
-  const available = status?.candidate && status.candidate.sequence !== status.current?.sequence;
-  const downloaded = available && status.downloaded === status.candidate?.sequence;
-  const back = status?.rollback && !(downloaded && status.previous?.sequence === status.candidate?.sequence) ? status.previous : undefined;
-  const selected = policy ?? {mode:status?.mode ?? "notify",hour:status?.hour ?? 3};
-  return <div className="server-updates">
-    <section className="panel form-panel">
-      <div className="update-title"><ShieldCheck aria-hidden="true"/><div><h2>{tr("Lumen aktuell halten")}</h2><p>{tr("Geprüfte Versionen von Lumen.")}</p></div></div>
-      {error && <p role="alert" className="error">{error}</p>}
-      {!status && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
-      {status && !status.available && <>
-        <p>{tr(status.manager === "helm" ? "Diese Installation wird über Helm oder GitOps aktualisiert. Änderungen bleiben beim zuständigen Cluster-Verwalter." : "Der Update-Dienst ist noch nicht eingerichtet. Einmalig am Server starten:")}</p>
-        {status.manager !== "helm" && <code>sudo /srv/lumen/lumen updates start</code>}
-        {status.manager !== "helm" && <p>{tr("Ein eigener oder privater Kanal wird am Server mit sudo /srv/lumen/lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.")}</p>}
-      </>}
-      {status?.available && <>
-        {!status.renews && <>
-          <p>{tr("Dieser Update-Dienst erneuert sich noch nicht selbst. Führe den Installationsbefehl einmal am Server aus. Danach geschieht jedes Update von hier aus.")}</p>
-          <code>wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash</code>
-        </>}
-        <div className="settings-row"><span><strong>{tr("Installierter Stand")}</strong><small>{status.current ? status.current.revision.slice(0,12) : tr("Installiert außerhalb des Updatekanals")}</small></span><span className="settings-tag">{status.current?.version ?? tr("Keine Releasekennung")}</span></div>
-        <div className="settings-row"><span><strong>{available ? tr("Neue Version") : tr("Versionsprüfung")}</strong><small>{status.checked_at ? `${tr("Zuletzt geprüft")}: ${new Date(status.checked_at*1000).toLocaleString(locale())}` : tr("Noch nicht geprüft")}</small></span><span>{available ? status.candidate?.version : tr("Kein neuer Stand")}</span></div>
-        {available && status.candidate?.notes && <p className="update-notes">{status.candidate.notes}</p>}
-        <p role="status" aria-live="polite">{offline ? tr("Der Server wird gerade umgestellt und antwortet kurz nicht. Diese Ansicht verbindet sich von selbst wieder.") : tr(status.message)}</p>
-        {status.held_sequence != null && status.held_sequence === status.candidate?.sequence && <p>{tr("Diese Version wird nach einem fehlgeschlagenen Update oder Rückwechsel nicht automatisch erneut installiert. Du kannst sie bewusst erneut versuchen oder auf die nächste Version warten.")}</p>}
-        {(switching || status.busy) && step && <ol className="update-progress" aria-label={tr("Update-Fortschritt")}>{phases.map(([key,label])=><li key={key} aria-current={!offline && step===key ? "step" : undefined}>{tr(label)}</li>)}</ol>}
-        <div className="inline-actions">
-          <button className="secondary" disabled={busy} onClick={()=>void send({action:"check"})}><RefreshCw size={16}/>{tr("Auf Updates prüfen")}</button>
-          {available && !downloaded && <button className="secondary" disabled={busy} onClick={()=>void send({action:"download"})}><ArrowDownToLine size={16}/>{tr("Herunterladen")}</button>}
-          {downloaded && <button className="primary" disabled={busy} onClick={()=>status.candidate && setConfirm({action:"install",sequence:status.candidate.sequence,version:status.candidate.version})}><Check size={16}/>{tr("Jetzt installieren")}</button>}
-          {back && <button className="secondary" disabled={busy} onClick={()=>setConfirm({action:"rollback",sequence:back.sequence,version:back.version})}><RotateCcw size={16}/>{tr("Zurück zu")} {back.version}</button>}
+  const s = status,
+    cluster = s?.manager === "helm";
+  const role = tr(cluster ? "Cluster · Release-Verwaltung" : "Docker · Lumen-Updater");
+  const phase = s?.phase ?? "",
+    plan = s?.plan;
+  const candidate = s?.candidate?.sequence !== s?.current?.sequence ? s?.candidate : undefined;
+  const bridges = candidate?.bridges ?? s?.current?.bridges;
+  const blocked = !!s?.bridge_blocked;
+  const automatic = s?.mode === "automatic" && !bridges;
+  const versions = (key: keyof BridgeVersions) =>
+    [...new Set([s?.current?.bridges?.[key].version, candidate?.bridges?.[key].version].filter(Boolean))].join(" → ");
+  const ready = !!candidate && candidate.sequence === s?.downloaded,
+    legacy = !s?.planning;
+  const stuck = phase === "recovery_failed" || phase === "opening_failed";
+  const busy = !!(sending || s?.busy || offline || switching || stuck);
+  const back = s?.rollback && !(ready && s.previous?.sequence === candidate?.sequence) ? s.previous : undefined;
+  // A later window only says when; everything from its start on is the update itself.
+  const running = plan
+    ? plan.start <= Date.now() / 1000
+    : switching || !!(s?.busy && (phase in steps || phase === "downloading"));
+  // A cluster names one phase until its last check is through: once the new version answers, Lumen is open.
+  const reopened = !!s?.reopened && !offline;
+  const step = reopened ? 2 : (steps[phase] ?? (switching ? (plan ? 0 : 1) : -1));
+  const missed = phase === "missed" || (!plan && !!candidate && s?.outcome === "missed");
+  const notes = candidate?.notes ?? "";
+  // Release metadata is part of the signed notes. Ordinary prose is never interpreted as a version.
+  const metadata = /^Lumen-Desktop-Minimum: (\d+\.\d+\.\d+-\d+)$/m;
+  const impactLine = /^Lumen-Desktop-Impact: (.+)$/m;
+  // "Lumen-News-de: …" is one line of what is new in German; the plain lines are English.
+  const translated = /^Lumen-News-(\w+): (.+)$/gm;
+  const minimum = notes.match(metadata)?.[1],
+    impact = notes.match(impactLine)?.[1],
+    own = [...notes.matchAll(translated)].filter((line) => locale().startsWith(line[1])).map((line) => line[2]),
+    plain = notes.replace(metadata, "").replace(impactLine, "").replace(translated, ""),
+    changes = own.length ? own : plain.split("\n").filter((line) => line.trim());
+  const devices = s?.devices ?? [],
+    affected = devices.filter((d) => older(d.version, minimum));
+  const deviceRisk = affected.length
+    ? tr("Ältere Version auf") + " " + affected.map((d) => "„" + d.name + "“").join(", ")
+    : "";
+  const deviceDetail = impact ?? tr("Empfohlenes Minimum") + " · Lumen Desktop " + minimum;
+  const active = s?.active,
+    activity =
+      active == null
+        ? tr("Läuft noch ein Auftrag, wartet Lumen, bis er fertig ist.")
+        : active === 0
+          ? tr("Gerade läuft kein Auftrag.")
+          : active === 1
+            ? tr("Ein Auftrag läuft noch. Lumen wartet, bis er fertig ist.")
+            : tr("{0} Aufträge laufen noch. Lumen wartet, bis sie fertig sind.").replace("{0}", String(active));
+  const consequences = JSON.stringify([deviceRisk, s?.mode, s?.returnable]);
+  function open(panel: Panel, target = candidate) {
+    setDialog({ panel, target, offer: s?.offer, impact: consequences });
+    setMode(bridges && s?.mode === "automatic" ? "download" : (s?.mode ?? "notify"));
+    setHour(s?.hour ?? 3);
+  }
+
+  // The one thing the card says: a title, and what it means for the person.
+  function told(): [string, ...string[]] {
+    const installing = tr("Update wird installiert");
+    const failedTitle = tr("Das Update hat nicht geklappt");
+    if (offline)
+      return [installing, tr("Lumen ist gerade kurz nicht erreichbar. Diese Seite macht von selbst weiter.")];
+    if (phase === "recovery_failed")
+      return [
+        failedTitle,
+        tr("Lumen bleibt vorerst geschlossen. Jemand muss am Server nachsehen. Deine Daten und die Sicherung bleiben erhalten."),
+      ];
+    if (phase === "opening_failed")
+      return [tr("Lumen ist noch nicht wieder offen"), tr("Jemand muss am Server nachsehen. Deine Daten bleiben erhalten.")];
+    if (phase === "recovering")
+      return [failedTitle, tr("Die vorige Version wird wiederhergestellt. Diese Seite macht von selbst weiter.")];
+    if (running) {
+      if (phase === "waiting") return [tr("Lumen wartet auf laufende Aufträge"), activity, tr("Danach geht es von selbst weiter.")];
+      if (phase === "downloading") return [tr("Update wird geladen"), tr("Du kannst weiterarbeiten.")];
+      if (phase === "scheduled") {
+        if (!cluster) return [tr("Update beginnt gleich"), tr("Lumen fängt in wenigen Augenblicken an.")];
+        // The server keeps no last contact of the release computer; an order nobody has taken after a while says it.
+        return plan && Date.now() / 1000 > plan.start + 300
+          ? [
+              tr("Das Update hat noch nicht begonnen"),
+              tr("Prüfe, ob der Rechner, der die Updates einspielt, eingeschaltet ist. Auch ein laufender Auftrag oder eine offene Rückfrage hält das Update auf."),
+            ]
+          : [
+              tr("Update beginnt gleich"),
+              tr("Meist geht es innerhalb einer Minute los."),
+              tr("Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein."),
+            ];
+      }
+      if (reopened) return [tr("Lumen ist wieder offen"), tr("Du kannst weiterarbeiten. Die letzte Prüfung läuft noch.")];
+      return [installing, tr("Das dauert meist wenige Minuten."), tr("Diese Seite kannst du offen lassen. Sie macht von selbst weiter.")];
+    }
+    if (plan)
+      return [
+        tr("Update geplant"),
+        tr("Lumen installiert die neue Version in dieser Zeit: {0}").replace("{0}", slot(plan)),
+        ...(cluster ? [tr("Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein.")] : []),
+      ];
+    const impossible = tr("Dieses Update lässt sich nicht installieren");
+    if (blocked)
+      return [
+        impossible,
+        tr("Es passt nicht zu deinen Mail- und Kalenderdiensten. Lumen bleibt, wie es ist. Wer deinen Server betreut, muss nachsehen."),
+      ];
+    if (s?.invalid && phase !== "failed")
+      return [
+        impossible,
+        tr(
+          cluster
+            ? "Es ist abgelaufen. Lumen meldet sich, sobald es wieder bereitliegt."
+            : "Die Prüfung ist fehlgeschlagen. Lumen bleibt, wie es ist. Suche später noch einmal.",
+        ),
+      ];
+    if (missed)
+      return [
+        tr("Das Update wurde nicht installiert"),
+        tr("Die gewählte Zeit ist vorbei, Lumen ist unverändert. Installiere es, wenn es dir passt."),
+        ...(cluster ? [tr("Der Rechner, der die Updates einspielt, muss dafür eingeschaltet sein.")] : []),
+      ];
+    if (phase === "recovered")
+      return cluster
+        ? [tr("Die vorige Version läuft wieder"), tr("Du musst nichts tun.")]
+        : [failedTitle, tr(s?.message), tr("Deine Daten sind da.")];
+    if (phase === "failed") {
+      if (!cluster)
+        // Also a check or download that did not get through: nothing was switched.
+        return [
+          tr("Das hat nicht geklappt"),
+          tr("Lumen läuft weiter wie bisher. Versuch es noch einmal. Der Grund steht unter „Technische Details“."),
+        ];
+      return candidate
+        ? [failedTitle, tr("Lumen läuft mit der bisherigen Version. Wer deinen Server betreut, muss nachsehen, bevor du es noch einmal versuchen kannst.")]
+        : [tr("Das Update ist noch nicht bestätigt"), tr("Die neue Version läuft. Wer deinen Server betreut, muss noch nachsehen.")];
+    }
+    if (phase === "changed")
+      return [tr("Auf dem Server läuft eine andere Version"), tr("Sie wurde nicht über diese Seite installiert. Du musst nichts tun.")];
+    if (candidate) return [tr("Neue Version da"), ...(phase === "deferred" ? [tr(s?.message)] : [])];
+    return [tr("Lumen ist aktuell"), ...(phase === "complete" ? [tr("Das Update ist installiert.")] : [])];
+  }
+  const [title, ...lines] = told();
+  const offered = !offline && !running && !plan && !stuck && candidate && !blocked && !s?.invalid && phase !== "recovering" && !(cluster && phase === "failed");
+  const wrong = blocked || s?.invalid || missed || stuck || ["failed", "recovering", "recovered"].includes(phase);
+  // A tick reads as done: a version that waits has the download sign.
+  const Mark = running || offline ? LoaderCircle : wrong ? CircleAlert : candidate ? ArrowDownToLine : CircleCheck;
+  const version = named(s?.current);
+  // A cluster has no look of its own: its time says when the last new version was reported.
+  const checked = s?.checked_at
+    ? tr(cluster ? "Letzte neue Version gemeldet" : "Zuletzt nachgesehen") + ": " + stamp(s.checked_at)
+    : "";
+
+  const panel = dialog?.panel,
+    start = today(time);
+  const scheduling = panel === "later" || (panel === "install" && !legacy);
+  const stale =
+    scheduling && (!s?.offer || s.offer !== dialog?.offer || dialog.impact !== consequences || !!plan);
+  const cancel = (
+    <button className="secondary" disabled={sending} onClick={() => setDialog(null)}>
+      {tr("Abbrechen")}
+    </button>
+  );
+  // What the one confirmation says, for now and for later alike.
+  const effects = (
+    <>
+      <p>{tr("Lumen ist dabei kurz nicht erreichbar. Vorher werden deine Daten gesichert.")}</p>
+      <p>
+        {scheduling ? (
+          <>
+            {activity} {tr("Dauert das länger als eine Stunde, wird nichts installiert.")}
+          </>
+        ) : (
+          tr("Läuft noch ein Auftrag, wird das Update verschoben.")
+        )}
+      </p>
+      {deviceRisk && (
+        <p className="su-warn">
+          {deviceRisk}. {deviceDetail}
+        </p>
+      )}
+      {panel !== "rollback" && s?.returnable === false && (
+        <p>{tr("Zurück geht es danach nur aus einer Sicherung. Neuere Änderungen können dabei verloren gehen.")}</p>
+      )}
+      {bridges && <p>{tr("Lumen prüft dabei Mail, Kalender und Kontakte. Es wird keine E-Mail verschickt.")}</p>}
+      {scheduling && automatic && (
+        <p>{tr("Danach installiert Lumen neue Versionen nicht mehr von selbst, sondern lädt sie nur.")}</p>
+      )}
+    </>
+  );
+  const book = () =>
+    void send(
+      legacy || panel === "rollback"
+        ? { action: panel, sequence: dialog?.target?.sequence }
+        : { action: "schedule", offer: dialog?.offer, confirmed: true, start: panel === "later" ? start! : undefined },
+    );
+  const fact = (label: string, value?: ReactNode) =>
+    value ? (
+      <>
+        <dt>{tr(label)}</dt>
+        <dd>{value}</dd>
+      </>
+    ) : null;
+  const release = (value?: Release | null) =>
+    value ? [value.version, value.revision].filter(Boolean).join(" · ") : undefined;
+  return (
+    <div className="server-updates">
+      {error && !dialog && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {!s && !error && <p role="status">{tr("Update-Dienst wird geladen …")}</p>}
+      {s && !s.available && (
+        <div className="su-setup">
+          <p>{tr(cluster ? "Es liegt noch kein Update vor." : "Updates sind noch nicht eingerichtet. Einmalig am Server starten:")}</p>
+          {!cluster && <code>sudo /srv/lumen/lumen updates start</code>}
+          {(s.revision || !cluster) && (
+            <details className="su-tech">
+              <summary>{tr("Technische Details")}</summary>
+              {s.revision && <dl>{fact("Installierte Version", s.revision.slice(0, 9))}</dl>}
+              {!cluster && (
+                <p>
+                  {tr(
+                    "Ein eigener oder privater Kanal wird am Server mit sudo /srv/lumen/lumen updates configure eingerichtet. Zugangsdaten gehören ausschließlich dorthin.",
+                  )}
+                </p>
+              )}
+            </details>
+          )}
         </div>
-        {confirm && <div className="update-confirm" role="group" aria-label={tr("Installation bestätigen")}>
-          <h3>{confirm.action === "install" ? `${tr("Installieren")}: ${confirm.version}?` : `${tr("Zurück zu")}: ${confirm.version}?`}</h3>
-          <p>{tr("Lumen wartet auf laufende Arbeit und sichert zuerst Daten und Schlüssel. Während des Wechsels ist der Server kurz nicht erreichbar. Diese Ansicht kannst du offen lassen.")}</p>
-          <div className="inline-actions"><button className="primary" disabled={busy} onClick={()=>void send({action:confirm.action,sequence:confirm.sequence})}>{tr("Sichern und installieren")}</button><button className="secondary" disabled={busy} onClick={()=>setConfirm(null)}>{tr("Abbrechen")}</button></div>
-        </div>}
-      </>}
-      <div className="settings-row"><span><strong>{tr("Lizenz")}</strong></span><span className="settings-tag">{about.license}</span></div>
-    </section>
-    {status?.available && <section className="panel form-panel">
-      <h2>{tr("Wann soll Lumen aktualisieren?")}</h2>
-      <label>{tr("Update-Verhalten")}<select disabled={busy} value={selected.mode} onChange={e=>setPolicy({...selected,mode:e.target.value})}>
-        <option value="notify">{tr("Nur über neue Versionen informieren")}</option>
-        <option value="download">{tr("Herunterladen, selbst installieren")}</option>
-        <option value="automatic">{tr("Im Wartungsfenster automatisch installieren")}</option>
-      </select></label>
-      {selected.mode === "automatic" && <label>{tr("Tägliches Wartungsfenster (UTC)")}<select disabled={busy} value={selected.hour} onChange={e=>setPolicy({...selected,hour:Number(e.target.value)})}>{Array.from({length:24},(_,hour)=><option key={hour} value={hour}>{String(hour).padStart(2,"0")}:00 – {String(hour+1).padStart(2,"0")}:00 UTC</option>)}</select></label>}
-      <p>{tr("Prüfung alle sechs Stunden. Automatische Installation nur mit gültiger Signatur und erfolgreicher Sicherung.")}</p>
-      <button className="secondary" disabled={busy || !policy} onClick={()=>void send(selected,"/policy","PUT")}>{tr("Einstellung speichern")}</button>
-      {status.snapshot && <p><ShieldCheck size={16} aria-hidden="true"/> {tr("Geprüfte Sicherung des letzten Wechsels vorhanden.")}</p>}
-    </section>}
-    <section className="panel form-panel" aria-labelledby="update-news-title">
-      <h2 id="update-news-title">{tr("Neuigkeiten")}</h2>
-      {news(about.news.slice(0,10))}
-      <details><summary>{tr("Frühere Änderungen")}</summary>{news(about.news.slice(10))}</details>
-    </section>
-  </div>;
+      )}
+      {s?.available && (
+        <>
+          {!s.renews && !cluster && (
+            <>
+              <p>
+                {tr(
+                  "Einmal ist noch ein Befehl am Server nötig. Danach installierst du jedes Update von hier aus.",
+                )}
+              </p>
+              <code>wget -nv -O- https://raw.githubusercontent.com/ativaro/lumen-server/main/install.sh | bash</code>
+            </>
+          )}
+          <section className="su-hero">
+            <AppIcon name="updater" variant="app" size={64} />
+            <div role="status">
+              <h2>
+                <Mark size={20} aria-hidden className={(wrong ? "su-warn" : "su-ok") + (Mark === LoaderCircle ? " spin" : "")} />
+                {title}
+              </h2>
+              {lines.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+              {!running && !offline && (
+                <small>
+                  {[version && tr("Du nutzt Version {0}").replace("{0}", version), checked].filter(Boolean).join(" · ")}
+                </small>
+              )}
+            </div>
+            {running && phase !== "downloading" && !stuck && (
+              <ol className="su-progress" aria-label={tr("Fortschritt")}>
+                {stages.map((label, i) => (
+                  <li key={label} aria-current={!offline && i === step ? "step" : undefined}>
+                    {i < step ? (
+                      <CircleCheck size={18} aria-hidden />
+                    ) : i === step && !offline ? (
+                      <LoaderCircle size={18} aria-hidden className="spin" />
+                    ) : (
+                      <CircleDashed size={18} aria-hidden />
+                    )}
+                    {tr(label)}
+                  </li>
+                ))}
+              </ol>
+            )}
+            <div className="su-actions">
+              {plan ? (
+                (phase === "scheduled" || phase === "waiting") && (
+                  <button
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => void send({ action: "cancel", id: plan.id })}
+                  >
+                    {tr("Update abbrechen")}
+                  </button>
+                )
+              ) : !running && !offline && !stuck ? (
+                <>
+                  {candidate && !blocked && !s.invalid && !ready && !cluster ? (
+                    <button className="primary" disabled={busy} onClick={() => void send({ action: "download" })}>
+                      <ArrowDownToLine size={16} />
+                      {tr("Herunterladen")}
+                    </button>
+                  ) : ready && !blocked && !s.invalid && (legacy || s.offer) ? (
+                    <>
+                      <button className="primary" disabled={busy} onClick={() => open("install")}>
+                        {tr("Jetzt installieren")}
+                      </button>
+                      {!legacy && (
+                        <button className="secondary" disabled={busy} onClick={() => open("later")}>
+                          {tr("Später")}
+                        </button>
+                      )}
+                    </>
+                  ) : null}
+                  {!cluster && (!candidate || s.invalid || phase === "failed") && (
+                    <button className="secondary" disabled={busy} onClick={() => void send({ action: "check" })}>
+                      <RefreshCw size={16} />
+                      {tr("Nach Updates suchen")}
+                    </button>
+                  )}
+                </>
+              ) : null}
+            </div>
+            {offered && changes.length > 0 && (
+              <div className="su-changes">
+                <h3>
+                  {tr("Das ist neu")}
+                  {named(candidate) && " · " + tr("Version") + " " + named(candidate)}
+                </h3>
+                {/* A release note can be a whole paragraph: two lines of the first three, all of it on request. */}
+                {changes.slice(0, 3).map((line, i) => (
+                  <p key={i}>{line}</p>
+                ))}
+                {(changes.length > 3 || changes.some((line) => line.length > 80)) && (
+                  <details>
+                    <summary>{tr("Alles Neue")}</summary>
+                    {changes.map((line, i) => (
+                      <p key={i}>{line}</p>
+                    ))}
+                  </details>
+                )}
+              </div>
+            )}
+          </section>
+          {s.held_sequence != null && s.held_sequence === candidate?.sequence && !running && (
+            <p>
+              {tr(
+                s.held_by_choice
+                  ? "Du bist zur vorigen Version zurückgegangen. Diese Version installiert Lumen nicht von selbst noch einmal."
+                  : "Diese Version hat beim letzten Mal nicht geklappt. Lumen installiert sie nicht von selbst noch einmal.",
+              )}
+            </p>
+          )}
+          {deviceRisk && offered && (
+            <p className="su-warn">
+              {deviceRisk}. <span>{deviceDetail}</span>
+            </p>
+          )}
+          {!cluster && (
+            <div className="su-row">
+              <div>
+                <strong>{tr("Updates von selbst")}</strong>
+                <small>
+                  {s.mode === "notify"
+                    ? tr("Lumen sagt dir Bescheid, wenn eine neue Version da ist.")
+                    : automatic
+                      ? tr("Lumen installiert neue Versionen von selbst, täglich um {0}.").replace("{0}", localHour(s.hour ?? 3))
+                      : tr("Lumen lädt neue Versionen von selbst. Wann installiert wird, bestimmst du.")}
+                </small>
+              </div>
+              <button className="secondary" disabled={!!plan} onClick={() => open("policy")}>
+                {tr("Ändern")}
+              </button>
+            </div>
+          )}
+          {back && !plan && !running && (
+            <button className="secondary" disabled={busy} onClick={() => open("rollback", back)}>
+              <RotateCcw size={16} />
+              {named(back) ? tr("Zurück zu") + " " + named(back) : tr("Zur vorigen Version zurück")}
+            </button>
+          )}
+          <details className="su-tech">
+            <summary>{tr("Technische Details")}</summary>
+            <dl>
+              {fact("Updates über", role)}
+              {fact("Installierte Version", release(s.current))}
+              {fact("Neue Version", release(candidate))}
+              {fact("Vorige Version", release(s.previous))}
+              {fact("Proton Mail Bridge", bridges && versions("proton_mail"))}
+              {fact("Kalender und Kontakte · experimentell", bridges && versions("proton_dav"))}
+              {fact(
+                "Zurück nach dem Update",
+                candidate && tr(s.returnable ? "Ohne Wiederherstellung möglich" : "Eventuell nur aus einer Sicherung"),
+              )}
+              {fact("Meldung", s.message && tr(s.message))}
+              {fact(
+                "Letzter Termin",
+                s.last_plan && slot(s.last_plan) + " · " + tr(outcomes[s.outcome || phase] ?? "Läuft"),
+              )}
+              {fact("Sicherung", s.snapshot)}
+              {fact(
+                "Deine Rechner",
+                devices.length > 0 &&
+                  devices.map((d, i) => (
+                    <div key={i}>
+                      {[d.name, d.version || tr("Unbekannt"), d.seen && new Date(d.seen).toLocaleString(locale())]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  )),
+              )}
+            </dl>
+          </details>
+        </>
+      )}
+      <News>
+        <div className="settings-row">
+          <strong>{tr("Lizenz")}</strong>
+          <span className="settings-tag">{about.license}</span>
+        </div>
+      </News>
+      {dialog && s && (
+        <Dialog title={titles[dialog.panel]} close={() => setDialog(null)}>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          {(panel === "install" || panel === "rollback") && (
+            <>
+              {named(dialog.target) && (
+                <p>
+                  {tr("Version")} <strong>{named(dialog.target)}</strong>
+                </p>
+              )}
+              {effects}
+              {stale && <p role="alert">{tr("Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen.")}</p>}
+              <footer>
+                {cancel}
+                <button className="primary" disabled={busy || !!plan || stale} onClick={book}>
+                  {tr(panel === "rollback" ? "Vorige Version installieren" : "Jetzt installieren")}
+                </button>
+              </footer>
+            </>
+          )}
+          {panel === "later" && (
+            <>
+              <label>
+                <span>
+                  {tr("Heute um")}
+                  <small>{Intl.DateTimeFormat().resolvedOptions().timeZone}</small>
+                </span>
+                <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+              </label>
+              {!start && <p role="alert">{tr("Bitte wähle eine spätere Uhrzeit für heute.")}</p>}
+              {effects}
+              {stale && <p role="alert">{tr("Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen.")}</p>}
+              <footer>
+                {cancel}
+                <button className="primary" disabled={busy || stale || !start} onClick={book}>
+                  {tr("Dann installieren")}
+                </button>
+              </footer>
+            </>
+          )}
+          {panel === "policy" && (
+            <>
+              <label>
+                {tr("Was soll Lumen tun?")}
+                <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                  <option value="notify">{tr("Nur Bescheid sagen")}</option>
+                  <option value="download">{tr("Herunterladen, ich installiere selbst")}</option>
+                  {!bridges && <option value="automatic">{tr("Jeden Tag von selbst installieren")}</option>}
+                </select>
+              </label>
+              {mode === "automatic" && (
+                <label>
+                  {tr("Uhrzeit")}
+                  <select value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+                    {Array.from({ length: 24 }, (_, h) => (
+                      <option key={h} value={h}>
+                        {localHour(h)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <p>{tr("Vor jedem Update wird die neue Version geprüft und deine Daten gesichert.")}</p>
+              <footer>
+                {cancel}
+                <button
+                  className="primary"
+                  disabled={busy || !!plan}
+                  onClick={() => void send({ mode, hour }, "/policy", "PUT")}
+                >
+                  {tr("Einstellung speichern")}
+                </button>
+              </footer>
+            </>
+          )}
+        </Dialog>
+      )}
+    </div>
+  );
 }

@@ -1,22 +1,22 @@
-# Gemeinsame Text- und Bedeutungssuche
+# Shared text and meaning search
 
-Die unterstützten Serverimages enthalten das gepinnte mehrsprachige Suchmodell
-und die gepinnte ONNX-Runtime-Bibliothek. Der native Worker (`rust/src/worker/encoder.rs`)
-lädt es nach dem Start einmal in seinem Speicherbudget; API und Werkzeugprozesse verwenden
-denselben privaten Unix-Socket. Eine Python-Suchumgebung gibt es nicht mehr. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
-geteilte Serverkapazität, nicht pro Konto zu rechnen.
+The supported server images contain the pinned multilingual search model
+and the pinned ONNX Runtime library. The native worker (`rust/src/worker/encoder.rs`)
+loads it once after start within its memory budget; API and tool processes use
+the same private Unix socket. There is no Python search environment any more. It is not reloaded for every answer. About 500 MiB of RAM are
+shared server capacity, not to be counted per account.
 
-Bestätigte Gedächtnis-Einträge und für KI freigegebene Notizen werden vor dem Ranking
-nach aktuellen Konto-, Ressourcen- und Empfängerrechten gefiltert. Indizes bleiben
-pro Konto und Inhaltsart getrennt. Das Suchmodell ersetzt weder das generative
-Antwortmodell noch Einwilligungen. Bei fehlendem oder ausgelastetem Dienst bleibt
-Textsuche verfügbar. Status und Installationsgrenzen: [Einrichtung](installation.md).
-Der gekoppelte Desktop verwendet denselben aktuellen Serverbestand und dessen
-Suchdienst. Ohne Kopplung verwendet er die gemeinsam gehaltenen Suchmodule mit
-seinem lokalen Prozess. Bestehende lokale Inhalte werden dabei nicht übertragen.
-Vertrag und Grenzen: [Gemeinsamer Gesprächskontext](sync.md).
+Confirmed memories and notes released for AI are filtered before ranking
+by the current rights of account, resource and recipient. Indexes stay
+separate per account and content type. The search model replaces neither the generative
+answer model nor consents. When the service is missing or busy,
+text search stays available. Status and installation limits: [Setup](installation.md).
+The paired desktop uses the same current server data and its
+search service. Without pairing it uses the jointly maintained search modules with
+its local process. Existing local content is not transferred in the process.
+Contract and limits: [Shared conversation context](sync.md).
 
-## Historische Vergleichsmessung und erste Integration (08.10.2026)
+## Historical comparison measurement and first integration (2026-10-08)
 
 Baseline: 125 synthetic queries against 20 explicitly authored records. This is a
 small development corpus, not a production-quality or all-languages certification.

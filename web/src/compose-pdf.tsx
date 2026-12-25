@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Download, FileText, LoaderCircle, Upload, X } from 'lucide-react';
 import { api, csrf, states, type Task } from './api';
 import { locale, tr } from './i18n';
-import { Empty } from './ui';
+import { Empty, later } from './ui';
 
-const PdfReader = lazy(() => import('./pdf-reader'));
+const PdfReader = later(() => import('./pdf-reader'));
 type PdfTask = Task & { original_url: string; result_url: string | null; layout: { reduced: { scale: number }[]; pages?: number } | null };
 const active = (job: PdfTask | null) => Boolean(job && !['completed', 'failed', 'cancelled', 'interrupted'].includes(job.state));
 

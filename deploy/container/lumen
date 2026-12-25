@@ -494,9 +494,11 @@ case "$action" in
    open_link
   fi
   ;;
- stop) compose stop;;
- status) compose ps;;
- logs) compose logs --tail=80 api worker code-runtime web;;
+ # The meeting service is in the profile meet, so that `up` leaves it to the update service (which starts it again
+ # within a minute after a start); without the profile these three would not see it.
+ stop) compose --profile meet stop;;
+ status) compose --profile meet ps;;
+ logs) compose --profile meet logs --tail=80 api worker code-runtime web $(compose --profile meet config --services | grep -x lumen-meet);;
  link) helper link;;
  certificate) certificate;;
 esac

@@ -799,7 +799,7 @@ mod tests {
     /// With the model, per half: Recall@5, MRR@5, exact and compound Recall@5 at least, wrong entries
     /// in the first five per answered query and per question no entry answers at most. Measured on
     /// 30.11.2026 (related words of `Ranking`, the set with compound queries), 0.02 and 0.1 of slack:
-    /// eingestellt 0.941, 0.819, 1.000, 0.875, 2.27, 2.24; zurückgehalten 0.974, 0.861, 1.000, 1.000,
+    /// tuned 0.941, 0.819, 1.000, 0.875, 2.27, 2.24; held out 0.974, 0.861, 1.000, 1.000,
     /// 2.61, 1.76. Without related words: 0.935, 0.803, 1.000, 0.750, 2.25, 2.24 and 0.974, 0.847,
     /// 1.000, 1.000, 2.59, 1.76.
     const FLOORS: [(f64, f64, f64, f64, f64, f64); 2] = [

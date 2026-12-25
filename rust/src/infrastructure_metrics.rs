@@ -336,7 +336,7 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
         for system in systems {
             // The same checks as for a reading line of this run, at the time it is set up; the
             // server checks it again before every reading.
-            let resolved = guides::reading(tx, system, &metric.command, &metric.values, None)
+            let resolved = guides::reading(tx, system, &metric.command, &metric.values)
                 .await
                 .map_err(|error| {
                     crate::api::carried(error.0, &format!("System {system}: {}", error.1), error.1)
@@ -387,7 +387,7 @@ pub(crate) async fn tool(call: &mut ToolCall) -> Result<Value, ApiError> {
         proposed += 1;
     }
     Ok(json!({"measured":set,"thresholds_proposed":proposed,
-        "note":"The server reads each line on its own from now on, the first time within a minute; lumen_infrastructure_read shows the latest value or why none was read. A proposed Schwelle holds only once the user sets it in the app."}))
+        "note":"The server reads each line on its own from now on, the first time within a minute; lumen_infrastructure_read with system shows the latest value or why none was read. A proposed Schwelle holds only once the user sets it in the app."}))
 }
 
 const PROPOSE: &str = "INSERT INTO infrastructure_thresholds(id,user_id,system_id,group_name,metric,above,value,urgency,state,reason,task_id) VALUES($1,lumen_uid(),$2,$3,$4,$5,$6,$7,'proposed',$8,$9) ON CONFLICT(user_id,coalesce(system_id::text,''),lower(coalesce(group_name,'')),lower(metric),state) DO UPDATE SET above=excluded.above,value=excluded.value,urgency=excluded.urgency,reason=excluded.reason,task_id=excluded.task_id,created=now()";
@@ -522,7 +522,7 @@ pub(crate) async fn measure(db: &Database, id: Uuid, user: Uuid) -> Result<(), A
         return Ok(());
     };
     let checked = async {
-        let resolved = guides::reading(&mut tx, system, &command, &values, None).await?;
+        let resolved = guides::reading(&mut tx, system, &command, &values).await?;
         let reach = guides::reach(&mut tx, &resolved, false).await?;
         // An SSH Lesezugang is asked again at most once an hour for the Messwerte of a system.
         if resolved.guide.is_empty()
@@ -942,14 +942,13 @@ pub(crate) async fn run(
     let task = crate::task_create::infrastructure(
         tx,
         text,
-        None,
         key,
         origin,
-        crate::task_create::Start::Clock,
         json!({"foreign":true}),
+        crate::task_create::Start::Clock,
     )
     .await?;
-    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),'ask',$2::uuid) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,system_id) VALUES($1,lumen_uid(),$2::uuid) ON CONFLICT DO NOTHING")
         .bind(task)
         .bind(system_id)
         .execute(tx.connection())

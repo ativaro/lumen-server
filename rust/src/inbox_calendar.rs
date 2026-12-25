@@ -57,7 +57,7 @@ pub(crate) async fn allow_target(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Target = serde_json::from_value(value).map_err(|_| invalid())?;
     if body.host.is_empty()
@@ -261,7 +261,7 @@ pub(crate) async fn analyze(
     Path(source): Path<String>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     // The session is proven before the path is judged; an invalid id is the usual 422.
     let source: Uuid = source.parse().map_err(|_| invalid())?;

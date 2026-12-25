@@ -108,9 +108,10 @@ pub(crate) async fn counted(tx: &mut RequestTransaction, task: Uuid) -> Result<b
     .fetch_one(tx.connection())
     .await?)
 }
-/// What an unfinished run holds back of the budget: as much as one run may use (`taskexec_engine::LIMITS`). It is settled to
+/// What an unfinished run holds back of the budget: the token limit of one run (`taskexec_engine::LIMITS`). It is settled to
 /// what the run used when the run ends, so that runs begun at the same moment, before any of them has used anything, cannot
-/// overdraw the budget together.
+/// overdraw the budget together. The limit counts read-again text at a tenth and the budget in full, so a run may use more
+/// than this and is then counted with all of it.
 const RUN: i64 = LIMITS.tokens as i64;
 /// What a counted run costs at least. A run that reported no counters, or ended at once, is not free: one step with tools
 /// carries 20 000 to 50 000 tokens (`taskexec_engine::LIMITS`), so a loop of runs that fail at once still fills the budget.

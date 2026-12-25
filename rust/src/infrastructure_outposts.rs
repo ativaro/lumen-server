@@ -445,7 +445,7 @@ pub(crate) async fn scan(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         4096,

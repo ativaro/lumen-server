@@ -90,14 +90,18 @@ pub(crate) fn computers(
             "Die Herkunft des Ergebnisses ist unklar.",
         )
     };
-    let mut devices: Vec<uuid::Uuid> = match result.get("_confirm_computers") {
+    // A result that names its computers names all of them: a read-back page those of what it shows, Lumen's own
+    // words about a call none.
+    let named = result.get("_confirm_computers");
+    let mut devices: Vec<uuid::Uuid> = match named {
         Some(ids) => serde_json::from_value(ids.clone()).map_err(|_| invalid())?,
         None => Vec::new(),
     };
-    if let Some(paths) = CONTRACTS
-        .runs
-        .get(name)
-        .and_then(|s| s.get("confirm_computers"))
+    if named.is_none()
+        && let Some(paths) = CONTRACTS
+            .runs
+            .get(name)
+            .and_then(|s| s.get("confirm_computers"))
     {
         for path in paths.as_array().ok_or_else(invalid)? {
             let Some(target) = arguments.pointer(path.as_str().ok_or_else(invalid)?) else {
@@ -286,11 +290,12 @@ pub(crate) fn runs_on_yes(name: &str) -> bool {
 }
 
 /// Whether only the run that has the person's request may use the tool, never a subtask it handed work to
-/// (`subtask`). A subtask reads and thinks; its run acts. A subtask is never watched, so a tool that changes the
+/// (`subtask`). A subtask reads, calculates and thinks; its run acts. A subtask is never watched, so a tool that changes the
 /// person's data directly is not offered to it anyway (`acts::offered`: `effect` is `changes`). What this property
 /// keeps from it is what still has an effect in a run nobody watches: a proposal, a draft or a
 /// plan for the person, a record or a set-up, a reminder or a notice, memory, a wake, and everything that starts
-/// another run, an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`). A
+/// another run, an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`). Not a
+/// command on Lumen's own computer: it works there, and the run itself needs no permission for it. A
 /// property of the tool, every tool states it, and this is the one place that reads it.
 pub(crate) fn parent_only(name: &str) -> bool {
     get(name).is_ok_and(restricted_to_parent)
@@ -519,7 +524,11 @@ mod policy_tests {
     fn a_project_tool_that_works_on_the_execution_target_is_external_and_repeats_freely() {
         // A command or a Git call on the target is no write inside Lumen: the same call may be made again
         // (`git inspect` after a change) and is not carried over a continuation as written.
-        for name in ["lumen_code_git", "lumen_computer_run"] {
+        for name in [
+            "lumen_code_git",
+            "lumen_computer_run",
+            "lumen_computer_stop",
+        ] {
             let spec = &super::all()[name];
             assert!(spec["writes"] == true && spec["external"] == true, "{name}");
         }
@@ -587,8 +596,10 @@ mod policy_tests {
         // A subtask is never watched: a tool that changes the person's data directly (`effect` is `changes`) is not
         // offered to it by the one rule of every unwatched run (`acts::offered`), and nothing else that writes
         // stays free to it. The one exception of that rule, a note of the Infrastructure app, is parent-only too.
+        // Lumen's own computer is no data of hers: a subtask runs and ends commands there like its run.
         for (name, spec) in super::all() {
-            if spec["writes"] == true && !super::parent_only(name) {
+            let computer = matches!(name.as_str(), "lumen_computer_run" | "lumen_computer_stop");
+            if spec["writes"] == true && !super::parent_only(name) && !computer {
                 assert!(
                     spec["effect"] == "changes" && spec["records_in"].is_null(),
                     "{name}"
@@ -620,8 +631,6 @@ mod policy_tests {
                 "lumen_code_control",
                 "lumen_code_prepare",
                 "lumen_code_start",
-                "lumen_computer_run",
-                "lumen_computer_stop",
                 "lumen_desktop_wake",
                 "lumen_files_transfer",
                 "lumen_inbox_calendar_edit",
@@ -721,6 +730,13 @@ fn confirmation_follows_the_target_and_survives_paging() {
             vec![device]
         );
         assert!(computers(name, &json!({"computer":"unknown"}), &Value::Null).is_err());
+        let own_words = json!({"error":"absent","_confirm_computers":[]});
+        assert!(
+            computers(name, &json!({"computer":device}), &own_words)
+                .map_err(|e| e.1)
+                .unwrap()
+                .is_empty()
+        );
     }
     let end = json!({"computer":device,"place":"computer"});
     assert_eq!(

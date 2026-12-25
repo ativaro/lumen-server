@@ -1,4 +1,5 @@
-//! Bounded, same-origin Google Calendar and Microsoft Graph transport.
+//! Bounded, same-origin Microsoft Graph transport, and one shape for its events and Google's
+//! (`crate::calendar_google` reads those over the person's connection).
 mod write;
 use crate::api::ApiError;
 use axum::http::StatusCode;
@@ -10,14 +11,15 @@ use jiff::{
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
+pub(crate) use write::{conflict, same_time};
 
-fn invalid() -> ApiError {
+pub(crate) fn invalid() -> ApiError {
     ApiError(
         StatusCode::BAD_GATEWAY,
         "Der Kalenderanbieter hat keine gültige, begrenzte Antwort geliefert.",
     )
 }
-fn large() -> ApiError {
+pub(crate) fn large() -> ApiError {
     ApiError(
         StatusCode::PAYLOAD_TOO_LARGE,
         "Kalenderzeitraum zu groß. Zeitraum verkleinern.",
@@ -27,17 +29,12 @@ pub(crate) struct Client {
     base: reqwest::Url,
     http: reqwest::Client,
     token: String,
-    google: bool,
 }
 impl Client {
-    pub(crate) async fn new(provider: &str, token: String) -> Result<Self, ApiError> {
-        let (origin, path, google) = match provider {
-            "google" => ("https://www.googleapis.com", "/calendar/v3", true),
-            "microsoft" => ("https://graph.microsoft.com", "/v1.0", false),
-            _ => return Err(invalid()),
-        };
+    pub(crate) async fn new(token: String) -> Result<Self, ApiError> {
+        let origin = "https://graph.microsoft.com";
         let (base, addresses) =
-            crate::service_config::target(&format!("{origin}{path}"), origin, false).await?;
+            crate::service_config::target(&format!("{origin}/v1.0"), origin, false).await?;
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -47,12 +44,7 @@ impl Client {
             .resolve_to_addrs(base.host_str().ok_or_else(invalid)?, &addresses)
             .build()
             .map_err(|_| invalid())?;
-        Ok(Self {
-            base,
-            http,
-            token,
-            google,
-        })
+        Ok(Self { base, http, token })
     }
     async fn page(&self, url: reqwest::Url) -> Result<(Value, usize), ApiError> {
         let response = self
@@ -103,53 +95,24 @@ impl Client {
                 return Err(large());
             }
             let values = page
-                .get(if self.google { "items" } else { "value" })
+                .get("value")
                 .and_then(Value::as_array)
                 .ok_or_else(invalid)?;
             if rows.len() + values.len() > 5000 {
                 return Err(large());
             }
             rows.extend(values.iter().cloned());
-            let key = if self.google {
-                "nextPageToken"
-            } else {
-                "@odata.nextLink"
-            };
-            let Some(next) = page.get(key).filter(|v| !v.is_null() && *v != "") else {
+            let next = page.get("@odata.nextLink");
+            let Some(next) = next.filter(|v| !v.is_null() && *v != "") else {
                 return Ok(rows);
             };
-            let next = next.as_str().ok_or_else(invalid)?;
-            if self.google {
-                if next.len() > 4000 {
-                    return Err(invalid());
-                }
-                let mut pairs = url
-                    .query_pairs()
-                    .filter(|(k, _)| k != "pageToken")
-                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                    .collect::<Vec<_>>();
-                pairs.push(("pageToken".into(), next.into()));
-                url.set_query(None);
-                url.query_pairs_mut().extend_pairs(pairs);
-            } else {
-                url = next_page(&original, next)?;
-            }
+            url = next_page(&original, next.as_str().ok_or_else(invalid)?)?;
         }
         Err(large())
     }
     pub(crate) async fn collections(&self) -> Result<Vec<Value>, ApiError> {
         let rows = self
-            .pages(
-                if self.google {
-                    "/users/me/calendarList"
-                } else {
-                    "/me/calendars"
-                },
-                vec![(
-                    if self.google { "maxResults" } else { "$top" },
-                    if self.google { "250" } else { "100" }.into(),
-                )],
-            )
+            .pages("/me/calendars", vec![("$top", "100".into())])
             .await?;
         if rows.len() > 500 {
             return Err(large());
@@ -160,8 +123,7 @@ impl Client {
             if row["deleted"] == true {
                 continue;
             }
-            result.push(json!({"path":id,"name":text(&row,if self.google {"summary"} else {"name"},"Kalender",200),
-                "writable":if self.google {matches!(row["accessRole"].as_str(),Some("owner"|"writer"))} else {row["canEdit"]==true}}));
+            result.push(json!({"path":id,"name":text(&row,"name","Kalender",200),"writable":row["canEdit"]==true}));
         }
         Ok(result)
     }
@@ -184,35 +146,19 @@ impl Client {
         }
         let encoded =
             percent_encoding::utf8_percent_encode(calendar, percent_encoding::NON_ALPHANUMERIC);
-        let first = format!("{start}T00:00:00+00:00");
-        let last = format!("{end}T00:00:00+00:00");
-        let (path, params) = if self.google {
-            (
-                format!("/calendars/{encoded}/events"),
-                vec![
-                    ("timeMin", first),
-                    ("timeMax", last),
-                    ("singleEvents", "true".into()),
-                    ("showDeleted", "false".into()),
-                    ("maxResults", "2500".into()),
-                ],
-            )
-        } else {
-            (
-                format!("/me/calendars/{encoded}/calendarView"),
-                vec![
-                    ("startDateTime", first),
-                    ("endDateTime", last),
-                    ("$top", "500".into()),
-                ],
-            )
-        };
-        self.pages(&path, params)
-            .await?
-            .into_iter()
-            .filter(|v| v["status"] != "cancelled" && v["isCancelled"] != true)
-            .map(|v| fields(self.google, &v))
-            .collect()
+        self.pages(
+            &format!("/me/calendars/{encoded}/calendarView"),
+            vec![
+                ("startDateTime", format!("{start}T00:00:00+00:00")),
+                ("endDateTime", format!("{end}T00:00:00+00:00")),
+                ("$top", "500".into()),
+            ],
+        )
+        .await?
+        .into_iter()
+        .filter(|v| v["status"] != "cancelled" && v["isCancelled"] != true)
+        .map(|v| fields(false, &v))
+        .collect()
     }
 }
 fn next_page(original: &reqwest::Url, value: &str) -> Result<reqwest::Url, ApiError> {
@@ -230,13 +176,13 @@ fn next_page(original: &reqwest::Url, value: &str) -> Result<reqwest::Url, ApiEr
     }
     Ok(url)
 }
-fn identity(row: &Value) -> Result<&str, ApiError> {
+pub(crate) fn identity(row: &Value) -> Result<&str, ApiError> {
     row["id"]
         .as_str()
         .filter(|s| !s.is_empty() && s.chars().count() <= 2000)
         .ok_or_else(invalid)
 }
-fn text(row: &Value, key: &str, default: &str, limit: usize) -> String {
+pub(crate) fn text(row: &Value, key: &str, default: &str, limit: usize) -> String {
     row[key]
         .as_str()
         .unwrap_or(default)
@@ -280,7 +226,7 @@ fn moment(google: bool, row: &Value, key: &str) -> Result<String, ApiError> {
     };
     Ok(crate::calendar_recurrence::iso(stamp, offset))
 }
-fn fields(google: bool, row: &Value) -> Result<Value, ApiError> {
+pub(crate) fn fields(google: bool, row: &Value) -> Result<Value, ApiError> {
     let id = identity(row)?;
     let start = moment(google, row, "start")?;
     let end = moment(google, row, "end")?;
@@ -360,104 +306,30 @@ mod tests {
             assert!(next_page(&original, value).is_err());
         }
     }
-    #[tokio::test]
-    #[ignore = "Uses isolated PostgreSQL and verified TLS fixture through test_rust_calendar_provider.py"]
-    async fn calendar_provider_contract() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let fixture: Value = serde_json::from_slice(
-            &std::fs::read(std::env::var("LUMEN_RUST_TEST_FIXTURE").unwrap()).unwrap(),
-        )
-        .unwrap();
-        crate::calendar_oauth::test_contract(&fixture).await;
-        let google = fixture["provider"] == "google";
-        for case in fixture["fields"].as_array().unwrap() {
-            assert_eq!(
-                fields(google, &case["raw"])
-                    .unwrap_or_else(|_| panic!("provider event rejected"))
-                    .to_string(),
-                case["expected"].to_string()
-            );
-        }
-        assert!(fields(google, &fixture["bad"]).is_err());
-        let base = reqwest::Url::parse(fixture["base"].as_str().unwrap()).unwrap();
-        assert_eq!(base.scheme(), "https");
-        assert!(base.host_str().unwrap().parse::<std::net::IpAddr>().is_ok());
-        let client = Client {
-            base,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(5))
-                .build()
-                .unwrap(),
-            token: "synthetic-access".into(),
-            google,
-        };
+    /// Both providers' events in the one shape, and the times a Microsoft change is written with.
+    #[test]
+    fn events_of_both_providers_take_one_shape() {
+        let google = json!({"id":"g","iCalUID":"g","summary":"Alex","start":{"date":"2026-11-02"},"end":{"date":"2026-11-03"},"transparency":"transparent","recurringEventId":"series"});
+        let microsoft = json!({"id":"m","@odata.etag":"W/\"1\"","subject":"Sam","start":{"dateTime":"2026-11-02T09:00:00.0000000","timeZone":"UTC"},"end":{"dateTime":"2026-11-02T10:00:00.0000000","timeZone":"UTC"},"body":{"contentType":"text","content":"Notiz"},"attendees":[{"emailAddress":{"address":"a@example.test"}}]});
+        let read = |google, row| fields(google, row).unwrap_or_else(|_| panic!("event"));
+        let (g, m) = (read(true, &google), read(false, &microsoft));
         assert_eq!(
-            json!(
-                client
-                    .collections()
-                    .await
-                    .unwrap_or_else(|_| panic!("provider list rejected"))
-            ),
-            fixture["collections"]
+            (&g["start"], &g["busy"], &g["recurring"]),
+            (&json!("2026-11-02"), &json!(false), &json!(true))
         );
         assert_eq!(
-            json!(
-                client
-                    .events(
-                        "private",
-                        "2026-11-02".parse().unwrap(),
-                        "2026-11-03".parse().unwrap()
-                    )
-                    .await
-                    .unwrap_or_else(|_| panic!("provider events rejected"))
-            ),
-            fixture["events"]
+            (&m["start"], &m["etag"], &m["invited"], &m["description"]),
+            (
+                &json!("2026-11-02T09:00:00+00:00"),
+                &json!("W/\"1\""),
+                &json!(true),
+                &json!("Notiz")
+            )
         );
-        for case in fixture["preparations"].as_array().unwrap() {
-            let value = client
-                .prepare(&case["values"])
-                .await
-                .unwrap_or_else(|_| panic!("provider preparation rejected"));
-            assert_eq!(value, case["expected"]);
-            assert!(matches!(
-                client
-                    .apply(&value)
-                    .await
-                    .unwrap_or_else(|_| panic!("provider write rejected")),
-                200 | 201
-            ));
-        }
-        for path in ["recurring", "invited"] {
-            let mut value = fixture["preparations"][1]["values"].clone();
-            value["path"] = json!(path);
-            assert!(client.prepare(&value).await.is_err());
-        }
-        let mut value = fixture["preparations"][1]["expected"].clone();
-        value["path"] = json!("rejected");
+        let written = write::stamp(&json!("2026-11-02T10:00:00+01:00")).map_err(|_| ());
         assert_eq!(
-            client
-                .apply(&value)
-                .await
-                .unwrap_or_else(|_| panic!("provider conflict rejected")),
-            412
+            written,
+            Ok(json!({"dateTime":"2026-11-02T09:00:00","timeZone":"UTC"}))
         );
-        for fault in [
-            "redirect",
-            "auth",
-            "malformed",
-            "oversized",
-            "loop",
-            "escape",
-        ] {
-            assert!(
-                client
-                    .pages("/fault", vec![("fault", fault.into())])
-                    .await
-                    .is_err(),
-                "provider boundary accepted: {fault}"
-            );
-        }
     }
 }

@@ -1,4 +1,4 @@
-"""Ruhe mit Enddatum: `lumen_wake` with `ruhe_durch` asks her once; after her yes every notice waits until `bis`,
+"""Quiet time with an end date: `lumen_wake` with `ruhe_durch` asks her once; after her yes every notice waits until `bis`,
 except messages of the named chats, and she takes it back with one tap."""
 import re
 from datetime import datetime, timedelta, timezone

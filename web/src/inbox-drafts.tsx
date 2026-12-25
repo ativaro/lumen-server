@@ -3,7 +3,7 @@ import { Mail, Plus } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import type { InboxAccount } from "./inbox-accounts";
-import { MailComposer, draftStatus, type MailDraft, type ComposeIntent, type MailComposerHandle } from "./inbox-composer";
+import { MailComposer, draftLabel, type MailDraft, type ComposeIntent, type MailComposerHandle } from "./inbox-composer";
 type DraftSummary=Omit<MailDraft,"body"|"body_html">;
 export function InboxDrafts({userId,accounts,account,view,intent,canCreate,onDirty,onDetail,closeIntent,onCompose,onSaved,controller}:{
   userId?:string;accounts:InboxAccount[];account:string;view:string;intent:ComposeIntent|null;canCreate:boolean;onDirty:(value:boolean)=>void;
@@ -19,14 +19,14 @@ export function InboxDrafts({userId,accounts,account,view,intent,canCreate,onDir
   }
   async function act(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
   useEffect(()=>{if(!intent)void act(()=>load());return()=>{generation.current++;};},[intent?.token]);
-  const pendingSend=rows.some(d=>["queued","sending"].includes(d.state||""));
+  const pendingSend=rows.some(d=>["queued","sending"].includes(d.state||"")||d.state==="scheduled"&&!!d.detail);
   useEffect(()=>{if(!pendingSend||intent)return;const timer=setInterval(()=>{if(!pending.current&&!document.hidden)void load().catch(e=>setError(e.message));},2000);return()=>clearInterval(timer);},[pendingSend,!!intent]);
   if(intent)return <MailComposer userId={userId} key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate} onDirty={onDirty} onSaved={onSaved} onClose={closeIntent} controller={controller}/>;
   const visible=rows.filter(d=>(!account||d.account_id===account)&&(view==="scheduled"?d.state==="scheduled":view==="sent"?["accepted","uncertain","sending","queued"].includes(d.state||""):d.state===(trash?"declined":"pending")));
   return <section className="li-drafts" aria-label={tr("Entwürfe und Versand")}>
     <div className="li-pagehead"><h2>{tr(view==="scheduled"?"Geplant":view==="sent"?"Versandverlauf":trash?"Papierkorb":"Entwürfe")}</h2><div className="inline-actions">{view==="drafts"&&<button aria-pressed={trash} disabled={busy} onClick={()=>setTrash(v=>!v)}>{tr(trash?"Entwürfe":"Papierkorb")}</button>}<button disabled={busy} onClick={()=>void act(()=>load())}>{tr("Aktualisieren")}</button></div></div>
     {error&&<p className="error" role="alert">{error}</p>}{busy&&<p role="status">{tr("Nachricht wird geladen …")}</p>}
-    {visible.map(d=><button className="li-draft-row" key={d.id} disabled={busy} onClick={()=>void act(async()=>onCompose(await api<MailDraft>("/inbox/drafts/"+d.id)))}><Mail size={18}/><span><strong>{d.subject||tr("Ohne Betreff")}</strong><small>{d.recipients.join(", ")||tr("Empfänger noch offen")}</small></span><span>{tr(draftStatus[d.state||""]||"")}</span></button>)}
+    {visible.map(d=><button className="li-draft-row" key={d.id} disabled={busy} onClick={()=>void act(async()=>onCompose(await api<MailDraft>("/inbox/drafts/"+d.id)))}><Mail size={18}/><span><strong>{d.subject||tr("Ohne Betreff")}</strong><small>{d.recipients.join(", ")||tr("Empfänger noch offen")}</small></span><span>{tr(draftLabel(d.state||"",d.detail))}</span></button>)}
     {more&&<button disabled={busy} onClick={()=>void act(()=>load(true))}>{tr("Mehr laden")}</button>}
     {!visible.length&&<p className="li-empty">{tr(view==="scheduled"?"Keine geplanten Nachrichten.":view==="sent"?"Noch kein Versand aus Lumen.":trash?"Keine Entwürfe im Papierkorb.":"Keine Entwürfe. Beginne eine neue Nachricht.")}</p>}
     {canCreate&&account&&<button onClick={()=>onCompose({})}><Plus size={16}/>{tr("Neue Nachricht")}</button>}

@@ -1,3 +1,4 @@
+import {CalendarCompare,type CalendarComparison} from "./calendar-compare";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Share2, Trash2, MoreHorizontal, Search, ChevronDown, Clock, Users, MapPin } from "lucide-react";
 import { api } from "./api";
@@ -31,7 +32,7 @@ const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 const localEditable=(c:CalendarInfo)=>(!c.source||c.source==="native")&&writeable(c);
 
-export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId,onOffline,onAutomation }: { onAutomation?:()=>void; onOffline?:()=>void;userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string;occurrence?:string} }) {
+export function CalendarView({ protonAccounts, canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId,onOffline,onAutomation }: { protonAccounts?:string[]; onAutomation?:()=>void; onOffline?:()=>void;userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string;occurrence?:string} }) {
   type Period={items:Appointment[];start:string;end:string;zone:string;as_of?:string;cached?:boolean};
   const cache=useMemo(()=>new CalendarCache<Period>(),[userId]),requests=useRef(new Set<AbortController>()),alive=useRef(true),forceSource=useRef(false);
   const [reload,setReload]=useState(0),[sourceStand,setSourceStand]=useState<string[]>([]);
@@ -48,6 +49,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   const [calendarName, setCalendarName] = useState(""), [allDay, setAllDay] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [comparison,setComparison]=useState<CalendarComparison>();
   const [original,setOriginal]=useState<Appointment|null>(null),[baseline,setBaseline]=useState(""),[undo,setUndo]=useState<{before:Appointment|null;after:Appointment;operation?:string;restore?:boolean}|null>(null);
   const [seriesBase,setSeriesBase]=useState<Appointment|null>(null),[instance,setInstance]=useState<Appointment|null>(null),[editScope,setEditScope]=useState<"one"|"following"|"all">("all");
   const seriesIntent=useRef({operation:crypto.randomUUID(),following:crypto.randomUUID()});
@@ -122,7 +124,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
     });
     return()=>{generation.current++;if(prefetch)clearTimeout(prefetch);};
   },[cache,selectedKey,periodKey,ready,reload]);
-  function close(force=false) {if(!force&&dirty&&!confirm(tr("Ungespeicherte Eingaben verwerfen?")))return;setPane(null);setEditing(null);setPendingStyle(null);setConfirmDelete(false);setOriginal(null);setSeriesBase(null);setInstance(null);}
+  function close(force=false) {if(!force&&dirty&&!confirm(tr("Ungespeicherte Eingaben verwerfen?")))return;setComparison(undefined);setPane(null);setEditing(null);setPendingStyle(null);setConfirmDelete(false);setOriginal(null);setSeriesBase(null);setInstance(null);}
   async function save(event:Appointment,before:Appointment|null){
     const saved=await api<Appointment>("/calendar/local/"+event.calendar_id+"/events"+(event.revision?"/"+event.id:""),eventBody(event),event.revision?"PUT":"POST");
     setUndo({before,after:saved});return saved;
@@ -183,6 +185,20 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   },[initial?.calendar,initial?.event,initial?.occurrence,calendars.length,ready]);
   function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
   function refreshEvents() {cache.clear();requests.current.forEach(c=>c.abort());forceSource.current=true;setReload(old=>old+1);}
+  const compare=pane==="event"?comparison:pane==="proposal"&&proposal?.state==="conflict"&&proposal.before&&proposal.compare_ref
+    ?{...proposal.compare_ref,after:proposal.after,before:proposal.before}:undefined;
+  function compareEvent(fresh:Appointment){
+    if(!compare)return;
+    const {after,before}=compare;
+    setComparison(undefined);showEvent(fresh);
+    const delta={title:after.title===before.title?fresh.title:after.title,
+      location:after.location===before.location?fresh.location:after.location,
+      description:after.description===before.description?fresh.description:after.description};
+    const timingChanged=after.start!==before.start||after.end!==before.end;
+    if(timingChanged)setAllDay(after.start.length===10);
+    setEditing(current=>current&&({...current,...delta,...(timingChanged?{start:inputTime(after.start,fresh.timezone),
+      end:after.end.length===10?shiftDay(after.end,-1):inputTime(after.end,fresh.timezone)}:{})}));
+  }
   const foreign=!!calendar?.source&&calendar.source!=="native";
   const agendaEvents=events.filter(event=>overlaps(event,day(new Date(month.getFullYear(),month.getMonth(),1)),day(new Date(month.getFullYear(),month.getMonth()+1,1))));
   const archived = calendars.filter(c => c.archived), active = calendars.filter(c => c.role !== "invited" && !c.archived), invitations = calendars.filter(c => c.role === "invited");
@@ -193,7 +209,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   }
   return <div className="lcalendar" ref={editor}>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="li-notice" role="status">{notice}{undo&&<button disabled={busy} onClick={()=>void run(async()=>{const {before,after}=undo;if(undo.restore)await api("/calendar/local/"+after.calendar_id+"/events/"+after.id+"/restore",{revision:after.revision});else if(undo.operation)await api("/calendar/local/"+after.calendar_id+"/events/"+after.id+"/undo",{operation_id:undo.operation,revision:after.revision});else if(before)await api("/calendar/local/"+after.calendar_id+"/events/"+after.id,eventBody({...before,revision:after.revision}),"PUT");else await api("/calendar/local/"+after.calendar_id+"/events/"+after.id+"?revision="+after.revision,undefined,"DELETE");setUndo(null);refreshEvents();setNotice(tr("Änderung zurückgenommen."));})}>{tr("Zurücknehmen")}</button>}</p>}
-    {pane==="find"?<CalendarFind canCreate={canCreate&&active.some(writeable)} calendars={active.filter(row=>visible.includes(row.id))} selected={selectedDay} close={()=>close()} onOpen={editEvent} onCreate={(start,duration)=>{const date=new Date(start);createAt(day(date),date.getHours()*60+date.getMinutes(),duration);}}/>:pane==="trash"?<CalendarTrash calendars={active.filter(localEditable)} close={()=>close()} updated={()=>{setUndo(null);setNotice(tr("Termin wiederhergestellt."));refreshEvents();}}/>:pane==="proposal"&&proposal?<>{back}<CalendarProposalReview value={proposal} canCreate={canCreate&&!busy} run={run} updated={async()=>{await refresh();refreshEvents();}}/></>
+    {compare?<>{back}<CalendarCompare change={compare} proton={!!protonAccounts?.includes(calendars.find(c=>c.id===compare.calendar_id)?.account_id||"")} later={()=>{if(pane==="event")setComparison(undefined);else close(true);}} allowEdit={canCreate&&writeable(calendars.find(c=>c.id===compare.calendar_id))} choose={compareEvent} close={()=>{close(true);refreshEvents();}}/></>:pane==="find"?<CalendarFind canCreate={canCreate&&active.some(writeable)} calendars={active.filter(row=>visible.includes(row.id))} selected={selectedDay} close={()=>close()} onOpen={editEvent} onCreate={(start,duration)=>{const date=new Date(start);createAt(day(date),date.getHours()*60+date.getMinutes(),duration);}}/>:pane==="trash"?<CalendarTrash calendars={active.filter(localEditable)} close={()=>close()} updated={()=>{setUndo(null);setNotice(tr("Termin wiederhergestellt."));refreshEvents();}}/>:pane==="proposal"&&proposal?<>{back}<CalendarProposalReview value={proposal} canCreate={canCreate&&!busy} run={run} updated={async()=>{await refresh();refreshEvents();}}/></>
     : pane === "shares" && calendar ? <CalendarSharing calendar={calendar} close={()=>close()} />
     : pane === "calendar" ? <section className="li-editor">{back}<h2>{tr(calendar ? "Kalender bearbeiten" : "Neuer Kalender")}</h2>
       <form onSubmit={e => { e.preventDefault(); void run(async () => {
@@ -210,7 +226,13 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
       <form onInvalidCapture={e=>{const details=(e.target as HTMLElement).closest("details");if(details)details.open=true;}} onSubmit={e => { e.preventDefault(); void run(async () => {
         const preserve=(value:string,old?:string)=>old&&original?.timezone===editing.timezone&&inputTime(old,editing.timezone)===value?old:value;
         const body={...editing,start:allDay?editing.start:preserve(editing.start,original?.start),end:allDay?shiftDay(editing.end,1):preserve(editing.end,original?.end)};
-        if(foreign){const change=await api<CalendarProposal>('/calendar/view/'+calendar.id+'/proposals',{...eventBody(body),id:seriesIntent.current.operation,path:editing.external?.path||'',etag:editing.external?.etag||''});close(true);setProposal(change);setPane('proposal');await refresh();return;}
+        if(foreign){let change:CalendarProposal;
+          try{change=await api<CalendarProposal>('/calendar/view/'+calendar.id+'/proposals',{...eventBody(body),id:seriesIntent.current.operation,path:editing.external?.path||'',etag:editing.external?.etag||''});}
+          catch(e){
+            if((e as {status?:number}).status!==409||!original?.external)throw e;
+            setComparison({calendar_id:calendar.id,event_id:original.id,before:original,after:body});return;
+          }
+          close(true);setProposal(change);setPane('proposal');await refresh();return;}
         if(instance&&editScope!=="all")await saveSeries("save",{...body,calendar_id:calendar.id});else {
           const saved=editing.revision&&JSON.stringify(editing)===baseline&&original?original:await save({...body,calendar_id:calendar.id},original);
           if(pendingStyle?.id===editing.id){

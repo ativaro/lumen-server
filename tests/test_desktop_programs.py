@@ -166,7 +166,7 @@ def test_a_program_is_an_ordinary_service_and_a_run_reaches_it_with_a_receipt(mo
         identity = submit(owner, tools=True)
         step, task = run(identity)
         assert task["state"] == "completed", task["error"]
-        assert seen["opened"]["result"]["protocolVersion"] == "2025-11-25" and seen["timeout"] == 130_000
+        assert seen["opened"]["result"]["protocolVersion"] == "2025-11-25" and seen["timeout"] == 86_400_000
         # Notifications are answered here, there is no stream; only requests reach the computer, each once.
         assert (seen["noted"], seen["stream"]) == (202, 405)
         assert [tool["name"] for tool in seen["listed"]["result"]["tools"]] == ["read_page", "click"]
@@ -251,7 +251,7 @@ def test_a_removed_computer_or_connection_fails_alone(monkeypatch, rust_server):
         assert row["program"]["device_name"] is None and row["connected"] is False
         later = running(owner, user)
         assert relay(rust_server, later, saved).status_code == 403
-        assert tool_dispatch.catalogue(later, remote=True)
+        assert tool_dispatch.catalogue(later)
         assert rust_server.delete("/api/services/" + saved["id"], headers=auth(owner)).status_code == 200
         assert relay(rust_server, later, saved).status_code in (403, 404, 409)
 

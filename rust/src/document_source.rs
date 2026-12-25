@@ -6,7 +6,10 @@ use crate::{
 };
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, sync::Mutex};
+use std::{collections::VecDeque, sync::Mutex, time::Duration};
+
+/// No place of the reader came free in time; the page asks again by itself (`ApiError` in api.rs).
+pub(crate) const BUSY: &str = "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.";
 
 pub(crate) struct Reading {
     pub(crate) format: &'static str,
@@ -140,7 +143,8 @@ fn key(row: &Value, format: &str, offset: u64, page: Option<u32>) -> Option<Key>
             row["version"],
             row["sha256"],
             row["size"],
-            format
+            format,
+            row["reader"]
         ]))
         .ok()?,
         offset,
@@ -208,6 +212,29 @@ pub(crate) enum Error {
     Access(ApiError),
     Decoder(&'static str),
 }
+impl Error {
+    /// What the reader ended with. A place that was lent and did not come back is as busy as none at all.
+    pub(crate) fn reading(code: &'static str) -> Self {
+        if code == "busy" {
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, BUSY).into()
+        } else {
+            Self::Decoder(code)
+        }
+    }
+    /// The refusal as it is answered, and the decoder's own code beside it.
+    pub(crate) fn told(self) -> (ApiError, Option<&'static str>) {
+        match self {
+            Self::Access(error) => (error, None),
+            Self::Decoder(code) => {
+                let detail = crate::document_read::detail(code);
+                (
+                    ApiError(StatusCode::UNPROCESSABLE_ENTITY, detail),
+                    Some(code),
+                )
+            }
+        }
+    }
+}
 impl From<sqlx::Error> for Error {
     fn from(value: sqlx::Error) -> Self {
         Self::Access(value.into())
@@ -246,6 +273,7 @@ pub(crate) fn result(
     Ok(value)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn extract(
     db: &Database,
     location: Location,
@@ -254,14 +282,17 @@ pub(crate) async fn extract(
     offset: u64,
     page: Option<u32>,
     resume: Option<Value>,
+    wait: Duration,
 ) -> Result<Value, Error> {
     if row["size"].as_u64().is_none_or(|v| v > 512 * 1024 * 1024) {
         return Err(Error::Decoder("resource_limit"));
     }
-    let _slot = db.pdf_read_slot().await?.ok_or(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-    ))?;
+    // Only the job does not stand in line.
+    let goes_on = offset > 0 || wait.is_zero();
+    let mut place = db
+        .reading_place(goes_on, wait)
+        .await?
+        .ok_or(ApiError(StatusCode::SERVICE_UNAVAILABLE, BUSY))?;
     let (root, output) = tokio::task::spawn_blocking(crate::file_content::scratch)
         .await
         .map_err(|_| ApiError::from(crate::access::Error::Database))??;
@@ -276,9 +307,28 @@ pub(crate) async fn extract(
         page,
         resume,
         &root,
+        &mut place,
     )
     .await
-    .map_err(Error::Decoder)?;
+    .map_err(Error::reading)?;
     remember(row, reading.format, offset, page, &value);
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_readers_bookmark_is_their_own() {
+        let row = |reader: &str| json!({"id":"bookmark","sha256":"s","reader":reader});
+        let first = json!({"next_offset":5,"_resume":{"page":2}});
+        remember(&row("anna"), "pdf", 0, None, &first);
+        assert_eq!(
+            cached(&row("anna"), "pdf", 5, None).1,
+            Some(json!({"page":2}))
+        );
+        assert_eq!(cached(&row("ben"), "pdf", 0, None), (None, None));
+        assert_eq!(cached(&row("ben"), "pdf", 5, None), (None, None));
+    }
 }

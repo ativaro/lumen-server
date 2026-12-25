@@ -10,7 +10,7 @@ import "../src/panorama.css";
 import "../src/settings.css";
 
 const vision={provider:"",base_url:"",model:"",has_key:false,configured:false};
-const blank={provider:"",base_url:"",model:"",model_name:"",has_key:false,configured:false,verified_at:null as string|null,vision};
+const blank={provider:"",base_url:"",model:"",model_name:"",has_key:false,configured:false,verified_at:null as string|null,vision,fallback:vision};
 const scenarios={
   empty:blank,
   legacy:{...blank,provider:"opencode",model:"opencode/fixture-zero",model_name:"Saved model",verified_at:"2026-11-04T12:00:00Z"},
@@ -64,6 +64,11 @@ window.fetch=async(input,init={})=>{
     if(body.model&&delay) await slowAnswer(delay,init.signal);
     if(!body.model||!saveFirst) save();
     data=current.vision;
+  } else if(path==="/api/provider/fallback/models"&&method==="POST") data=[{id:`${current.provider}/fixture-spare`,name:"Fixture spare"}];
+  else if(path==="/api/provider/fallback"&&method==="PUT"){
+    const provider=body.use_main?current.provider:body.provider;
+    current={...current,fallback:body.model?{provider,base_url:body.base_url??"",model:`${provider}/${body.model.replace(provider+"/","")}`,has_key:true,configured:true}:vision};
+    data=current.fallback;
   } else throw Error("Unexpected synthetic provider API route");
   return new Response(JSON.stringify(data),{headers:{"Content-Type":"application/json"}});
 };

@@ -121,6 +121,16 @@ def test_mobile_drive_alone_can_search_read_and_preview_but_not_photos(isolated_
     assert owner.get(f"/api/drive/documents/{secret['id']}/content?revision=1").status_code == 403
 
 
+def test_a_background_job_never_takes_the_place_left_for_people(isolated_database):
+    _, user = account()
+    file = immutable_file(uuid4(), user["data_owner"], user, "Busy.txt", b"One of the two places is taken")
+    with connection() as held:
+        held.execute("SELECT pg_advisory_xact_lock(86249067)")
+        native_worker.document_prepare(file["id"])
+    with connection() as db:
+        assert db.execute("SELECT state FROM document_preparations").fetchone()["state"] == "queued"
+
+
 def test_background_admission_pressure_retries_without_publishing_or_marking_damage(
     isolated_database, monkeypatch
 ):

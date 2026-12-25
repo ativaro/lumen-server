@@ -24,7 +24,7 @@ async (page, screenshot) => {
   const a = system(1, "infra-test", [learn, check(1), steer]), b = system(2, "infra-zwei", [learn, check(2)]);
   const systems = [a, b];
   const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const task = {id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true};
   const calls = [];
   await page.unroute("**/api/**");
@@ -87,6 +87,7 @@ async (page, screenshot) => {
   await page.setViewportSize({width: 390, height: 844});
   await band.scrollIntoViewIfNeeded();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), "No sideways scrolling when narrow");
+  assert(await page.locator(".infra-tabs").evaluate(bar => bar.scrollWidth <= bar.clientWidth), "All five views fit the phone's width");
   await shot("system-schmal");
   await page.setViewportSize({width: 1440, height: 900});
 
@@ -99,7 +100,7 @@ async (page, screenshot) => {
   await page.locator(".infra-side").getByText("Zustandsprüfung: infra-test").waitFor();
   const made = calls.slice(before);
   assert(made.length === 2 && made[0].path === "/infrastructure/guides" && made[0].input.system_id === a.id && made[1].path === "/infrastructure/tasks"
-    && made[1].input.kind === "check" && made[1].input.system_id === a.id && !made[1].input.prompt, "Approval, then the check of this system: " + JSON.stringify(made));
+    && made[1].input.order === "system-pruefen" && made[1].input.systems.join() === a.id && !made[1].input.prompt, "Approval, then the check of this system: " + JSON.stringify(made));
   assert(b.notes.find(row => row.name === "Zustand prüfen").state === "draft", "The other system still waits for its own approval");
   assert(await dialog.isVisible().then(open => !open), "The dialog closes when Lumen goes on");
   // The band now names only what still waits; „Steuern“ changes something, so approving it starts no check.

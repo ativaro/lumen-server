@@ -17,12 +17,12 @@ use uuid::Uuid;
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Search {
     pub query: String,
-    sender: String,
-    recipient: String,
-    after_date: Option<String>,
-    before_date: Option<String>,
-    status: Option<String>,
-    flagged: bool,
+    pub sender: String,
+    pub recipient: String,
+    pub after_date: Option<String>,
+    pub before_date: Option<String>,
+    pub status: Option<String>,
+    pub flagged: bool,
     pub folder: Option<String>,
     cursor: Option<String>,
 }

@@ -2,6 +2,7 @@
 window of her desktop. Membership stays the only right to a chat and its meetings; the device needs `chat` on top."""
 import hashlib
 import json
+import re
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,10 +13,12 @@ import tool_dispatch
 from database import connection
 from native_worker import running_task
 from test_auth import account
-from test_chat import CHATS, group, listed, ok, person, send, show
-from test_chat_links import folder, links, note, post, ref
+from test_chat import CHATS, drive, group, listed, ok, person, send, show
+from test_chat_guests import invite, stranger
+from test_chat_links import READABLE, folder, links, note, post, readable, ref
+from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 from test_chat_meetings import delivery, livekit as livekit, mitteilung
-from test_chat_lumen import asks_alone, claimed, decide, heard, parked, turns, waiting
+from test_chat_lumen import asks, asks_after, asks_alone, claimed, decide, finished, heard, parked, turns, waiting
 from test_chat_lumen import refused as tool_refused
 from test_desktop_app_scopes import app_client
 from test_desktop_app_session import ISSUE, paired
@@ -54,6 +57,7 @@ def desktop_of(name, areas=('chat',)):
 def refused(client, chat, message):
     for response in (client.get(CHATS), client.get(f'{CHATS}/{chat}'), client.get(CHATS + '/people'),
                      client.get(CHATS + '/things'), client.get(f'{CHATS}/{chat}/messages/{message}/file'),
+                     client.get(f'{CHATS}/{chat}/shared'),
                      client.post(f'{CHATS}/{chat}/messages', json=dict(text='x', key=str(uuid.uuid4()))),
                      client.post(f'{CHATS}/{chat}/read', json=dict(seq=1))):
         assert response.status_code == 403, f'{response.request.url} {response.status_code} {response.text}'
@@ -103,7 +107,7 @@ def test_a_lumen_chat_window_of_the_desktop_and_no_other_way_in():
     chat = group(anna, ben)
     window = app_client(native, user, device, 'chat')
     profile = window.get('/api/me').json()['user']
-    assert profile['capabilities'] == ['chat'] and profile['desktop_app'] == 'chat'
+    assert sorted(profile['capabilities']) == ['chat', 'notes'] and profile['desktop_app'] == 'chat'
     here = SimpleNamespace(client=window, id=anna.id, name='Anna')
     ok(send(here, chat, 'Vom Rechner'))
     message = show(here, chat)['messages'][-1]
@@ -120,6 +124,124 @@ def test_a_lumen_chat_window_of_the_desktop_and_no_other_way_in():
     rights(owner, device['id'], ['notes'])
     assert window.get(CHATS).status_code == 403
     assert native.post(ISSUE, json={'app': 'chat', 'challenge': 'a' * 64}).status_code == 403
+
+
+# Every right she may give one of her devices (`device-data.tsx`).
+EVERY = ('notes', 'memory', 'memory_sync', 'drive', 'drive_sharing', 'photos', 'vault_sync', 'tasks', 'artifacts',
+         'projects', 'code', 'notifications', 'translate', 'media', 'services', 'inbox', 'household', 'backup',
+         'device_control', 'chat')
+
+
+def chat_controls(who, chat, message, calendar, project):
+    """What Chat itself asks the server besides reading and writing messages: each choice of „Daraus anlegen“, the next
+    appointment and the cards to allow, as the web page sends them. The answers, by what was asked."""
+    new = lambda: str(uuid.uuid4())
+    seen = {}
+
+    def call(name, method, path, **more):
+        response = who.client.request(method, path, **more)
+        seen[name] = response.status_code
+        return response.json() if response.status_code == 200 else None
+
+    def record(name, kind, thing):
+        if thing:
+            call(name + ', recorded', 'POST', f'{CHATS}/{chat}/messages/{message}/made', json=dict(kind=kind, id=thing))
+
+    call('next appointment, calendars', 'GET', '/api/calendar/overview')
+    call('next appointment', 'POST', '/api/calendar/search',
+         json=dict(calendars=[calendar], start='2026-12-23', end='2026-12-25', timezone='UTC'))
+    call('calendars', 'GET', '/api/calendar/local')
+    event = call('event', 'POST', f'/api/calendar/local/{calendar}/events', json=dict(
+        id=new(), revision=1, title='Termin', start='2026-12-24T10:00', end='2026-12-24T11:00', description='',
+        location='', source_id=None, repeat='none', timezone='UTC', reminder_minutes=0, attendees=[],
+        recurrence=dict(interval=1, weekdays=[], count=None, until=None), local_time=True))
+    record('event', 'event', event and event['id'])
+    task = call('task', 'POST', '/api/inbox/tasks', json=dict(operation_id=new(), title='Aufgabe', body='', due=None))
+    record('task', 'inbox_task', task and task['id'])
+    noted = call('note', 'POST', '/api/documents', json=dict(
+        kind='note', title='Notiz', body='x', operation_id=new(), from_message=message))
+    call('memory', 'POST', '/api/documents', json=dict(
+        kind='memory', memory_kind='fact', confirmed=False, title='Merke', body='x', operation_id=new(),
+        from_message=message))
+    call('contact', 'POST', '/api/inbox/contacts', json=dict(
+        id=new(), name='Kontakt', email='k@example.org', note='', from_message=message))
+    call('mail accounts', 'GET', '/api/inbox/accounts')
+    call('code project', 'POST', '/api/code-library?operation_id=' + new(), json=dict(
+        kind='code', title='Code', definition=dict(prompt='x'), from_message=message))
+    entry = new()
+    entry = call('household', 'PUT', '/api/household/' + entry, json=dict(id=entry, kind='contract', title='Vertrag', notes=''))
+    record('household', 'household', entry and entry['id'])
+    tile = call('bookmark', 'POST', '/api/bookmarks', json=dict(tiles=[dict(url='https://example.org', name='Seite')]))
+    record('bookmark', 'bookmark', tile and tile['tiles'][0]['id'])
+    opened = call('project', 'GET', f'/api/project-collections/{project}')
+    call('project task', 'POST', f'/api/project-collections/{project}/tasks',
+         json=dict(id=new(), title='Schritt', notes='', from_message=message))
+    if opened and noted:
+        now = who.client.get(f'/api/project-collections/{project}').json()['project']
+        call('project reference', 'POST', f'/api/project-collections/{project}/links',
+             json=dict(kind='note', resource_id=noted['id'], revision=now['revision']))
+    call('incident systems', 'GET', '/api/infrastructure/report-systems')
+    return seen
+
+
+def workplace(who):
+    """A calendar and a project of hers, made in the browser."""
+    calendar = ok(who.client.post('/api/calendar/local', json=dict(id=str(uuid.uuid4()), title='Meins')))
+    project = ok(who.client.post('/api/project-collections', json=dict(id=str(uuid.uuid4()), title='Vorhaben')))
+    return (calendar.get('id') or calendar['calendar']['id']), project['id']
+
+
+def shared_message():
+    phone, anna, identity = phone_of('Anna')
+    owner, user, device, native, carl = desktop_of('Carl')
+    ben = person('Ben')
+    chat = group(anna, ben, carl)
+    ok(send(ben, chat, 'Freitag um zehn beim Kunden'))
+    return phone, anna, identity, owner, user, device, native, carl, chat, show(anna, chat)['messages'][-1]['id']
+
+
+@pytest.mark.parametrize('areas', (EVERY, ('chat',), ('chat', 'tasks', 'notes'), ('chat', 'inbox', 'projects')),
+                         ids=('every right', 'chat alone', 'tasks and notes', 'inbox and projects'))
+def test_the_chat_window_of_the_desktop_may_do_what_a_phone_with_the_same_rights_may(mobile_storage, areas):
+    phone, anna, identity, owner, user, device, native, carl, chat, message = shared_message()
+    rights(anna.client, identity, list(areas))
+    rights(owner, device['id'], list(areas))
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=carl.id)
+    assert sorted(window.client.get('/api/me').json()['user']['capabilities']) == sorted(areas)
+    by_phone = chat_controls(phone, chat, message, *workplace(anna))
+    by_window = chat_controls(window, chat, message, *workplace(carl))
+    assert by_window == by_phone
+    refused_both = {name for name, status in by_phone.items() if status == 403}
+    if areas == ('chat',):
+        assert refused_both == set(by_phone)
+    elif areas == EVERY:
+        # Only the Infrastruktur app of the browser reports an incident, and a task in Inbox needs extra storage here.
+        assert {name: status for name, status in by_phone.items() if status != 200} == {'incident systems': 403, 'task': 409}
+
+
+def test_a_chat_window_reaches_nothing_of_another_account_and_nothing_once_disconnected(mobile_storage):
+    phone, anna, identity, owner, user, device, native, carl, chat, message = shared_message()
+    rights(owner, device['id'], list(EVERY))
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=carl.id)
+    other_owner, other_user, other_device, other_native, dora = desktop_of('Dora', EVERY)
+    foreign = app_client(other_native, other_user, other_device, 'chat')
+    calendar, project = workplace(carl)
+
+    # Dora is not in that chat and owns neither the calendar nor the project.
+    theirs = chat_controls(SimpleNamespace(client=foreign, id=dora.id), chat, message, calendar, project)
+    opened = {name for name, status in theirs.items() if status == 200}
+    assert opened <= {'next appointment, calendars', 'calendars', 'task', 'mail accounts', 'household', 'bookmark'}, opened
+    assert not {name for name in theirs if name.endswith(', recorded') and theirs[name] == 200}, theirs
+    assert foreign.get(f'{CHATS}/{chat}').status_code == 404
+
+    # A guest of the chat has a link and no device: none of this answers it.
+    invite(anna, chat)
+    guest = chat_controls(SimpleNamespace(client=stranger()), chat, message, calendar, project)
+    assert set(guest.values()) <= {401, 403}, guest
+
+    ok(owner.delete('/api/devices/' + device['id']))
+    gone = chat_controls(window, chat, message, calendar, project)
+    assert set(gone.values()) <= {401, 403}, gone
 
 
 def test_the_devices_hear_that_a_chat_changed(rust_server):
@@ -142,6 +264,24 @@ def test_the_devices_hear_that_a_chat_changed(rust_server):
                     break
             data = json.loads(frame.split('data: ', 1)[1].splitlines()[0])
             assert data['area'] == 'chat' and data['resource_id'] == chat
+
+
+def test_the_chat_window_of_a_real_desktop_holds_what_its_stream_names(rust_server):
+    """The page signs out when the two differ (`grants` in web/src/main.tsx). A desktop is paired with rights that are
+    no area (`wake`, `approvals`, `manage` …): they stay with its own program, no phone holds them."""
+    source = (Path(__file__).resolve().parents[1] / 'rust/src/access/auth_pairing.rs').read_text()
+    paired = re.findall(r'"(\w+)"', source.split('const CAPABILITIES: &[&str] = &[')[1].split('];')[0])
+    assert {'wake', 'approvals', 'manage'} <= set(paired)
+    _, user, device, native, _ = desktop_of('Anna')
+    with connection() as db:
+        db.execute('UPDATE devices SET capabilities=%s WHERE id=%s', (paired, device['id']))
+    window = app_client(native, user, device, 'chat')
+    held = ok(window.get('/api/me'))['user']['capabilities']
+    with rust_server.stream('GET', '/api/desktop/events/stream', headers=auth(window)) as response:
+        assert response.status_code == 200
+        areas = json.loads(read_frame(response.iter_lines()).split('data: ', 1)[1].splitlines()[0])['areas']
+    assert sorted(held) == sorted(areas) and 'chat' in held
+    assert not {'wake', 'approvals', 'manage'} & set(held)
 
 
 def test_migration_331_gives_the_right_to_devices_that_already_talk_to_lumen():
@@ -303,7 +443,7 @@ def test_the_desktop_hears_how_a_chat_notice_goes_and_that_it_is_new_again():
     ok(send(ben, direct, 'Eins'))
     ok(send(anna, room, 'An alle'))
     first, chatter = notices()
-    assert (first['push_mode'], chatter['push_mode']) == ('immediate', 'inbox')
+    assert (first['push_mode'], chatter['push_mode']) == ('immediate', 'immediate')
     newest = chatter['id']
     assert notices(newest) == []
     # The second message renews the one notice of that chat: the number stays, the question after it sees it.
@@ -331,7 +471,7 @@ def proposes(who, chat, words):
     return task
 
 
-def test_the_chat_window_of_the_desktop_answers_chat_steps_with_her_key_and_nothing_else():
+def test_the_chat_window_of_the_desktop_answers_chat_steps_with_her_key():
     owner, user, device, native, carl = desktop_of('Carl', ['chat', 'tasks'])
     ben = person('Ben')
     chat = group(carl, ben)
@@ -364,9 +504,16 @@ def test_the_chat_window_of_the_desktop_answers_chat_steps_with_her_key_and_noth
     ok(window.client.delete(f"{CHATS}/{chat}/messages/{mark['message']}/mark"))
     assert show(window, chat)['marks'] == []
 
-    # An invitation is hers to allow in the browser: its plan does not say `window`, and the window neither sees nor answers it.
-    ok(asks_alone(window, chat, 'Lad jemanden ein'))
-    inviting = claimed(turns(window)[-1]['id'])
+    # With the right chats alone the window answers those steps and nothing else, as her phone does.
+    rights(owner, device['id'], ['chat'])
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=carl.id, name='Carl')
+    seat(device['id'])
+    task = proposes(carl, chat, 'Vom Browser gefragt')
+    ok(decide(window, task, waiting(window, task)[0]['id'], True))
+
+    # An invitation is hers to allow where she sees every card: its plan does not say `window`.
+    ok(asks_alone(carl, chat, 'Lad jemanden ein'))
+    inviting = claimed(turns(carl)[-1]['id'])
     tool_dispatch.invoke(inviting, 'lumen_chat_write', dict(chat=chat, guest=dict(name='Frau Keller')))
     parked(inviting)
     invitation, = waiting(carl, inviting)
@@ -374,7 +521,7 @@ def test_the_chat_window_of_the_desktop_answers_chat_steps_with_her_key_and_noth
     assert decide(window, inviting, invitation['id'], True).status_code == 403
 
     # A plan that does not say `window`, or one not asked in a chat: the window neither sees nor answers it.
-    other = proposes(window, chat, 'Ohne Chat')
+    other = proposes(carl, chat, 'Ohne Chat')
     step, = waiting(carl, other)
     with connection() as db:
         db.execute("UPDATE assistant_tool_calls SET confirmation=confirmation-'window' WHERE id=%s", (step['id'],))
@@ -609,3 +756,129 @@ def test_meetings_on_her_own_devices_need_the_right_chat_and_later_stops_the_rin
         assert client.get('/api/meetings').status_code == 403
         assert client.post(f'/api/meetings/{meeting}/later').status_code == 403
         assert client.post(f'/api/meetings/{meeting}/join').status_code == 403
+
+
+def test_her_question_to_herself_from_the_desktop_continues_the_one_before():
+    _, user, device, native, carl = desktop_of('Carl', ['chat', 'tasks'])
+    chat = group(carl, person('Ben'))
+    window = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=carl.id, name='Carl')
+    first = ok(asks_alone(window, chat, 'Was steht an?'))['task']
+    finished(first)
+    second = ok(asks_after(window, chat, 'Und morgen?', first))['task']
+    rows = {str(row['id']): row for row in turns(carl)}
+    assert str(rows[second]['parent_id']) == first
+    assert rows[second]['conversation_id'] == rows[first]['conversation_id']
+
+
+@pytest.mark.parametrize('kind', ('desktop', 'phone'))
+def test_without_the_right_tasks_a_lumen_message_goes_out_and_says_what_is_missing(kind):
+    if kind == 'desktop':
+        owner, user, device, native, who = desktop_of('Carl', ['chat'])
+        identity = device['id']
+        here = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=who.id, name='Carl')
+    else:
+        here, who, identity = phone_of('Anna')
+        owner = who.client
+        rights(owner, identity, ['chat'])
+    chat = group(who, person('Ben'))
+    key = str(uuid.uuid4())
+    answer = ok(asks(here, chat, '@Lumen wann?', key))
+    assert 'Gespräche und Serveraufträge' in answer['notice'] and 'Einstellungen' in answer['notice']
+    message = show(who, chat)['messages'][-1]
+    assert (message['text'], message['seq']) == ('@Lumen wann?', answer['seq'])
+    assert turns(who) == [] and show(who, chat)['runs'] == []
+    # The same again stores nothing and says it again.
+    assert ok(asks(here, chat, '@Lumen wann?', key)) == answer
+    assert [row['text'] for row in show(who, chat)['messages']].count('@Lumen wann?') == 1
+    # A question to herself has no message to send: refused, with the same words.
+    refused = asks_alone(here, chat, 'Und ich?')
+    assert refused.status_code == 403 and refused.json()['detail'] == answer['notice']
+    # The same for an answer typed outside the page, which asks by its words (the iPhone's reply from a notification).
+    replied = here.client.post(f'{CHATS}/{chat}/messages',
+                               json=dict(text='@Lumen und ich?', reply_to=None, key=str(uuid.uuid4()), ask_alone=True))
+    assert replied.status_code == 403 and replied.json()['detail'] == answer['notice'], replied.text
+    assert 'notice' not in ok(send(here, chat, 'Nur so'))
+
+    # With the right given, the same words ask.
+    rights(owner, identity, ['chat', 'tasks'])
+    if kind == 'desktop':
+        here = SimpleNamespace(client=app_client(native, user, device, 'chat'), id=who.id, name='Carl')
+    assert 'notice' not in ok(asks(here, chat, '@Lumen jetzt?'))
+    assert len(turns(who)) == 1
+
+
+def test_a_device_with_the_right_chat_reads_and_ends_what_is_let_be_read_and_lends_nothing():
+    phone, anna, identity = phone_of('Anna')
+    owner, user, device, native, ben = desktop_of('Ben', ['chat'])
+    chat = group(anna, ben)
+    plan = note(anna, 'Dachplan')
+    ok(post(anna, chat, dict(ref('note', plan), read=True)))
+    path = f"{CHATS}/{chat}/messages/{show(anna, chat)['messages'][-1]['id']}"
+    window = app_client(native, user, device, 'chat')
+    assert ok(window.get(f"{path}/things/note/{plan['id']}"))['text'] == 'Inhalt'
+
+    # A phone with "chat" alone does not see her notes: it lets nothing be read, and it ends what is. So it says on
+    # her own message that the thing is read there, though the note itself this phone may not open.
+    rights(anna.client, identity, ['chat'])
+    [mine] = ok(phone.client.get(f'{CHATS}/{chat}'))['links']
+    assert mine['readable'] is True
+    assert phone.client.post(f'{path}/access', json=ref('note', plan)).status_code == 404
+    ok(phone.client.request('DELETE', f'{path}/access', json=ref('note', plan)))
+    assert window.get(f"{path}/things/note/{plan['id']}").status_code == 404
+
+    rights(owner, device['id'], ['notes'])
+    assert window.get(f"{path}/things/note/{plan['id']}").status_code == 403
+    rights(anna.client, identity, ['notes'])
+    assert phone.client.request('DELETE', f'{path}/access', json=ref('note', plan)).status_code == 403
+
+
+def test_a_device_with_the_right_chat_alone_reads_every_kind(inbox_target):
+    # The reader's device is never asked for the rights of the apps the things live in.
+    owner, user, device, native, ben = desktop_of('Ben', ['chat'])
+    anna = person('Anna')
+    chat = group(anna, ben)
+    window = app_client(native, user, device, 'chat')
+    for kind in READABLE:
+        thing, title, words, _, _ = readable(anna, kind)
+        ok(post(anna, chat, dict(ref(kind, thing), read=True)))
+        message = show(anna, chat)['messages'][-1]['id']
+        got = ok(window.get(f"{CHATS}/{chat}/messages/{message}/things/{kind}/{thing['id']}"))
+        assert got['title'] == title and all(word in got['text'] for word in words), got
+    plan = drive(anna, 'Plan.txt', b'Plan')
+    ok(post(anna, chat, dict(ref('file', plan), read=True)))
+    message = show(anna, chat)['messages'][-1]['id']
+    path = f"{CHATS}/{chat}/messages/{message}/things/file/{plan['id']}/content"
+    assert window.get(path).content == b'Plan'
+    rights(owner, device['id'], ['notes'])
+    assert window.get(path).status_code == 403
+
+
+def test_a_window_of_the_desktop_lets_something_be_read_as_it_shares_files():
+    _, user, device, native, anna = desktop_of('Anna', ['chat', 'notes'])
+    ben, cleo = person('Ben'), person('Cleo')
+    chat, kitchen = group(anna, ben), group(anna, cleo, name='Küche')
+    plan = note(anna, 'Dachplan')
+    window = app_client(native, user, device, 'chat')
+
+    def locked(who, where):
+        return [row.get('locked') for row in links(who, where, show(who, where)['messages'][-1]['id'])]
+
+    # Issued with the device token alone, without her key: sending, forwarding by either way and „Hier lesen lassen“
+    # let the thing be read, and ending it takes it back.
+    assert [row.get('own') for row in ok(window.get(f'{CHATS}/things', params=dict(query='Dachplan')))['items']] == [True]
+    ok(window.post(f'{CHATS}/{chat}/messages', json=dict(text='', reply_to=None, key=str(uuid.uuid4()),
+                                                         links=[dict(ref('note', plan), read=True)])))
+    message = show(anna, chat)['messages'][-1]['id']
+    path = f'{CHATS}/{chat}/messages/{message}'
+    assert ok(ben.client.get(f"{path}/things/note/{plan['id']}"))['text'] == 'Inhalt'
+    ok(window.post(f'{path}/forward', json=dict(to=kitchen, key=str(uuid.uuid4()), read=True)))
+    assert locked(cleo, kitchen) == [None]
+    ok(window.post(f'{CHATS}/{chat}/forward',
+                   json=dict(messages=[message], to=kitchen, key=str(uuid.uuid4()), read=True)))
+    assert locked(cleo, kitchen) == [None]
+    ok(window.request('DELETE', f'{path}/access', json=ref('note', plan)))
+    assert locked(ben, chat) == [True]
+    [mine] = ok(window.get(f'{CHATS}/{chat}'))['links']
+    assert mine['blind'] == [ben.id] and mine['share'] is True
+    ok(window.post(f'{path}/access', json=ref('note', plan)))
+    assert ok(ben.client.get(f"{path}/things/note/{plan['id']}"))['text'] == 'Inhalt'

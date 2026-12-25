@@ -219,6 +219,8 @@ def test_account_role_in_the_same_five_sessions_across_both_changes(server, reco
                 assert "account_role" not in me
             manages = client is owner and role == "admin"
             assert me.pop("csrf") == client.headers["X-Lumen-CSRF"]
+            # Nothing has said her zone yet (tests/test_account_zone.py): every session is asked for it.
+            assert profile.pop("time_zone_missing") is True
             assert profile == dict(user=dict(id=uid, name=user["name"], email=user["email"], admin=manages, **binding),
                                    can_create=True, installation_pending=manages)
             assert client.get("/api/documents/" + own).status_code == 200

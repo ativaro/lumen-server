@@ -60,7 +60,7 @@ const CROWDED: ApiError = ApiError(
 );
 const NOT_OPEN: ApiError = ApiError(
     StatusCode::CONFLICT,
-    "Ersetzen kannst du nur offene Vorschläge für die Systeme dieses Plans. Lies den Stand mit lumen_infrastructure_read. Nichts wurde vorgeschlagen.",
+    "Ersetzen kannst du nur offene Vorschläge für die Systeme dieses Plans. Lies den Stand mit lumen_infrastructure_read und „system“. Nichts wurde vorgeschlagen.",
 );
 /// What a replaced proposal says about its end.
 pub(crate) const REPLACED: &str = "Durch einen neueren Vorschlag ersetzt.";
@@ -388,11 +388,21 @@ pub(crate) async fn stopped(tx: &mut RequestTransaction) -> Result<bool, ApiErro
         .await?)
 }
 
-/// The proposals of the caller, newest first: every open one and what became of the latest others. The
-/// line and the reason are shown as the data they are. No output beyond the kept excerpt. Reads
-/// only: a proposal past its time counts as expired here even before `expire` wrote it down.
-pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows = listed(tx).await?;
+pub(crate) const NO_PROPOSAL: ApiError =
+    ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden.");
+
+/// The proposals of the caller, newest first: every open one and what became of the latest others, of all systems or
+/// of `system`; with `one` that proposal alone, however old. Of the newest only `latest` are
+/// listed beside the open ones; without it every one. The line and the reason are shown as the data they are.
+/// No output beyond the kept excerpt. Reads only: a proposal past its time counts as expired here even before
+/// `expire` wrote it down.
+pub(crate) async fn list(
+    tx: &mut RequestTransaction,
+    system: Option<Uuid>,
+    one: Option<Uuid>,
+    latest: Option<i64>,
+) -> Result<Vec<Value>, ApiError> {
+    let rows = listed(tx, system, one, latest).await?;
     // The hash of what the page shows: the owner's yes names it.
     Ok(rows
         .into_iter()
@@ -404,8 +414,16 @@ pub(crate) async fn list(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiE
         .collect())
 }
 
-async fn listed(tx: &mut RequestTransaction) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'standing_id',standing_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() AND (state='pending' AND expires>clock_timestamp() OR id IN (SELECT id FROM infrastructure_proposals WHERE user_id=lumen_uid() ORDER BY created DESC,id LIMIT 40)) ORDER BY created DESC,id")
+async fn listed(
+    tx: &mut RequestTransaction,
+    system: Option<Uuid>,
+    one: Option<Uuid>,
+    latest: Option<i64>,
+) -> Result<Vec<Value>, ApiError> {
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'system_id',system_id,'guide',guide,'command',command,'values',values,'line',line,'steps',(SELECT coalesce(jsonb_agg(jsonb_build_object('kind',s.step->'kind','command',s.step->'command','hash',s.step->'hash','line',s.step->'line','guide',s.step->'guide','state',s.step->'state','detail',s.step->'detail','output',left(s.step->>'output',600),'role',CASE WHEN s.step->'back'='true' THEN 'back' ELSE s.step->>'role' END,'free',coalesce(s.step->'free','false'::jsonb),'source',s.step->'source') ORDER BY s.position),'[]'::jsonb) FROM jsonb_array_elements(steps) WITH ORDINALITY AS s(step,position)),'reason',reason,'risk',risk,'rollback',rollback,'sources',sources,'action',action,'object_id',object_id,'part',CASE WHEN action<>'' THEN coalesce((SELECT string_agg(DISTINCT v->'values'->>'name',', ' ORDER BY v->'values'->>'name') FROM jsonb_array_elements(steps) v WHERE v->>'kind'='changes'),(SELECT name FROM infrastructure_systems WHERE id=system_id)) END,'series',series,'finding_id',finding_id,'unasked',unasked,'allowance_id',allowance_id,'standing_id',standing_id,'queued',state='executing' AND started IS NULL,'state',CASE WHEN state='pending' AND expires<=clock_timestamp() THEN 'expired' ELSE state END,'detail',detail,'decided_name',decided_name,'decided',decided,'finished',finished,'result',result,'created',created,'expires',expires) FROM infrastructure_proposals WHERE user_id=lumen_uid() AND CASE WHEN $2::uuid IS NOT NULL THEN id=$2 ELSE ($1::uuid IS NULL OR system_id=$1) AND (state='pending' AND expires>clock_timestamp() OR id IN (SELECT id FROM infrastructure_proposals WHERE user_id=lumen_uid() AND ($1::uuid IS NULL OR system_id=$1) ORDER BY created DESC,id LIMIT $3)) END ORDER BY created DESC,id")
+        .bind(system)
+        .bind(one)
+        .bind(latest)
         .fetch_all(tx.connection())
         .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
@@ -506,10 +524,9 @@ pub(crate) fn allowable(row: &Value, notes: &[Value]) -> Option<usize> {
 /// open finding „Hinweis“ or „Wichtig“ of this system (or of the part the allowance names), the
 /// system stands on „mit Erlaubnis ändern“ and is not locked, the emergency stop is off, the allowance does
 /// not rest after a run that did not end well, it last ran an hour ago or longer, and no change runs
-/// on the system. Otherwise the proposal waits for the yes as any other.
+/// on the system. Otherwise the proposal waits for the yes as any other. In which run it was proposed plays no part.
 async fn allowance(
     tx: &mut RequestTransaction,
-    task: Uuid,
     system: Uuid,
     finding: Option<Uuid>,
     series: &str,
@@ -518,11 +535,6 @@ async fn allowance(
     let Some(finding) = finding else {
         return Ok(None);
     };
-    // The owner allowed this line for runs started in the Infrastructure app.
-    // A proposal from another conversation waits for the owner's approval of this particular plan.
-    if !crate::infrastructure::run(tx, task).await? {
-        return Ok(None);
-    }
     let notes = guides::notes(tx, Some(system)).await?;
     let Some(index) = unasked_step("", series, steps, &notes, false) else {
         return Ok(None);
@@ -1075,7 +1087,7 @@ pub(crate) async fn propose(
     // A line the owner allowed to run without asking, for an open finding: taken at once, the
     // API sends it on its next tick over the same way as after a yes. Never for several systems.
     let unasked = if made[0].1 && !several {
-        allowance(tx, task, systems[0], body.finding, &series, steps).await?
+        allowance(tx, systems[0], body.finding, &series, steps).await?
     } else {
         None
     };
@@ -1103,7 +1115,7 @@ pub(crate) async fn propose(
             .await?;
         return Ok(
             json!({"id":id,"status":"running_under_standing","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,
-                "note":"The user gave a Dauerfreigabe for this task, and the plan lies within all its limits. The server runs it now, step by step with its checks, and tells the user; a step that does not end well takes the way back and stops it. lumen_infrastructure_read shows what became of it; never say the change was made unless its state there is completed."}),
+                "note":"The user gave a Dauerfreigabe for this task, and the plan lies within all its limits. The server runs it now, step by step with its checks, and tells the user; a step that does not end well takes the way back and stops it. lumen_infrastructure_read with this id as proposal shows what became of it; never say the change was made unless its state there is completed."}),
         );
     }
     if let Some(allowance) = unasked {
@@ -1114,7 +1126,7 @@ pub(crate) async fn propose(
             .await?;
         return Ok(
             json!({"id":id,"status":"running_without_asking","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,
-                "note":"The user allowed exactly this line to run without asking. The server runs the plan now, with its checks, and tells the user. lumen_infrastructure_read shows what became of it; never say the change was made unless its state there is completed."}),
+                "note":"The user allowed exactly this line to run without asking. The server runs the plan now, with its checks, and tells the user. lumen_infrastructure_read with this id as proposal shows what became of it; never say the change was made unless its state there is completed."}),
         );
     }
     // A plan of a run for a Störfall or a Messwert beyond its Schwelle is said in that notice
@@ -1171,12 +1183,12 @@ pub(crate) async fn propose(
             .collect();
         return Ok(
             json!({"id":id,"status":"proposed","executed":false,"series":body.series,"plans":names,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
-                "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, once for this plan at all its systems, with exactly these lines in this order at each. The systems run one after the other in the order given; one that does not end well stops the plan there. lumen_infrastructure_read shows what became of each; never say a change was made unless its state there is completed."}),
+                "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, once for this plan at all its systems, with exactly these lines in this order at each. The systems run one after the other in the order given; one that does not end well stops the plan there. lumen_infrastructure_read with a plan's id as proposal shows what became of it; never say a change was made unless its state there is completed."}),
         );
     }
     Ok(
         json!({"id":id,"status":"proposed","executed":false,"system":resolved.name,"guide":resolved.guide,"command":resolved.line,"steps":lines,"expires_in_days":RUN_WAITS_DAYS,
-            "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, for exactly these lines in this order. lumen_infrastructure_read shows what became of the proposal; never say the change was made unless its state there is completed."}),
+            "note":"Nothing was executed. When you finish proposing plans, end this turn. This session will continue with their recorded outcomes. Only the user can allow it, in the app, for exactly these lines in this order. lumen_infrastructure_read with this id as proposal shows what became of it; never say the change was made unless its state there is completed."}),
     )
 }
 
@@ -1308,7 +1320,7 @@ async fn steps_at(
         if !last.is_some_and(|last| steps[last + 1..].iter().any(|step| step["kind"] == "reads")) {
             return Err(UNCHECKED);
         }
-        let read: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) AND c.name='lumen_infrastructure_run' AND c.state='completed' AND c.arguments->>'system_id'=($2::uuid)::text)")
+        let read: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks t JOIN assistant_tool_calls c ON c.task_id=t.id WHERE t.id IN (SELECT lumen_family($1)) AND c.name='lumen_infrastructure_run' AND c.state='completed' AND c.arguments->>'system_id'=($2::uuid)::text AND c.arguments->>'start_page' IS DISTINCT FROM 'true')")
             .bind(task)
             .bind(system)
             .fetch_one(tx.connection())
@@ -1349,7 +1361,7 @@ async fn pending(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiErro
         .bind(id)
         .fetch_optional(tx.connection())
         .await?;
-    let SqlJson(row) = row.ok_or(ApiError(StatusCode::NOT_FOUND, "Vorschlag nicht gefunden."))?;
+    let SqlJson(row) = row.ok_or(NO_PROPOSAL)?;
     if row["state"] != "pending" || row["valid"] != true {
         return Err(DECIDED);
     }

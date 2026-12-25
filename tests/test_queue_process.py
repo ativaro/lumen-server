@@ -302,11 +302,12 @@ def ended(worker):
         worker.wait(timeout=5)
 
 
-@pytest.mark.parametrize("places", [3, 6])
-def test_as_many_tasks_answer_at_once_as_there_are_places_and_a_cancel_stays_its_own(places, isolated_database, tmp_path, monkeypatch, request):
+def test_one_account_leaves_a_place_for_another_and_keeps_its_share_busy(isolated_database, tmp_path, monkeypatch, request):
+    """Four places: one account holds three of them, however many it asks; the fourth goes to whoever asks next."""
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
-    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", str(places))
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "4")
     a, _ = account()
+    b, _ = account()
     asked, release = [], Event()
 
     def respond(task, context, check):
@@ -319,20 +320,62 @@ def test_as_many_tasks_answer_at_once_as_there_are_places_and_a_cancel_stays_its
     request.getfixturevalue("rust_server")
     worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        running = [ask(a, f"Long task {n}") for n in range(places)]
+        hers = [ask(a, f"Hers {n}") for n in range(5)]
+        wait_for(lambda: len(asked) == 3)
+        time.sleep(2.5)
+        assert len(asked) == 3
+        theirs = ask(b, "Theirs")
+        wait_for(lambda: theirs in asked)
+        # A run of hers that ends lets her next one in, whichever it was.
+        assert a.post(f"/api/tasks/{asked[1]}/cancel", json={}).status_code == 200
+        wait_for(lambda: len(asked) == 5)
+        assert asked[4] in hers
+    finally:
+        release.set()
+        ended(worker)
+
+
+@pytest.mark.parametrize("places", [3, 24])
+def test_as_many_tasks_answer_at_once_as_there_are_places_and_a_cancel_stays_its_own(places, isolated_database, tmp_path, monkeypatch, request):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", str(places))
+    # Two accounts in turns: one alone holds only three quarters of the places.
+    (a, _), (b, _) = account(), account()
+    owners, asked, release = {}, [], Event()
+
+    def put(text):
+        owner = (a, b)[len(owners) % 2]
+        task = ask(owner, text)
+        owners[task] = owner
+        return task
+
+    def states(tasks):
+        return [state(owners[task], task) for task in tasks]
+
+    def respond(task, context, check):
+        asked.append(str(task["id"]))
+        while not release.wait(0.1):
+            check()
+        return "Done."
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    request.getfixturevalue("rust_server")
+    worker = native_worker.spawn(request.getfixturevalue("scripted_engine"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        running = [put(f"Long task {n}") for n in range(places)]
         wait_for(lambda: len(asked) == places)
-        waiting = ask(a, "One task too many")
+        waiting = put("One task too many")
         time.sleep(2.5)  # Longer than one tick and one idle wait: it stays visibly waiting.
-        assert state(a, waiting) == "queued" and len(asked) == places
+        assert states([waiting]) == ["queued"] and len(asked) == places
         cancelled = running.pop(1)
-        assert a.post(f"/api/tasks/{cancelled}/cancel", json={}).status_code == 200
+        assert owners[cancelled].post(f"/api/tasks/{cancelled}/cancel", json={}).status_code == 200
         wait_for(lambda: len(asked) == places + 1)  # The cancelled run's place goes to the one that waited.
         running.append(waiting)
-        assert [state(a, task) for task in running] == ["running"] * places
-        assert state(a, cancelled) == "cancelled"
+        assert states(running) == ["running"] * places
+        assert states([cancelled]) == ["cancelled"]
         release.set()
-        wait_for(lambda: [state(a, task) for task in running] == ["completed"] * places)
-        assert state(a, cancelled) == "cancelled"
+        wait_for(lambda: states(running) == ["completed"] * places)
+        assert states([cancelled]) == ["cancelled"]
     finally:
         release.set()
         ended(worker)
@@ -355,8 +398,8 @@ def test_what_a_person_began_goes_before_what_lumen_began_on_its_own(isolated_da
     assert native_worker.dispatch() == 4
     with connection() as db:
         priority = {row["task"]: row["priority"] for row in db.execute("SELECT args->>'task_id' AS task,priority FROM procrastinate_jobs")}
-    # A part of a run goes as its main run does.
-    assert [priority[task] for task in (routine, by_hand, question, part)] == [0, 1, 1, 1]
+    # A part of a run goes as its main run does. Each further one of the same person stands one lower (`clock::enqueue`).
+    assert [priority[task] for task in (routine, by_hand, question, part)] == [0, 1_000_000, 999_999, 999_998]
     with connection() as db:
         # Queued as a part; detached again, so that no run waits for another while they are handed out.
         db.execute("UPDATE tasks SET delegated_by=NULL,delegated_generation=NULL WHERE id=%s", (part,))

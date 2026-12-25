@@ -623,12 +623,10 @@ mod tests {
                 .stdout(Stdio::piped())
                 .spawn()
                 .expect("sh");
-            child
-                .stdin
-                .take()
-                .expect("input")
-                .write_all(input)
-                .expect("write");
+            // A script that refuses may end before it has read its input.
+            if let Err(error) = child.stdin.take().expect("input").write_all(input) {
+                assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+            }
             let output = child.wait_with_output().expect("output");
             (
                 output.status.success(),

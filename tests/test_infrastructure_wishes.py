@@ -88,7 +88,7 @@ def test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_loo
     # The kind of request and its field are gone: „Weiter“ is a text with the identifier of the Wunsch, which must be named
     # and be the caller's.
     assert start(owner, "wish", wish=mira["id"]).status_code == 422
-    assert start(owner, "check", wish=mira["id"]).status_code == 422
+    assert order(owner, "wunsch-vorbereiten", [first["id"]], wish=mira["id"]).status_code == 422
     assert order(owner, "wunsch-vorbereiten", [first["id"]]).status_code == 422
     assert order(owner, "wunsch-vorbereiten", [first["id"]], finding=str(uuid4())).status_code == 404
     assert order(stranger, "wunsch-vorbereiten", [first["id"]], finding=mira["id"]).status_code == 409
@@ -103,15 +103,15 @@ def test_a_wunsch_from_a_mail_is_prepared_never_a_yes_and_a_sender_that_only_loo
     mira = wishes(owner)["Konto und Postfach für Mira Okafor anlegen"]
     assert (mira["state"], mira["run_task"]) == ("prepared", prepared.json()["id"])
     with connection() as db:
-        assert db.execute("SELECT kind,systems FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone() \
-            == {"kind": "ask", "systems": [uuid.UUID(first["id"])]}
+        assert db.execute("SELECT systems FROM infrastructure_tasks WHERE task_id=%s", (prepared.json()["id"],)).fetchone() \
+            == {"systems": [uuid.UUID(first["id"])]}
         assert db.execute("SELECT count(*) FROM infrastructure_proposals WHERE user_id=%s", (user["id"],)).fetchone()["count"] == 0
     assert order(owner, "wunsch-vorbereiten", [first["id"]], finding=mira["id"]).status_code == 404
     # The run reads the Wunsch with the tool it already has: the quote, what Lumen made of it, the system and how the server sees the sender.
     read_by = {}
 
     def reads(task, context, check, progress):
-        read_by["wishes"] = value(call(task["_native"], "lumen_infrastructure_read", {}, 70))["wishes"]
+        read_by["wishes"] = value(call(task["_native"], "lumen_infrastructure_read", dict(list="wishes"), 70))["wishes"]
         check()
         return "Wunsch vorbereitet."
 

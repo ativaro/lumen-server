@@ -31,7 +31,7 @@ async (page, screenshot) => {
     {reader: {way: "ssh", own: false, user: "lumen-lesen", uid: 1001, at: earlier, public_key: "ssh-ed25519 AAAAC3Synthetic3"}});
   const systems = [reading, plain, beside];
   const state = {access: "read_only", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], templates: [], last_check: null, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: [{kind: "reads", command: "uname -a"}]}, can_add_ssh: true, admin: true, ranges: [], checked: null, last_run: null, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const tasks = new Map(), calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
@@ -68,8 +68,9 @@ async (page, screenshot) => {
       return send({id: id("1", 30)});
     }
     if (path === "/infrastructure/tasks" && method === "POST") {
+      assert(input.order === "system-kennenlernen" && input.systems.join() === id("1", 30), "Getting to know it is a button text about the new system: " + JSON.stringify(input));
       const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: "Lerne das System kennen und prüfe es zum ersten Mal.", state: "running", result: null, error: null, revision: 1, created: now,
-        kind: "assistant", can_write: true, polls: 0, on: input.system_id};
+        kind: "assistant", can_write: true, polls: 0, on: input.systems[0]};
       tasks.set(task.id, task);
       return send(task);
     }

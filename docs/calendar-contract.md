@@ -1,163 +1,188 @@
-# Kalender in Lumen Inbox
+# Calendar in Lumen Inbox
 
-## Native private und gemeinsame Kalender
+## Native private and shared calendars
 
-Lumen-Kalender haben eigene Termine und ausdrückliche Freigaben pro Kalender.
-Nur angemeldete Lumen-Nutzer desselben Servers können eingeladen werden.
-„Ansehen“ erlaubt Lesen; „Bearbeiten“ zusätzlich Terminänderungen. Erst die
-Annahme macht Termine sichtbar. Nur der Eigentümer verwaltet Freigaben;
-Widerruf, Verlassen und Ausblenden werden bei neuen Zugriffen unmittelbar geprüft.
-Andere Projekt- oder Gerätefreigaben werden dadurch nicht erteilt.
+Lumen calendars have their own appointments and explicit shares per calendar.
+Only signed-in Lumen users of the same server can be invited.
+“View” permits reading; “Edit” additionally permits changing appointments. Only
+acceptance makes appointments visible. Only the owner manages shares;
+revocation, leaving and hiding are checked immediately on new accesses.
+No other project or device permissions are granted by this.
 
-Tag, Woche, Monat und Agenda verwenden dieselben Panorama-Bausteine. Kalenderwahl,
-Farben und Ansicht werden persönlich gespeichert. Termine unterstützen IANA-
-Zeitzonen, ganztägige/mehrtägige Einträge sowie tägliche, wöchentliche, monatliche
-und jährliche Serien. Einzelnes Vorkommen, folgende Termine und gesamte Serie
-haben ausdrückliche Bearbeitungswege und revisionierte Rücknahme. Native
-Löschungen gehen in einen wiederherstellbaren Papierkorb.
+Day, week, month and agenda use the same Panorama building blocks. Calendar choice,
+colours and view are stored personally. Appointments support IANA
+time zones, all-day and multi-day entries as well as daily, weekly, monthly
+and yearly series. Single occurrence, following appointments and whole series
+have explicit editing paths and revisioned taking back. Native
+deletions go into a restorable trash.
 
-Erinnerungen erlauben1–43200 Minuten Vorlauf,0 bedeutet aus. Vorhandene Lumen-
-Mitteilungen, die Ruhezeit und das persönliche Push-Opt-in bleiben maßgeblich.
-Geänderte/gelöschte Termine und entzogene Rechte lösen keine alten Hinweise aus.
-Historische Meldungen werden dafür nicht umgeschrieben.
+Reminders allow1–43200 minutes of lead time,0 means off. Existing Lumen
+notifications, quiet time and the personal push opt-in remain decisive.
+Changed or deleted appointments and withdrawn rights trigger no old notices.
+Historical notifications are not rewritten for this.
 
-Eine für eine Zeit angesetzte Chat-Besprechung legt für jedes Chat-Mitglied einen Termin in den eigenen Kalender
-(`_meeting` in der Nutzlast, ausgegeben als `meeting`, Erinnerung eine Minute vorher; siehe Besprechungen in `apps.md`).
-Er ist ein gewöhnlicher Termin und lässt sich ändern und löschen; die Absage der Besprechung nimmt ihn in den Papierkorb.
+A chat meeting scheduled for a time creates an appointment in every chat member's own calendar
+(`_meeting` in the payload, output as `meeting`, reminder one minute before; see Meetings in `apps.md`).
+It is an ordinary appointment and can be changed and deleted; cancelling the meeting moves it to the trash.
 
-Teilnehmende allein versenden nichts. ICS-Vorschau und Einladungsentwürfe nutzen
-vorhandene Kontakte/Inbox und erhalten Original-UID, Organisator und Sequenz.
-Gesendet wird ausschließlich nach eigener Freigabe der konkreten Nachricht;
-Terminrevision und Rechte werden unmittelbar vor Versand erneut geprüft.
-Einfacher Einzel-/Serienimport unterstützt1900–2099; komplexe ICS-Ausnahmen
-bleiben Original und werden nicht verlustreich konvertiert.
+Participants alone send nothing. ICS preview and invitation drafts use
+existing contacts and Inbox and keep original UID, organiser and sequence.
+Sending happens only after your own release of the concrete message;
+appointment revision and rights are checked again immediately before sending.
+Simple single and series import supports1900–2099; complex ICS exceptions
+remain the original and are not converted lossily.
 
-Ein übernommener Mailtext ist eine Kopie und in einem geteilten Kalender sichtbar.
-Der private Originalmail-Verweis bleibt beim Ersteller. Ein Notes-/Projektlink
-zum Kalender verleiht anderen keine Kalenderrechte. Gespräche und Rückverweise
-unterscheiden die gesamte Serie vom ursprünglichen occurrence_key eines Vorkommens.
-Kalender-Suche und freie Zeiten lesen die vollständig ausgewählten, aktuell
-berechtigten Kalender; unzugängliche/fehlende Daten sind keine freie Zeit.
+A mail text taken over is a copy and visible in a shared calendar.
+The private reference to the original mail stays with the creator. A Notes or project link
+to the calendar gives others no calendar rights. Conversations and back-references
+distinguish the whole series from the original occurrence_key of one occurrence.
+Calendar search and free times read the fully selected, currently
+authorised calendars; inaccessible or missing data is not free time.
 
-## Verbundene Kalender
+## Connected calendars
 
-Google und Microsoft verwenden den vorhandenen OAuth-Ablauf mit eigener
-Kalenderfreigabe und getrennten verschlüsselten Tokens. Eine Mailfreigabe genügt
-nicht. Einrichtung unter Konten → Kalender verbinden; eine passende serverseitige
-OAuth-Registrierung und freigeschaltete Provider-API sind Voraussetzung.
-Zusätzliche Freigaben bestätigt der Nutzer selbst. Native, Google-, Microsoft-
-und CalDAV-Kalender erscheinen anschließend in derselben Übersicht.
+Native, Google, Microsoft and CalDAV calendars appear in the same overview.
+Setup under Accounts → Connect a calendar.
 
-Anbieterrollen, aktueller Kontostand und beobachtete ETags begrenzen Änderungen.
-Nichtserie/nichteingeladener Termin: unveränderlicher Vorher-/Nachher-Vorschlag,
-persönliche Prüfung, anschließende bedingte Speicherung. Unveränderte Inhalte und
-unbekannte Originalfelder bleiben beim Anbieter erhalten. Konflikte und unklare
-Antworten werden nicht blind wiederholt. Anbieter-Serien, Einladungen und nicht
-wiederherstellbare Löschungen bleiben im ursprünglichen Kalender; die Oberfläche
-bietet dafür keine falsche Schreibaktion.
+Microsoft uses the existing OAuth flow with its own calendar permission and
+separate encrypted tokens. A mail permission is not enough; a matching
+server-side OAuth registration and an enabled provider API are prerequisites.
+The user confirms additional permissions themselves.
 
-### CalDAV-Verbindung
+### Google Calendar through a connection of your own
 
-Umfang: privates Konto, vorhandene Kalender finden, begrenzte Zeitspanne anzeigen,
-neue Termine und ausdrücklich geprüfte Änderungen einzelner Termine. Derselbe
-private Inbox-Gerätescope für lesende MCP-Werkzeuge und Änderungsvorschläge.
-Keine automatische Änderung oder Aufnahme ins Gedächtnis.
+Lumen has no sign-in of its own for Google Calendar and does not call Google's REST interface.
+Under Accounts → Connect a calendar, “Connect Google account” creates a
+remote MCP connection to `https://calendarmcp.googleapis.com/mcp/v1self` and the sign-in with
+Google ([Known services](remote-mcp.md#known-services)); an existing connection can still
+be chosen there. `v1self` is Google's address for programs that ask themselves: Lumen
+presents changes as a proposal, Google does not ask a second time. Required are
+`list_calendars`, `list_events`, `get_event`, `create_event` and `update_event`; if
+one is missing, Lumen says so when connecting. Connections from Lumen Vault and programs on your
+own computer do not work. The calendar account stores only which connection it uses.
+Tasks get no Google tools from such a connection, not even through the house:
+they use Lumen's calendar tools.
 
-- HTTPS mit freigegebenem Host/Port, fest aufgelöster IP und gültigem Zertifikat.
-  Zugangsdaten im vorhandenen separaten Dienstschlüssel, gebunden an Konto/Besitzer.
-  Keine Redirects, fremden Origins, Klartext-/TLS-Bypässe, unbeschränkten XML-Antworten.
-- URL, Benutzer und App-Passwort; vorhandene Kalender auswählen. Die bestehende
-  Mailziel-Verwaltung erhält CalDAV, kein weiteres Administrator-Rechtesystem.
-- Kalendererkennung über current-user-principal/calendar-home-set und PROPFIND.
-  REPORT mit Zeitgrenze und serverseitiger Serienexpansion; maximal 90 Tage und
-  500 Vorkommen. HTML/Inhalte bleiben Text, externe Ressourcen werden nicht geladen.
-- Änderungen als unveränderlicher Vorschlag im privaten Konto; explizite Browser-
-  Bestätigung. PUT mit If-Match, Neuanlage mit If-None-Match. Unklarer Sendestand
-  wird niemals automatisch wiederholt. Fremde URLs und Ressourcen abweisen.
-- Desktop-Regel übernehmen: vorhandene Serien und Einladungen im ursprünglichen
-  Kalender bearbeiten; eine Einzeländerung darf keine Wiederholungsregeln,
-  Alarmdaten oder unbekannten Originalfelder stillschweigend verwerfen.
-- Keine eigenen Wiederholungs-/Zeitzonenparser: icalendar für ICS; CalDAV-Server
-  expandiert Serien. Begrenzte DAV-Anfragen über vorhandene HTTPS-Grenzen,
-  defusedxml für XML. Pakete exakt pinnen, Hashes/Lizenzen/SBOM aktualisieren.
+Google counts every call. Lumen reads the list of calendars when connecting, on
+“Sync” and otherwise once a day, a time range at most every five minutes
+as long as someone or a routine is looking at it. If the sign-in ends, Lumen says so once;
+“Sign in again” leads to the connection. After writing, guests receive no mail.
 
-Abnahmewege: echter TLS-DAV-Testserver (Entdeckung, Anzeige, Schreibbedingung, Konflikt),
-fremder Nutzer/Admin, Widerruf, URL-/XML-Angriffe, Unicode/Zeitzonen/Serien,
-Parallelfreigabe/Abbruch, DE/EN und mobile Browserbedienung.
+An account of the earlier Google sign-in stays stored but is no longer read:
+the person hears once that Google is now connected differently. The calendar is connected anew with
+the same Google account and the old entry is then removed; colours, visibility and routines of the old entry
+do not carry over.
 
-Referenzen: [CalDAV RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html),
+Provider roles, current account state and observed ETags limit changes.
+Non-series, non-invited appointment: immutable before/after proposal,
+personal check, then conditional save. Unchanged content and
+unknown original fields are kept at the provider. Conflicts and unclear
+answers are not retried blindly. Provider series, invitations and non-restorable
+deletions remain in the original calendar; the interface
+offers no false write action for them.
+
+### CalDAV connection
+
+Scope: private account, find existing calendars, show a limited time span,
+new appointments and explicitly checked changes of single appointments. The same
+private Inbox device scope for reading MCP tools and change proposals.
+No automatic change or taking into memory.
+
+- HTTPS with an approved host and port, a fixed resolved IP and a valid certificate.
+  Credentials in the existing separate service key, bound to account and owner.
+  No redirects, foreign origins, plaintext or TLS bypasses, unlimited XML answers.
+- URL, user and app password; choose existing calendars. The existing
+  mail target management receives CalDAV, no further administrator rights system.
+- Calendar discovery through current-user-principal/calendar-home-set and PROPFIND.
+  REPORT with a time limit and server-side series expansion; at most 90 days and
+  500 occurrences. HTML and content stay text, external resources are not loaded.
+- Changes as an immutable proposal in the private account; explicit browser
+  confirmation. PUT with If-Match, new creation with If-None-Match. An unclear send state
+  is never retried automatically. Reject foreign URLs and resources.
+- Adopt the desktop rule: edit existing series and invitations in the original
+  calendar; a single change must not silently discard recurrence rules,
+  alarm data or unknown original fields.
+- No recurrence or time zone parsers of our own: icalendar for ICS; the CalDAV server
+  expands series. Limited DAV requests over the existing HTTPS limits,
+  defusedxml for XML. Pin packages exactly, update hashes, licences and SBOM.
+
+Acceptance paths: a real TLS DAV test server (discovery, display, write condition, conflict),
+foreign user and admin, revocation, URL and XML attacks, Unicode, time zones and series,
+parallel release and abort, DE/EN and mobile browser operation.
+
+References: [CalDAV RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html),
 [Principal discovery RFC 5397](https://www.rfc-editor.org/rfc/rfc5397.html),
 [icalendar BSD-2-Clause](https://github.com/collective/icalendar/blob/v7.3.0/LICENSE.rst).
 
-## Persönliche Darstellung
+## Personal presentation
 
-`GET/PATCH /api/inbox/preferences/calendar` speichert Ansicht, sichtbare Kalender-IDs und semantische Farbauswahl privat im bestehenden Inbox-Einstellungsdatensatz. `visible:null` bedeutet automatische Erstauswahl, `[]` bewusst keine Kalender. PATCH verändert nur übergebene Felder; Farben werden einzeln zusammengeführt, `null` entfernt einen Farbwunsch. Gespeicherte IDs verleihen keine Rechte; Lesen/Ändern prüft weiterhin aktuelle Kalenderfreigaben. Die Route gehört zum gemeinsamen Inbox-Vertrag für Browser, Desktop und Mobile.
+`GET/PATCH /api/inbox/preferences/calendar` stores view, visible calendar IDs and semantic colour choice privately in the existing Inbox settings record. `visible:null` means automatic initial selection, `[]` deliberately no calendars. PATCH changes only the fields passed; colours are merged one by one, `null` removes a colour wish. Stored IDs grant no rights; reading and changing still checks current calendar shares. The route belongs to the shared Inbox contract for browser, desktop and mobile.
 
-Tag/Woche/Monat/Agenda nutzen dieselben Termine und Datumshelfer. Ganztägige Enddaten bleiben exklusiv; Vorkommen erhalten auf der Oberfläche Identität aus Kalender, Termin-ID und Start. Zeitraster verwenden lokale Anzeige mit sichtbarer Zeitzone, lösen Überschneidungen über Spalten und zeigen dichte Gruppen vollständig aufklappbar. Auf kleinen Breiten bleibt die Wochenauswahl erhalten, das Raster zeigt einen Tag.
+Day, week, month and agenda use the same appointments and date helpers. All-day end dates stay exclusive; occurrences get their identity on the interface from calendar, appointment ID and start. Time grids use local display with a visible time zone, resolve overlaps through columns and show dense groups fully expandable. At small widths the week selection is kept, the grid shows one day.
 
-Terminbearbeitung verwendet Compare-and-swap. Eine exakte identische PUT-Wiederholung wird ausschließlich bei genau der unmittelbar folgenden Revision bestätigt; weitere oder abweichende Änderungen ergeben409. Rücknahme ist ebenfalls revisioniert und überschreibt keine zwischenzeitliche Änderung. Raster und Formular nutzen denselben Speicherweg; eigene ungespeicherte Texte bleiben bei Fehlern im Editor. Serientermine werden bis zur ausdrücklichen Wahl des Serienumfangs nicht per Drag-and-drop geändert.
+Appointment editing uses compare-and-swap. An exact identical repeat of a PUT is confirmed only at exactly the immediately following revision; further or differing changes yield409. Taking back is also revisioned and overwrites no change made in between. Grid and form use the same save path; your own unsaved texts stay in the editor on errors. Series appointments are not changed by drag and drop until the series scope is explicitly chosen.
 
-## Strukturierte Serien
+## Structured series
 
-`repeat` unterstützt none/daily/weekly/monthly/yearly. `recurrence` enthält interval1–366, wöchentliche weekdays0–6 (Montag0), count1–10000 oder ein inklusives until-Datum. Installiertes dateutil erzeugt die Regeln; nicht vorhandene lokale Uhrzeiten werden vor der COUNT-Zählung ausgeschlossen. Monatsenden/Schalttage bleiben Kalenderregeln. Die Ausgabe trägt occurrence_key (ursprünglicher Zeitpunkt in UTC oder Ganztagsdatum), series_sequence und ggf. series_remaining. Mehrfache Ortszeiten verwenden das erste Vorkommen, unverändert gelesene Zeitpunkte behalten ihren tatsächlichen Offset.
+`repeat` supports none/daily/weekly/monthly/yearly. `recurrence` contains interval1–366, weekly weekdays0–6 (Monday0), count1–10000 or an inclusive until date. The installed dateutil generates the rules; local times that do not exist are excluded before the COUNT counting. Month ends and leap days remain calendar rules. The output carries occurrence_key (original time in UTC or all-day date), series_sequence and, if applicable, series_remaining. Ambiguous local times use the first occurrence, times read unchanged keep their actual offset.
 
-Das explizite Eingabemerkmal `local_time:true` erlaubt dem gemeinsamen Editor Ortszeiten ohne Offset in der angegebenen IANA-Zeitzone; es wird nicht gespeichert. Ungültige Ortszeiten werden abgewiesen. Ohne das Merkmal gilt weiterhin Offsetpflicht. `timezone` im Terminabruf bestimmt die Anzeigegrenzen. Antworten paginieren an vollständigen Serieneinträgen, maximal1000 Vorkommen und4MiB pro Seite; passt eine einzelne Serie nicht hinein, muss der Zeitraum kleiner werden.
+The explicit input marker `local_time:true` allows the shared editor local times without offset in the given IANA time zone; it is not stored. Invalid local times are rejected. Without the marker the offset is still mandatory. `timezone` in the appointment fetch determines the display limits. Answers paginate on complete series entries, at most1000 occurrences and4MiB per page; if a single series does not fit, the time range must become smaller.
 
-Regelquelle: [dateutil RRULE](https://dateutil.readthedocs.io/en/stable/rrule.html), [RFC5545](https://www.rfc-editor.org/rfc/rfc5545).
+Rule source: [dateutil RRULE](https://dateutil.readthedocs.io/en/stable/rrule.html), [RFC5545](https://www.rfc-editor.org/rfc/rfc5545).
 
-## Serienausnahmen und Rücknahme
+## Series exceptions and taking back
 
-`PATCH /api/calendar/local/{calendar}/events/{event}/occurrence`: operation_id, revision, ursprüngliches occurrence (UTC-Zeitpunkt oder Ganztagsdatum), scope one/following, action save/cancel/reset und bei save vollständiges EventBody. Einzelne Vorkommen erhalten keine eigene Wiederholung. Folgeserien brauchen eine neue Event-ID; der gemeinsame Editor übernimmt series_remaining. Regeländerungen der gesamten Serie nutzen weiterhin PUT.
+`PATCH /api/calendar/local/{calendar}/events/{event}/occurrence`: operation_id, revision, original occurrence (UTC time or all-day date), scope one/following, action save/cancel/reset and on save a complete EventBody. Single occurrences get no recurrence of their own. Following series need a new event ID; the shared editor takes over series_remaining. Rule changes of the whole series still use PUT.
 
-Ausnahmen liegen begrenzt im vorhandenen Event-Payload; Bibliotheksregeln bleiben maßgeblich. Beim Aufteilen/Regeländern werden sie nach ihrer ursprünglichen Serienposition zugeordnet und behalten ihren ausdrücklich geänderten Inhalt/Zeitpunkt. Kann die neue Regel eine Ausnahme nicht vollständig aufnehmen,409 ohne Änderungen. Abgesagte einzelne Ausnahmen behalten gespeicherten Inhalt; abgesagte Folgeserien werden als eigene trashed-Datensätze erhalten. Die ursprüngliche Serie und deren private Quelle bleiben bestehen; ein anderer Ersteller übernimmt keine private Mail-ID. series_parent verweist auf die gemeinsame Ursprungsserie.
+Exceptions lie, limited, in the existing event payload; library rules remain decisive. When splitting or changing rules they are assigned by their original position in the series and keep their explicitly changed content and time. If the new rule cannot take in an exception completely,409 without changes. Cancelled single exceptions keep stored content; cancelled following series are kept as their own trashed records. The original series and its private source remain; another creator takes over no private mail ID. series_parent refers to the common originating series.
 
-`POST .../events/{event}/undo` mit operation_id/revision nimmt nur die eigene letzte Änderung zurück, prüft bei Aufteilungen beide Revisionen und verändert beide Teile in derselben Transaktion. Exakte Wiederholung derselben Änderung/Rücknahme ist idempotent. Folgeserien werden bei Rücknahme wiederherstellbar ausgeblendet. Interne, auf die letzte Rücknahme begrenzte Quittungen werden nie ausgegeben und nicht rekursiv ineinander kopiert. Browser, native Inbox-Sitzungen, Mobile und Kalenderlesewerkzeuge behalten denselben Vertrag.
+`POST .../events/{event}/undo` with operation_id/revision takes back only your own last change, checks both revisions for splits and changes both parts in the same transaction. An exact repeat of the same change or of taking it back is idempotent. Following series are hidden restorably when a change is taken back. Internal receipts limited to the last take-back are never output and not copied recursively into one another. Browser, native Inbox sessions, mobile and calendar reading tools keep the same contract.
 
-## Cache und Hintergrundabgleich
+## Cache and background sync
 
-Metadaten/aktive Zeiträume werden über vorhandene Worker abgeglichen, auch ohne
-offenen Browser. Private externe Kopien sind verschlüsselt und an Nutzer, Konto,
-Revision, Zeitraum und Zeitzone gebunden, begrenzt auf12 Zeiträume/32MiB pro Nutzer.
-Bekannte Konto-/Abruffehler verhindern Ausgabe als aktueller Stand. Die Oberfläche
-kennzeichnet den Anbieterstand. Frische Freizeitenprüfung liest die Quelle erneut.
+Metadata and active time ranges are synced by existing workers, also without
+an open browser. Private external copies are encrypted and bound to user, account,
+revision, time range and time zone, limited to12 time ranges and32MiB per user.
+Known account or fetch errors prevent output as current state. The interface
+marks the provider state. A fresh free-time check reads the source again.
 
-Der flüchtige UI-Cache gilt nur für den angemeldeten Nutzer, maximal12 Bereiche/
-16MiB,30Sekunden ohne unveränderten autoritativen nativen Stempel. Benachbarte
-Zeiträume werden begrenzt vorbereitet; vorhandene Monatsdaten decken Tag/Woche ab.
-Entzug/Abmeldung invalidieren Kopien; keine ungefragte persistente Browserablage.
+The volatile UI cache applies only to the signed-in user, at most12 ranges and
+16MiB,30seconds without an unchanged authoritative native stamp. Neighbouring
+time ranges are prepared to a limited extent; existing month data covers day and week.
+Withdrawal or sign-out invalidates copies; no persistent browser storage without asking.
 
-## Reguläre Lumen-Werkzeuge
+## Regular Lumen tools
 
-Server und MCP entdecken Kalender über lumen_inbox_calendars und lesen tatsächliche
-Vorkommen mit lumen_inbox_calendar_events. lumen_inbox_calendar_search und
-lumen_inbox_calendar_availability verwenden dieselben Such-/Freizeitenverträge.
-Private Kalenderwerkzeuge benötigen auch auf Mobile den bestehenden Inbox-Scope.
-Skill lumen-inbox dokumentiert Parameter, aktuelle Rechte und Originalverweise.
+Server and MCP discover calendars through lumen_inbox_calendars and read actual
+occurrences with lumen_inbox_calendar_events. lumen_inbox_calendar_search and
+lumen_inbox_calendar_availability use the same search and free-time contracts.
+Private calendar tools need the existing Inbox scope on mobile too.
+The skill lumen-inbox documents parameters, current rights and original references.
 
-lumen_inbox_calendar_propose bereitet neue native Termine vor;
-lumen_inbox_calendar_edit prüft aktuelle ID/Revision und erhält die vollständige
-gewünschte Fassung. Ganze Serien nur ausdrücklich, Einzel-/Folgeserien derzeit im
-gemeinsamen Editor. lumen_calendar_propose verwendet für verbundene Änderungen
-Originalpfad/ETag und dieselbe unveränderliche Vorschau. Kein Modellwerkzeug
-bestätigt seine eigene Änderung oder verwaltet Kalenderfreigaben.
+lumen_inbox_calendar_propose prepares new native appointments;
+lumen_inbox_calendar_edit checks the current ID and revision and receives the complete
+desired version. Whole series only explicitly, single and following series currently in the
+shared editor. For connected changes lumen_calendar_propose uses
+original path and ETag and the same immutable preview. No model tool
+confirms its own change or manages calendar shares.
 
 ## Optional offline
 
-„Zeitraum offline speichern“ wählt bewusst die gerade sichtbaren Kalender und
-Zeiten. Vorhandene Inbox-Verschlüsselung, Quote und flüchtige Schlüssel-Lebensdauer
-werden wiederverwendet. Lesekopien gelten sieben Tage, eigene Entwürfe bleiben
-erhalten; nur Lesekopien werden bei Quotenbedarf verdrängt. Eine Kopie ist kein
-aktueller Rechte-/Verfügbarkeitsnachweis und keine Sicherung.
+“Save period offline” deliberately selects the calendars and
+times currently visible. Existing Inbox encryption, quota and volatile key lifetime
+are reused. Read copies are valid for seven days, your own drafts are kept;
+only read copies are displaced when the quota demands it. A copy is no
+proof of current rights or availability and no backup.
 
-Die Offline-Inbox zeigt gespeicherte Agenda und eigene Terminentwürfe. Übertragen
-prüft Anmeldung, heutige Schreibrechte und Originalrevision/Provider-ETag und
-erzeugt nur einen persönlichen Vorschlag. Unklare Antworten behalten dieselbe
-Kennung, eigene Texte und Leerzeilen bleiben erhalten. Kein automatisches Speichern
-im Kalender, kein Einladungsversand, keine Konfliktüberschreibung oder Klartext-
-Ausweichmöglichkeit. Serienänderungen bleiben online mit ausdrücklichem Umfang.
+The offline Inbox shows the stored agenda and your own appointment drafts. Transferring
+checks sign-in, today's write rights and original revision or provider ETag and
+creates only a personal proposal. Unclear answers keep the same
+identifier, your own texts and blank lines are preserved. No automatic saving
+in the calendar, no invitation sending, no conflict overwriting and no plaintext
+fallback. Series changes stay online with explicit scope.
 
-Browserfunktion und gespeicherte öffentliche Oberfläche sind von einem tatsächlichen
-frischen Offline-Neustart einer nativen App zu unterscheiden. Neue reale Google-/
-Microsoft-Einwilligungen und physischer Push sind eigenständige Abnahmeschritte;
-Quelltests ersetzen diese nicht. Der jeweilige Installationsstand steht im
-zugehörigen Auslieferungsbeleg, die Schritte in tasks/calendar-gap.md.
+Browser function and stored public interface are to be distinguished from an actual
+fresh offline restart of a native app. New real Google and
+Microsoft consents and physical push are separate acceptance steps;
+source tests do not replace these. The respective installation state is in the
+associated delivery record, the steps in tasks/calendar-gap.md.

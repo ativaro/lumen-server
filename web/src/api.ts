@@ -8,6 +8,12 @@ export function setCsrf(value: string) {
   if (value !== csrf) invalidateReads(true);
   csrf = value;
 }
+/** Shows the card of a connected service's question and says whether she answered it (`service-question.tsx`). */
+let asker: ((question: { id: string }) => Promise<boolean>) | undefined;
+export function onServiceQuestion(show: typeof asker) { asker = show; }
+// One card for one question and one repeat: two clicks that ran into the same one share both.
+const asked = new Map<string, Promise<unknown>>();
+
 /** `untimed`: the request has no clock of its own here; only the server and the caller's `signal` end it. */
 export async function api<T = any>(
   path: string,
@@ -24,6 +30,20 @@ export async function api<T = any>(
   const changed = () => { invalidateReads(); if (!quiet.test(path)) forgetReads(); };
   changed();
   try { return await request<T>(path, body, verb, signal, untimed); }
+  catch (error) {
+    // A connected service asks in the middle of her click: with her answer the very same request goes out again.
+    const question = (error as { question?: { id: string } }).question;
+    if (!question || !asker) throw error;
+    let rest = asked.get(question.id) as Promise<T> | undefined;
+    if (!rest) {
+      rest = asker(question).finally(() => asked.delete(question.id)).then(answered => {
+        if (!answered) throw new Error(tr("Nicht ausgeführt."));
+        return api<T>(path, body, method, signal, options);
+      });
+      asked.set(question.id, rest);
+    }
+    return await rest;
+  }
   finally { changed(); }
 }
 async function request<T>(path: string, body: unknown, method: string, signal?: AbortSignal, untimed?: boolean): Promise<T> {
@@ -43,6 +63,10 @@ async function request<T>(path: string, body: unknown, method: string, signal?: 
     clearTimeout(timer); signal?.removeEventListener("abort", cancel);
   }
 }
+// What a window that can be seen fetches on a page that shows runs, the person has seen: no hint about it goes
+// to her browsers. On any other page a run is fetched without being shown.
+const reading = () => globalThis.document?.visibilityState === "visible" &&
+  ["chat", "conversations", "tasks"].includes(new URLSearchParams(globalThis.location?.search).get("app") ?? "conversations");
 async function requestBody<T>(path: string, body: unknown, method: string, signal: AbortSignal): Promise<T> {
   const form = body instanceof FormData;
   for (let attempt = 0; ; attempt++) {
@@ -55,6 +79,7 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
           ? { "Content-Type": "application/json" }
           : {}),
         ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
+        ...(reading() ? { "X-Lumen-Visible": "1" } : {}),
       },
       body: body === undefined ? undefined : form ? body : JSON.stringify(body),
     }).catch(cause => {
@@ -66,8 +91,8 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
       detail: tr("Der Server hat keine gültige Antwort gesendet."),
     }));
     signal.throwIfAborted();
-    if (method === 'GET' && response.status === 503 &&
-        data.detail === 'Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.' && attempt < 3) {
+    // Busy for a moment only, whatever its sentence says (`ApiError` in api.rs): a read asks again by itself.
+    if (method === 'GET' && response.status === 503 && response.headers.get('retry-after') === '1' && attempt < 3) {
       await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
       continue;
     }
@@ -82,13 +107,16 @@ async function requestBody<T>(path: string, body: unknown, method: string, signa
             ? tr(data.detail)
             : tr("Bitte prüfe deine Eingaben."),
         ),
-        { status: response.status },
+        { status: response.status, question: response.status === 428 ? data.question : undefined },
       );
     return data;
   }
 }
 export type Profile = {
   installation_pending?: boolean;
+  time_zone_missing?: boolean;
+  /** The commit the server was built from, where its build knows it. */
+  revision?: string;
   user: {
     id: string;
     name: string;
@@ -122,6 +150,10 @@ export type Task = {
     audio?: "meeting" | "radio";
     /** The provider's limit on the run: the engine waits until `until`, or the refusal stands. */
     provider?: { state: "waiting" | "refused"; until?: string; quote?: string | null };
+    /** Her replacement model stood in for `from` (`active`), or it could not take the task over (`failed`). */
+    fallback?: { active: boolean; failed?: boolean; why: "limit" | "down" | "quota"; model: string; from: string };
+    /** Her replacement model really answered in this run: it did stand in, whatever `fallback` says now. */
+    stood_in?: { why: "limit" | "down" | "quota"; model: string; from: string };
     /** Lumen started this turn itself (a wake); the server says it here for a conversation, and as `woken` on a Code turn. */
     woken?: boolean } | null;
   inbox_context?: {title:string;url:string};
@@ -149,6 +181,7 @@ export type Task = {
   routine_id?: string | null;
   routine_name?: string | null;
   routine_enabled?: boolean | null;
+  routine_ended?: boolean;
   current_routine_revision?: number | null;
   manual_run?: boolean;
 
@@ -197,8 +230,15 @@ export function setPerson(id: string) {
 export const takesWords = (task: Task) =>
   task.kind === "assistant" && task.target === "server" && task.actor_id === person && !task.delegated_by &&
   ["queued", "running", "waiting_approval"].includes(task.state);
+/** Whether she may run this once more (`POST /tasks/{id}/rerun`; the server decides again, `task_rerun`). */
+export const mayRerun = (task: Task) =>
+  task.kind !== "compose_pdf" && task.can_control !== false && !task.lumens_text && task.actor_id === person &&
+  (["completed", "failed", "cancelled", "interrupted"].includes(task.state) || task.state === "paused" && !task.routine_id);
 /** The server's label of an automation step: its own words come first, behind the „·“ stands the person's. */
-export const stepLabel = (label = "") => label.replace(/^(In Ordner verschieben|Label hinzufügen|Wichtig markieren|Als gelesen markieren|Als ungelesen markieren|Später vorlegen|Antwortentwurf vorbereiten|Anhänge in Drive ablegen|Im Projekt verknüpfen|Persönliche Dateien|Persönliche Lumen-Benachrichtigungen)(?= ·|$)/, part => tr(part));
-/** The state of a run in words (the key of `states`, or of the wait for a subtask). */
-export const stateLabel = (task: Pick<Task, "state" | "waits_for_part">) =>
-  waitsForPart(task) ? "Wartet auf Teilaufträge" : states[task.state] ?? task.state;
+export const stepLabel = (label = "") => label.replace(/^(In Ordner verschieben|Label hinzufügen|Wichtig markieren|Als gelesen markieren|Als ungelesen markieren|Später vorlegen|Antwortentwurf vorbereiten|Anhänge in Drive ablegen|Im Projekt verknüpfen|Persönliche Dateien|Persönliche Lumen-Benachrichtigungen|Persönliche Mitteilungen)(?= ·|$)/, part => tr(part));
+/** A run that is queued again because the model provider takes no request for now (`ProviderNote` says until when). */
+export const waitsForProvider = (task: Pick<Task, "state" | "engine_trace">) =>
+  task.state === "queued" && task.engine_trace?.provider?.state === "waiting";
+/** The state of a run in words (the key of `states`, or of what it waits for). */
+export const stateLabel = (task: Pick<Task, "state" | "waits_for_part" | "engine_trace">) =>
+  waitsForPart(task) ? "Wartet auf Teilaufträge" : waitsForProvider(task) ? "Wartet auf den Anbieter" : states[task.state] ?? task.state;

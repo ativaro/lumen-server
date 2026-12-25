@@ -1,212 +1,212 @@
-# Lumen Drive und Desktopabgleich
+# Lumen Drive and desktop sync
 
-Vertragsstand 13. Oktober 2026; bisherige Laufzeitnachweise sind unten datiert. Die Server-Dateiapp heißt Lumen Drive; der native Dateimanager
-bleibt Lumen Files. Bestehende Dateirouten und IDs bleiben unverändert. Der aktuelle Ressourcen- und Freigabevertrag steht in [Lumen Drive](files.md).
-Die ursprüngliche S-00–S-14-Planung ist kein Bestandteil dieses Quellarchivs;
-ihre alten Checkboxen wären kein Nachweis heutiger Verfügbarkeit.
+Contract as of 2026-10-13; earlier runtime evidence is dated below. The server file app is called Lumen Drive; the native file manager
+remains Lumen Files. Existing file routes and IDs stay unchanged. The current resource and sharing contract is in [Lumen Drive](files.md).
+The original S-00–S-14 planning is not part of this source archive;
+its old checkboxes would be no evidence of availability today.
 
-## Aktueller Vertrag
+## Current contract
 
-Drive zeigt im verbundenen Konto anhand der bestehenden Ressourcenfreigaben an,
-welche Dateien zugänglich sind. Es gibt keinen auswählbaren Arbeitsraum und keine
-`/spaces`-API. Cursor v3 sind an Konto, Rollen und Gerätefähigkeiten gebunden;
-Änderungen verlangen eine neue Bestandsaufnahme. Schreiben leitet sein Ziel aus
-konkretem Ordner/Original ab. Neue Root-Inhalte gehören zur persönlichen Ablage.
+In the connected account, Drive shows which files are accessible, based on the existing
+resource shares. There is no selectable workspace and no
+`/spaces` API. v3 cursors are bound to account, roles and device capabilities;
+changes require a new inventory. Writing derives its target from the
+specific folder or original. New root content belongs to personal storage.
 
-Nach [endgültigem Löschen im Browser](files.md#dateien-endgültig-löschen)
-verlangt ein alter Cursor eine neue Bestandsaufnahme (HTTP 409). Für entfernte
-Versionen und Ordner bleiben Ereignisse mit der Kennung bestehen. Eine alte
-Uploadanfrage darf keine gelöschte Version wieder anlegen. Das ist kein
-Löschauftrag an den lokalen Dateimanager.
+After [deleting for good in the browser](files.md#deleting-files-for-good),
+an old cursor requires a new inventory (HTTP 409). Events with the identifier
+remain for removed versions and folders. An old
+upload request must not create a deleted version again. This is not a
+delete instruction to the local file manager.
 
-Der Desktop prüft nach dem vollständigen Neuladen fehlende gebundene
-Versionen und Ordner per lesendem `POST /bridge/drive/changes`. Im JSON
-stehen `cursor`, `files` (Versions-IDs) und `folders` (Ordner-IDs), insgesamt
-höchstens 256 Kennungen je Anfrage. Die Antwort enthält den Cursor und nur
-bereits bestätigte Löschungen im persönlichen Konto bis zu diesem Stand.
-Erst nach vollständigem Nachweis aller fehlenden Einträge darf der Desktop
-die unveränderte Kopie in den lokalen Verlauf verschieben. Ein neuer Cursor
-oder ein fehlender Eintrag allein ist dafür kein Beleg. Bei fehlendem
-Nachweis, einem entfernten Stamm oder unsicherer Übertragung wird nichts
-verworfen. [Bedienung und ältere Clients](files.md#was-mit-verbundenen-ordnern-passiert).
+After reloading everything, the desktop checks missing bound
+versions and folders with a read-only `POST /bridge/drive/changes`. The JSON
+contains `cursor`, `files` (version IDs) and `folders` (folder IDs), at most
+256 identifiers in total per request. The response contains the cursor and only
+deletions already confirmed in the personal account up to that point.
+Only after all missing entries have been fully proven may the desktop
+move the unchanged copy into the local history. A new cursor
+or a missing entry alone is no evidence for that. If proof is
+missing, a root folder has been removed or a transfer is uncertain, nothing is
+discarded. [Use and older clients](files.md#what-happens-to-connected-folders).
 
-Die frühere Drive-Umstellung alter Bindungen (`/bridge/drive/migrations/*`) und
-die Mobile-Bestätigung alter Übertragungen (`/api/drive/uploads/{id}/review`,
-`/adopt`) sind entfernt (13.11.2026); Desktop und Mobile migrieren nichts mehr.
-Eine Übertragung, deren Kennung noch aus einem Besitzer vor der Eigentumsumstellung
-abgeleitet ist, wird nicht fortgesetzt: Status, Abschnitt, Abschluss und Begin
-antworten 409 „Diese ältere Übertragung kann nicht fortgesetzt werden. Bitte die
-Datei erneut hochladen.“; Abbrechen bleibt möglich. Vorhandene Dateien, IDs und
-Freigaben bleiben unverändert; die Tabelle `drive_binding_receipts` bleibt als
-historischer Bestand ohne Leser erhalten.
+The earlier Drive conversion of old bindings (`/bridge/drive/migrations/*`) and
+the Mobile confirmation of old transfers (`/api/drive/uploads/{id}/review`,
+`/adopt`) have been removed (2026-11-13); Desktop and Mobile no longer migrate anything.
+A transfer whose identifier is still derived from an owner from before the ownership conversion
+is not resumed: status, chunk, completion and begin
+answer 409 “This older transfer cannot be resumed. Please
+upload the file again.”; cancelling stays possible. Existing files, IDs and
+shares stay unchanged; the table `drive_binding_receipts` is kept as
+historical data without a reader.
 
-## Historische Ausgangsprüfung und Umsetzung (06.–07.10.2026)
+## Historical baseline check and implementation (2026-10-06–07)
 
-Die folgenden Checkoutpfade, nativen Notes-/Projektmodule und Installationstests
-gehören zum damaligen Stand. Aktuelle Desktop-Notes und Projekte öffnen die
-Server-Apps; diese historischen Synchronisationsmodule sind keine zweite
-aktuelle Produktoberfläche. Der heutige Drive-Transport bleibt davon getrennt.
+The following checkout paths, native Notes and project modules and installation tests
+belong to the state at that time. Current Desktop Notes and projects open the
+server apps; these historical synchronization modules are not a second
+current product interface. Today’s Drive transport is separate from this.
 
-### Damalige Quellen (S-00)
+### Sources at the time (S-00)
 
-Die damals verwendete Desktop-Quelle war ein früherer Prototyp des Desktops
-(nicht im Repository; Git-Remote ativaro/lumen, geprüfter Ausgangsstand 1a4085b). `install.sh` übernimmt
-`files/*.py`, Styles, Übersetzungen und QML. `lumen-distribution` enthält ältere
-Module und ist nicht die Quelle für diesen Ausbau. `wissen_sync.py`,
+The desktop source used at the time was an earlier desktop prototype
+(not in the repository; its own Git remote, checked baseline 1a4085b). `install.sh` takes over
+`files/*.py`, styles, translations and QML. `lumen-distribution` contains older
+modules and is not the source for this extension. `wissen_sync.py`,
 `wissen_data.py`, `projects_data.py`, `lumen_connect.py`, `lumen_connect_gui.py`
-stimmen SHA-256-genau mit `~/.local/share/lumen/files` überein.
+match `~/.local/share/lumen/files` exactly by SHA-256.
 
-Projektzuordnung: native Projekte und serverseitige Projekt-Collections besitzen
-stabile IDs, Materialien, Gespräche und Aufgaben. `/bridge/projects` paginiert die
-zugänglichen Projekte; `/links` gleicht Materialverweise mit CAS und idempotenter
-Wiederholung ab. Ein Projekt wählt keinen globalen Datenkontext. Lokale Pfade und
-Ausführungen sind keine übertragbaren Ressourcen; Serverausführungen werden nicht
-als neue lokale Läufe angelegt.
+Project assignment: native projects and server-side project collections have
+stable IDs, materials, conversations and tasks. `/bridge/projects` paginates the
+accessible projects; `/links` syncs material references with CAS and idempotent
+retry. A project does not select a global data context. Local paths and
+executions are not transferable resources; server executions are not
+created as new local runs.
 
-Wissen besitzt bereits UUID-/Revisionsabgleich und Anhang-Opt-in. Geprüft mit zwei
-isolierten installierten CLI-Profilen gegen HTTPS: Offlinekonflikte, Wiederholung,
-Löschung gegen Änderung, Neustart und Rechteentzug bestanden. Leere Sammlungen
-werden bisher nicht übertragen und sind ein gesonderter Ausbaupunkt.
+Knowledge already has UUID/revision sync and attachment opt-in. Checked with two
+isolated installed CLI profiles against HTTPS: offline conflicts, retry,
+deletion against change, restart and revocation of rights passed. Empty collections
+have not been transferred so far and are a separate item to build.
 
-Der damalige Ausgangsstand von Drive besaß eine Ordnerebene, Uploadlimit 64 MB und Listenlimit 1000.
-Ein vollständiger Ordnersync ist damit noch nicht vorhanden. Die spätere Nutzung
-wird für einen konkreten Ordner im verbundenen Konto aktiviert; weder Installation noch Tests aktivieren
-persönliche Inhalte. Zusatzverschlüsselung bleibt Opt-in; Sync ist kein Backup.
+The baseline of Drive at the time had one folder level, an upload limit of 64 MB and a list limit of 1000.
+A complete folder sync therefore does not exist yet. Later use is
+activated for a specific folder in the connected account; neither installation nor tests activate
+personal content. Additional encryption stays opt-in; sync is not a backup.
 
-## Wiederholbare Prüfung
+## Repeatable check
 
-- Server: `.venv/bin/pytest -q tests/test_note_sync.py tests/test_files_organization.py tests/test_file_versions.py tests/test_projects.py` gegen eine frische Testdatenbank.
-- Native: im Desktop-Repo `files`, `QT_QPA_PLATFORM=offscreen python -m unittest test_wissen_sync test_projects -q`.
+- Server: `.venv/bin/pytest -q tests/test_note_sync.py tests/test_file_versions.py tests/test_projects.py` against a fresh test database.
+- Native: in the desktop repository `files`, `QT_QPA_PLATFORM=offscreen python -m unittest test_wissen_sync test_projects -q`.
 - Web: `npm --prefix web run build`.
 
-Ausgangsprüfung: 11 Servertests und 20 native Tests bestanden. Der erste Versuch
-traf einen abgeschalteten Dev-Postgres, danach einen veralteten Migrationsstand der
-alten Testdatenbank. Die erfolgreiche Prüfung lief in einer neuen Wegwerf-Datenbank;
-produktive Datenbank und alte Testdaten wurden nicht geändert. Lokale Nachweise:
+Baseline check: 11 server tests and 20 native tests passed. The first attempt
+hit a switched-off dev Postgres, then an outdated migration state of the
+old test database. The successful check ran in a new throwaway database;
+the production database and old test data were not changed. Local evidence:
 `.runtime/sync-baseline-fresh.log`, `.runtime/sync-native-live.log`.
 
-## Umsetzung vom 7. Oktober 2026
+## Implementation of 7 October 2026
 
-Die folgenden Ergänzungen sind implementiert; die lokale Laufzeitabnahme wird
-separat protokolliert. Persönliche Daten bleiben bis zur Aktivierung unverbunden.
+The following additions are implemented; the local runtime acceptance is
+recorded separately. Personal data stays unconnected until activation.
 
-- **Wissen:** Leere Sammlungen werden mit dem bestehenden Notizdienst abgeglichen.
-  Sammlungen lassen sich im Web und nativ umbenennen/verschieben. Hintergrund-
-  aktualisierung im Browser ersetzt keinen ungespeicherten Entwurf.
-- **Projekte:** `/bridge/projects` verwendet dieselben Fachoperationen/Rechte wie
-  die Weboberfläche. Native Projekte erhalten eine explizite Serverbindung;
-  eigene neue Serverprojekte erscheinen automatisch, geteilte erst nach Auswahl.
-  Titel, Notizen, Vorhaben, Aufgaben, Abhängigkeiten, Status und Archiv werden
-  abgeglichen. Material-IDs bleiben erhalten; absolute lokale Pfade werden nicht
-  übertragen. Servermaterial ist nativ sichtbar. Serverausführungen werden nicht
-  als lokale Läufe kopiert; „Auf Server öffnen“ führt zum verbundenen Projekt.
-- **Drive:** Die Ordnerhierarchie ergänzt bestehende IDs. Alte Ordner bleiben auf
-  der obersten Ebene. Umbenennen/Verschieben verändert keine Dateifamilie.
-  Ordner dürfen nur leer in den Papierkorb, Dateien bleiben versioniert.
-- **Transport:** `/api/drive/inventory` und `/bridge/drive/inventory` paginieren
-  nach stabiler Dateifamilie. Nach Aufnahme folgen Ereignisse ab dem Cursor der
-  ersten Seite. `/bridge/drive/changes` verwendet die vorhandenen persistenten
-  Events. Events/Marker werden nicht automatisch entfernt. Ungültige Cursor
-  erzwingen beim Client eine neue Aufnahme, fehlende bekannte Objekte werden
-  niemals als stillschweigende Löschung interpretiert.
-- **Wiederholung:** Uploadkennungen sind an Gerät/Konto und den ursprünglichen internen ACL-Speicher gebunden,
-  einschließlich unveränderlichem Anfragefingerabdruck. Gleiche Anfrage liefert
-  dieselbe Version; anderer Inhalt oder veraltete Revision wird abgewiesen.
-- **Desktop:** Lumen Files → **Lumen Drive** zeigt Drive in der normalen Listen-/Kachelansicht von Lumen Files.
-  Alle freigegebenen Dateien und Ordner durchsuchen, hoch-/herunterladen oder **Offline
-  verfügbar** wählen. Standardvorschlag ist `~/Lumen Drive`. Ein lokaler Ordner
-  lässt sich über **Mit Lumen Drive synchronisieren …** verbinden. Vorschau nennt
-  Server, konkreten Ordner und lokale Ablage; die Aktivierung erfolgt einmal ausdrücklich.
-- **Hintergrund:** Der vorhandene Connector startet isolierte, begrenzte Helfer
-  für Projekte und Drive höchstens einmal pro Minute. Drive merkt sich Fehler
-  mit wachsender Wiederholpause. Nicht jede Geräteabfrage startet einen Vollscan;
-  Inhalte werden nur bei geänderter Dateisignatur neu gehasht. Die App muss zum
-  Abgleichen nicht geöffnet bleiben.
-- **Konflikte:** Beide Fassungen bleiben erhalten; Auswahl erfolgt nativ.
-  Ersetzte/entfernte lokale Dateien liegen in `.lumen-drive/history` im lokalen
-  Ordner, Serverfassungen in Versionen/Papierkorb. Wiederherstellungshistorie wird
-  nicht stillschweigend bereinigt. Wenig lokaler Platz stoppt weitere Transfers.
-- **Bedienung/Werkzeuge:** Serververbindung → **Synchronisation** zeigt die
-  vorhandenen Umfänge. `lumen_sync_status` liefert nur Status/Anzahlen;
-  `lumen_drive_folders` und `lumen_drive_create_folder` verwenden die gleichen
-  Server-Fachoperationen. Sync aktiviert keine KI-Inhaltsfreigabe.
+- **Knowledge:** Empty collections are synced with the existing note service.
+  Collections can be renamed and moved on the web and natively. A background
+  refresh in the browser does not replace an unsaved draft.
+- **Projects:** `/bridge/projects` uses the same domain operations and rights as
+  the web interface. Native projects get an explicit server binding;
+  your own new server projects appear automatically, shared ones only after selection.
+  Title, notes, undertakings, tasks, dependencies, status and archive are
+  synced. Material IDs are preserved; absolute local paths are not
+  transferred. Server material is visible natively. Server executions are not
+  copied as local runs; “Open on server” leads to the connected project.
+- **Drive:** The folder hierarchy adds to the existing IDs. Old folders stay at
+  the top level. Renaming or moving does not change any file family.
+  Folders may only go to the trash when empty; files stay versioned.
+- **Transport:** `/api/drive/inventory` and `/bridge/drive/inventory` paginate
+  by stable file family. After the initial take, events follow from the cursor of the
+  first page. `/bridge/drive/changes` uses the existing persistent
+  events. Events and markers are not removed automatically. Invalid cursors
+  force the client to take a new inventory; missing known objects are
+  never interpreted as silent deletion.
+- **Retries:** Upload identifiers are bound to device/account and the original internal ACL storage,
+  including an immutable request fingerprint. The same request returns
+  the same version; different content or an outdated revision is rejected.
+- **Desktop:** Lumen Files → **Lumen Drive** shows Drive in the normal list/tile view of Lumen Files.
+  Browse all shared files and folders, upload or download them or choose **Available
+  offline**. The default suggestion is `~/Lumen Drive`. A local folder
+  can be connected via **Sync with Lumen Drive …**. The preview names the
+  server, the specific folder and the local location; activation happens once, explicitly.
+- **Background:** The existing connector starts isolated, limited helpers
+  for projects and Drive at most once per minute. Drive remembers errors
+  with a growing pause before retrying. Not every device query starts a full scan;
+  content is only hashed again when the file signature has changed. The app does not
+  need to stay open for syncing.
+- **Conflicts:** Both versions are kept; the choice is made natively.
+  Replaced or removed local files are in `.lumen-drive/history` in the local
+  folder, server versions in versions/trash. Recovery history is not
+  cleaned up silently. Low local space stops further transfers.
+- **Use/tools:** Server connection → **Synchronization** shows the
+  existing scopes. `lumen_sync_status` only returns status and counts;
+  `lumen_drive_folders` and `lumen_drive_create_folder` use the same
+  server domain operations. Sync does not activate any AI content access.
 
-### Bewusste Grenzen
+### Deliberate limits
 
-- Ein verbundenes Serverkonto pro Connector-Profil, ein bestehendes Notizbuch
-  pro Wissen-Bindung; keine zusätzliche Kontenverwaltung oder zweite Sync-Engine.
-- Keine feste 64-MiB-Dateigrenze im neuen Transferkandidaten; Speicherquota, Speicherbudget und freier Platz gelten weiterhin. 10.000 lokale Einträge pro verbundener Wurzel und 32
-  Ordnerebenen. Aktive KDBX-
-  Dateien gehören zum Tresorabgleich; Symlinks und verschachtelte Mounts werden
-  nicht verfolgt. Überlappende bekannte App-/Sync-Wurzeln werden abgewiesen.
-- Automatischer Abgleich bleibt Opt-in; geteilte Projekte benötigen gesonderte
-  Auswahl. Alte Clients bleiben nutzbar, bekommen die neue Oberfläche erst mit
-  dem Desktopupdate. Drive ist bei der Standardkopplung freigegeben; das Upgrade ergänzt es einmalig
-  für bestehende aktive Desktopkopplungen. Ein späterer bewusster Entzug bleibt
-  wirksam. Automatische lokale Ordnerbindungen werden dabei nicht eingerichtet.
-- Zusatzverschlüsselung bleibt eine Einstellung des bestehenden Speicherziels.
-  Der neue Transport setzt sie weder ein noch aus. Wissen/Projekte sind keine
-  Ende-zu-Ende-verschlüsselten Datenbestände.
-- Die explizite Reihenfolgeverwaltung und native Auswahl neuer Servermaterial-
-  verweise sind noch nicht ausgebaut; bestehende Struktur/Verweise bleiben erhalten.
-  Bestehende Serverläufe und Zeitpläne werden weiter im Server bedient.
-- Die separate 2-vCPU-/4-GiB-VM-Abnahme einschließlich vollständigem Restore bleibt
-  ein eigener S-14-Nachweis. Tests auf diesem stärkeren Host beweisen sie nicht.
+- One connected server account per connector profile, one existing notebook
+  per Knowledge binding; no additional account management or second sync engine.
+- No fixed 64 MiB file limit in the new transfer candidate; storage quota, storage budget and free space still apply. 10,000 local entries per connected root and 32
+  folder levels. Active KDBX
+  files belong to the Vault sync; symlinks and nested mounts are not
+  followed. Overlapping known app or sync roots are rejected.
+- Automatic sync stays opt-in; shared projects need a separate
+  selection. Old clients stay usable and get the new interface only with
+  the desktop update. Drive is allowed by the default pairing; the upgrade adds it once
+  for existing active desktop pairings. A later deliberate withdrawal stays
+  in effect. No automatic local folder bindings are set up by this.
+- Additional encryption remains a setting of the existing storage target.
+  The new transport neither turns it on nor off. Knowledge and projects are not
+  end-to-end encrypted data sets.
+- Explicit order management and native selection of new server material
+  references are not built out yet; existing structure and references are kept.
+  Existing server runs and schedules are still operated in the server.
+- The separate 2 vCPU / 4 GiB VM acceptance including a full restore remains
+  its own S-14 proof. Tests on this stronger host do not prove it.
 
-### Nachweise
+### Evidence
 
-Server-Gesamtlauf: **212 bestanden, 10 umgebungsabhängig übersprungen**. Native
-Regression: **60 bestanden**. Zusätzliche tatsächliche native Adapter gegen
-ASGI/PostgreSQL: Notizen, Projekte und Drive; zwei Profile, Änderungen in beiden
-Richtungen, Archiv/Papierkorb, Konflikte, Wiederherstellung, verlorene Uploadantwort,
-Bearbeitung während Download, Symlink und verschwundene Wurzel. Zusätzlich
-Inventar >1.000 Dateien und Änderung während paginierter Aufnahme.
-Browser: Drive-Navigation DE/EN, Notiznachlieferung und Schutz ungespeicherter
-Entwürfe mit synthetischen API-Daten. TypeScript/Vite-Build und Ruff bestanden.
-Diese Tests sind von der folgenden installierten HTTPS-Abnahme zu unterscheiden.
+Full server run: **212 passed, 10 skipped because they depend on the environment**. Native
+regression: **60 passed**. Additionally, real native adapters against
+ASGI/PostgreSQL: notes, projects and Drive; two profiles, changes in both
+directions, archive/trash, conflicts, restore, lost upload response,
+editing during download, symlink and vanished root. Also an
+inventory of more than 1,000 files and a change during the paginated take.
+Browser: Drive navigation DE/EN, late delivery of notes and protection of unsaved
+drafts with synthetic API data. TypeScript/Vite build and Ruff passed.
+These tests are to be distinguished from the following installed HTTPS acceptance.
 
-### Lokale Installation am 07.10.2026
+### Local installation on 2026-10-07
 
-Installiert: API/Worker `5de47f5`, Web `e3b900f`, Desktop `885975c`.
-Vor dem Upgrade wurde die bestehende verschlüsselte Recovery-Sicherung erstellt.
-Die ursprünglichen Desktopdateien samt Vorher-/Nachher-Hashes liegen lokal unter
-`~/.local/state/lumen/desktop-sync-20261007`; Server-Rollback und Hashnachweise
-unter `.runtime/sync-release`. Beide Connector-Lieferorte wurden aktualisiert,
-der tatsächliche Verbindungsdienst neu gestartet und aktiv geprüft.
+Installed: API/worker `5de47f5`, web `e3b900f`, desktop `885975c`.
+Before the upgrade, the existing encrypted recovery backup was created.
+The original desktop files with before and after hashes are stored locally under
+`~/.local/state/lumen/desktop-sync-20261007`; server rollback and hash evidence
+under `.runtime/sync-release`. Both connector delivery locations were updated,
+and the actual connection service was restarted and checked as active.
 
-`scripts/check_note_sync_live.py` und `scripts/check_desktop_sync_live.py`
-bestanden mit installierten nativen Clients gegen HTTPS mit geprüfter CA:
-getrennte synthetische Profile, Notizen/Projekte in beiden Richtungen,
-Drive-Upload/Download, Webumbenennung, Offlineänderung und Prozessneustart.
-Die abschließenden Drive-Vertragstests bestanden (3 Tests). Der installierte
-Browserweg zeigt die verschachtelten Ordner, den Pfad und englische Texte;
-native Drive-Darstellung/Lebenszyklus wurden separat geprüft. Die Browserprüfung
-verwendete eine isolierte Testkonfiguration; die CA-Prüfung erfolgte im HTTPS-Test.
-Alle temporären Testkonten wurden entfernt. Keine persönlichen Datenbindungen
-wurden aktiviert und nichts wurde zu GitHub gepusht.
+`scripts/check_note_sync_live.py` and `scripts/check_desktop_sync_live.py`
+passed with installed native clients against HTTPS with a verified CA:
+separate synthetic profiles, notes and projects in both directions,
+Drive upload/download, web renaming, offline change and process restart.
+The final Drive contract tests passed (3 tests). The installed
+browser path shows the nested folders, the path and English texts;
+the native Drive display and lifecycle were checked separately. The browser check
+used an isolated test configuration; the CA check was done in the HTTPS test.
+All temporary test accounts were removed. No personal data bindings
+were activated and nothing was pushed to GitHub.
 
-Dies ist eine lokale Funktionsabnahme. Die oben genannten S-05-/S-13-/S-14-
-Restpunkte bleiben offen; insbesondere ersetzt dieser Host keine kleine VM
-und ein erzeugtes Backup noch keinen vollständigen Wiederherstellungstest.
+This is a local functional acceptance. The open S-05/S-13/S-14 items named above
+remain open; in particular, this host does not replace a small VM,
+and a created backup does not yet replace a full restore test.
 
-### Drive direkt nach der Kopplung (07.10.2026)
+### Drive right after pairing (2026-10-07)
 
-Korrektur `23a0d72`: API-Standardkopplungen erlauben Drive; Migration 065 ergänzt
-es einmalig bei bestehenden aktiven Desktopkopplungen. Begrenzte Geräte ohne
-Desktopfähigkeit und widerrufene Verbindungen bleiben unverändert. Späteres
-Abwählen von Drive bleibt wirksam; bestehende Ressourcenrollen werden weiterhin geprüft.
-Die Webkopplung hatte Drive bereits in ihrer Standardauswahl, die API-Vorgabe
-und ältere Bestandskopplungen dagegen nicht.
+Fix `23a0d72`: default pairings of the API allow Drive; migration 065 adds
+it once to existing active desktop pairings. Limited devices without the
+desktop capability and revoked connections stay unchanged. Deselecting
+Drive later stays in effect; existing resource roles are still checked.
+Web pairing already had Drive in its default selection, while the API default
+and older existing pairings did not.
 
-Desktop: Drive öffnet im normalen Files-Modell mit Tabs, Verlauf, Pfadleiste,
-Suche, Kopieren/Einfügen, Drag-and-drop, neuen Ordnern, Umbenennen und Papierkorb.
-Der gesonderte Dialog bleibt für Synchronisation/Offline-Einrichtung erhalten,
-mit vorausgewähltem Serverordner. Öffnen lädt eine lokale Kopie; automatisches
-Zurückschreiben externer Bearbeitungen benötigt weiterhin eine bewusste Offline-
-Ordnerbindung. Verschieben erhält die vorhandene ACL-/Speicherzuordnung; eine
-Verschiebung in einen Ordner mit anderen Freigaben wird abgewiesen.
+Desktop: Drive opens in the normal Files model with tabs, history, path bar,
+search, copy/paste, drag and drop, new folders, renaming and trash.
+The separate dialog remains for setting up synchronization and offline use,
+with the server folder preselected. Opening downloads a local copy; automatically
+writing back external edits still requires a deliberate offline
+folder binding. Moving keeps the existing ACL/storage assignment; a
+move into a folder with different shares is rejected.
 
-10 Serverprüfungen (Drive/Rechte/Pairing), 16 native Files-/Drive-Prüfungen und
-installierter HTTPS-Rundweg samt rekursivem nativen Ordnerupload/-download
-bestanden. Die bestehende persönliche Kopplung wurde ausschließlich lesend auf
-Drive-Zugriff geprüft. Keine zusätzlichen persönlichen Ordnerbindungen.
+10 server checks (Drive/rights/pairing), 16 native Files/Drive checks and an
+installed HTTPS round trip including recursive native folder upload and download
+passed. The existing personal pairing was checked for Drive access
+read-only. No additional personal folder bindings.

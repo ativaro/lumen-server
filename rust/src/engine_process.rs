@@ -9,7 +9,7 @@ use rustix::{
 };
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     path::{Path, PathBuf},
     process::Stdio,
@@ -17,6 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
+    net::TcpSocket,
     process::{Child, Command},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::Instant,
@@ -32,42 +33,73 @@ pub(crate) fn widen(places: usize) {
     SLOTS.add_permits(places.saturating_sub(ENGINES));
 }
 pub(crate) const FAILED: ApiError = ApiError(lumen_engine::FAILED.0, lumen_engine::FAILED.1);
+/// The engine was not up in time. Nothing was asked of it yet, so a task waits for a further start (`taskexec`).
+pub(crate) const SLOW: ApiError = ApiError(
+    FAILED.0,
+    "Die Modell-Engine ist nicht rechtzeitig gestartet. Bitte erneut versuchen.",
+);
 /// V2 must not leave per-turn instructions in the profile.
 #[cfg(test)]
 const INSTRUCTIONS: &str = "config/lumen-system.md";
-/// The model list the engine of the images is built with (`deploy/engine/build-engine.py`).
+/// The model list of the images (`deploy/engine/build-engine.py`): how a model is reached, and which to name.
 const MODELS: &[u8] = include_bytes!("../../deploy/engine/models.dev-api.json.gz");
+/// The model data the pinned engine carries, one list per provider in the format it reads (`deploy/engine/catalog.py`).
+const CATALOG: &[u8] = include_bytes!("../../deploy/engine/engine-catalog.json.gz");
 
-/// The model list for the engine of a run: the entry of its provider, byte for byte as the whole list has it.
-/// Before its first answer the engine builds every provider of its list (0.35 s, measured 08.12.2026), and a run
-/// uses one. `None` leaves the engine its own list and the refresh of it: for a model or a provider that appeared
-/// after the build, say.
-fn models(cfg: &Value) -> Option<String> {
-    let text = |key: &str| cfg[key].as_str().unwrap_or("");
-    let (provider, model) = (text("provider"), text("model"));
-    let Some(entry) = listed(provider)? else {
-        // A provider of one's own: its address and its models are the configuration's.
-        return (!provider.is_empty() && !text("base_url").is_empty()).then(|| "{}".into());
-    };
-    let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
-    serde_json::from_str::<Value>(entry.get()).ok()?["models"]
-        .get(id)
-        .map(|_| format!("{{{}:{}}}", json!(provider), entry.get()))
+fn unpacked<T: serde::de::DeserializeOwned>(list: &[u8]) -> Option<T> {
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(list)
+        .read_to_string(&mut text)
+        .ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// The model list of the images, read once for every run of the process: unpacking and parsing its 5.9 MB took the
-/// same 15 ms each time a run asked for its provider's entry (twice a run), measured 20.12.2026.
-static LIST: LazyLock<Option<HashMap<String, Box<RawValue>>>> = LazyLock::new(|| {
-    let mut list = String::new();
-    flate2::read::GzDecoder::new(MODELS)
-        .read_to_string(&mut list)
-        .ok()?;
-    serde_json::from_str(&list).ok()
-});
+/// same 15 ms each time a run asked for its provider's entry, measured 20.12.2026.
+static LIST: LazyLock<Option<HashMap<String, Box<RawValue>>>> = LazyLock::new(|| unpacked(MODELS));
+
+#[derive(serde::Deserialize)]
+struct Catalog {
+    /// The digest of the engine the lists are of.
+    #[cfg_attr(not(test), allow(dead_code))]
+    engine: String,
+    providers: HashMap<String, Provided>,
+}
+#[derive(serde::Deserialize)]
+struct Provided {
+    /// The models the engine shows for this provider.
+    ids: HashSet<String>,
+    list: Box<RawValue>,
+}
+static ENGINE_LISTS: LazyLock<Option<Catalog>> = LazyLock::new(|| unpacked(CATALOG));
+
+/// The model list of a run's engine: its provider's data as the engine itself carries it, or an empty list for a
+/// provider of one's own, whose models the configuration has. Before its first answer the engine builds every
+/// provider of its list (0.1 s, measured 23.12.2026), and a run uses one. `None` leaves the engine its own list: for
+/// a model or a provider its data does not have.
+fn run_list(cfg: &Value) -> Option<&'static str> {
+    let text = |key: &str| cfg[key].as_str().unwrap_or("");
+    let (provider, model) = (text("provider"), text("model"));
+    let Some(provided) = ENGINE_LISTS.as_ref()?.providers.get(provider) else {
+        // A name neither list has is a provider of one's own: its address and models are the configuration's.
+        let own = listed(provider)?.is_none() && !text("base_url").is_empty();
+        return (own && !provider.is_empty()).then_some("{}");
+    };
+    let id = model.strip_prefix(&format!("{provider}/")).unwrap_or(model);
+    provided.ids.contains(id).then(|| provided.list.get())
+}
 
 /// The entry of a provider in the model list, byte for byte; `None` inside if the list does not name it.
 fn listed(provider: &str) -> Option<Option<&'static RawValue>> {
     Some(LIST.as_ref()?.get(provider).map(|entry| &**entry))
+}
+
+/// Whether the model list of the images names this model of this provider.
+fn in_model_list(provider: &str, model: &str) -> bool {
+    listed(provider)
+        .flatten()
+        .and_then(|entry| serde_json::from_str::<Value>(entry.get()).ok())
+        .is_some_and(|entry| entry["models"].get(model).is_some())
 }
 
 /// How a model of a listed provider is reached: the SDK package and the address the list names for it (empty: the
@@ -461,7 +493,8 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     // it only does once it has fetched today's list, which it does beside its work: a conversation connects its tools
     // first and the list is there, a run without tools asks at once and gets "model not found". What the fetched list
     // says about the model still counts.
-    if address.is_empty() && !provider.is_empty() && !id.is_empty() && models(cfg).is_none() {
+    if address.is_empty() && !provider.is_empty() && !id.is_empty() && !in_model_list(provider, id)
+    {
         out["provider"][provider]["models"][id] = json!({});
     }
     if !address.is_empty() && !provider.is_empty() {
@@ -514,8 +547,8 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
         out["agent"] = json!({"lumen-native":{"mode":"primary","description":"Lumen application assistant","prompt":"You are Lumen. Use the available tools relevant to the user's task and their real results. Use configured remote MCP tools for the services they expose. Discover their capabilities before declaring access unavailable. Load applicable skills when useful. Never invent tool results."}});
         let mut mcp = native.remote_mcp.clone();
         // Without `timeout` the engine gives up on a tool after the 60 seconds of its MCP SDK;
-        // Lumen's own listener answers or ends a call within 180 (`tool_host`).
-        mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"timeout":200_000,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
+        // Lumen's own listener answers or ends every call itself (`tool_host`).
+        mcp.insert("lumen".into(),json!({"type":"remote","url":native.url,"enabled":true,"timeout":crate::tool_host::ENGINE_WAIT_MS,"headers":{"Authorization":format!("Bearer {}",native.token)},"oauth":false}));
         out["mcp"] = Value::Object(mcp);
     } else if !runtime.vision {
         out["agent"] = json!({"lumen-native":{"mode":"primary","description":"Lumen","prompt":SESSION_PROMPT}});
@@ -544,6 +577,17 @@ fn config(cfg: &Value, root: &Path, runtime: Option<&Runtime>) -> Result<Value, 
     Ok(out)
 }
 
+/// A free loopback port for an engine to open. The engine opens it only a while after Lumen names it (longer the busier
+/// the machine), and a number only looked up and let go is handed out again meanwhile: of two engines with one number
+/// the second ends at once, and its run with it. So the socket stays bound, without listening. Then the system gives the
+/// number to no other socket that asks for any port, and the engine, which reuses addresses as servers do, still opens it.
+fn hold_port() -> std::io::Result<TcpSocket> {
+    let socket = TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())?;
+    Ok(socket)
+}
+
 pub(crate) struct Engine {
     child: Option<Child>,
     /// A throwaway profile goes with its engine; the folder of a run does not.
@@ -551,6 +595,8 @@ pub(crate) struct Engine {
     /// The folder of a run is held while its engine works in it.
     lock: Option<std::fs::File>,
     slot: Option<OwnedSemaphorePermit>,
+    /// Bound and never listening: the number of the engine's port is nobody else's while this is held.
+    port: Option<TcpSocket>,
     plugin: String,
     client: lumen_engine::Client,
 }
@@ -561,6 +607,13 @@ impl std::ops::Deref for Engine {
     fn deref(&self) -> &lumen_engine::Client {
         &self.client
     }
+}
+
+/// The same engine without the V2 client's translation, for a route of the engine the client has no call for.
+pub(crate) fn untranslated(engine: &lumen_engine::Client) -> Option<lumen_engine::Client> {
+    let client = lumen_engine::Client::attached(engine.url(), engine.password()).ok()?;
+    // As large as the engine's own client, so a large newest row hides nothing.
+    Some(client.limit(64 * 1024 * 1024))
 }
 
 impl Engine {
@@ -653,6 +706,15 @@ impl Engine {
         };
         private_dir(&path.join("config/opencode"))?;
         private_dir(&path.join("tmp"))?;
+        // A run's engine gets the model data of its own provider; setup engines keep the whole list, for choosing.
+        let list = match runtime.and_then(|_| run_list(cfg)) {
+            Some(list) => {
+                let file = path.join("config/lumen-models.json");
+                std::fs::write(&file, list).map_err(|_| FAILED)?;
+                Some(("OPENCODE_MODELS_PATH", file))
+            }
+            None => None,
+        };
         let binary = std::env::var_os("LUMEN_OPENCODE_BIN")
             .map(PathBuf::from)
             .or_else(|| {
@@ -666,8 +728,8 @@ impl Engine {
         if !binary.is_absolute() || !binary.is_file() {
             return Err(FAILED);
         }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|_| FAILED)?;
-        let port = listener.local_addr().map_err(|_| FAILED)?.port();
+        let held = hold_port().map_err(|_| FAILED)?;
+        let port = held.local_addr().map_err(|_| FAILED)?.port();
         let password = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
@@ -687,14 +749,14 @@ impl Engine {
             None => std::env::current_exe().map_err(|_| FAILED)?,
         };
         // a run's messages are read whole with every poll, so the answer limit has to hold
-        // a long run (`taskexec_engine::LIMITS`: 5 million tokens are about 20 MB of text).
+        // a long run (`taskexec_engine::LIMITS`: 5 million new tokens are about 20 MB of text; what a step only
+        // reads again is not kept again).
         // Reading only the newest messages (`Client::page`) lifts that once runs get this long.
         let client =
             lumen_engine::Client::attached(&format!("http://127.0.0.1:{port}"), &password)?
                 .limit(64 * 1024 * 1024)
                 .history_limit(128 * 1024 * 1024)
                 .into_v2();
-        drop(listener);
         let mut scope = json!({"network": true, "port": port});
         let native = runtime.and_then(|r| r.native.as_ref());
         if let Some(native) = native {
@@ -735,6 +797,7 @@ impl Engine {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
             .env("OPENCODE_DISABLE_MODELS_FETCH", "true")
             .env("OPENCODE_DB", ":memory:")
+            .envs(list)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -746,6 +809,7 @@ impl Engine {
             root: temporary,
             lock,
             slot: Some(slot),
+            port: Some(held),
             plugin,
             client,
         })
@@ -760,12 +824,12 @@ impl Engine {
             root: None,
             lock: None,
             slot: None,
+            port: None,
             plugin: String::new(),
             client: lumen_engine::Client::attached(url, "test-only").expect("loopback engine"),
         }
     }
 
-    /// A test engine that reads its system text from `file`, as a run's own engine does.
     pub(crate) async fn ready(&mut self) -> Result<(), ApiError> {
         let deadline = Instant::now() + Duration::from_secs(15);
         // The engine opens its port before it serves, and a question that falls in between is never answered.
@@ -779,6 +843,7 @@ impl Engine {
                 .try_wait()
                 .map_err(|_| FAILED)?
             {
+                eprintln!("lumen.engine.ended before it was ready: {status}");
                 return Err(if status.code() == Some(126) {
                     ApiError(
                         StatusCode::BAD_GATEWAY,
@@ -794,22 +859,30 @@ impl Engine {
                 if self.plugin.is_empty() {
                     return Ok(());
                 }
-                return if tokio::time::timeout_at(deadline, self.client.ready_v2(&self.plugin))
+                let since = Instant::now();
+                return match tokio::time::timeout_at(deadline, self.client.ready_v2(&self.plugin))
                     .await
-                    .unwrap_or(false)
                 {
-                    Ok(())
-                } else {
-                    Err(FAILED)
+                    Ok(true) => Ok(()),
+                    // At once is a wrong answer; only one that took its time was too slow.
+                    Ok(false) if since.elapsed() < Duration::from_secs(5) => {
+                        eprintln!("lumen.engine.unready: its plugin or version is wrong");
+                        Err(FAILED)
+                    }
+                    _ => {
+                        eprintln!("lumen.engine.slow: its plugin was not ready in time");
+                        Err(SLOW)
+                    }
                 };
             }
             if asked.elapsed() >= patience {
                 patience = (patience * 2).min(Duration::from_secs(1));
             }
             if Instant::now() >= deadline {
-                return Err(FAILED);
+                eprintln!("lumen.engine.slow: it did not answer in time");
+                return Err(SLOW);
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(crate::engine_session::STARTING).await;
         }
     }
 
@@ -826,10 +899,12 @@ impl Drop for Engine {
             let root = self.root.take();
             let slot = self.slot.take();
             let lock = self.lock.take();
-            // Keep the slot, the folder lock and private files until the process has actually exited.
+            let port = self.port.take();
+            // Keep the slot, the port, the folder lock and private files until the process has actually exited.
             tokio::spawn(async move {
                 lumen_engine::reap(&mut child, false).await;
                 drop(root);
+                drop(port);
                 drop(slot);
                 drop(lock);
             });
@@ -970,15 +1045,20 @@ mod tests {
         serde_json::from_str(&text).unwrap()
     }
 
-    /// The provider forms of a connection: `(provider, model, own address)` and the small list a run gets, by the
-    /// provider whose entry it holds (`Some("")`: an empty one), or `None` for the engine's own list.
-    fn forms(whole: &Value) -> Vec<(Value, Option<&'static str>)> {
-        // A model the list has, with a slash in its id where the provider has such (`openrouter`).
-        let known = |provider: &str| {
-            let models = whole[provider]["models"].as_object().unwrap();
-            let id = models.keys().find(|id| id.contains('/'));
-            format!("{provider}/{}", id.or(models.keys().next()).unwrap())
-        };
+    fn provided(provider: &str) -> &'static Provided {
+        &ENGINE_LISTS.as_ref().unwrap().providers[provider]
+    }
+
+    /// A model the engine shows for the provider, with a slash in its id where it has such (`openrouter`).
+    fn known(provider: &str) -> String {
+        let ids = &provided(provider).ids;
+        let id = ids.iter().filter(|id| id.contains('/')).min();
+        format!("{provider}/{}", id.or(ids.iter().min()).unwrap())
+    }
+
+    /// The provider forms of a connection: `(provider, model, own address)` and the list a run of it gets, by the
+    /// provider whose data it holds (`Some("")`: an empty one), or `None` for the engine's own list.
+    fn forms() -> Vec<(Value, Option<&'static str>)> {
         let form = |provider: &str, model: String, address: &str, key: &str| json!({"provider":provider,"model":model,"base_url":address,"api_key":key});
         let (key, own) = ("synthetic-only-key", "http://127.0.0.1:9/v1");
         let mut out: Vec<(Value, Option<&str>)> =
@@ -1009,6 +1089,15 @@ mod tests {
             ),
             (form("anthropic", String::new(), "", key), None),
             (form("", "custom/one".into(), own, key), None),
+        ]);
+        // A name only the engine's list has keeps the engine's data, also behind an address of one's own.
+        let engines = ENGINE_LISTS.as_ref().unwrap().providers.keys();
+        let newer = engines.filter(|p| listed(p).unwrap().is_none()).min();
+        let newer = newer.unwrap().as_str();
+        let unknown = format!("{newer}/not-in-the-list");
+        out.extend([
+            (form(newer, known(newer), own, key), Some(newer)),
+            (form(newer, unknown, own, key), None),
         ]);
         out
     }
@@ -1057,16 +1146,23 @@ mod tests {
     }
 
     #[test]
-    fn a_run_gets_exactly_its_provider_of_the_model_list_or_the_whole_list() {
-        let whole = whole_list();
-        for (cfg, expected) in forms(&whole) {
-            let list = models(&cfg).map(|list| serde_json::from_str::<Value>(&list).unwrap());
+    fn a_run_gets_its_providers_data_or_the_whole_list() {
+        for (cfg, expected) in forms() {
             let expected = expected.map(|provider| match provider {
-                "" => json!({}),
-                provider => json!({provider: whole[provider]}),
+                "" => "{}",
+                provider => provided(provider).list.get(),
             });
-            assert_eq!(list, expected, "{cfg}");
+            assert_eq!(run_list(&cfg), expected, "{cfg}");
         }
+    }
+
+    #[test]
+    fn the_engines_lists_are_of_the_pinned_engine() {
+        let pin = include_str!("../../deploy/engine/upstream.json");
+        let pin: Value = serde_json::from_str(pin).unwrap();
+        let lists = &ENGINE_LISTS.as_ref().unwrap().engine;
+        // The engine changed: make its lists again with `deploy/engine/catalog.py`.
+        assert_eq!(pin["release"]["binary_sha256"], *lists);
     }
 
     #[test]
@@ -1093,6 +1189,14 @@ mod tests {
         assert_eq!(provided(&known, "k"), json!({"options":{"apiKey":"k"}}));
     }
 
+    /// A provider of the engine's answer, which lists every login method it knows.
+    fn answered<'a>(answer: &'a Value, provider: &str) -> &'a Value {
+        let all = answer["providers"].as_array().into_iter().flatten();
+        all.into_iter()
+            .find(|p| p["id"] == provider)
+            .unwrap_or(&Value::Null)
+    }
+
     /// Against the real engine without a network, so that it cannot fetch today's list: run it as the test below.
     #[tokio::test]
     #[ignore = "needs the pinned OpenCode binary and its packages, and no network"]
@@ -1114,7 +1218,7 @@ mod tests {
                 engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
                 let answer = engine.config_providers().await.unwrap().json().unwrap();
                 engine.close().await;
-                let model = &answer["providers"][0]["models"]["lumen-from-tomorrow"];
+                let model = &answered(&answer, provider)["models"]["lumen-from-tomorrow"];
                 assert!(model.is_object(), "{provider}, run {run}: unknown model");
                 println!("{provider}, run {run}: {}", model["api"]);
             }
@@ -1122,31 +1226,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn engines_use_the_embedded_catalog_and_memory_database() {
+    async fn a_runs_engine_reads_only_its_providers_data() {
         let Some(root) = child(
-            "engine_process::tests::engines_use_the_embedded_catalog_and_memory_database",
+            "engine_process::tests::a_runs_engine_reads_only_its_providers_data",
             RECORDING,
         ) else {
             return;
         };
-        let cfg =
+        let own =
             json!({"provider":"custom","model":"custom/one","base_url":"https://own.invalid/v1"});
+        let openai = |model: String| json!({"provider":"openai","model":model,"api_key":"synthetic-only-key"});
+        let (listed, newer) = (
+            openai(known("openai")),
+            openai("openai/from-tomorrow".into()),
+        );
+        let theirs = provided("openai").list.get();
         let runtime = Runtime {
             native: None,
             vision: false,
         };
-        for run in [true, false] {
+        // Runs get the data of their provider; setup engines and runs of a model without data keep the whole list.
+        for (cfg, run, content) in [
+            (&own, true, Some("{}")),
+            (&own, false, None),
+            (&listed, true, Some(theirs)),
+            (&listed, false, None),
+            (&newer, true, None),
+        ] {
             let engine = if run {
-                Engine::spawn_runtime(uuid::Uuid::new_v4(), &cfg, &runtime)
+                Engine::spawn_runtime(uuid::Uuid::new_v4(), cfg, &runtime)
             } else {
-                Engine::spawn(uuid::Uuid::new_v4(), &cfg)
+                Engine::spawn(uuid::Uuid::new_v4(), cfg)
             }
             .unwrap_or_else(|e| panic!("{}", e.1));
             let (profile, environment, _) = recorded(&root).await;
-            assert!(!environment.contains_key("OPENCODE_MODELS_PATH"));
+            let list = profile.join("config/lumen-models.json");
+            assert_eq!(
+                environment.get("OPENCODE_MODELS_PATH").map(String::as_str),
+                list.to_str().filter(|_| content.is_some()),
+                "{cfg} {run}"
+            );
+            assert_eq!(std::fs::read_to_string(&list).ok().as_deref(), content);
             assert_eq!(environment["OPENCODE_DISABLE_MODELS_FETCH"], "true");
             assert_eq!(environment["OPENCODE_DB"], ":memory:");
-            assert!(!profile.join("config/lumen-models.json").exists());
             engine.close().await;
         }
     }
@@ -1156,13 +1278,13 @@ mod tests {
     /// `cargo test a_real_engine -- --ignored`.
     #[tokio::test]
     #[ignore = "needs the pinned OpenCode binary and its packages, and no network"]
-    async fn a_real_engine_knows_a_provider_from_the_small_list_as_from_the_whole_one() {
+    async fn a_real_engine_knows_a_provider_from_its_own_list_as_from_the_whole_one() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let runtime = Runtime {
             native: None,
             vision: false,
         };
-        for (cfg, small) in forms(&whole_list()) {
+        for (cfg, small) in forms() {
             let mut answers = vec![];
             for run in [false, true] {
                 let mut engine = if run {
@@ -1176,19 +1298,23 @@ mod tests {
                 answers.push(answer);
                 engine.close().await;
             }
-            assert_eq!(answers[0], answers[1], "{cfg}");
-            let models = answers[1]["providers"][0]["models"]
-                .as_object()
-                .map_or(0, |models| models.len());
+            let provider = cfg["provider"].as_str().unwrap();
+            let (whole, own) = (
+                answered(&answers[0], provider),
+                answered(&answers[1], provider),
+            );
+            assert_eq!(whole, own, "{cfg}");
+            assert_eq!(answers[0]["connected"], answers[1]["connected"], "{cfg}");
+            let models = own["models"].as_object().map_or(0, |models| models.len());
             // Where a small list was used, the provider and its models are there.
-            assert!(small.is_none() || models > 0, "{cfg}: {}", answers[1]);
+            assert!(small.is_none() || models > 0, "{cfg}: {own}");
             println!("{cfg}: small list {small:?}, {models} models, same answer");
         }
     }
 
-    /// An engine that accepts the first `hang` health questions and never answers them, and answers every later
-    /// one `after` a while.
-    async fn answering(hang: usize, after: Duration) -> Engine {
+    /// An engine that drops the first `early` health questions at once, as one still starting does, accepts the
+    /// next `hang` ones and never answers them, and answers every later one `after` a while.
+    async fn answering(early: usize, hang: usize, after: Duration) -> Engine {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1196,7 +1322,10 @@ mod tests {
             let (mut asked, mut held) = (0, vec![]);
             while let Ok((mut stream, _)) = listener.accept().await {
                 asked += 1;
-                if asked <= hang {
+                if asked <= early {
+                    continue;
+                }
+                if asked <= early + hang {
                     held.push(stream);
                     continue;
                 }
@@ -1220,7 +1349,7 @@ mod tests {
     #[tokio::test]
     async fn a_question_never_answered_costs_a_moment_and_a_slow_engine_is_still_found() {
         for (hang, after, limit) in [(1, 0, 500), (0, 300, 2000)] {
-            let mut engine = answering(hang, Duration::from_millis(after)).await;
+            let mut engine = answering(0, hang, Duration::from_millis(after)).await;
             let started = Instant::now();
             engine
                 .ready()
@@ -1233,6 +1362,17 @@ mod tests {
             );
             engine.close().await;
         }
+    }
+
+    /// A question waits for the engine to serve, so one still starting is asked again in short steps.
+    #[tokio::test]
+    async fn an_engine_still_starting_is_asked_again_at_once() {
+        let mut engine = answering(60, 0, Duration::ZERO).await;
+        let started = Instant::now();
+        engine.ready().await.unwrap_or_else(|e| panic!("{}", e.1));
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(1000), "{took:?}");
+        engine.close().await;
     }
 
     #[test]
@@ -1322,6 +1462,42 @@ mod tests {
         for engine in engines {
             engine.close().await;
         }
+    }
+
+    /// Thirty runs at once (24.12.2026): the system offered one engine the port another was still about to open, and
+    /// the engine that came second ended at once, with its run.
+    #[tokio::test]
+    async fn the_port_of_a_starting_engine_is_nobody_elses() {
+        if child(
+            "engine_process::tests::the_port_of_a_starting_engine_is_nobody_elses",
+            // Never opens its port, like an engine that is still starting.
+            "#!/bin/sh\nexec sleep 30\n",
+        )
+        .is_none()
+        {
+            return;
+        }
+        let engine = Engine::spawn(uuid::Uuid::new_v4(), &configuration())
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        let port: u16 = engine.url().rsplit(':').next().unwrap().parse().unwrap();
+        // The system picks among some fourteen thousand numbers: in this many tries it offers every free one.
+        for _ in 0..300_000 {
+            let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            assert_ne!(other.local_addr().unwrap().port(), port);
+        }
+        // The engine itself still opens it: it reuses addresses, as servers do.
+        let opens = |reuse| {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_reuseaddr(reuse).unwrap();
+            socket
+                .bind((std::net::Ipv4Addr::LOCALHOST, port).into())
+                .and_then(|()| socket.listen(1))
+                .is_ok()
+        };
+        assert!(opens(true));
+        assert!(!opens(false), "held");
+        engine.close().await;
+        assert!(opens(false), "free again with its engine gone");
     }
 
     #[tokio::test]
@@ -1598,5 +1774,23 @@ mod tests {
         assert!(error.1.contains("Engine-Isolation"), "{}", error.1);
         engine.close().await;
         assert!(profiles(&root).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_engine_that_does_not_answer_in_time_is_called_slow() {
+        let Some(_) = child(
+            "engine_process::tests::an_engine_that_does_not_answer_in_time_is_called_slow",
+            "#!/bin/sh\nexec sleep 60\n",
+        ) else {
+            return;
+        };
+        let runtime = Runtime {
+            native: None,
+            vision: false,
+        };
+        let mut engine = Engine::spawn_runtime(uuid::Uuid::new_v4(), &configuration(), &runtime)
+            .unwrap_or_else(|e| panic!("{}", e.1));
+        assert_eq!(engine.ready().await.unwrap_err().1, SLOW.1);
+        engine.close().await;
     }
 }

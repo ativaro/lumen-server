@@ -22,7 +22,7 @@ async (page, screenshot) => {
   const db = system(1, "vm-db", ["Datenbanken"], [task(1, 11, "Sicherheitsupdates einspielen", updates),
     task(1, 13, "Passwort zurücksetzen", [{kind: "reads", command: "getent passwd anna"}, {kind: "changes", command: "chpasswd"}],
       {barred: "Leitplanke Infrastruktur: Für Aufgaben zu Konten, Passwörtern, Zugriffen und Schlüsseln gibt es keine Dauerfreigabe."})]);
-  const mail = system(2, "vm-mail", ["Mail"], [task(2, 12, "Sicherheitsupdates einspielen", updates),
+  const mail = system(2, "vm-mail", ["Mail"], [task(2, 12, "Sicherheitsupdates einspielen", updates, {id: id("8", 11)}),
     task(2, 14, "Dienst neu starten", [{kind: "reads", command: "systemctl is-active postfix"}, {kind: "changes", command: "postsuper -h ALL"},
       {kind: "changes", command: "systemctl restart postfix"}, {kind: "reads", command: "systemctl is-active postfix"}, {kind: "changes", command: "postsuper -H ALL"}])]);
   const restart = {id: id("2", 1), guide: "Dienst neu starten", note_id: id("8", 14), systems: [mail.id], content: {[mail.id]: "4".repeat(64)}, incident: true, days: [], from: 0, to: 1,
@@ -35,7 +35,7 @@ async (page, screenshot) => {
     steps: [["reads", "systemctl is-active postfix", "completed"], ["changes", "postsuper -h ALL", "completed", "before"], ["changes", "systemctl restart postfix", "completed"],
       ["reads", "systemctl is-active postfix", "failed"], ["changes", "postsuper -H ALL", "completed", "back"]].map(([kind, line, state, role]) => ({kind, line, hash: "", guide: "Dienst neu starten", state, role, free: false}))};
   const state = {access: "confirm", systems: [db, mail], findings: [], plans: [], log: [], proposals: [alone], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null,
     metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [restart], wake_groups: []};
   const calls = [];
   await page.unroute("**/api/**");

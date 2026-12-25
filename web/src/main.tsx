@@ -27,12 +27,13 @@ import { Translate } from "./translate";
 import type { ResourceKind } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Dashboard, AppCatalog } from "./dashboard";
-import { Empty, ErrorBoundary, PageTitle } from "./ui";
+import { Empty, ErrorBoundary, later, PageTitle } from "./ui";
 import type { PhotoNavigation } from "./photos";
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Answer, historyPath, RecentConversations } from "./conversations";
 import { ConversationDelete } from "./conversation-delete";
+import { ServiceQuestions } from "./service-question";
 import { createRoot } from "react-dom/client";
 import {
   Sparkles,
@@ -52,6 +53,9 @@ import {
 } from "lucide-react";
 import { api, csrf, setCsrf, setPerson, Profile, Task } from "./api";
 import { keepApp } from "./app-offline";
+import "./install-app";
+import type { Shared } from "./chat-outbox";
+import { forgetBrowser, renewBrowser } from "./web-push";
 import { endSignedOut, forgetSignIn, noAnswer, remember, remembered, SessionAdmin, signingOut, unconfirmed } from "./signed-in";
 import { PersonaChoice } from "./persona";
 import "@fontsource/dm-sans/400.css";
@@ -62,18 +66,14 @@ import "./style.css";
 import "./panorama.css";
 import "./mobile-shell.css";
 import "./appearance";
-function Unavailable() {
-  return <div className="error notice" role="alert">{tr("Keine Verbindung zum Server. Bitte prüfe deine Netzwerkverbindung.")}
-    <button onClick={() => location.reload()}>{tr("Neu laden")}</button></div>;
-}
 // An app whose code can be fetched ahead. Code that is already here renders at once: React.lazy alone shows its
 // placeholder first even then.
 function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: T }>) {
   let ready: T | undefined;
   const preload = () => load().then(module => { ready = module.default; return module; });
   // The browser remembers a file it could not fetch until the page is loaded again, whether that happened ahead or on
-  // the click: say so instead of leaving an empty page.
-  const Late = React.lazy<React.ComponentType<any>>(() => preload().catch(() => ({ default: Unavailable })));
+  // the click: `later` says so instead of leaving an empty page.
+  const Late = later<React.ComponentType<any>>(preload);
   return Object.assign(function App(props: React.ComponentProps<T>) {
     // Chosen once per visit: another type while the app is open would mount it anew.
     const [Shown] = useState<React.ComponentType<any>>(() => ready ?? Late);
@@ -81,23 +81,24 @@ function app<T extends React.ComponentType<any>>(load: () => Promise<{ default: 
   }, { preload });
 }
 const Photos = app(() => import("./photos"));
-const Reader = React.lazy(() => import("./reader"));
+const Reader = later(() => import("./reader"));
 const CodeLibrary = app(() => import("./code-library").then(module => ({default: module.CodeLibrary})));
 const Backups = app(() => import("./backups").then(module => ({default: module.Backups})));
-const Household = React.lazy(() => import("./household").then(module => ({default: module.Household})));
-const CalendarView = React.lazy(() => import("./calendar").then(module => ({default: module.CalendarView})));
+const Household = later(() => import("./household").then(module => ({default: module.Household})));
+const CalendarView = later(() => import("./calendar").then(module => ({default: module.CalendarView})));
 const Inbox = app(() => import("./inbox").then(module => ({default: module.Inbox})));
 const ProjectCollections = app(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
 const Documents = app(() => import("./knowledge").then(module => ({default: module.Documents})));
 const Files = app(() => import("./files").then(module => ({default: module.Files})));
 const devicesSection = {kind: "settings", id: "devices"};
 const SettingsPage = app(() => import("./settings").then(module => ({default: module.SettingsPage})));
-const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
+const Routines = later(() => import("./pages").then(module => ({default: module.Routines})));
 const Infrastructure = app(() => import("./infrastructure").then(module => ({default: module.Infrastructure})));
 const Bookmarks = app(() => import("./bookmarks").then(module => ({default: module.Bookmarks})));
 // Before the first chat shows: what the app around the page kept over its restart is back (nothing for a browser).
 const Chat = app(() => import("./chat").then(async module => { await module.fromApp(); return {default: module.Chat}; }));
-const Guest = React.lazy(() => import("./meeting-guest").then(module => ({default: module.Guest})));
+const Guest = later(() => import("./meeting-guest").then(module => ({default: module.Guest})));
+const ShareIn = later(() => import("./share-in").then(module => ({default: module.ShareIn})));
 // Work that no first screen waits for runs once the browser has nothing else to do; the returned function cancels it.
 function idle(run: () => void, within = 3000) {
   if (window.requestIdleCallback) { const id = window.requestIdleCallback(run, { timeout: within }); return () => window.cancelIdleCallback(id); }
@@ -107,7 +108,7 @@ function idle(run: () => void, within = 3000) {
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
-function Auth({ done, token = "", setup = "" }: { done: () => void; token?: string; setup?: string }) {
+function Auth({ done, token = "", setup = "", note }: { done: () => void; token?: string; setup?: string; note?: React.ReactNode }) {
   const [ready, setReady] = useState<boolean | null>(null),
     [invite, setInvite] = useState(Boolean(token)),
     [recover, setRecover] = useState(false),
@@ -151,6 +152,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
             ? tr("Lege dein persönliches Lumen-Konto an.")
             : tr("Melde dich an, um mit Lumen weiterzumachen.")}
         </p>
+        {note}
         <DeviceSetupLink />
         <form
           onSubmit={async (e) => {
@@ -347,7 +349,7 @@ function App() {
     [prompt, setPrompt] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
-    [unsaved, setUnsaved] = useState(false),
+    [unsaved, markUnsaved] = useState(false),
     // The chat whose menu asked for a routine on its messages, until the routines page has taken it.
     [watching, setWatching] = useState(""),
     [connected, setConnected] = useState(true),
@@ -359,9 +361,20 @@ function App() {
     // Opening the Infrastruktur app anew, e.g. at a Mitteilung of a Bestand someone shares.
     [infraVisit, setInfraVisit] = useState(0),
     [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;meeting?:string;revision?:number;occurrence?:string;offset?:number } | null>(readAppRoute().jump);
+  // What a view reports, also before React has drawn it: the question before a reload must not lag behind the field.
+  const unsavedNow = useRef(false);
+  const setUnsaved = useCallback((value: boolean) => { unsavedNow.current = value; markUnsaved(value); }, []);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
+  // On the phone a card or a link of a chat takes the place of the chat: the way back to the one she was in.
+  const openChat = useRef(""), lastPage = useRef(page);
+  const [chatReturn, setChatReturn] = useState("");
+  useEffect(() => {
+    if (page === "chat") setChatReturn("");
+    else if (mobile && lastPage.current === "chat") setChatReturn(openChat.current);
+    lastPage.current = page;
+  }, [page]);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   const routeJump = page === "conversations" && selected && isConversation(selected)
     ? {kind:"conversation", id:selected.id} : jump;
@@ -383,6 +396,16 @@ function App() {
     (!switchingConversation(next) && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
     ((page === "settings" || next.page === "settings") && !switchingConversation(next) && !unsaved) ||
     !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")), !desktop);
+  // What was typed or chosen and is not saved goes with the page: the browser asks first, whoever reloads it, also the
+  // note that stands for a part that could not be fetched (`later`). The code library asks for itself, and keeps its
+  // drafts over the reload it offers after an update.
+  const typed = useRef<() => boolean>(() => false);
+  typed.current = () => (unsavedNow.current && page !== "code") || Boolean(prompt.trim()) || attachments.length > 0;
+  useEffect(() => {
+    const stay = (event: BeforeUnloadEvent) => { if (typed.current()) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", stay);
+    return () => window.removeEventListener("beforeunload", stay);
+  }, []);
   useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
     if (next.page !== page || profile?.user.desktop_app !== desktopSessionApp(page)) return false;
     const note = page === "note" ? document.querySelector<HTMLElement>(".knowledge-editor") : null;
@@ -392,6 +415,23 @@ function App() {
     setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
   useAccountPreferences(desktop || mobile ? undefined : profile?.user.id);
+  // What another app shared with Lumen waits on this device until the signed-in person has said where it goes.
+  const [shared, setShared] = useState<Shared>();
+  useEffect(() => {
+    setShared(undefined);
+    if (!profile || desktop || mobile) return;
+    let current = true;
+    void import("./chat-outbox").then(module => module.takeShared(profile.user.id)).then(found => { if (current) setShared(found); }).catch(() => undefined);
+    return () => { current = false; };
+  }, [profile?.user.id]);
+  // The share ended before it reached this device (`public/sw.js`, `deploy/Caddyfile`): said once.
+  const [missed, setMissed] = useState(() => new URLSearchParams(location.search).get("share") === "failed");
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (!url.searchParams.has("share")) return;
+    url.searchParams.delete("share");
+    history.replaceState(history.state, "", url);
+  }, []);
   useEffect(() => {
     let active = true;
     if (!profile || selected?.project_context || prompt.trim().length < 2) {
@@ -442,6 +482,10 @@ function App() {
     const timer = setTimeout(() => void keepApp().catch(() => undefined), 3000);
     return () => clearTimeout(timer);
   }, [signedIn, desktop, mobile]);
+  // Mitteilungen she switched on in this browser go on under the session of now; anyone else's end here.
+  useEffect(() => {
+    if (signedIn && !desktop && !mobile) void renewBrowser().catch(() => undefined);
+  }, [profile?.user.id, desktop, mobile]);
   // Signed out in another tab without a connection: this one is signed out too.
   useEffect(() => {
     const left = (event: StorageEvent) => { if (event.key === signingOut && event.newValue) { setCsrf(""); setProfile(null); } };
@@ -522,6 +566,13 @@ function App() {
       }
       setInboxOfflineFallback(false);
       setCsrf(p.user.csrf);
+      // Her zone is her device's until she chooses one. Said before the page is built, so that no form reads "UTC" and
+      // saves it back. Refused or no answer: the next start says it again.
+      if (p.time_zone_missing) {
+        await api("/me/timezone", { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, "PUT", AbortSignal.timeout(4000))
+          .catch(() => undefined);
+        if (version !== loadVersion.current) return;
+      }
       if (profile && profile.user.id !== p.user.id) setSelected(null);
       setPerson(p.user.id);
       justRead.current = p;
@@ -728,10 +779,14 @@ function App() {
       revision++; skips = 0;
       statusUpdates.request(true);
     };
-    const visible = () => { if (!document.hidden) recheck(); };
+    // The open run is read again too: finished behind her back, it counts as seen once she is back.
+    const visible = () => { if (!document.hidden) { recheck(); selectionUpdates.request(); } };
+    // A denial takes the role away until /me has answered. Where /me then still calls her an administrator, the page
+    // comes back once and reads again; a further denial only asks /me, so that its message stays instead of going round.
+    let withdrawn = false;
     const denied = (event: Event) => {
       if ((event as CustomEvent<number>).detail === 401) { ended(); return; }
-      clearRole();
+      if (!withdrawn) { withdrawn = true; clearRole(); }
       recheck();
     };
     if (profile) {
@@ -821,6 +876,18 @@ function App() {
     window.addEventListener("lumen-open", show);
     return () => window.removeEventListener("lumen-open", show);
   });
+  // The service worker asks what this window shows (then it says nothing about that), and tells what she clicked.
+  useEffect(() => {
+    const worker = navigator.serviceWorker;
+    if (!worker || desktop || mobile) return;
+    const heard = ({data, ports}: MessageEvent) => {
+      if (data?.lumen === "shows") ports[0]?.postMessage({in: Boolean(profile), chat: page === "chat" ? openChat.current : "", task: page === "conversations" ? selectedRef.current?.id ?? "" : ""});
+      else if (data?.lumen === "open") window.dispatchEvent(new CustomEvent("lumen-open", {detail: readAppRoute(new URL(data.url, location.origin))}));
+    };
+    worker.addEventListener("message", heard);
+    worker.startMessages();
+    return () => worker.removeEventListener("message", heard);
+  });
   // Chat: a message has arrived once an open Lumen of the recipient has read the list („angekommen“). The open Chat
   // page reads the list itself. The phone's app says it too, with the right "chat", and keeps no copy.
   const chatting = page === "chat";
@@ -874,6 +941,13 @@ function App() {
     setAttachments([]);
     setSelected(task);
     if (!task) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".conversation-composer textarea")?.focus());
+    return true;
+  }
+  // A new conversation with what was shared in its input; she sends it herself.
+  function shareWithLumen(text: string, files: Attachment[]) {
+    if (!openConversation(null)) return false;
+    setPrompt(text);
+    setAttachments(files);
     return true;
   }
   async function submit(
@@ -931,6 +1005,7 @@ function App() {
       localStorage.setItem(signingOut, csrf);
     }
     await chat?.signedOut(owner);
+    void forgetBrowser();
     forgetSignIn(owner);
     clearCodeDrafts(owner);
     setCsrf("");
@@ -957,10 +1032,12 @@ function App() {
               setSelected(task);
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
+            else if(origin.kind==='server_update'){if(go('settings'))setJump({id:'updates',kind:'settings'});}
             else if(origin.kind==='routine'){go('routines');}
-            else if(origin.kind==='act'){go('home');}
+            else if(origin.kind==='act'){if(go('home'))setJump({id:origin.id,kind:'act'});}
             else if(origin.kind==='chat'){if(go('chat'))setJump({id:origin.id,kind:'chat',task:origin.item_id,meeting:origin.meeting});}
             else if(origin.kind==='infrastructure'){const url=new URL(location.href);if(typeof origin.owner==='string')url.searchParams.set('owner',origin.owner);else url.searchParams.delete('owner');history.replaceState(history.state,'',url);setInfraVisit(n=>n+1);go(origin.item_ref==='targets'?'settings':'infrastructure');}
+            else if(origin.kind==='inbox_account'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_ref});}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='inbox_draft'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
@@ -969,6 +1046,10 @@ function App() {
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
           }}/>);
+  const missedSaid = missed && <div className="error notice" role="alert">
+    {tr("Das Geteilte ließ sich nicht übernehmen. Bitte teile es noch einmal.")}
+    <button type="button" aria-label={tr("Meldung schließen")} onClick={() => setMissed(false)}><X size={16} /></button>
+  </div>;
   if (loading || (!desktop && profile && linkedConversation && !selected && linkedConversation !== failedConversationLink))
     return (
       <div className="loading">
@@ -981,7 +1062,7 @@ function App() {
     <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
     {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}{inboxOfflineFallback&&<a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a>}
   </section></main>;
-  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></p>}</>;
+  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} note={missedSaid} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></p>}</>;
   if (!desktop && profile.installation_pending) return <InstallationSetup done={() => void load()} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
@@ -997,6 +1078,11 @@ function App() {
       {/* Also without the header (iPhone presentation): the chat's own "Suchen" opens it there. */}
       {(!desktop || page === "chat") && <Search key={"search:" + profile.user.id} me={profile.user.id} />}
       {receiving && <ChatRing key={"ring:" + profile.user.id} />}
+      {shared && <React.Suspense fallback={null}><ShareIn key={profile.user.id} me={profile.user.id} share={shared} offline={!connected}
+        close={() => setShared(undefined)}
+        toChat={id => { if (!go("chat")) return false; setJump({ id, kind: "chat" }); return true; }}
+        toLumen={canCreate ? shareWithLumen : undefined}/></React.Suspense>}
+      <ServiceQuestions key={"questions:" + profile.user.id} />
       {conversationToDelete && <ConversationDelete key={profile.user.id} task={conversationToDelete} cancel={() => setConversationToDelete(null)} deleted={deletedConversation}/>}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
@@ -1079,7 +1165,7 @@ function App() {
 
           <footer className="panorama-rail-footer">
             <button onClick={() => go("apps")} aria-current={page === "apps" ? "page" : undefined}><Grid2X2 size={17}/>{tr("Alle Apps")}</button>
-            <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Alle Tasks · Diagnose")}</button>
+            <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Aufträge prüfen")}</button>
           </footer>
         </aside>}
         <main
@@ -1088,6 +1174,8 @@ function App() {
           className={page === "home" ? "content dashboard-content" : page === "settings" || page === "devices" ? "content settings-content" : "content"}
           key={profile.user.id}
         >
+          {chatReturn && page !== "chat" && <button type="button" className="secondary chat-way-back"
+            onClick={() => { if (go("chat")) setJump({ id: chatReturn, kind: "chat" }); }}>{tr("Zurück zum Chat")}</button>}
           <ErrorBoundary at={page}><React.Suspense fallback={<Loading/>}>
           {!connected && (
             <div className="notice" role="status">
@@ -1095,6 +1183,7 @@ function App() {
               {page === "inbox" && !desktop && !mobile && <> <a href="/inbox-offline.html">{tr("Eigene Offline-Inbox öffnen")}</a></>}
             </div>
           )}
+          {missedSaid}
           {error && (
             <div className="error notice" role="alert">
               {error}
@@ -1109,6 +1198,7 @@ function App() {
           {page === "home" && (
             <Dashboard
               attention={notificationCenter(true)}
+              act={jump?.kind === "act" ? jump : undefined}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               connected={connected}
@@ -1215,7 +1305,6 @@ function App() {
               select={setSelected}
               refresh={refresh}
               writable={selected ? selected.can_write === true : canCreate}
-              userId={profile.user.id}
               openSource={go}
               openConversation={openConversation}
               newTask={() => {
@@ -1397,7 +1486,7 @@ function App() {
           {page === "desktop-system" && <NativeSystem />}
           {page === "backups" && <Backups action={action} />}
           {page === "bookmarks" && <Bookmarks key={profile.user.id} jump={jump?.kind === "bookmark" ? jump.id : undefined} />}
-          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} watch={id => { if (go("routines")) setWatching(id); }} />}
+          {page === "chat" && <Chat key={profile.user.id} me={profile.user.id} jump={jump?.kind === "chat" ? jump : undefined} watch={id => { if (go("routines")) setWatching(id); }} opened={id => { openChat.current = id; }} />}
           {page === "vault" && (
             <VaultPage
               chatJump={jump?.kind === "vault_from_chat" || jump?.kind === "vault_entry" ? jump : undefined}
@@ -1429,7 +1518,7 @@ function App() {
               chatSeen={() => setWatching("")}
             />
           )}
-          {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }} jump={jump?.kind === "system" || jump?.kind === "incident" ? jump : undefined}/>}
+          {page === "infrastructure" && <Infrastructure key={profile.user.id + ":" + infraVisit} canCreate={canCreate} openNote={id => { setJump({id,kind:"note"}); setPage("note"); }} jump={jump?.kind === "system" || jump?.kind === "incident" ? jump : undefined} onDirty={setUnsaved}/>}
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}

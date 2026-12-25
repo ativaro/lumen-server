@@ -32,6 +32,34 @@ pub(crate) async fn begin(
     })
 }
 
+/// The zone of the device she opened Lumen on holds until she chooses one herself: stored only where she has none.
+/// Saved settings keep their revision; where there were none, a page that read before is told once that they changed.
+/// Whoever is signed in may say it, with or without the right "notifications": every run of hers is told the time.
+pub(crate) async fn device_zone(
+    State(db): State<Database>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let method = request.method().clone();
+    let (headers, value, _slot) =
+        crate::notes::input(&db, request, 256, Some(Scope::Profile), "notifications").await?;
+    // "Etc/Unknown" is what a browser says that does not know its zone; it would count as UTC.
+    let zone = value["timezone"]
+        .as_str()
+        .filter(|zone| zone.len() <= 100 && !zone.eq_ignore_ascii_case("Etc/Unknown"))
+        .filter(|zone| jiff::tz::TimeZone::get(zone).is_ok())
+        .ok_or_else(invalid)?;
+    let mut tx = db.begin(&headers, &method, Scope::Profile).await?;
+    let stored = sqlx::query("INSERT INTO notification_preferences(user_id,delivery) VALUES(lumen_uid(),jsonb_build_object('timezone',$1::text)) ON CONFLICT(user_id) DO UPDATE SET delivery=notification_preferences.delivery||excluded.delivery WHERE NOT notification_preferences.delivery ? 'timezone'")
+        .bind(zone)
+        .execute(tx.connection())
+        .await?;
+    if stored.rows_affected() > 0 {
+        crate::events::account(&mut tx, "notification.settings", json!({})).await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({})))
+}
+
 pub(crate) async fn read(
     State(db): State<Database>,
     headers: HeaderMap,
@@ -102,19 +130,14 @@ pub(crate) async fn delivery(
     uri: Uri,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers, &Method::GET, &uri).await?;
-    let mut delivery = crate::notification_delivery::settings(&mut tx).await?;
-    let row: Option<(i32, bool)> = sqlx::query_as(
-        "SELECT revision,proactive_push FROM notification_preferences WHERE user_id=lumen_uid()",
+    // Only what she chose: the proactive switch holds where a notice is sent and stands in for no choice here.
+    let delivery = crate::notification_delivery::settings(&mut tx).await?;
+    let revision: i32 = sqlx::query_scalar(
+        "SELECT revision FROM notification_preferences WHERE user_id=lumen_uid()",
     )
     .fetch_optional(tx.connection())
-    .await?;
-    let (revision, proactive) = row.unwrap_or((0, false));
-    if proactive {
-        delivery
-            .modes
-            .entry("suggestion".into())
-            .or_insert(Mode::Immediate);
-    }
+    .await?
+    .unwrap_or(0);
     let mut value = serde_json::to_value(delivery).map_err(|_| invalid())?;
     value["revision"] = json!(revision);
     tx.commit().await?;
@@ -142,11 +165,11 @@ pub(crate) async fn change_delivery(
         .ok_or_else(invalid)? as i32;
     let body: Delivery = serde_json::from_value(value).map_err(|_| invalid())?;
     body.check()?;
-    let value = serde_json::to_value(&body).map_err(|_| invalid())?;
-    let selected = body.modes.get("suggestion");
     let mut tx = db
         .begin(&headers, &method, Scope::Area("notifications"))
         .await?;
+    let value = serde_json::to_value(&body).map_err(|_| invalid())?;
+    let selected = body.modes.get("suggestion");
     let revision: Option<i32> = if revision == 0 {
         sqlx::query_scalar("INSERT INTO notification_preferences(user_id,delivery,proactive_push) VALUES(lumen_uid(),$1,$2) ON CONFLICT DO NOTHING RETURNING revision")
             .bind(SqlJson(&value)).bind(selected.is_some_and(|v| !matches!(v,Mode::Inbox)))
@@ -164,8 +187,11 @@ pub(crate) async fn change_delivery(
     .await?;
     let mut after = 0i64;
     loop {
-        // The last column: a chat message to the person (`chat::notify`), which keeps its own default.
-        let rows: Vec<(i64,String,bool,String,bool)>=sqlx::query_as("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text,coalesce(source_key LIKE 'chat:%:mention' OR EXISTS(SELECT 1 FROM chats c WHERE c.kind='direct' AND notifications.source_key='chat:'||c.id::text),false) FROM notifications WHERE user_id=lumen_uid() AND push_pending AND id>$1 ORDER BY id LIMIT 500 FOR UPDATE")
+        // The last column: what is for her and keeps its own default, a chat message (`chat::notify`) and what
+        // a run she asked from her phone or browser tells her (`publish_run`).
+        let rows: Vec<(i64,String,bool,String,bool)>=sqlx::query_as(concat!("SELECT id,kind,proactive,GREATEST(visible_after,coalesce(snoozed_until,visible_after),clock_timestamp())::text,coalesce(source_key LIKE 'chat:%',false) OR (split_part(coalesce(source_key,''),':',1) IN ('task-result','task-approval','task-problem','task-message','task-outcome') AND ",
+            crate::notification_delivery::asked_from_device!("notifications.task_id"),
+            ") FROM notifications WHERE user_id=lumen_uid() AND push_pending AND id>$1 ORDER BY id LIMIT 500 FOR UPDATE"))
             .bind(after).fetch_all(tx.connection()).await?;
         if rows.is_empty() {
             break;
@@ -178,7 +204,7 @@ pub(crate) async fn change_delivery(
             let prefs = if is_proactive {
                 body.clone().proactive(&kind, proactive)
             } else if to_her {
-                body.clone().for_her()
+                body.clone().for_her(&kind)
             } else {
                 body.clone()
             };

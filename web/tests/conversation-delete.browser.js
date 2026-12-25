@@ -29,6 +29,8 @@ async page => {
     }
     if (path.endsWith('/history') || path.endsWith('/tools') || path.endsWith('/proposals')) return send([]);
     if (path === '/api/notifications') return send({ items: [], next: null, unread: 0 });
+    // What Lumen did in a run stands under its answer.
+    if (path === '/api/acts') return send([]);
     if (path === '/api/events/stream') return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (['/api/vault/assistant/requests', '/api/vault/assistant/catalogue', '/api/services', '/api/documents', '/api/files'].includes(path)) return send([]);
     return send({ items: [], sources: [], changes: [] });

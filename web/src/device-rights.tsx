@@ -22,7 +22,7 @@ export const deviceRights: Record<string, string> = {
   memory: "Bestätigtes Gedächtnis",
   preferences_sync: "Persönliche Einstellungen synchronisieren",
   memory_sync: "Persönliches Gedächtnis synchronisieren",
-  notifications: "Benachrichtigungen",
+  notifications: "Mitteilungen",
   desktop: "Übergaben an diesen Desktop",
   system_read: "Systemabfragen ohne weitere Rückfragen",
 };

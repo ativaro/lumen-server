@@ -1,131 +1,131 @@
-# Gesamten Server sichern und wiederherstellen
+# Back up and restore the whole server
 
-Die verschlüsselten Desktop-Sicherungen sind ein Teil der Serverdaten. Für einen
-Totalverlust werden zusätzlich PostgreSQL, Ergebnisdateien, Anwendungsschlüssel,
-Gerätezugänge, den separaten `service-keys`-Bestand und die TLS-Identität benötigt.
-Für Quellcode-/Compose-Installationen erstellt `deploy/recovery.py` ein
-konsistentes Paket und sichert es mit Restic. Der Restic-Schlüssel muss unabhängig
-vom Server aufbewahrt werden; die Anwendungsschlüssel stehen ausschließlich im
-verschlüsselten Paket beziehungsweise in `.env` und dem privaten Schlüsselvolume
-des laufenden Servers. Eine `.env`-Kopie allein enthält nicht alle Dienstschlüssel.
+The encrypted desktop backups are one part of the server data. For a
+total loss you additionally need PostgreSQL, result files, application keys,
+device access, the separate `service-keys` store and the TLS identity.
+For source code/Compose installations, `deploy/recovery.py` creates a
+consistent bundle and backs it up with restic. The restic key must be kept
+independently of the server; the application keys are exclusively in the
+encrypted bundle or in `.env` and the private key volume
+of the running server. A copy of `.env` alone does not contain all service keys.
 
-Dieser Recoveryweg setzt den passenden Quellcheckout, dessen Compose-Projekt
-und Git-Revision sowie Python 3 und Restic auf dem Host voraus. Er ist kein
-Werkzeug innerhalb des sourcefreien Containerpakets. Bei einer Installation über
-die private Einzeile nicht einfach im Paketordner ausführen: dort liegen weder
-Git-Quellen noch die erwarteten Compose-Volumes. Deren privater Instanzordner,
-PostgreSQL-Export, Dienstschlüssel und externe Ziele brauchen einen dafür
-geprüften Betreiber-Restoreweg. [Containerbetrieb](../deploy/container/README.md).
+This recovery path requires the matching source checkout, its Compose project
+and Git revision as well as Python 3 and restic on the host. It is not a
+tool inside the source-free container package. With an installation through
+the one-line command, do not simply run it in the package folder: there are neither
+Git sources nor the expected Compose volumes there. Their private instance folder,
+PostgreSQL export, service keys and external targets need an operator
+restore path checked for this. [Container operation](../deploy/container/README.md).
 
 
-## Das eigene Sicherungsgerät mit den Einstellungen verbinden
+## Connect your own backup device to the settings
 
-Unter **Einstellungen → Verwaltung → Serversicherung** sehen Serveradministratoren den
-letzten gemeldeten Erfolg der Vollsicherung und den nächsten Termin. Eine separat
-eingerichtete Datenbanksicherung hat ihre eigene Zeile. **Jetzt sichern** fordert nach
-Bestätigung dieselbe Vollsicherung an, die auf dem Gerät auch nach Zeitplan läuft.
-Ein fehlender Bericht bedeutet, dass Lumen das Ergebnis noch nicht kennt.
+Under **Settings → Administration → Server backup**, server administrators see the
+last reported success of the full backup and the next scheduled time. A separately
+set up database backup has its own line. **Back up now** requests, after
+confirmation, the same full backup that also runs on the device according to the schedule.
+A missing report means that Lumen does not yet know the result.
 
-1. Auf dem eigenen Linux-Sicherungsgerät die vorhandene verschlüsselte
-   Vollsicherung als systemd-Benutzerdienst verwenden (Typ `oneshot`, ohne
-   `RemainAfterExit`). Sie muss bei Fehler mit einem Fehlercode enden und auf
-   das eigene Gerät sichern. Der zugehörige Kalender-Timer hat denselben
-   Grundnamen. Ziel, Zugang, Zeitplan und Umfang werden an diesem Dienst
-   eingerichtet. Vor der Verbindung dort einen Stand prüfen und eine getrennte
-   Kopie des Restic-Passworts verwahren. Der Update-Rückweg auf der Serverplatte
-   und die Sicherung eines einzelnen Desktops sind keine Vollsicherung auf
-   dem eigenen Gerät.
-2. Einen eigenen Austauschordner auf dem Sicherungsgerät anlegen, zum Beispiel
-   `/srv/lumen-sicherungsstand`, darin den Unterordner `requests`. Beide liegen
-   auf demselben Dateisystem. Dem Sicherungsdienst Schreibrecht auf beide geben.
-   Der Server-API nur Leserecht auf den Austauschordner und Schreibrecht auf
-   `requests` geben. Bei einem Netzlaufwerk die tatsächlichen Dienst-UIDs und
-   die Rechte auf dem Gerät berücksichtigen. Nur dieses Ordnerpaar bereitstellen.
-   Repository, Schlüssel und Benutzerbus bleiben auf dem Sicherungsgerät.
-3. Auf diesem Gerät die zum Serverstand gehörende Linux-Datei `lumen-backend`
-   (im API-Image unter `/usr/local/bin/lumen-backend`, passend zu Architektur
-   und Systembibliotheken des Geräts) mit dem Konto des Sicherungsdienstes
-   dauerhaft starten, zum Beispiel als
-   systemd-Benutzerdienst mit `Restart=on-failure`. Der erste Name nach dem
-   Ordner erscheint in der Seite. Danach kommen die Grundnamen der vorhandenen
-   Dienste ohne `.service`. Der letzte Dienst ist optional.
+1. On your own Linux backup device, use the existing encrypted
+   full backup as a systemd user service (type `oneshot`, without
+   `RemainAfterExit`). On error it must end with an error code and back up to
+   your own device. The associated calendar timer has the same
+   base name. Target, access, schedule and scope are set up on this
+   service. Before connecting, check a snapshot there and keep a separate
+   copy of the restic password. The update rollback path on the server disk
+   and the backup of a single desktop are not a full backup on
+   your own device.
+2. Create a separate exchange folder on the backup device, for example
+   `/srv/lumen-sicherungsstand`, with the subfolder `requests` in it. Both are
+   on the same file system. Give the backup service write permission on both.
+   Give the server API only read permission on the exchange folder and write permission on
+   `requests`. With a network drive, take into account the actual service UIDs and
+   the permissions on the device. Provide only this pair of folders.
+   Repository, keys and user bus stay on the backup device.
+3. On this device, permanently start the Linux file `lumen-backend` that belongs to
+   the server version (in the API image under `/usr/local/bin/lumen-backend`, matching the
+   architecture and system libraries of the device) with the account of the backup service,
+   for example as a
+   systemd user service with `Restart=on-failure`. The first name after the
+   folder appears on the page. After that come the base names of the existing
+   services without `.service`. The last service is optional.
 
    ```sh
-   lumen-backend backup-device /srv/lumen-sicherungsstand "Mein Sicherungsgerät" server-vollsicherung server-datenbanksicherung
+   lumen-backend backup-device /srv/lumen-sicherungsstand "My backup device" server-vollsicherung server-datenbanksicherung
    ```
 
-4. Den freigegebenen Ordner im API-Container z. B. unter
-   `/run/lumen-server-backup` lesbar und dessen Unterordner `requests`
-   dort schreibbar einbinden. In der API `LUMEN_SERVER_BACKUP_CONTROL` auf
-   `/run/lumen-server-backup` setzen. Für Compose eignen sich Bind-Mounts in
-   der eigenen Override-Datei, für Kubernetes ein vom Gerät bereitgestelltes
-   Volume mit diesen beiden Mounts. Jeder Server braucht seinen eigenen
-   Austauschordner und die zugehörigen Sicherungsdienste.
-5. In den Einstellungen den Gerätenamen und den letzten Erfolg mit dem Dienst
-   auf dem Gerät vergleichen. Den Zeitplan dort am vorhandenen Timer ändern.
-   Bei einer fehlgeschlagenen Sicherung steht die Ursache im Journal dieses
-   Dienstes. War das Gerät ausgeschaltet, führt es eine liegengebliebene
-   manuelle Anforderung nach mehr als 90 Sekunden nicht mehr aus.
+4. Mount the shared folder in the API container, e.g. under
+   `/run/lumen-server-backup`, readable, and its subfolder `requests`
+   writable there. In the API, set `LUMEN_SERVER_BACKUP_CONTROL` to
+   `/run/lumen-server-backup`. For Compose, bind mounts in
+   your own override file are suitable, for Kubernetes a volume provided by the device
+   with these two mounts. Each server needs its own
+   exchange folder and the associated backup services.
+5. In the settings, compare the device name and the last success with the service
+   on the device. Change the schedule there on the existing timer.
+   For a failed backup, the cause is in the journal of this
+   service. If the device was switched off, it no longer executes a pending
+   manual request that is more than 90 seconds old.
 
-### Bei Verlust des Servers
+### If the server is lost
 
-Die Kopie auf dem Sicherungsgerät und der getrennt aufbewahrte Notfallschlüssel
-sind auch dann nutzbar, wenn die Weboberfläche ausgefallen ist. Für
-Quellcode-Compose gilt der unten gezeigte Restore-Befehl. Bei einem
-Containerpaket oder Cluster ist der zum Sicherungsformat gehörende Rückweg des
-Betreibers erforderlich. Dafür einen leeren Ersatzserver und neue Volumes
-bereitstellen. Eine Cluster-Rücksicherungsprobe, die ihren Test-Namespace
-anschließend entfernt, stellt keinen Ersatzserver für den Betrieb her. Erst
-nach Prüfung der Inhalte und Abschalten der alten Instanz die Adresse umlegen.
+The copy on the backup device and the separately kept emergency key
+are usable even if the web interface has failed. For
+source code Compose, the restore command shown below applies. With a
+container package or cluster, the operator's rollback path belonging to the backup format
+is required. For this, provide an empty replacement server and new volumes.
+A cluster restore test that removes its test namespace
+afterwards does not produce a replacement server for operation. Only
+after checking the contents and switching off the old instance, move the address.
 
-## Quellcode-Compose
+## Source code Compose
 
-Auf dem Docker-Host der passenden Quellinstallation mit installiertem Restic:
+On the Docker host of the matching source installation with restic installed:
 
 ```sh
 python3 deploy/recovery.py --repository /mnt/second-disk/lumen-recovery --password-file /private/recovery-password backup --init
 ```
 
-`--init` nur beim ersten Anlegen. Anschließend denselben Befehl ohne `--init`
-verwenden. Restic unterstützt auch ein zweites Netzwerk-/Objektziel. Zugangsdaten
-gehören in die dafür vorgesehenen Restic-Umgebungsvariablen, nicht in URLs.
-Das Passwortfile benötigt Modus 0600. Es wird weder mitgesichert noch ausgegeben.
+`--init` only when creating it for the first time. Afterwards use the same command without `--init`.
+Restic also supports a second network/object target. Credentials
+belong in the restic environment variables intended for them, not in URLs.
+The password file needs mode 0600. It is neither backed up with it nor printed.
 
-Die Sicherung wartet nicht auf unklar laufende Aufträge, sondern verlangt deren
-Abschluss oder bewusstes Anhalten. Während der lokalen Momentaufnahme sind Web,
-Worker, Code-Rechner, API und Backup-Eingang kurz gestoppt. Danach starten sie
-wieder, während das konsistente Paket verschlüsselt hochgeladen wird. Temporäre Klartextdateien
-liegen nur im privaten Arbeitsverzeichnis und werden auch bei Fehlern entfernt.
+The backup does not wait for tasks that are running in an unclear state, but requires them
+to be finished or deliberately paused. During the local snapshot, web,
+worker, Code computer, API and backup inbox are briefly stopped. After that they start
+again while the consistent bundle is uploaded encrypted. Temporary plaintext files
+are only in the private working directory and are removed even on errors.
 
-Auf einem frischen Docker-Host mit einer Kopie dieses Wiederherstellungswerkzeugs:
+On a fresh Docker host with a copy of this restore tool:
 
 ```sh
 python3 recovery.py --repository /mnt/second-disk/lumen-recovery --password-file /private/recovery-password restore --destination /srv/lumen-restored --project lumen-restored
 ```
 
-Der Zielordner muss leer oder neu sein. Das Werkzeug prüft vor dem Zurückholen, dass der Docker-Host weder Container (auch gestoppte) noch Volumes enthält. Ein neuer Projektname allein reicht nicht. Bestehende Daten
-werden nie überschrieben oder gelöscht. Hashprüfung findet vor der Übernahme
-statt. Die im Paket enthaltene Quellfassung wird gebaut; die Datenbank wird in
-leere Volumes zurückgespielt. Die Anwendung bleibt zunächst gestoppt. Prüfe die
-wiederhergestellte `.env` und schalte die alte Instanz ab, bevor das Ersatzsystem
-unter derselben Adresse startet:
+The target folder must be empty or new. Before fetching, the tool checks that the Docker host contains neither containers (including stopped ones) nor volumes. A new project name alone is not enough. Existing data
+is never overwritten or deleted. The hash check takes place before the adoption.
+The source version contained in the bundle is built; the database is restored into
+empty volumes. The application stays stopped at first. Check the
+restored `.env` and switch off the old instance before the replacement system
+starts under the same address:
 
 ```sh
 cd /srv/lumen-restored
 docker compose up -d --wait
 ```
 
-Bei gleicher Adresse und wiederhergestellter TLS-Identität behalten gekoppelte
-Geräte ihren Zugang. Bei anderer Adresse ist bewusstes Umverbinden nötig.
-Administratoren haben mit dem Wiederherstellungsschlüssel Zugriff auf den ganzen
-Serverzustand. Persönliche KDBX-/Restic-Inhalte bleiben zusätzlich mit ihren
-separaten Tresor-/Backup-Schlüsseln verschlüsselt.
+With the same address and restored TLS identity, paired
+devices keep their access. With a different address, deliberate reconnection is necessary.
+With the recovery key, administrators have access to the entire
+server state. Personal KDBX/restic contents additionally remain encrypted with their
+separate vault/backup keys.
 
-Dieses Werkzeug wird am Docker-Host ausgeführt. Der Webdienst erhält dafür keinen
-Docker-Socket. Der vorhandene [Host-Betriebsassistent](host-console.md) ist ein eigener
-Betreiberweg mit seinen Voraussetzungen; die Web-App erhält dadurch keinen
-Docker-Socket. Die hier gezeigten Befehle sind keine automatische Wiederherstellung
-jedes beliebigen Container-/Kubernetes-Aufbaus.
+This tool is run on the Docker host. The web service does not get a
+Docker socket for it. The existing [host operations assistant](host-console.md) is its own
+operator path with its prerequisites; the web app does not get a
+Docker socket through it. The commands shown here are not an automatic restore
+of every arbitrary container/Kubernetes setup.
 
 
 Storage update 061: new vault ciphertext requires explicitly configured additional

@@ -1,8 +1,10 @@
 """Actual TLS/STARTTLS mail checks authenticate and issue NOOP, never DATA."""
 import base64
 import hmac
+import socket
 import socketserver
 import ssl
+import struct
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +29,9 @@ def smtp_server(imap_server, tmp_path):
 
     class Handler(socketserver.BaseRequestHandler):
         def handle(self):
+            state['connections'] = state.get('connections', 0) + 1
+            if state.get('down'):  # gone before it greets: an outage
+                return
             try:
                 stream = self.request
                 if imap_server['tls'] == 'ssl':
@@ -68,6 +73,9 @@ def smtp_server(imap_server, tmp_path):
                         else:
                             raise AssertionError('Unexpected authentication mechanism')
                         state['logins'] += 1
+                        if state.get('busy_login'):
+                            stream.sendall(b'454 try again later\r\n')
+                            continue
                         stream.sendall(b'235 authenticated\r\n' if valid and not state['reject'] else b'535 rejected\r\n')
                     elif verb == b'NOOP':
                         if state['block']:
@@ -76,24 +84,37 @@ def smtp_server(imap_server, tmp_path):
                             state['release'].wait(4)
                         stream.sendall(b'250 ok\r\n')
                     elif state.get('delivery') and verb == b'MAIL':
+                        if state.pop('hold_mail', False):  # this one hangs until the test lets it go
+                            state['waiting'].set()
+                            state['release'].wait(30)
                         state.setdefault('senders',[]).append(line.strip())
-                        stream.sendall(b'250 sender ok\r\n')
+                        stream.sendall(b'550 sender rejected\r\n' if state.get('reject_sender') else b'250 sender ok\r\n')
                     elif state.get('delivery') and verb == b'RCPT':
                         state.setdefault('recipients',[]).append(line.strip())
                         stream.sendall(b'550 recipient rejected\r\n' if state.get('reject_recipient') else b'250 recipient ok\r\n')
                     elif state.get('delivery') and verb == b'DATA':
+                        if state.get('refuse_data'):
+                            stream.sendall(b'554 no content\r\n')
+                            continue
                         stream.sendall(b'354 send content\r\n')
+                        if state.get('cut_body'):  # gone in the middle of the body, with a reset
+                            reader.readline(8193)
+                            stream.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
+                            reader.close()
+                            stream.close()
+                            return
                         chunks=[]; size=0
                         while True:
                             part=reader.readline(8193)
-                            if not part or part==b'.\r\n':break
+                            if not part:return
+                            if part==b'.\r\n':break
                             if part.startswith(b'..'):part=part[1:]
                             size+=len(part)
                             assert size<=2000000 and len(part)<=998
                             chunks.append(part)
                         state.setdefault('messages',[]).append(b''.join(chunks))
                         if state.get('lost_reply'):return
-                        stream.sendall(b'250 accepted\r\n')
+                        stream.sendall(state.get('dot_reply', b'250 accepted\r\n'))
                     else:
                         raise AssertionError('The check must not send mail')
             except (OSError,ValueError):

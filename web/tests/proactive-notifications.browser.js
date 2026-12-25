@@ -42,8 +42,9 @@ async page => {
   assert(await main.getByRole('link',{name:'Aufgabe öffnen',exact:true}).getAttribute('href')==='/?app=inbox&area=tasks','Result links remain usable');
   assert(await page.evaluate(()=>!window.__noticeInjected),'Result HTML cannot execute');
   await page.goto(origin+'/?app=settings');
-  await main.getByRole('button',{name:'Meldungen und Ruhezeit',exact:true}).click();
+  await main.getByRole('button',{name:'Mitteilungen und Ruhezeit',exact:true}).click();
   await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();
+  await main.getByText('Standard: Zeitnah kommen Chat-Nachrichten direkt an dich und mit @. Ebenso kommt, was aus deinen Fragen vom iPhone oder aus einem Browser mit eingeschalteten Mitteilungen wird: Ergebnisse, Entscheidungen, Probleme und alles, was Lumen dabei selbst meldet, auch Rückfragen und Vorschläge. Alles andere bleibt in Lumen.',{exact:true}).waitFor({timeout:3000});
   const choice=main.getByRole('combobox',{name:'Vorschläge',exact:true});
   await choice.waitFor();assert(await choice.inputValue()==='inbox','Push opt-in by default');
   await choice.selectOption('immediate');
@@ -51,7 +52,7 @@ async page => {
   await main.getByText('Zustellung gespeichert.',{exact:true}).waitFor();
   assert(preferences.modes.suggestion==='immediate'&&writes.length===1,'Opt-in saved once');
   await page.reload();
-  await main.getByRole('heading',{name:'Meldungen und Ruhezeit',level:1,exact:true}).waitFor();
+  await main.getByRole('heading',{name:'Mitteilungen und Ruhezeit',level:1,exact:true}).waitFor();
   const params=new URL(page.url()).searchParams;
   assert(params.get('app')==='settings'&&params.get('section')==='notifications','Reload keeps the notification section');
   await main.getByText('Zustellung und Ruhezeit',{exact:true}).click();

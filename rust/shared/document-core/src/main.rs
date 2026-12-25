@@ -1,6 +1,31 @@
 //! `lumen-document office <file> [--label German=Translation]...` prints `{"title": ..., "sections": [...]}`.
+mod archive;
 use std::collections::HashMap;
 use std::process::ExitCode;
+
+/// Every command, for `--help` and for a call without a command.
+const USAGE: &str = "usage: lumen-document <command> ...
+  office <file> [--label German=Translation]...   Office file as reading HTML (JSON)
+  office-text <file> <.suffix>                    plain text of an Office file
+  blocks <format> <scratch> [<first page>]        read the document on standard input (JSON lines): paragraphs,
+                                                  rows, cells as Blatt!B2 (.xlsx) or Blatt!R2C4 (.ods)
+  view <pdf|image> <scratch> <page>               picture of a page
+  replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]
+                                                  replace text in .docx and .odt files; per file: vorher, ersetzt, danach
+  replace <file>... --cell <Blatt!Zelle> --text|--number|--formula <value> [--count-only]
+                                                  change cells in .xlsx and .ods files; per cell: vorher, ersetzt, danach
+  create <file.xlsx|.ods>                         new spreadsheet from JSON on standard input; never overwrites
+  pdf-info <file> | pdf-words <file> <first page> <count> | pdf-render <file> <page> <scale> <png>
+  pdf-reader <file> metadata | page <index>       what the Reader asks
+  pdf-cli text|info|render <file> [options]       text, information or a page of a PDF
+  pdf-export | pdf-translate                      PDF writing, JSON request on standard input
+  index | search                                  knowledge index and search, JSON request on standard input
+  zip create NEW-FILE INPUT... | list FILE | extract FILE STAMP NEW-DIRECTORY INDEX...
+
+Documents and spreadsheets (FILE is the path; blocks wants an empty folder for its temporary files):
+  read     lumen-document blocks xlsx \"$(mktemp -d)\" < FILE      (formats: docx odt xlsx ods pptx odp pdf text image)
+  change   lumen-document replace FILE --cell 'Blatt!B2' --number 12.5        details: replace --help
+  create   lumen-document create FILE < table.json                 format and example: create --help";
 
 fn json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -419,7 +444,40 @@ fn pdf_translate() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("zip")) {
+            eprintln!("[zip-name] A filename is not valid UTF-8");
+        } else {
+            eprintln!("A command argument is not valid UTF-8");
+        }
+        return ExitCode::FAILURE;
+    };
+    if matches!(
+        args.first().map(String::as_str),
+        Some("--help" | "-h" | "help")
+    ) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|s| s == "replace") {
+        return lumen_document::replace::command(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "create") {
+        return lumen_document::create::command(&args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "zip") {
+        return match archive::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(args.first().map(String::as_str), Some("blocks" | "view")) {
         // blocks <format> <scratch> [<first page>] | view <pdf|image> <scratch> <page>
         return lumen_document::blocks::command(&args);
@@ -564,7 +622,7 @@ fn main() -> ExitCode {
         };
     }
     if args.len() < 2 || args[0] != "office" {
-        eprintln!("usage: lumen-document office <file> [--label German=Translation]...");
+        eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
     let mut labels = HashMap::new();

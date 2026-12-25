@@ -1,41 +1,41 @@
-# Große Quellen und Photos-Vorschauen
+# Large sources and Photos previews
 
-Dateigröße entscheidet nicht mehr, ob Drive eine unterstützte PDF-, Office- oder
-UTF-8-Quelle für Lumen anbietet. MOV/andere Videos werden nicht als Textdokument
-behandelt; die Meldung benennt den nicht unterstützten Typ unabhängig von der Größe.
+File size no longer decides whether Drive offers a supported PDF, Office or
+UTF-8 source to Lumen. MOV and other videos are not treated as text documents;
+the message names the unsupported type regardless of size.
 
-`lumen_files_read` und `lumen_project_source_read` liefern höchstens 60.000 Zeichen
-pro Aufruf, mit `next_offset`, `truncated`, Versionsnachweis und Zeichenbereich.
-Weitere Abschnitte sind mit `offset=next_offset` erreichbar. Bei nicht angehängten
-Drive-Dateien muss zusätzlich die zurückgegebene `revision` mitgegeben werden.
-Eine geänderte Quelle erfordert einen Neustart bei Abschnitt null. Jeder Abschnitt
-prüft erneut Zugriff, Gesprächsaudienz und Fassung. Ein Auszug darf nicht als
-vollständige Zusammenfassung dargestellt werden. Große Quellen werden als Verweis
-angehängt; ein unvollständiger Ausschnitt wird nicht still als vollständige Kopie
-im Auftrag gespeichert. Die Kontextvorschau kennzeichnet den ersten Abschnitt.
+`lumen_files_read` and `lumen_project_source_read` return at most 60,000 characters
+per call, with `next_offset`, `truncated`, proof of version and character range.
+Further sections are reached with `offset=next_offset`. For Drive files that are
+not attached, the returned `revision` must also be passed.
+A changed source requires a restart at section zero. Each section
+checks access, conversation audience and version again. An excerpt must not be
+presented as a complete summary. Large sources are attached as a
+reference; an incomplete excerpt is not silently stored in the task as a complete
+copy. The context preview marks the first section.
 
-Originale werden in 1-MiB-Puffern auf temporären Speicher kopiert und gegen Größe
-und SHA-256 geprüft. Der gemeinsame Dokumentleser begrenzt parallele Verarbeitung;
-Parser erhalten keine Anbieter-Zugangsdaten, höchstens 512 MiB Adressraum, fünf
-CPU-Sekunden und acht Sekunden Laufzeit je Abschnitt. Office-Absätze/Zellen werden
-beim XML-Lesen freigegeben; DTDs, XML-Entitäten, Makroausführung, externe Beziehungen
-und Formelberechnung bleiben ausgeschlossen. Komplexe Quellen können das echte
-Arbeitsbudget überschreiten; sie erhalten dann einen Fehler statt eines Serverabsturzes.
+Originals are copied in 1 MiB buffers to temporary storage and checked against size
+and SHA-256. The shared document reader limits parallel processing;
+parsers receive no provider credentials, at most 512 MiB of address space, five
+CPU seconds and eight seconds of run time per section. Office paragraphs and cells are
+released while the XML is read; DTDs, XML entities, macro execution, external relationships
+and formula calculation remain excluded. Complex sources can exceed the real
+work budget; they then get an error instead of a server crash.
 
-Photos erstellt für große Originale eine Arbeitskopie mit höchstens 8 MP: der
-native Rasterschritt (`lumen-backend photo-raster`) dekodiert und verkleinert sie
-im abgeschirmten Prozess. Der bestehende Go-Prozessor erzeugt weiterhin
-320-/2048-Pixel-Vorschauen. Originalbytes, Auflösung, Orientierung und Metadaten
-bleiben erhalten. Der frühere 40-MP-/64-MiB-Ausschluss für Vorschauen entfällt. Der Ordner-/NAS-Import verwendet denselben reservierten temporären Speicher und übernimmt auch größere Originale; Dateistempel werden vor und nach der Kopie geprüft.
-Personen-/Motiverkennung verwendet dieselbe Vorbereitung. Vollauflösende und
-modellgestützte Bearbeitung behält ihre getrennten tatsächlichen Arbeitsbudgets.
+For large originals, Photos creates a working copy of at most 8 MP: the
+native raster step (`lumen-backend photo-raster`) decodes and shrinks it
+in the shielded process. The existing Go processor still creates the
+320/2048 pixel previews. Original bytes, resolution, orientation and metadata
+are preserved. The earlier 40 MP / 64 MiB exclusion for previews is gone. Folder/NAS import uses the same reserved temporary storage and also takes larger originals; file timestamps are checked before and after copying.
+Person and subject recognition uses the same preparation. Full-resolution and
+model-based editing keeps its own actual work budgets.
 
-Dekodierung bleibt ohne Netz, mit zwei GiB Adressraum und 60 CPU-Sekunden begrenzt;
-der Auftrag beendet hängende Kinder nach 90 Sekunden und bei Abbruch. Arbeitskopien
-und temporäre Originale werden beim Verlassen des Auftrags entfernt. Kopieren
-bewahrt eine freie Diskreserve, kontrolliert sie während der Übertragung und
-veröffentlicht nur Inhalte derselben unveränderten freigegebenen Fassung.
+Decoding stays without network, limited to two GiB of address space and 60 CPU seconds;
+the task ends hanging child processes after 90 seconds and on cancellation. Working copies
+and temporary originals are removed when the task is left. Copying
+keeps a free disk reserve, watches it during the transfer and
+publishes only content of the same unchanged released version.
 
-Die Zielgröße folgt weiterhin Pillows [thumbnail](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.thumbnail),
-mit dem die Arbeitskopien qualifiziert wurden; verkleinert wird mit Lanczos3.
-Keine Datenbankmigration und keine automatische Änderung von Originalen.
+The target size still follows Pillow’s [thumbnail](https://pillow.readthedocs.io/en/stable/reference/Image.html#PIL.Image.Image.thumbnail),
+with which the working copies were qualified; shrinking uses Lanczos3.
+No database migration and no automatic change to originals.

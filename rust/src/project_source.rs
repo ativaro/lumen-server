@@ -246,8 +246,14 @@ pub(crate) async fn content(
             let actor =
                 (tx.session.device == crate::access::Device::Worker).then_some(tx.session.id);
             tx.commit().await?;
+            // A run reads here as the worker, a page as its person.
+            let wait = if actor.is_some() {
+                crate::waiting::RUN_WAIT
+            } else {
+                crate::waiting::WAIT
+            };
             let result =
-                document_source::extract(db, location, &row, &reading, 0, None, resume).await;
+                document_source::extract(db, location, &row, &reading, 0, None, resume, wait).await;
             tx = if let Some(actor) = actor {
                 db.mcp_actor(actor).await?
             } else {

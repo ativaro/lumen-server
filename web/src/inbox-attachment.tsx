@@ -1,8 +1,9 @@
-import { lazy,Suspense,useEffect,useRef,useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { ArrowLeft,ArrowUpRight,BookOpen,FolderInput } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
-const Reader=lazy(()=>import("./reader"));
+import { later } from "./ui";
+const Reader=later(()=>import("./reader"));
 
 export function InboxAttachment({message,name,part,close}:{message:string;name:string;part:number;close:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null),intent=useRef(crypto.randomUUID()),pending=useRef(false);

@@ -4,7 +4,7 @@ import { tr } from "./i18n";
 export type PhotoPlace = { id: string; latitude: number; longitude: number; count: number; locality?: {name: string; country: string; distance_km: number} | null };
 
 export function placeTitle(place: PhotoPlace) {
-  return place.locality ? `${tr("Nähe")} ${place.locality.name} (${place.locality.country})` : `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}`;
+  return place.locality ? `${tr("Nahe")} ${place.locality.name} (${place.locality.country})` : `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}`;
 }
 
 // Pictus' same-origin Natural Earth atlas. No external tiles or location requests.

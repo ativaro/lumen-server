@@ -77,6 +77,9 @@ struct Preferences {
     week_start: String,
     default_account: Option<Uuid>,
     calendar: Calendar,
+    /// Her MCP connection that suggests addresses while she writes (`inbox_recipients`). A column of its own, never
+    /// part of the stored payload.
+    contact_service_id: Option<Uuid>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -97,6 +100,7 @@ impl Default for Preferences {
             week_start: "monday".into(),
             default_account: None,
             calendar: Calendar::default(),
+            contact_service_id: None,
         }
     }
 }
@@ -227,17 +231,28 @@ pub(crate) async fn read(
     Ok(Json(value))
 }
 pub(crate) async fn read_in(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
-    let row: Option<(i32, SqlJson<Value>)> =
-        sqlx::query_as("SELECT revision,payload FROM inbox_preferences WHERE owner_id=lumen_uid()")
-            .fetch_optional(tx.connection())
-            .await?;
-    let value = if let Some((revision, SqlJson(mut payload))) = row {
+    let row: Option<(i32, SqlJson<Value>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT revision,payload,contact_service_id FROM inbox_preferences WHERE owner_id=lumen_uid()",
+    )
+    .fetch_optional(tx.connection())
+    .await?;
+    let value = if let Some((revision, SqlJson(mut payload), contacts)) = row {
         payload["revision"] = json!(revision);
+        payload["contact_service_id"] = json!(contacts);
         Preferences::parse(payload)?
     } else {
         Preferences::default()
     };
     value.json()
+}
+
+async fn contact_service(tx: &mut RequestTransaction) -> Result<Option<Uuid>, ApiError> {
+    let chosen: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT contact_service_id FROM inbox_preferences WHERE owner_id=lumen_uid()",
+    )
+    .fetch_optional(tx.connection())
+    .await?;
+    Ok(chosen.flatten())
 }
 
 pub(crate) async fn calendar_read(
@@ -306,7 +321,16 @@ pub(crate) async fn save(
     .await?;
     let value = Preferences::parse(value)?;
     crate::telemetry::owned_request(async move{
-        let _slot=slot;let mut tx=begin(&db,&headers,&Method::PUT).await?;
+        let _slot=slot;
+        if let Some(service)=value.contact_service_id {
+            let mut tx=begin(&db,&headers,&Method::PUT).await?;
+            let user=tx.session.id;
+            let before=contact_service(&mut tx).await?;
+            tx.commit().await?;
+            // Only a connection she newly chose is asked what it offers, with no transaction open.
+            if before!=Some(service) {crate::inbox_recipients::searches(&db,user,service).await?;}
+        }
+        let mut tx=begin(&db,&headers,&Method::PUT).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("inbox-organize:{}",tx.session.id)).execute(tx.connection()).await?;
         let accounts=value.saved_searches.iter().map(|s|s.account_id).chain(value.default_account).collect::<BTreeSet<_>>();
         if !accounts.is_empty(){
@@ -315,8 +339,14 @@ pub(crate) async fn save(
         }
         let before:Option<i32>=sqlx::query_scalar("SELECT revision FROM inbox_preferences WHERE owner_id=lumen_uid()").fetch_optional(tx.connection()).await?;
         if i64::from(before.unwrap_or(0))!=value.revision{return Err(ApiError(StatusCode::CONFLICT,"Einstellungen inzwischen geändert. Bitte neu laden."));}
-        let mut payload=value.json()?;payload.as_object_mut().ok_or_else(invalid)?.remove("revision");
-        let revision:i32=sqlx::query_scalar("INSERT INTO inbox_preferences(owner_id,payload) VALUES(lumen_uid(),$1) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now() RETURNING revision").bind(SqlJson(&payload)).fetch_one(tx.connection()).await?;
-        crate::events::account(&mut tx,"inbox.settings",json!({})).await?;payload["revision"]=json!(revision);tx.commit().await?;Ok(payload)
+        let chosen=value.contact_service_id;
+        let before=contact_service(&mut tx).await?;
+        // What was noted about an ended sign-in goes with the choice it belonged to.
+        if before!=chosen {
+            for service in before.into_iter().chain(chosen) {crate::account_sign_in::clear(&mut tx,crate::mail_oauth::Store::Contacts,service).await?;}
+        }
+        let mut payload=value.json()?;let fields=payload.as_object_mut().ok_or_else(invalid)?;fields.remove("revision");fields.remove("contact_service_id");
+        let revision:i32=sqlx::query_scalar("INSERT INTO inbox_preferences(owner_id,payload,contact_service_id) VALUES(lumen_uid(),$1,$2) ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,contact_service_id=excluded.contact_service_id,revision=inbox_preferences.revision+1,updated=now() RETURNING revision").bind(SqlJson(&payload)).bind(chosen).fetch_one(tx.connection()).await?;
+        crate::events::account(&mut tx,"inbox.settings",json!({})).await?;payload["revision"]=json!(revision);payload["contact_service_id"]=json!(chosen);tx.commit().await?;Ok(payload)
     }).await.map(Json)
 }

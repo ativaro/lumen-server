@@ -4,7 +4,7 @@ use crate::{
     api::{ApiError, invalid},
     drive_edit,
     file_upload::{self, Owner},
-    photo_catalog::{self, ELIGIBLE, mimes},
+    photo_catalog::{self, ELIGIBLE, LISTED, mimes},
     task_read,
 };
 use axum::{
@@ -586,7 +586,7 @@ pub(crate) async fn import_start(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         // Python order: the tasks reader check, the manifest, then the Mobile job-kind refusal.
         task_read::check_reader_area(&mut tx, db.origin(), "tasks").await?;
         manifest(&mut tx, id).await?;
@@ -633,7 +633,7 @@ pub(crate) async fn import_source(
     tx: &mut RequestTransaction,
     id: Uuid,
 ) -> Result<Owner, ApiError> {
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let owner = manifest(tx, id).await?;
@@ -718,7 +718,7 @@ pub(crate) async fn compare(
     let mut tasks = previous;
     if tasks.is_empty() {
         let sql = format!(
-            "SELECT f.id FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_data_role(f.data_owner) IN ('manager','editor') AND {ELIGIBLE} AND coalesce(p.metadata->>'comparison_version','')!='1' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND starts_with(t.idempotency_key,'photo-compare-v1:')) AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' AND t.state IN ('queued','running','paused','pause_requested')) ORDER BY f.created DESC,f.id DESC LIMIT 10"
+            "SELECT f.id FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_data_role(f.data_owner) IN ('manager','editor') AND {LISTED} AND coalesce(p.metadata->>'comparison_version','')!='1' AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND starts_with(t.idempotency_key,'photo-compare-v1:')) AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' AND t.state IN ('queued','running','paused','pause_requested')) ORDER BY f.created DESC,f.id DESC LIMIT 10"
         );
         let chosen: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
             .bind(mimes())

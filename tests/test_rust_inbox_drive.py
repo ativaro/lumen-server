@@ -1,5 +1,7 @@
 """Inbox file selection retains canonical Drive visibility and device grants."""
 
+import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from database import connection
 
@@ -127,3 +129,25 @@ def test_native_drive_copy_rejects_changed_or_foreign_content(inbox_target, requ
     result = native.post(path, headers=auth(owner), json=body)
     assert result.status_code == 409, result.text
     assert owner.get("/api/inbox/drafts/" + draft["id"]).json()["attachments"] == []
+
+
+def test_a_waiting_attachment_holds_up_no_upload(inbox_target, request, monkeypatch, tmp_path):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    source = drive_file(owner, user, inbox_target[0])
+    drafts = [owner.post("/api/inbox/drafts", json={"id": str(uuid4()), "account_id": cfg["id"]}).json()
+              for _ in range(2)]
+    native = request.getfixturevalue("rust_server")
+    body = {"operation_id": str(uuid4()), "revision": 1, "file_revision": source["revision"]}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with connection() as db:
+            # Both places to copy are taken (`rust/src/access.rs`).
+            for key in (86249070, 86249071):
+                db.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+            waiting = [pool.submit(native.post, f"/api/inbox/drafts/{draft['id']}/drive-attachments/{source['id']}",
+                                   headers=auth(owner), json=body, timeout=30) for draft in drafts]
+            time.sleep(1)
+            began = time.monotonic()
+            uploaded = native.post("/api/files", headers=auth(owner), timeout=30,
+                                   files={"file": ("New.txt", b"new", "text/plain")})
+            assert uploaded.status_code == 200 and time.monotonic() - began < 3, uploaded.text
+        assert [call.result(30).status_code for call in waiting] == [200, 200]

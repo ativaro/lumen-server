@@ -414,8 +414,9 @@ async fn asked(
 ) -> Result<Value, ApiError> {
     match *remote {
         Remote::Unified(id) => {
+            let reader = crate::mail_folders::Principal::Actor(actor);
             let rows =
-                crate::code_workflow::calendar_rows(db, actor, &json!({"calendar_id":id})).await?;
+                crate::code_workflow::calendar_rows(db, reader, &json!({"calendar_id":id})).await?;
             let trigger = json!({"kind":"calendar","calendar_id":id,"timezone":"UTC","event":"upcoming","minutes":30});
             Ok(json!({"step":"sample","items":calendar_items(&rows,&trigger)}))
         }

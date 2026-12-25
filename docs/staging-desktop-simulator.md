@@ -1,71 +1,72 @@
 # Lumen Staging Simulator
 
-Dieses Werkzeug ist eine **lokale, bereits eingerichtete Entwicklungsfixture**,
-kein Bestandteil der normalen Lumen-Serverinstallation. Es benötigt die unten
-benannten passenden Desktopmodule und Testprofile. Historische native Notes-/
-Projektprüfungen dürfen nicht als Nachweis aktueller, inzwischen serverbasierter
-Desktop-Oberflächen ausgegeben werden. Für einen neuen Kandidaten müssen dessen
-Module und die tatsächlich benötigten Tests gezielt zugeordnet werden.
-Die dokumentierten erfolgreichen Stagingläufe gelten für den 11.10.2026.
+This tool is a **local, already set up development fixture**,
+not part of the normal Lumen Server installation. It needs the matching
+desktop modules and test profiles named below. Historical native Notes/
+project checks must not be passed off as proof of current desktop interfaces,
+which are now server-based. For a new candidate, its
+modules and the tests actually needed must be assigned deliberately.
+The documented successful staging runs apply to 11.10.2026.
 
 
-Lokales Steuerfenster mit zwei synthetischen Desktop-Profilen und einem eigenen
-Nicht-Admin-Konto auf `https://lumen-staging.example.com`. Der Simulator verwendet
-die vorhandenen nativen Abgleichmodule und echte HTTPS-Endpunkte. Staging ist
-fest vorgegeben; Produktion und nicht markierte Desktop-Profile werden abgewiesen.
+A local control window with two synthetic desktop profiles and its own
+non-admin account on the project's staging server (a fixed address in
+`scripts/staging_desktop_simulator.py`). The simulator uses
+the existing native synchronization modules and real HTTPS endpoints. Staging is
+fixed; production and unmarked desktop profiles are refused.
 
-## Benutzung
+## Usage
 
-Im Startmenü **Lumen Staging Simulator** öffnen. **Staging öffnen** führt zu den
-Geräten. Im Browser mit dem Testkonto anmelden; E-Mail und Testpasswort lassen
-sich im Fenster kopieren. Die Passwort-Zwischenablage wird nach 30 Sekunden
-geleert, sofern sie noch denselben Wert enthält. Bestehende Browser-Anmeldungen
-werden nicht automatisch umgestellt.
+Open **Lumen Staging Simulator** in the start menu. **Staging öffnen** (open staging) leads to the
+devices. Sign in with the test account in the browser; email and test password can be
+copied in the window. The password clipboard is emptied after 30 seconds
+if it still contains the same value. Existing browser sign-ins
+are not switched over automatically.
 
-- **Desktop A/B verbunden:** Projekt-, Notiz- und Drive-Abgleich alle zehn Sekunden, solange das Fenster
-  offen bleibt. Abwählen stoppt den Kontakt dieses Profils. Der Server zeigt
-  nach etwa 90 Sekunden „Nicht erreichbar“. Schließen stoppt beide Profile.
-- **Jetzt abgleichen:** nur die angekreuzten Profile abgleichen.
-- **Funktionen testen:** beide Profile verwenden, auch wenn sie zuvor offline
-  geschaltet waren. Sechs Prüfgruppen mit echten Serverdaten und einem Bericht.
-  Tresor und Backup werden über diesen Testknopf geprüft, nicht bei jedem periodischen Abgleich.
-- **Gerätestatus:** serverseitige Kennungen, letzten Kontakt und Backupzeit anzeigen.
+- **Desktop A/B verbunden** (connected): project, note and Drive synchronization every ten seconds while the window
+  stays open. Unticking stops the contact of this profile. After
+  about 90 seconds the server shows “Unavailable”. Closing stops both profiles.
+- **Jetzt abgleichen** (synchronize now): synchronize only the ticked profiles.
+- **Funktionen testen** (test functions): use both profiles, even if they were switched
+  offline before. Six check groups with real server data and a report.
+  Vault and backup are checked through this test button, not at every periodic synchronization.
+- **Gerätestatus** (device status): show server-side identifiers, last contact and backup time.
 
-Ein laufender Test verhindert das Schließen des Fensters, bis seine begrenzten
-Netzwerk-/Prozessaufrufe abgeschlossen sind. Fehler stoppen automatische Wiederholungen;
-mit „Jetzt abgleichen“ lässt sich nach Behebung fortsetzen. Berichte bleiben beim
-nächsten Hintergrundabgleich sichtbar.
+A running test prevents the window from being closed until its bounded
+network/process calls are finished. Errors stop automatic repetitions;
+after fixing them you can continue with “Jetzt abgleichen”. Reports remain visible at the
+next background synchronization.
 
-## Prüfungen
+## Checks
 
-| Prüfung | Beleg |
+| Check | Evidence |
 | --- | --- |
-| Kopplung | Kurzlebige Pairing-Anfrage, Vorschau mit Konto-/Origin-Prüfung, Freigabe, eigene Token A/B |
-| Projekte, Notizen, Drive | Native Daten von A über Staging nach B; Serveränderung zurück zum Desktop |
-| Offline-Konflikt | Lokale Bearbeitung ohne Netzwerk; parallele Serveränderung; beide Notizfassungen bleiben erhalten und erreichen B |
-| Vault | Echtes synthetisches KDBX, verschlüsselt übertragen, Download-Hash geprüft, auf B geöffnet; Wiederholung nutzt natives CAS-geschütztes Übernehmen |
-| Backup | Restic init/backup, `check --read-data`, Restore in temporären Ordner, exakter Inhaltsvergleich; echte Backup-Statusmeldungen |
-| Systemdiagnose | Auftrag → Übernahme → Ergebnis; ausdrücklich synthetische CPU/RAM/Platten-/Netzwerkwerte |
-| Rechte | Drive-Recht entziehen → 403 → ursprüngliche Rechte wiederherstellen |
-| Widerruf | Drittes separates Testgerät widerrufen → alter Token erhält 401 |
-| Neuer Lifecycle | Wenn ausgerollt: native Trennung, sichtbarer Orphan, Aufbewahrungsentscheidung; sonst `UNAVAILABLE`, kein Erfolg |
+| Pairing | Short-lived pairing request, preview with account/origin check, approval, own tokens A/B |
+| Projects, notes, Drive | Native data from A through staging to B; server change back to the desktop |
+| Offline conflict | Local editing without network; parallel server change; both note versions are kept and reach B |
+| Vault | Real synthetic KDBX, transferred encrypted, download hash checked, opened on B; repetition uses native CAS-protected adoption |
+| Backup | Restic init/backup, `check --read-data`, restore into a temporary folder, exact content comparison; real backup status messages |
+| System diagnosis | Task → takeover → result; explicitly synthetic CPU/RAM/disk/network values |
+| Rights | Withdraw Drive right → 403 → restore original rights |
+| Revocation | Revoke a third, separate test device → old token receives 401 |
+| New lifecycle | If rolled out: native disconnection, visible orphan, retention decision; otherwise `UNAVAILABLE`, no success |
 
-Der Simulator führt keine vom Server gelieferten Shellbefehle aus und startet
-keine Desktop-Anwendungen. KDE, GUI-Fernsteuerung, Wake-on-LAN, Updates, reale
-Hardware, KI-/Providerantworten und Passkeys werden nicht abgenommen. Das
-Steuerfenster ist keine vollständige Desktop-VM und kein dauerhaft im Cluster
-laufender Agent. Tresordaten und Backups sind echte verschlüsselte Testdaten;
-das feste Tresor-Testpasswort ist ausdrücklich nicht für persönliche Daten geeignet.
+The simulator executes no shell commands delivered by the server and starts
+no desktop applications. KDE, GUI remote control, Wake-on-LAN, updates, real
+hardware, AI/provider answers and passkeys are not accepted. The
+control window is not a complete desktop VM and not an agent running permanently in the cluster.
+Vault data and backups are real encrypted test data;
+the fixed vault test password is explicitly not suitable for personal data.
 
-## CLI und Einrichtung
+## CLI and setup
 
-Voraussetzungen dieser Entwicklungsinstallation: `/usr/bin/python` mit PySide6,
-ein benachbartes Desktop-Repository (früherer Prototyp, Ordner `files`; nicht Teil dieses Repositorys), `.runtime/restic` und der
-installierte Labor-Broker `~/.local/share/lumen/vault-lab/bin/lumen-vault-lab-broker`.
-TLS-Zertifikate werden normal geprüft. Der Staging-Hostname muss vom Host aus
-auflösbar und erreichbar sein. Es werden keine Abhängigkeiten nachinstalliert.
+Prerequisites of this development installation: `/usr/bin/python` with PySide6,
+a neighboring desktop repository (earlier prototype, folder `files`; not part of this repository), `.runtime/restic` and the
+installed lab broker `~/.local/share/lumen/vault-lab/bin/lumen-vault-lab-broker`.
+TLS certificates are checked normally. The staging host name must be
+resolvable and reachable from the host. No dependencies are installed afterwards.
 
-Aus dem `lumen-server`-Repository:
+From the `lumen-server` repository:
 
 ```sh
 python scripts/staging_desktop_simulator.py gui
@@ -74,81 +75,81 @@ python scripts/staging_desktop_simulator.py tick --profiles A
 python scripts/staging_desktop_simulator.py test
 ```
 
-Nur für eine neue Simulatorinstallation, mit einer privaten JSON-Datei mit den
-Feldern `email` und `password` des Staging-Administrators:
+Only for a new simulator installation, with a private JSON file containing the
+fields `email` and `password` of the staging administrator:
 
 ```sh
-python scripts/staging_desktop_simulator.py setup --admin-file /privater/pfad/staging-admin.json
+python scripts/staging_desktop_simulator.py setup --admin-file /private/path/staging-admin.json
 ```
 
-Dabei wird über eine Einladung ein eigenes Konto erstellt. Der Admin-Zugang
-wird weder in das Simulatorprofil kopiert noch für Tests verwendet. Wiederholtes
-Setup verwendet vorhandene Profile. Ein vorübergehend verlorener Antwortweg bei
-der Registrierung kann mit demselben Zustand erneut versucht werden.
+In doing so, its own account is created via an invitation. The admin access
+is neither copied into the simulator profile nor used for tests. Repeated
+setup uses existing profiles. A temporarily lost response path during
+registration can be tried again with the same state.
 
-Test-Exitcodes: `0` vollständig bestanden, `1` Fehler, `2` keine Fehler in den
-verfügbaren Prüfungen, aber Funktionen fehlen auf dem Zielserver.
+Test exit codes: `0` fully passed, `1` errors, `2` no errors in the
+available checks, but functions are missing on the target server.
 
-## Daten und Grenzen
+## Data and limits
 
-Zustand liegt unter `~/.local/state/lumen-staging-simulator` (0700), Zugang und
-Token in privaten JSON-Dateien (0600). A/B haben jeweils eigenes HOME, XDG,
-SQLite, Notizen-, Drive-, Vault- und Backup-Verzeichnis. Kindprozesse erhalten
-keine persönlichen Umgebungsvariablen, D-Bus-Verbindung, Modellschlüssel oder
-persönliche Sync-Konfiguration. Das ist eine Testprofil-Isolation, keine
-Sandbox für beliebigen fremden Code.
+State is under `~/.local/state/lumen-staging-simulator` (0700), access and
+tokens in private JSON files (0600). A/B each have their own HOME, XDG,
+SQLite, notes, Drive, Vault and backup directory. Child processes receive
+no personal environment variables, D-Bus connection, model keys or
+personal sync configuration. This is test profile isolation, not a
+sandbox for arbitrary foreign code.
 
-`last-report.json` enthält Prüfergebnisse und Hashes der wichtigsten verwendeten
-nativen Module. Der Simulator verwendet den aktuellen Quellstand; diese Hashes
-machen die getestete Clientfassung nachvollziehbar. Keine Server-Images werden
-durch das Programm gebaut oder ausgerollt.
+`last-report.json` contains check results and hashes of the most important native
+modules used. The simulator uses the current source state; these hashes
+make the tested client version traceable. No server images are
+built or rolled out by the program.
 
-Testdaten bleiben absichtlich erhalten, damit sie im Server geprüft werden können.
-Jeder Testlauf legt ein kleines Projekt, Notizen/Konfliktkopien, eine Vault-Version,
-einen Backup-Snapshot und ein widerrufenes Lifecycle-Testgerät an. Es gibt keine
-automatische Löschung. Das Testkonto kann bei abgeschlossenen Tests über die
-Serververwaltung deaktiviert werden; das löscht keine Daten oder Backups.
+Test data is kept on purpose so that it can be checked in the server.
+Every test run creates a small project, notes/conflict copies, a Vault version,
+a backup snapshot and a revoked lifecycle test device. There is no
+automatic deletion. The test account can be deactivated through the
+server administration when tests are completed; that deletes no data or backups.
 
-## Verifikation vom 11.10.2026
+## Verification of 11.10.2026
 
-Alle acht Prüfgruppen bestanden gegen das reale Staging mit Seaweed-Speicher, auch
-bei wiederholten Läufen. Browser zeigt A/B, den synthetischen Systemstatus,
-Backup und den Offlinezustand. Qt-Steuerfenster startet den echten Testprozess
-und kennzeichnet fehlende Funktionen sichtbar. Boundary- und UI-Tests prüfen
-Produktionssperre, Profile, Rechte auf lokalen Dateien, Umgebungsisolation,
-Registrierungswiederholung und Fehler-/Teilabschlusszustände.
+All eight check groups passed against the real staging with Seaweed storage, also
+on repeated runs. The browser shows A/B, the synthetic system status,
+backup and the offline state. The Qt control window starts the real test process
+and visibly marks missing functions. Boundary and UI tests check
+the production lock, profiles, rights on local files, environment isolation,
+registration repetition and error/partial completion states.
 
-Der Trennungs-/Orphan-/Aufbewahrungsablauf und die Freigabe ganzer Datenbereiche
-sind in der laufenden Staging-Version enthalten. Letzter vollständiger Lauf am
-11.10.2026 um 18:42:50 UTC: achtmal `PASS`, keine fehlende Funktion.
-Zusätzlich wurde ein isolierter Desktop über zwei echte HTTPS-Origins
-(lokaler Testnutzer → Staging → zurück) geprüft: Widerruf, neue Scopes,
-behaltene lokale Dateien und neue Schlüssel beim Rückweg. Dieser Betreibercheck
-liegt unter `.runtime/device-data-access/cross-origin-check.py`; der normale
-Simulator bleibt technisch auf Staging begrenzt.
+The disconnection/orphan/retention flow and the approval of whole data areas
+are included in the running staging version. Last complete run on
+11.10.2026 at 18:42:50 UTC: `PASS` eight times, no missing function.
+In addition, an isolated desktop was checked over two real HTTPS origins
+(local test user → staging → back): revocation, new scopes,
+retained local files and new keys on the way back. This operator check
+is under `.runtime/device-data-access/cross-origin-check.py`; the normal
+simulator stays technically limited to staging.
 
-## Selbstständige Bedienprüfungen
+## Independent operating checks
 
-Zusätzlich zur CLI kann `QTest` das echte Steuerfenster bedienen, auch ohne
-Bildschirmfreigabe und ohne den persönlichen Desktop zu steuern:
+In addition to the CLI, `QTest` can operate the real control window, even without
+screen sharing and without controlling the personal desktop:
 
 ```sh
 python scripts/check_staging_desktop_ui.py --offline
 python scripts/check_staging_desktop_ui.py
 ```
 
-Der lokale Lauf nutzt ein temporäres synthetisches Konto ohne Netzwerkzugriffe
-und prüft beide Geräteschalter, den Offline-Knopfweg und die sichtbare Meldung für
-fehlende Funktionen. Der Staging-Lauf klickt zusätzlich Gerätestatus, Abgleich
-und Funktionstests; deren echte Worker und Exitcodes müssen erfolgreich sein.
-Er legt dieselben Testdaten wie der vorhandene Funktionstest an. Kein Produktionszugriff.
+The local run uses a temporary synthetic account without network access
+and checks both device switches, the offline button path and the visible message for
+missing functions. The staging run additionally clicks device status, synchronization
+and function tests; their real workers and exit codes must be successful.
+It creates the same test data as the existing function test. No production access.
 
-Ergebnis und Screenshot: `~/.local/state/lumen-staging-simulator/ui-reports/`.
-Exit 0 = bestanden, 1 = fehlgeschlagen, 2 = durch nicht erreichbares Staging
-blockiert. Ein HTTP-Fehler wird nicht als Erfolg gewertet. Jeder Worker erhält
-maximal 15 Minuten; nach einem Timeout vor Wiederholung etwaige Kindprozesse prüfen.
-Keine Garantie für vollständige KDE-/Hardware-/Modellbedienung.
+Result and screenshot: `~/.local/state/lumen-staging-simulator/ui-reports/`.
+Exit 0 = passed, 1 = failed, 2 = blocked by unreachable staging.
+An HTTP error is not counted as success. Each worker gets
+at most 15 minutes; after a timeout, check any child processes before repeating.
+No guarantee for complete KDE/hardware/model operation.
 
-Mobile Gegenstelle: `lumen-mobile/scripts/test-ui` und
-`lumen-mobile/tasks/autonomous-simulator-tests.md`. Diese verwendet Apples
-XCTest auf dem Mac und liefert UI-Screenshots samt strukturiertem Ergebnis zurück.
+Mobile counterpart: `lumen-mobile/scripts/test-ui` and
+`lumen-mobile/tasks/autonomous-simulator-tests.md`. It uses Apple's
+XCTest on the Mac and returns UI screenshots together with a structured result.

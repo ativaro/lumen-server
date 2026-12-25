@@ -33,13 +33,18 @@ pub(super) fn optional_uuid(value: &Value, name: &str) -> Result<Option<Uuid>, A
     string(value, name)?.parse().map(Some).map_err(|_| CHANGED)
 }
 
-/// A phone or a chat window with the right "chat" but not "drive": it may add the attachment of a message, a new file
-/// in the person's own Drive, and nothing else. `check` holds that limit for every part of a transfer.
+/// A phone with the right "chat" but not "drive", or a chat window of a desktop, whatever its device holds: it may add
+/// the attachment of a message, a new file in the person's own Drive, and nothing else. `check` holds that limit for
+/// every part of a transfer.
 pub(crate) fn attaching(session: &Session) -> bool {
     let has = |right: &str| session.capabilities.iter().any(|value| value == right);
-    matches!(session.device, Device::Mobile(_) | Device::Desktop { .. })
-        && !has("drive")
-        && has("chat")
+    has("chat")
+        && match &session.device {
+            Device::Mobile(_) => !has("drive"),
+            // The only transfer this window can carry out: the others belong to the Drive and Code apps.
+            Device::Desktop { app, .. } => app == "chat",
+            _ => false,
+        }
 }
 
 async fn mobile_authority(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {

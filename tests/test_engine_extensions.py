@@ -1,6 +1,7 @@
 """Inventory uses existing account configuration and never grants a service or sends a prompt."""
 import json
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from gateway_app import app
@@ -25,6 +26,10 @@ def test_native_inventory_keeps_secrets_private_and_does_not_claim_zero_plugins(
     assert result['plugins'] is None
     assert result['issues'] == ['OpenCode konnte nicht ausgelesen werden. Die Plugin-Liste ist derzeit unbekannt.']
     assert not any(secret in response.text for secret in ('synthetic-url-secret', 'synthetic-mcp-header-secret', 'missing-opencode'))
+    # Without the switch a connection serves the apps; Lumen's runs do not get its tools.
+    save(owner, dict(body, id=str(uuid4()), title='Apps only', allow_tools=False))
+    rows = {row['name']: row['status'] for row in owner.get('/api/engine/extensions').json()['mcp']}
+    assert (rows[stored['title']], rows['Apps only']) == ('configured', 'not_granted')
     stranger, _ = account(); assert len(stranger.get('/api/engine/extensions').json()['mcp']) == 1
 
 

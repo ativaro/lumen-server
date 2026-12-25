@@ -94,7 +94,7 @@ fn midnight(day: Date, zone: &TimeZone) -> Result<Timestamp, ApiError> {
 }
 
 /// `since` as asked (at most 31 days back, not in the future), otherwise 24 hours ago. The zone as
-/// asked, otherwise the person's one of Lumen Notification.
+/// asked, otherwise the person's one for notifications.
 async fn window(call: &mut ToolCall, input: &Input) -> Result<Window, ApiError> {
     let now = Timestamp::now();
     let timezone = match &input.timezone {
@@ -150,14 +150,15 @@ fn page(rows: Vec<Value>, extra: Value) -> Value {
     value
 }
 
-/// New mails since the moment, in mail accounts that are still connected. `needs_reaction` is the stored verdict of the existing mail check
-/// (Inbox → Einrichten → Hinweise), `null` where it did not check the mail.
+/// New mails since the moment, in mail accounts that are still connected; of a mailbox a connection carries only what
+/// the sync told as arrived, its other rows are mails someone looked at. `needs_reaction` is the stored verdict of the
+/// existing mail check (Inbox → Einrichten → Hinweise), `null` where it did not check the mail.
 async fn mail(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     crate::inbox_metadata::lock(&mut call.request).await?;
     let since = w.since.to_string();
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked)")
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received')))")
         .bind(&since).fetch_one(call.request.connection()).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked) ORDER BY m.created DESC,m.id LIMIT $2")
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('id',m.id,'sender',m.metadata->'sender','subject',m.metadata->'subject','sent',m.metadata->'sent','received',m.created,'folder',m.folder,'check',(SELECT t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id AND t.state='completed' WHERE a.message_id=m.id AND a.automatic AND a.purpose='summary' ORDER BY a.created DESC LIMIT 1)) FROM inbox_message_states m WHERE m.owner_id=lumen_uid() AND m.created>$1::text::timestamptz AND EXISTS(SELECT 1 FROM mail_accounts a WHERE a.id=m.account_id AND NOT a.revoked AND (a.service_id IS NULL OR EXISTS(SELECT 1 FROM events e WHERE e.subject=m.id::text AND e.kind='mail.received'))) ORDER BY m.created DESC,m.id LIMIT $2")
         .bind(&since).bind(MAILS).fetch_all(call.request.connection()).await?;
     let mut flagged = Vec::new();
     let mut other = Vec::new();
@@ -370,12 +371,12 @@ async fn has_systems(call: &mut ToolCall) -> Result<bool, ApiError> {
 async fn infrastructure(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
     let since = w.since.to_string();
     let today = w.today.to_string();
-    let findings = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('title',f.title,'text',f.body,'grade',CASE f.severity WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=f.system_id),'created',f.created,'due',f.due,'new',f.created>$1::text::timestamptz) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.kind='finding' AND f.severity IN ('notice','important') AND f.created>=", crate::infrastructure::baseline!(), " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.task_id=f.task_id AND i.kind='check' AND t.state<>'completed') ORDER BY f.severity='important' DESC,f.created DESC,f.id LIMIT 200"))
+    let findings = values(sqlx::query_scalar(concat!("SELECT jsonb_build_object('title',f.title,'text',f.body,'grade',CASE f.severity WHEN 'important' THEN 'Wichtig' ELSE 'Hinweis' END,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=f.system_id),'created',f.created,'due',f.due,'new',f.created>$1::text::timestamptz) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.kind='finding' AND f.severity IN ('notice','important') AND ", crate::infrastructure::holding!(), " ORDER BY f.severity='important' DESC,f.created DESC,f.id LIMIT 200"))
         .bind(&since).fetch_all(call.request.connection()).await?);
     // Who started a run, by its key: a Messwert beyond its Schwelle, an event of a system, the
-    // closing of a Störfall (its report), a schedule or the window of a Dauerfreigabe, or the
+    // closing of a Störfall (its report), the window of a Dauerfreigabe (`schedule`), or the
     // person. A run over several systems names them (`systems`).
-    let runs = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',i.kind,'system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=i.system_id),'systems',(SELECT jsonb_agg(s.name ORDER BY s.created,s.id) FROM infrastructure_systems s WHERE s.id=ANY(i.systems)),'title',t.title,'state',t.state,'error',nullif(t.error,''),'result',left(t.result,400),'started_by',CASE WHEN t.idempotency_key LIKE 'infrastructure-metric:%' THEN 'threshold' WHEN t.idempotency_key LIKE 'infrastructure-event:%' THEN 'event' WHEN t.idempotency_key LIKE 'infrastructure-incident-report:%' THEN 'report' WHEN t.idempotency_key LIKE 'infrastructure-schedule:%' THEN 'schedule' ELSE 'person' END,'at',t.updated) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND t.state IN ('completed','failed','cancelled','interrupted') AND t.updated>$1::text::timestamptz ORDER BY t.updated DESC,t.id LIMIT 200")
+    let runs = values(sqlx::query_scalar("SELECT jsonb_build_object('system',(SELECT s.name FROM infrastructure_systems s WHERE s.id=i.system_id),'systems',(SELECT jsonb_agg(s.name ORDER BY s.created,s.id) FROM infrastructure_systems s WHERE s.id=ANY(i.systems)),'title',t.title,'state',t.state,'error',nullif(t.error,''),'result',left(t.result,400),'started_by',CASE WHEN t.idempotency_key LIKE 'infrastructure-metric:%' THEN 'threshold' WHEN t.idempotency_key LIKE 'infrastructure-event:%' THEN 'event' WHEN t.idempotency_key LIKE 'infrastructure-incident-report:%' THEN 'report' WHEN t.idempotency_key LIKE 'infrastructure-schedule:%' THEN 'schedule' ELSE 'person' END,'at',t.updated) FROM infrastructure_tasks i JOIN tasks t ON t.id=i.task_id WHERE i.user_id=lumen_uid() AND t.state IN ('completed','failed','cancelled','interrupted') AND t.updated>$1::text::timestamptz ORDER BY t.updated DESC,t.id LIMIT 200")
         .bind(&since).fetch_all(call.request.connection()).await?);
     // A Störfall that is open, with the latest entry of its Zeitleiste, or was closed since the
     // moment, with the Abschlussbericht Lumen laid down in Notes (or the state of its run).
@@ -461,9 +462,10 @@ async fn done(call: &mut ToolCall, w: &Window) -> Result<Value, ApiError> {
 }
 
 /// What waits for the person now, whenever it came: open questions and decisions in Lumen
-/// Notification (a step with yes, a plan), oldest first.
+/// Notification (a step with yes, a plan), oldest first. The notice of a run that no longer waits itself stands for its
+/// steps, which are listed themselves.
 async fn decisions(call: &mut ToolCall) -> Result<Value, ApiError> {
-    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT resolved AND NOT archived AND visible_after<=now() ORDER BY created,id LIMIT 200")
+    let rows = values(sqlx::query_scalar("SELECT jsonb_build_object('kind',kind,'title',title,'body',left(body,500),'at',created) FROM notifications WHERE user_id=lumen_uid() AND kind IN ('decision','question') AND NOT (coalesce(source_key,'') LIKE 'task-approval:%' AND EXISTS(SELECT 1 FROM tasks t WHERE t.id=notifications.task_id AND t.state<>'waiting_approval')) AND NOT resolved AND NOT archived AND visible_after<=now() ORDER BY created,id LIMIT 200")
         .fetch_all(call.request.connection()).await?);
     Ok(page(rows, json!({})))
 }

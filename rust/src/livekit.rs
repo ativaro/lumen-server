@@ -1,9 +1,14 @@
 //! The LiveKit server this installation runs itself: sound, picture and screen of a meeting go through it. Lumen
 //! knows its two addresses and one key pair, writes the access tokens it accepts, calls its room service and checks
 //! the proof on what it reports back. These are LiveKit's own formats (JWT with HS256, Twirp with JSON); nothing of
-//! its cloud or its agents is used. Without all four settings there are no meetings:
-//! `LUMEN_LIVEKIT_URL` (what browsers connect to, `wss://…`), `LUMEN_LIVEKIT_API` (how this server reaches it,
-//! `http://…:7880`), `LUMEN_LIVEKIT_KEY` and `LUMEN_LIVEKIT_SECRET` (at least 32 characters, as LiveKit wants).
+//! its cloud or its agents is used.
+//!
+//! The operator's own server is named by all four of `LUMEN_LIVEKIT_URL` (what browsers connect to, `wss://…`),
+//! `LUMEN_LIVEKIT_API` (how this server reaches it, `http://…:7880`), `LUMEN_LIVEKIT_KEY` and
+//! `LUMEN_LIVEKIT_SECRET` (at least 32 characters, as LiveKit wants). With none of them the installation's own
+//! service counts (`lumen-meet` in deploy/container/compose.yaml): Lumen makes its secret once
+//! (`LUMEN_MEET_KEY_FILE`), browsers reach it under Lumen's own address, and there are meetings once the update
+//! service has started it and noted its two ports (`LUMEN_MEET_NOTE`, updater/src/meetings.rs).
 
 use base64::{
     Engine,
@@ -12,7 +17,7 @@ use base64::{
 use ring::hmac;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::{io::Write, os::unix::fs::DirBuilderExt, path::Path, time::Duration};
 use uuid::Uuid;
 
 /// A token only opens the door: LiveKit checks it when someone connects and renews it itself while they are in.
@@ -24,6 +29,8 @@ pub(crate) struct LiveKit {
     api: String,
     key: String,
     secret: String,
+    /// The ports for sound and picture of the installation's own service; unknown of the operator's.
+    pub(crate) ports: Option<[u16; 2]>,
 }
 
 /// Why a room call did not happen.
@@ -36,21 +43,100 @@ pub(crate) enum Missed {
 }
 
 pub(crate) fn load() -> Option<LiveKit> {
-    let setting = |name: &str, starts: &[&str]| {
-        let value = std::env::var(name).ok()?;
-        starts
-            .iter()
-            .any(|start| value.len() > start.len() && value.starts_with(start))
-            .then_some(value)
+    let own = ["URL", "API", "KEY", "SECRET"].map(|name| {
+        std::env::var(format!("LUMEN_LIVEKIT_{name}"))
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    if own.iter().all(Option::is_none) {
+        return bundled(
+            Path::new(&std::env::var_os("LUMEN_MEET_KEY_FILE")?),
+            Path::new(&std::env::var_os("LUMEN_MEET_NOTE")?),
+            &std::env::var("LUMEN_ORIGIN").ok()?,
+        );
+    }
+    let [url, api, key, secret] = own;
+    let starts = |value: Option<String>, starts: [&str; 2]| {
+        value.filter(|value| {
+            starts
+                .iter()
+                .any(|start| value.len() > start.len() && value.starts_with(start))
+        })
     };
     Some(LiveKit {
-        url: setting("LUMEN_LIVEKIT_URL", &["wss://", "ws://"])?,
-        api: setting("LUMEN_LIVEKIT_API", &["https://", "http://"])?
+        url: starts(url, ["wss://", "ws://"])?,
+        api: starts(api, ["https://", "http://"])?
             .trim_end_matches('/')
             .to_owned(),
-        key: setting("LUMEN_LIVEKIT_KEY", &[""])?,
-        secret: setting("LUMEN_LIVEKIT_SECRET", &[""]).filter(|secret| secret.len() >= 32)?,
+        key: key?,
+        secret: secret.filter(|secret| secret.len() >= 32)?,
+        ports: None,
     })
+}
+
+/// The installation's own service: the key file is `name: secret`, as LiveKit reads it.
+fn bundled(key: &Path, note: &Path, origin: &str) -> Option<LiveKit> {
+    let note: Value = serde_json::from_slice(&std::fs::read(note).ok()?).ok()?;
+    let port = |name: &str| {
+        note[name]
+            .as_u64()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port > 0)
+    };
+    let ports = [port("tcp")?, port("udp")?];
+    let text = std::fs::read_to_string(key).ok()?;
+    let (name, secret) = text.trim_end().split_once(": ")?;
+    let origin = origin.trim_end_matches('/');
+    Some(LiveKit {
+        url: origin
+            .strip_prefix("https://")
+            .map(|host| format!("wss://{host}"))
+            .or_else(|| {
+                origin
+                    .strip_prefix("http://")
+                    .map(|host| format!("ws://{host}"))
+            })?,
+        api: "http://lumen-meet:7880".to_owned(),
+        key: name.to_owned(),
+        secret: (secret.len() >= 32).then(|| secret.to_owned())?,
+        ports: Some(ports),
+    })
+}
+
+/// Makes the secret of the installation's own service once, before the first request; the service reads the
+/// same file. It stays with the data: guest links are signed with it. Without it there are only no meetings.
+pub fn prepare_at_start() {
+    let Some(path) = std::env::var_os("LUMEN_MEET_KEY_FILE") else {
+        return;
+    };
+    if let Err(error) = make_key(Path::new(&path)) {
+        eprintln!(
+            "lumen-backend warning: the key of the meeting service could not be made: {error}"
+        );
+    }
+}
+
+fn make_key(path: &Path) -> std::io::Result<()> {
+    if path.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    let mut bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+        .map_err(|_| std::io::ErrorKind::Other)?;
+    let secret: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    // Only its owner may read it (LiveKit insists), and it appears whole or not at all.
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    writeln!(file, "lumen: {secret}")?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(path) {
+        Err(error) if error.error.kind() != std::io::ErrorKind::AlreadyExists => Err(error.error),
+        _ => Ok(()),
+    }
 }
 
 /// The room of a meeting; a room is never used by a second one.
@@ -227,7 +313,38 @@ mod tests {
             api: "http://localhost".into(),
             key: "key".into(),
             secret: "a-secret-of-at-least-thirty-two-characters".into(),
+            ports: None,
         }
+    }
+
+    #[test]
+    fn the_bundled_service_needs_no_setting_only_its_key_and_the_note_of_its_ports() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let key = folder.path().join("meetings/key");
+        let note = folder.path().join("meetings.json");
+        let load = || bundled(&key, &note, "https://lumen.example:8443");
+        make_key(&key).unwrap();
+        let first = std::fs::read_to_string(&key).unwrap();
+        // The service refuses a key file that others may read, and it stays what it was.
+        assert_eq!(key.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        make_key(&key).unwrap();
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), first);
+        // Nothing runs before the update service has noted it.
+        assert!(load().is_none());
+        std::fs::write(&note, r#"{"tcp":7891,"udp":7892,"address":"192.0.2.7"}"#).unwrap();
+        let live = load().unwrap();
+        assert_eq!(live.url, "wss://lumen.example:8443");
+        assert_eq!(live.api, "http://lumen-meet:7880");
+        assert_eq!(live.ports, Some([7891, 7892]));
+        assert_eq!(format!("{}: {}\n", live.key, live.secret), first);
+        assert!(live.secret.len() >= 32);
+        assert_eq!(
+            bundled(&key, &note, "http://localhost:18080").unwrap().url,
+            "ws://localhost:18080"
+        );
+        std::fs::write(&note, r#"{"tcp":0,"udp":70000}"#).unwrap();
+        assert!(load().is_none());
     }
 
     #[test]

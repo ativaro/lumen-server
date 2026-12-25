@@ -30,7 +30,8 @@ async (page, screenshot) => {
     ...(state === "draft" ? {} : {approval_id: id("9", n)}), ...(state === "approved" ? {approved: earlier} : {}), ...extra});
   const intro = {title: "Kennenlernen", hash: "c".repeat(64), purpose: "Erkennt Produkt und Version des Systems. Alle Befehle lesen nur.",
     commands: [{kind: "reads", command: "uname -a"}, {kind: "reads", command: "cat /etc/os-release"}, {kind: "reads", command: "show version"}]};
-  const learned = n => guide(n, "Kennenlernen", "approved", intro.purpose, intro.commands.map(line => [line.kind, line.command]), {sources: ["Feste erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben."]});
+  // One task is one note, with a section per system.
+  const learned = n => guide(n, "Kennenlernen", "approved", intro.purpose, intro.commands.map(line => [line.kind, line.command]), {id: id("8", 11), sources: ["Feste erste Aufgabe von Lumen, mit dem Hinzufügen des Systems freigegeben."]});
   const key = n => "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticPublicKeyOnly" + n + " lumen-infra-" + String(n).padStart(24, "0");
   // An SSH system: the key's name, the pinned fingerprint and the notes of its collection.
   const reached = (n, name, kind, location, user, notes) => ({...system(n, name, kind, location, null, null), connection_id: null, connection: undefined, via: "ssh",
@@ -49,8 +50,8 @@ async (page, screenshot) => {
       guide(17, "Dienste neu starten", "approved", "Startet einen Dienst neu.", [["changes", "systemctl restart <dienst>"]]),]),
     reached(2, "virt-aussen", "virtualization", "Außenstelle", "lumen-lesen", [learned(21)]),
     system(3, "schnell-01", "storage", "Hauptsitz", 12, 9), called(4, "daten-02", "storage", "Hauptsitz", [
-      guide(41, "Kennenlernen", "approved", "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", [["reads", "GET /api/v1/system/status"]]),
-      guide(42, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", [["reads", "GET /api/v1/volumes/<name>"], ["reads", "HEAD /api/v1/events"], ["changes", "POST /api/v1/update/install"]])]),
+      guide(41, "Kennenlernen", "approved", "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", [["reads", "GET /api/v1/system/status"]], {id: id("8", 11)}),
+      guide(42, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", [["reads", "GET /api/v1/volumes/<name>"], ["reads", "HEAD /api/v1/events"], ["changes", "POST /api/v1/update/install"]], {id: id("8", 12)})]),
     reached(5, "sicherung-03", "storage", "Außenstelle", "sicherung-lesen", [learned(51)]),
     system(6, "fw-01", "firewall", "Hauptsitz", 7, 11), reached(7, "sw-kern-01", "switch", "Hauptsitz", "netz-lesen", [learned(71)]), system(8, "messwerte", "server", "Hauptsitz", 15, 0),
     system(9, "cloud-konto", "cloud", "", null, null)];
@@ -97,16 +98,14 @@ async (page, screenshot) => {
   const proposals = [proposed(1, "nginx", "pending"), proposed(2, "archiv-02", "pending"),
     proposed(3, "druck-01", "completed", {detail: "beendet mit 0", decided_name: "Infra QA", decided: earlier, finished: earlier, result: {ended: 0, output: "<b>neu gestartet</b>", truncated: false, logged: true}}),
     proposed(4, "kamera-01", "declined", {detail: "Abgelehnt.", decided_name: "Infra QA", decided: earlier})];
-  const state = {access: "read_only", systems, findings, plans, log, proposals, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: [], stopped: false,
-    templates: [{id: "morning", name: "Morgenrunde", goal: "Zeigt Platte, Speicher, Last, Laufzeit und ausgefallene Dienste.", changes: false, every: "daily"},
-      {id: "updates", name: "Offene Updates", goal: "Zeigt anstehende Pakete, Sicherheitsupdates und ob ein Neustart nötig ist.", changes: false, every: "weekly"},
-      {id: "patch", name: "Patchen", goal: "Spielt die anstehenden Updates ein.", changes: true, every: "monthly"},
-      {id: "ports", name: "Offene Ports", goal: "Zeigt, welche Ports von außen erreichbar sind und welcher Dienst dahinter lauscht.", changes: false, every: ""}], intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
+  const state = {access: "read_only", systems, findings, plans, log, proposals, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: [], stopped: false,
+    intro, can_add_ssh: true, admin: false, ranges: [], objects: [], connections: [{id: id("2", 20), title: "Hypervisor Lager", origin: "https://lager.intern.example", usable: true}],
     services: [{id: id("6", 40), title: "Lesekonto Firewall", origin: "https://fw-02.intern.example", usable: true,
       intro: {title: "Kennenlernen", hash: "d".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /api/v1/system/status"}]}},
       {id: id("6", 41), title: "Konto WLAN", origin: "https://wlan.intern.example", usable: false, intro: null}],
-    last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier}};
-  const calls = [], tasks = new Map(); let entered = 0;
+    checked: earlier, last_run: {task_id: id("7", 0), state: "completed", started: earlier}};
+  // `holds`: the state the runs asked about stay in, „waiting_approval“ or „running“.
+  const calls = [], tasks = new Map(); let entered = 0, holds = false;
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname.slice(4), method = request.method();
@@ -151,13 +150,15 @@ async (page, screenshot) => {
     }
     if (path === "/services" && method === "POST") {
       // How the token is sent is part of the access: a bearer token, a header of its own or an ID with a secret.
-      const extra = {bearer: "", api_key: ",header", token_pair: ",prefix,token_id"}[input.auth];
-      assert(extra !== undefined && Object.keys(input).sort().join() === ["always_on", "auth", ...extra.split(",").filter(Boolean), "id", "operations", "origin", "title", "token_secret"].sort().join()
+      const extra = {bearer: "", api_key: ",header,lead", token_pair: ",prefix,token_id"}[input.auth];
+      // A correction of the access this dialog made names it again, with the revision it saw.
+      assert(extra !== undefined && Object.keys(input).sort().join() === ["always_on", "auth", ...extra.split(",").filter(Boolean), ...(input.revision ? ["revision"] : []), "id", "operations", "origin", "title", "token_secret"].sort().join()
         && input.always_on === true && input.operations.length === 1 && input.operations[0].method === "GET" && input.operations[0].path.startsWith("/"),
         "A token becomes a service access that tasks may use, with how it is sent and the one reading call the dialog showed: " + JSON.stringify(Object.keys(input)));
+      if (input.revision) return send({id: input.id, revision: input.revision + 1});
       state.services.push({id: input.id, title: input.title, origin: input.origin, usable: true,
         intro: {title: "Kennenlernen", hash: "e".repeat(64), purpose: "Liest das System mit den lesenden Aufrufen, die im Dienstzugang festgelegt sind.", commands: [{kind: "reads", command: "GET /"}]}});
-      return send({id: input.id});
+      return send({id: input.id, revision: 1});
     }
     // One yes for a run: every open plan of the series is taken, the later ones wait for their turn.
     const whole = /^\/infrastructure\/proposals\/([^/]+)\/approve-series$/.exec(path);
@@ -233,7 +234,7 @@ async (page, screenshot) => {
         "A system over a web interface is a service access with name, kind and location, and the first guide if one was shown");
       state.services.splice(state.services.indexOf(free), 1);
       const n = free.id === id("6", 40) ? 40 : 45 + entered++;
-      systems.push({...called(n, input.name, input.kind, input.location, free.intro ? [guide(n * 10 + 1, "Kennenlernen", "approved", free.intro.purpose, free.intro.commands.map(line => [line.kind, line.command]))] : [], free.usable),
+      systems.push({...called(n, input.name, input.kind, input.location, free.intro ? [guide(n * 10 + 1, "Kennenlernen", "approved", free.intro.purpose, free.intro.commands.map(line => [line.kind, line.command]), {id: id("8", 11)})] : [], free.usable),
         id: id("1", n), source: input.source === true, pin: input.pin ?? null, service_id: free.id, service: {id: free.id, title: free.title, origin: free.origin, usable: free.usable}});
       return send({id: id("1", n)});
     }
@@ -257,25 +258,18 @@ async (page, screenshot) => {
       for (const owner of systems) for (const note of owner.notes) if (note.approval_id === withdrawn[1]) { note.state = "draft"; delete note.approval_id; owner.approved -= 1; }
       return send({ok: true});
     }
-    // A schedule: one per task; the clock would start its runs, here the latest run is a finished one.
-    if (path === "/infrastructure/schedules" && method === "POST") {
-      assert(JSON.stringify(Object.keys(input).sort()) === '["every","guide","systems","timezone"]' && input.timezone.length > 2, "A schedule names the task, its systems, the rhythm and the timezone");
-      const old = state.schedules.find(row => row.guide === input.guide);
-      state.schedules = [...state.schedules.filter(row => row !== old), {id: old?.id ?? id("d", 1), guide: input.guide, systems: input.systems, every: input.every,
-        next_run: new Date(Date.now() + 20 * 3600e3).toISOString(), last: old ? {task_id: id("7", 1), state: "completed", started: earlier} : null}];
-      return send({next_run: state.schedules.at(-1).next_run});
-    }
-    const unplanned = /^\/infrastructure\/schedules\/([^/]+)$/.exec(path);
-    if (unplanned && method === "DELETE") { state.schedules = state.schedules.filter(row => row.id !== unplanned[1]); return send({ok: true}); }
+    // A rhythm is an ordinary routine: made paused, then switched on.
+    if (path === "/routines" && method === "POST") return send({id: id("d", 1), revision: 1});
+    if (path === "/routines/" + id("d", 1) && method === "PATCH") return send({id: id("d", 1), revision: 2});
     if (/^\/infrastructure\/systems\/[^/]+\/renew$/.test(path) && method === "POST") return send({id: path.split("/")[3]});
     const removed = /^\/infrastructure\/(systems|plans|accesses)\/([^/]+)$/.exec(path);
     if (removed && method === "DELETE") { const rows = removed[1] === "plans" ? plans : removed[1] === "systems" ? systems : []; rows.splice(rows.findIndex(row => row.id === removed[2]), 1); return send({ok: true}); }
-    // A task: the fixture plays the engine, the page only shows what the server reports.
-    if (path === "/infrastructure/tasks" && method === "POST") {
-      const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.kind === "check",
-        learns: input.kind === "learn" ? input.system_id : null, reads: input.order === "bestand-einlesen" ? input.systems[0] : null};
+    // A task, of the app or an ordinary conversation: the fixture plays the engine, the page only shows what the server reports.
+    if ((path === "/infrastructure/tasks" || path === "/tasks") && method === "POST") {
+      const task = {id: id("7", tasks.size + 1), title: "Infrastruktur", prompt: input.prompt ?? "Zustandsprüfung", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true, polls: 0, check: input.order === "system-pruefen",
+        learns: input.order === "system-kennenlernen" ? input.systems[0] : null, reads: input.order === "bestand-einlesen" ? input.systems[0] : null};
       tasks.set(task.id, task);
-      if (task.check) state.last_check = {task_id: task.id, state: "running", started: now, checked: earlier};
+      if (task.check) state.last_run = {task_id: task.id, state: "running", started: now};
       return send(task);
     }
     const task = /^\/tasks\/([^/]+)(\/tools|\/cancel)?$/.exec(path);
@@ -283,9 +277,10 @@ async (page, screenshot) => {
       const row = tasks.get(task[1]), done = row.state === "completed";
       if (task[2] === "/tools") return send([{id: "s1", name: "m_" + id("2", 1).replaceAll("-", "").slice(0, 12) + "_list_hosts", label: "Dienstwerkzeug: list hosts", state: "completed", error: null},
         {id: "s2", name: "lumen_web_read", label: "Webseite lesen", state: "completed", error: null}, {id: "s3", name: "lumen_infrastructure_record", label: "Ergebnis festhalten", state: done ? "completed" : "started", error: null}]);
+      if (holds) return send({...row, state: holds});
       if (++row.polls >= 2) {
         Object.assign(row, {state: "completed", revision: 2, result: row.check ? "Fertig. 9 Systeme gelesen, 4 Befunde, davon 1 wichtig. Geändert habe ich nichts." : "Zwei Dinge: „daten-02“ ist zu 86 % voll, und das Zurückspielen wurde seit 47 Tagen nicht getestet."});
-        if (row.check) state.last_check = {task_id: row.id, state: "completed", started: now, checked: new Date().toISOString()};
+        if (row.check) { state.checked = new Date().toISOString(); state.last_run = {task_id: row.id, state: "completed", started: now}; }
         // Reading in a source records what lies beneath it.
         if (row.reads) for (const [group, area, names] of [["Knoten", "compute", ["knoten-01", "knoten-02", "knoten-03", "knoten-04"]], ["Speicher", "storage", ["schnell-01", "<b>daten</b>-02"]]])
           for (const name of names) state.objects.push({id: id("b", ++sequence), system_id: row.reads, area, kind: group, name, site: "", detail: "", states: graded("ok", ""), seen: now});
@@ -294,7 +289,7 @@ async (page, screenshot) => {
         // Getting to know a system also settles what kind of system it is.
         if (met?.kind === "server") met.kind = "storage";
         // A system that refused the key was not read: nothing is drafted for it.
-        if (met && !unknown && !(log[0]?.system_id === met.id && log[0].error?.includes("abgelehnt"))) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]]));
+        if (met && !unknown && !(log[0]?.system_id === met.id && log[0].error?.includes("abgelehnt"))) met.notes.push(guide(900 + tasks.size, "Zustand prüfen", "draft", "Liest Belegung und Ereignisse.", met.ssh ? [["reads", "df -h"], ["reads", "journalctl -p warning --since -24h"]] : [["reads", "GET /api/v1/system/status"]], {id: id("8", 12)}));
       }
       return send(row);
     }
@@ -329,7 +324,7 @@ async (page, screenshot) => {
   assert(await page.locator(".panorama-apps button[aria-current=page]").innerText() === "Infrastruktur", "The app is part of the existing app navigation");
   // Five views; the areas of an environment are a line of today and a list beside the inventory.
   assert(await page.locator(".infra-tabs button").allInnerTexts().then(texts => texts.map(text => text.replace(/\s+\d+$/, "")).join() === "Heute,Bestand,Aufgaben,Verlauf,Regeln"), "The views of the draft");
-  assert(await view.locator(".infra-strip button").allInnerTexts().then(texts => texts.map(text => text.replace(/^[●○▲◆]\s*(In Ordnung|Hinweis|Wichtig|Unbekannt)\s*/, "").replace(/[^A-Za-zäöü]/g, "")).join() === "Compute,Storage,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud"), "Every area of an environment is there from the start");
+  assert(await view.locator(".infra-strip button").allInnerTexts().then(texts => texts.map(text => text.replace(/^[●○▲◆]\s*(In Ordnung|Hinweis|Wichtig|Unbekannt)\s*/, "").replace(/[^A-Za-zäöü]/g, "")).join() === "Server,Speicher,Netzwerk,Sicherheit,Dienste,Sicherung,Arbeitsplätze,Umgebung,Cloud"), "Every area of an environment is there from the start");
 
   // Part 1: an area changes the content of the left column and nothing else.
   const frame = await geometry();
@@ -352,7 +347,7 @@ async (page, screenshot) => {
 
   // Part 2: what systems, logs and pages said is shown as the plain text it is.
   await tab("Bestand").click();
-  await area("Storage").click();
+  await area("Speicher").click();
   const text = await view.locator(".infra-row").filter({hasText: "ist zu 86 % voll"}).locator(".infra-text").innerText();
   assert(text.includes("<img src=x onerror=") && text.includes("<b>fett</b>") && text.includes("[Link](javascript:alert(1))"), "Recorded text is shown literally: " + text);
   assert(await page.evaluate(() => window.__infraInjected === undefined && !document.querySelector(".infra img, .infra-view b, .infra a[href^='javascript']")), "Nothing from a system is interpreted");
@@ -374,7 +369,7 @@ async (page, screenshot) => {
     && (await view.innerText()).includes("Werkzeuge noch nicht eingelesen") && (await view.innerText()).includes("gibt es nicht")
     && (await view.innerText()).includes("SSH · 6 lesende, 1 ändernde Befehle in freigegebenen Aufgaben")
     && (await view.innerText()).includes("Web-Schnittstelle · 1 lesende, 0 ändernde Aufrufe in freigegebenen Aufgaben"), "The rules name what is fixed and count each system's tools and approved commands and calls");
-  assert((await view.innerText()).includes("Not-Aus ist aus") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Erlaubnis"))
+  assert((await view.innerText()).includes("Not-Aus ist nicht an") && await view.locator("tbody tr").first().innerText().then(row => row.includes("mit Erlaubnis"))
     && await view.locator("tbody tr").nth(1).innerText().then(row => !row.includes("mit Erlaubnis")), "The rules say which system may be changed with permission, and the state of the emergency stop");
   await tab("Verlauf").click();
   assert((await view.innerText()).includes("schnell-01: delete_snapshot") && (await view.innerText()).includes("abgelehnt, nichts gesendet"), "The log shows a refused call");
@@ -505,8 +500,8 @@ async (page, screenshot) => {
   await sheet.getByLabel("Wofür soll die Aufgabe sein?").fill("Wiederherstellung testen");
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
   await side.locator(".answer").waitFor();
-  const drafted = calls.find(call => call.input?.kind === "draft").input;
-  assert(JSON.stringify(Object.keys(drafted).sort()) === '["idempotency_key","kind","prompt","systems"]' && drafted.prompt === "Wiederherstellung testen" && drafted.systems.join() === id("1", 1), "The draft names the system and the purpose");
+  const drafted = calls.find(call => call.input?.order === "aufgabe-entwerfen").input;
+  assert(JSON.stringify(Object.keys(drafted).sort()) === '["idempotency_key","order","prompt","systems"]' && drafted.prompt === "Wiederherstellung testen" && drafted.systems.join() === id("1", 1), "The draft names the system and the purpose");
   await still(frame, "A drafting run keeps every frame");
   await back();
   await view.locator("table").waitFor();
@@ -531,28 +526,26 @@ async (page, screenshot) => {
   await still(frame, "Opened tasks keep every frame");
   await shot("aufgabe-offen");
   await job("Kennenlernen").getByRole("button", {name: "Ausführen auf 4 Systemen"}).click();
-  await until(() => calls.some(call => call.input?.kind === "guide"), "Running a task is a request to Lumen");
-  const ran = calls.findLast(call => call.input?.kind === "guide").input;
-  assert(JSON.stringify(Object.keys(ran).sort()) === '["idempotency_key","kind","prompt","systems"]' && ran.prompt === "Kennenlernen" && ran.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The run names the guide and the chosen systems");
+  await until(() => calls.some(call => call.input?.order === "aufgabe-ausfuehren"), "Running a task is a request to Lumen");
+  const ran = calls.findLast(call => call.input?.order === "aufgabe-ausfuehren").input;
+  assert(JSON.stringify(Object.keys(ran).sort()) === '["idempotency_key","note","order","systems"]' && ran.note === id("8", 11) && ran.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The button names the task's note and the chosen systems");
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
-  // A schedule: the task runs on the chosen systems at its time; choosing other systems moves it, "by hand" takes it away.
-  const rhythm = job("Kennenlernen").getByLabel("Zeitplan");
-  assert(await rhythm.locator("option").allInnerTexts().then(texts => texts.join()) === "Nur von Hand,Täglich um 7 Uhr,Montags um 7 Uhr,Am 1. des Monats um 7 Uhr", "By hand or one of three rhythms");
+  // A rhythm is an ordinary routine named after the task; its text names the note and the chosen systems, never the title.
+  const rhythm = job("Kennenlernen").getByLabel("Regelmäßig ausführen");
+  assert(await rhythm.locator("option").allInnerTexts().then(texts => texts.join()) === "Als Routine anlegen …,Täglich um 7 Uhr,Montags um 7 Uhr,Am 1. des Monats um 7 Uhr", "One of three rhythms");
   await rhythm.selectOption("daily");
-  await until(() => calls.at(-1).path === "/infrastructure/schedules" && calls.at(-1).input.every === "daily" && calls.at(-1).input.guide === "Kennenlernen"
-    && calls.at(-1).input.systems.join() === [1, 2, 4, 5].map(n => id("1", n)).join(), "The schedule names the task and the chosen systems");
-  await job("Kennenlernen").getByText("Noch kein Lauf").waitFor();
-  assert(await job("Kennenlernen").locator("summary").innerText().then(text => text.includes("täglich")) && (await job("Kennenlernen").innerText()).includes("Nächster Lauf"), "A task with a schedule says so and when it runs next");
+  await job("Kennenlernen").getByRole("link", {name: "Unter Routinen"}).waitFor();
+  const routine = calls.findLast(call => call.path === "/routines").input, switched = calls.findLast(call => call.method === "PATCH").input;
+  assert(routine.name === "Kennenlernen" && routine.trigger === "schedule" && routine.cron === "0 7 * * *" && routine.timezone.length > 2, "The routine is named after the task and runs daily: " + JSON.stringify(routine));
+  assert(routine.prompt.includes("lumen-infrastructure") && routine.prompt.includes(`(Notiz ${id("8", 11)})`) && routine.prompt.includes("nur auf „virt-hauptsitz“, „virt-aussen“, „daten-02“, „sicherung-03“ aus")
+    && !routine.prompt.includes("Kennenlernen"), "Its text names note and systems, never the title: " + routine.prompt);
+  assert(JSON.stringify(switched) === '{"enabled":true,"revision":1}', "It is switched on");
+  assert(await job("Kennenlernen").getByRole("link", {name: "Unter Routinen"}).getAttribute("href") === "?app=routines", "Time, pause and removal are under Routines");
+  await still(frame, "A routine keeps every frame");
+  await shot("aufgabe-routine");
+  // Other systems make another routine.
   await job("Kennenlernen").getByLabel("virt-aussen").uncheck();
-  await until(() => calls.findLast(call => call.path === "/infrastructure/schedules").input.systems.join() === [1, 4, 5].map(n => id("1", n)).join(), "Choosing other systems moves the schedule");
-  await job("Kennenlernen").getByRole("button", {name: "Letzten Lauf ansehen"}).waitFor();
-  await still(frame, "A schedule keeps every frame");
-  await shot("aufgabe-zeitplan");
-  await job("Kennenlernen").getByRole("button", {name: "Letzten Lauf ansehen"}).click();
-  await side.locator(".infra-request").filter({hasText: /„Kennenlernen“$/}).waitFor();
-  await rhythm.selectOption("");
-  await until(() => calls.some(call => call.method === "DELETE" && call.path === "/infrastructure/schedules/" + id("d", 1)), "By hand takes the schedule away");
-  await job("Kennenlernen").getByText("Nächster Lauf").waitFor({state: "detached"});
+  await rhythm.waitFor();
   await job("Kennenlernen").getByLabel("virt-aussen").check();
   // A new task is a draft Lumen writes for the chosen systems.
   await view.getByRole("button", {name: "Neue Aufgabe"}).click();
@@ -561,7 +554,7 @@ async (page, screenshot) => {
   await sheet.getByLabel("virt-aussen").check();
   await sheet.getByLabel("sicherung-03").check();
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
-  await until(() => calls.at(-1).input?.kind === "draft" && calls.at(-1).input.systems?.join() === [2, 5].map(n => id("1", n)).join() && calls.at(-1).input.prompt === "Sicherungen prüfen", "The draft names the purpose and the chosen systems");
+  await until(() => calls.at(-1).input?.order === "aufgabe-entwerfen" && calls.at(-1).input.systems?.join() === [2, 5].map(n => id("1", n)).join() && calls.at(-1).input.prompt === "Sicherungen prüfen", "The draft names the purpose and the chosen systems");
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   // A ready-made task: chosen instead of described. It names what it is for and whether it changes anything; the lines are Lumen's to find.
   await view.getByRole("button", {name: "Neue Aufgabe"}).click();
@@ -574,8 +567,8 @@ async (page, screenshot) => {
   await sheet.getByLabel("virt-hauptsitz").check();
   await shot("aufgabe-vorlage");
   await sheet.getByRole("button", {name: "Entwerfen lassen"}).click();
-  await until(() => JSON.stringify(Object.keys(calls.at(-1).input).sort()) === '["idempotency_key","kind","systems","template"]' && calls.at(-1).input.template === "morning"
-    && calls.at(-1).input.systems.join() === id("1", 1), "A draft from a template names the template and the systems, no text");
+  await until(() => JSON.stringify(Object.keys(calls.at(-1).input).sort()) === '["idempotency_key","order","systems"]' && calls.at(-1).input.order === "entwerfen-morning"
+    && calls.at(-1).input.systems.join() === id("1", 1), "A draft from a ready-made task presses its button and names the systems, no text");
   await page.locator(".infra-side .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   await tab("Bestand").click();
   await view.locator("table").waitFor();
@@ -618,6 +611,18 @@ async (page, screenshot) => {
 
   // Part 5b: one dialog. The address, what answers there, the access, getting to know the system.
   const step = name => sheet.getByRole("heading", {name}).waitFor();
+  // „Lumen fragen“ whose run waits for her Yes: the dialog says that instead of showing Lumen at work, and leads to the
+  // conversation, where the card stands. It shows no card of its own.
+  const waitsForYes = async (ask, waiting, open, busy) => {
+    holds = "waiting_approval";
+    await sheet.getByRole("button", {name: ask}).click();
+    await sheet.getByText(waiting, {exact: true}).waitFor();
+    const link = sheet.getByRole("link", {name: open});
+    assert(await link.getAttribute("href") === "/?app=conversations&task=" + [...tasks.keys()].at(-1) && await link.getAttribute("target") === "_blank",
+      "The conversation of the run opens in a tab of its own");
+    assert(!(await sheet.innerText()).includes(busy) && await sheet.getByRole("button", {name: /^(Erlauben|Allow)/}).count() === 0, "A waiting run is not at work, and the dialog asks for no Yes itself");
+    await link.scrollIntoViewIfNeeded();
+  };
   const ready = async name => { for (let n = 0; n < 200 && !(await sheet.getByRole("button", {name}).isEnabled()); n++) await page.waitForTimeout(50); assert(await sheet.getByRole("button", {name}).isEnabled(), name + " becomes possible"); };
   await view.getByRole("button", {name: "System hinzufügen"}).click();
   assert(await sheet.locator("input").count() === 1 && (await sheet.innerText()).includes("Es meldet sich nirgends an") && await sheet.getByRole("button", {name: "Nachsehen"}).isDisabled(), "The dialog starts with one field: the address");
@@ -662,10 +667,16 @@ async (page, screenshot) => {
   await sheet.locator("summary").filter({hasText: "Anderes System?"}).click();
   assert(await sheet.locator("details .infra-copy code").innerText() === key(30) && (await sheet.locator("details").innerText()).includes("Das System ruft es dabei nicht auf."), "The key alone is there for devices that keep it elsewhere");
   await sheet.getByLabel("Produkt, wenn du es kennst").fill("RouterOS 7");
-  await sheet.getByRole("button", {name: "Lumen fragen"}).click();
-  await until(() => calls.at(-1).input?.kind === "key", "Where the key goes is a question to Lumen");
-  assert(JSON.stringify(Object.keys(calls.at(-1).input).sort()) === '["about","idempotency_key","kind","prompt"]' && calls.at(-1).input.prompt === "RouterOS 7"
-    && JSON.stringify(calls.at(-1).input.about) === JSON.stringify({kind: "storage", software: found30, user: "lumen-lesen"}), "The question carries the kind, what the SSH service calls itself, the user and the named product: " + JSON.stringify(calls.at(-1).input));
+  await waitsForYes("Lumen fragen", "Wartet auf Erlaubnis", "Gespräch öffnen", "Lumen arbeitet");
+  assert(await sheet.getByLabel("Produkt, wenn du es kennst").inputValue() === "RouterOS 7", "The way to the conversation leaves what was typed in the dialog");
+  await shot("hinzufuegen-wartet-auf-erlaubnis");
+  holds = false;
+  const help = calls.at(-1).input;
+  // What the system says of itself is foreign data: it is shown and never sent as the person's words.
+  assert(JSON.stringify(Object.keys(help).sort()) === '["idempotency_key","kind","prompt"]' && help.kind === "assistant"
+    && help.prompt.startsWith("Ich will ein System über SSH erfassen") && help.prompt.includes("Art: Speichersystem") && help.prompt.includes("Hersteller und Produkt: RouterOS 7")
+    && help.prompt.includes("Benutzer auf dem System: lumen-lesen") && !help.prompt.includes(found30), "The question names the kind, the user and the named product, not what the SSH service calls itself: " + JSON.stringify(help));
+  assert((await sheet.locator("details").innerText()).includes(found30), "What the SSH service calls itself is there to read beside the product field");
   await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   assert(await box() === addBox, "Lumen's explanation keeps the dialog's frame");
   await shot("hinzufuegen-anderes-system");
@@ -675,16 +686,16 @@ async (page, screenshot) => {
     error: "Das System hat den Schlüssel von Lumen abgelehnt. Der öffentliche Schlüssel muss beim SSH-Benutzer des Systems eingetragen sein. Nichts wurde ausgeführt."});
   await sheet.getByRole("button", {name: "Eingetragen – verbinden"}).click();
   await step("Lumen lernt das System kennen");
-  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 30) && call.input.prompt === "RouterOS 7"), "Getting to know the system is a task of the app about this system, with the product the person named");
+  await until(() => calls.some(call => call.input?.order === "system-kennenlernen" && call.input.systems.join() === id("1", 30) && call.input.prompt === "RouterOS 7"), "Getting to know the system is a task of the app about this system, with the product the person named");
   await sheet.getByRole("button", {name: "Eingetragen – erneut verbinden"}).waitFor();
   const denied = await sheet.innerText();
   assert(denied.includes("Das System hat Lumens Schlüssel abgelehnt: Er ist dort noch nicht eingetragen. Nichts wurde ausgeführt.") && denied.includes("Melde dich dort an als lumen-lesen")
     && denied.includes("echo '" + key(30) + "' >> ~/.ssh/authorized_keys") && !denied.includes("Passt so") && await box() === addBox, "A refused key is named, with the line to enter it");
   await shot("hinzufuegen-schluessel-abgelehnt");
   log.shift();
-  const learns = calls.filter(call => call.input?.kind === "learn").length;
+  const learns = calls.filter(call => call.input?.order === "system-kennenlernen").length;
   await sheet.getByRole("button", {name: "Eingetragen – erneut verbinden"}).click();
-  await until(() => calls.filter(call => call.input?.kind === "learn").length === learns + 1 && calls.at(-1).input.system_id === id("1", 30), "Connecting again is the same task about this system");
+  await until(() => calls.filter(call => call.input?.order === "system-kennenlernen").length === learns + 1 && calls.at(-1).input.systems.join() === id("1", 30), "Connecting again is the same task about this system");
   assert(await sheet.getByRole("button", {name: "Passt so – hinzufügen"}).isDisabled() && await box() === addBox, "Nothing is approved before Lumen is done");
   await ready("Passt so – hinzufügen");
   const drafted30 = await sheet.innerText();
@@ -732,7 +743,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Freigabe anfragen"}).click();
   await sheet.getByRole("button", {name: "Angefragt"}).waitFor();
   assert(JSON.stringify(calls.at(-1)) === JSON.stringify({method: "POST", path: "/infrastructure/requests", input: {origins: ["ssh://nicht-freigegeben.intern.example:22", "https://nicht-freigegeben.intern.example"]}})
-    && await sheet.getByRole("button", {name: "Angefragt"}).isDisabled() && (await sheet.innerText()).includes("Die Serververwaltung hat eine Meldung bekommen") && await box() === addBox, "The administration is asked once for exactly the targets that are missing");
+    && await sheet.getByRole("button", {name: "Angefragt"}).isDisabled() && (await sheet.innerText()).includes("Die Serververwaltung hat eine Mitteilung bekommen") && await box() === addBox, "The administration is asked once for exactly the targets that are missing");
   await shot("hinzufuegen-nicht-freigegeben");
   await sheet.getByRole("button", {name: "Zurück"}).click();
 
@@ -765,7 +776,7 @@ async (page, screenshot) => {
   await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
   await step("Lumen lernt das System kennen");
   assert(JSON.stringify(calls.find(call => call.input?.service_id).input) === JSON.stringify({name: "fw-02", kind: "firewall", location: "Hauptsitz", service_id: id("6", 40), intro: "d".repeat(64)}), "The system is entered with the service access and the shown guide");
-  await until(() => calls.some(call => call.input?.kind === "learn" && call.input.system_id === id("1", 40) && !("prompt" in call.input)), "Getting to know it is a task about this system");
+  await until(() => calls.some(call => call.input?.order === "system-kennenlernen" && call.input.systems.join() === id("1", 40) && !("prompt" in call.input)), "Getting to know it is a task about this system");
   await sheet.getByRole("button", {name: "Produkt nennen"}).waitFor();
   assert((await sheet.innerText()).includes("Lumen hat keine Aufgabe entworfen, meist weil es das Produkt nicht erkannt hat. Nenne Hersteller und Produkt")
     && await sheet.getByRole("button", {name: "Produkt nennen"}).isDisabled() && !(await sheet.innerText()).includes("Passt so") && await box() === addBox, "Without a draft the dialog says what the person can do now");
@@ -773,7 +784,7 @@ async (page, screenshot) => {
   await shot("hinzufuegen-produkt-nennen");
   unknown = false;
   await sheet.getByRole("button", {name: "Produkt nennen"}).click();
-  await until(() => calls.at(-1).input?.kind === "learn" && calls.at(-1).input.system_id === id("1", 40) && calls.at(-1).input.prompt === "OPNsense 24.7", "Naming the product starts getting to know the system again, with it");
+  await until(() => calls.at(-1).input?.order === "system-kennenlernen" && calls.at(-1).input.systems.join() === id("1", 40) && calls.at(-1).input.prompt === "OPNsense 24.7", "Naming the product starts getting to know the system again, with it");
   await ready("Passt so – hinzufügen");
   await sheet.getByRole("button", {name: "Später ansehen"}).click();
   await sheet.waitFor({state: "detached"});
@@ -844,34 +855,49 @@ async (page, screenshot) => {
   await sheet.locator("summary").filter({hasText: "Wie nimmt dieses System einen Token?"}).click();
   await sheet.getByLabel("Produkt, wenn du es kennst").fill("Beispielgerät 9");
   await sheet.getByRole("button", {name: "Lumen fragen"}).click();
-  await until(() => calls.at(-1).input?.kind === "key" && calls.at(-1).input.about.way === "api" && !("user" in calls.at(-1).input.about) && calls.at(-1).input.prompt === "Beispielgerät 9",
-    "How the system takes a token is a question to Lumen about its web interface: " + JSON.stringify(calls.at(-1).input));
+  await until(() => calls.at(-1).path === "/tasks" && calls.at(-1).input.kind === "assistant" && calls.at(-1).input.prompt.startsWith("Ich will ein System über seine Web-Schnittstelle erfassen")
+    && calls.at(-1).input.prompt.includes("Hersteller und Produkt: Beispielgerät 9") && calls.at(-1).input.prompt.includes("„Text vor dem Token“") && !calls.at(-1).input.prompt.includes("„X-“") && !calls.at(-1).input.prompt.includes("Benutzer auf dem System"),
+    "How the system takes a token is an ordinary question to Lumen about its web interface: " + JSON.stringify(calls.at(-1).input));
   await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
   await sheet.getByLabel("So wird der Token gesendet").selectOption("api_key");
   assert(await sheet.getByLabel("Name der Kopfzeile").inputValue() === "X-API-KEY", "A header of its own has a usual name to start from");
-  await sheet.getByLabel("Name der Kopfzeile").fill("API-KEY");
-  assert(await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && (await sheet.innerText()).includes("Der Name beginnt mit „X-“"), "A header name the access cannot take is said so");
-  await sheet.getByLabel("Name der Kopfzeile").fill("X-API-KEY");
+  await sheet.getByLabel("Name der Kopfzeile").fill("Authorization: Token");
+  assert(await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && (await sheet.innerText()).includes("Nur der Name ohne Doppelpunkt"), "A header name with a colon or a value is said so");
+  await sheet.getByLabel("Name der Kopfzeile").fill("Authorization");
+  await sheet.getByLabel("Text vor dem Token (falls nötig)").fill("Token\u00a0");
+  assert(await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).isDisabled() && (await sheet.innerText()).includes("ein Zeichen, das sich nicht senden lässt"), "A character no header carries is said so");
+  await sheet.getByLabel("Text vor dem Token (falls nötig)").fill("Token");
+  assert(await sheet.locator(".infra-sheet-body > code.infra-cmd").last().evaluate(node => node.textContent) === "Authorization: Token••••••"
+    && !(await sheet.innerText()).includes("synthetic-token-789"), "What is sent is shown as typed, never with the token");
   await sheet.getByLabel("Erster lesender Aufruf (Pfad, der mit JSON antwortet)").fill("/proxy/api/v1/info");
   assert((await sheet.innerText()).includes("GET /proxy/api/v1/info") && await box() === addBox, "The first task shows the call the person entered");
   await shot("hinzufuegen-token-kopfzeile");
-  // The device does not accept the key (wrong key or wrong way to send it): the last step says so and leads to the
-  // service access; the system need not be entered again.
+  // The device does not accept the key (here the space is missing): the last step says so and takes the key again in
+  // the same place; the system need not be entered again.
   unknown = true;
   await sheet.getByRole("button", {name: "Verbinden und kennenlernen"}).click();
   await step("Lumen lernt das System kennen");
-  await until(() => calls.at(-1).path === "/infrastructure/tasks" && calls.at(-1).input.kind === "learn", "Getting to know the new system started");
-  const added = calls.at(-1).input.system_id;
+  await until(() => calls.at(-1).path === "/infrastructure/tasks" && calls.at(-1).input.order === "system-kennenlernen", "Getting to know the new system started");
+  const added = calls.at(-1).input.systems[0];
   log.unshift({id: id("5", 31), at: now, name: "lumen_infrastructure_run", label: "Lesenden Befehl oder Aufruf am System ausführen", state: "completed", refused: false, tool: null, connection_id: null, system_id: added, command: "GET /proxy/api/v1/info", error: null, http: 401});
   await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).waitFor();
   assert((await sheet.innerText()).includes("Das System hat den Schlüssel nicht angenommen (HTTP 401). Prüfe den Schlüssel und wie er gesendet wird")
-    && await sheet.getByRole("link", {name: "Dienstzugang korrigieren"}).getAttribute("href") === "/?app=settings&section=connections" && !(await sheet.innerText()).includes("Produkt nennen") && await box() === addBox,
-    "A key the system does not accept is named, with the way to correct it");
+    && await sheet.getByRole("link", {name: "Dienstzugang korrigieren"}).count() === 0 && !(await sheet.innerText()).includes("Produkt nennen") && await box() === addBox,
+    "A key the system does not accept is named, with what was entered about it to correct");
+  const first = calls.findLast(call => call.path === "/services").input, entries = calls.filter(call => call.path === "/infrastructure/systems").length;
+  assert(first.lead === "Token" && await sheet.getByLabel("Text vor dem Token (falls nötig)").inputValue() === "Token" && await sheet.getByLabel("Zugangstoken einfügen").inputValue() === ""
+    && await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).isDisabled(), "What was chosen is still there; the token is entered anew");
   await shot("hinzufuegen-schluessel-nicht-angenommen");
+  await sheet.getByLabel("Text vor dem Token (falls nötig)").fill("Token ");
+  await sheet.getByLabel("Zugangstoken einfügen").fill("synthetic-token-789");
   log.shift(); unknown = false;
-  await sheet.getByRole("button", {name: "Korrigiert – erneut verbinden"}).click();
+  const tasksBefore = calls.filter(call => call.path === "/infrastructure/tasks").length;
+  await sheet.getByLabel("Zugangstoken einfügen").press("Enter");
+  await until(() => calls.filter(call => call.path === "/infrastructure/tasks").length === tasksBefore + 1, "Corrected, Lumen gets to know the system again");
   const keyed = calls.findLast(call => call.path === "/services").input;
-  assert(keyed.auth === "api_key" && keyed.header === "X-API-KEY" && keyed.operations[0].path === "/proxy/api/v1/info" && keyed.token_secret === "synthetic-token-789", "The access carries the header and the first call");
+  assert(keyed.id === first.id && keyed.revision === 1 && keyed.auth === "api_key" && keyed.header === "Authorization" && keyed.lead === "Token " && keyed.token_secret === "synthetic-token-789"
+    && keyed.operations[0].path === "/proxy/api/v1/info" && calls.filter(call => call.path === "/infrastructure/systems").length === entries,
+    "The same access takes the corrected key; no second system: " + JSON.stringify({...keyed, token_secret: "…"}));
   assert(calls.findLast(call => call.path === "/infrastructure/systems").input.pin === "SHA256:" + "ab".repeat(32), "The system is entered with the fingerprint that was shown");
   await ready("Passt so – hinzufügen");
   await sheet.getByRole("button", {name: "Später ansehen"}).click();
@@ -900,7 +926,7 @@ async (page, screenshot) => {
   await ready("Passt so – einlesen");
   await sheet.getByRole("button", {name: "Passt so – einlesen"}).click();
   await step("Lumen liest ein");
-  await until(() => calls.some(call => call.input?.order === "bestand-einlesen" && call.input.systems.join() === calls.findLast(item => item.input?.kind === "learn").input.system_id), "Reading in is a task of the app about the source");
+  await until(() => calls.some(call => call.input?.order === "bestand-einlesen" && call.input.systems.join() === calls.findLast(item => item.input?.order === "system-kennenlernen").input.systems[0]), "Reading in is a task of the app about the source");
   await ready("Fertig");
   const stock = await sheet.innerText();
   assert(stock.includes("4 Knoten") && stock.includes("knoten-01, knoten-02") && stock.includes("2 Speicher") && stock.includes("<b>daten</b>-02") && await page.evaluate(() => !window.__infraInjected) && await box() === addBox,
@@ -994,7 +1020,7 @@ async (page, screenshot) => {
   // Today: what ends within sixty days stands under "Steht an"; every day is a list on request.
   const today = await view.innerText();
   assert(today.includes("Steht an") && today.includes("vpn-alt") && today.includes("seit 3 Tagen abgelaufen") && today.includes("proxy-01") && today.includes("in 12 Tagen"), "Today names what ends soon: " + today.slice(0, 600));
-  assert((await view.locator(".infra-strip button").allInnerTexts()).some(text => /Compute\s*12\d$/.test(text)), "Each area says how much it holds");
+  assert((await view.locator(".infra-strip button").allInnerTexts()).some(text => /Server\s*12\d$/.test(text)), "Each area says how much it holds");
   await shot("heute");
   await more(view, "Alle Fristen");
   const due = await view.locator(".infra-more tbody tr").allInnerTexts();
@@ -1010,10 +1036,10 @@ async (page, screenshot) => {
   assert(await shelf.locator("tbody tr").count() === 50 && /50 von 1[45]\d angezeigt/.test(await shelf.innerText()), "The whole inventory in one calm list, fifty at a time");
   await shot("bestand-alles");
   // Systems and the services they provide are two lists of an area: a share is a storage service, not a storage system.
-  await area("Storage").click();
+  await area("Speicher").click();
   const roles = (await shelf.locator(".infra-roles button").allInnerTexts()).map(text => text.replace(/\s+/g, " ")).join("|"), held = /^Systeme (\d+)\|Dienste 6$/.exec(roles);
   assert(held, "Storage counts its systems and its services apart: " + roles);
-  assert(await area("Storage").innerText().then(text => text.replace(/\s+/g, "") === "Storage" + held[1]) && !(await shelf.innerText()).includes("share-1"), "An area counts its systems; services are not mixed in");
+  assert(await area("Speicher").innerText().then(text => text.replace(/\s+/g, "") === "Speicher" + held[1]) && !(await shelf.innerText()).includes("share-1"), "An area counts its systems; services are not mixed in");
   await shelf.getByRole("button", {name: /^Dienste/}).click();
   assert(await shelf.locator("tbody tr").count() === 6 && (await shelf.innerText()).includes("share-6") && !(await shelf.innerText()).includes("daten-02"), "The services of an area are a list of their own");
   await row("share-1").click();
@@ -1022,7 +1048,7 @@ async (page, screenshot) => {
   await still(frame, "Systems or services keeps every frame");
   await shot("bestand-dienste");
   await back();
-  await area("Compute").click();
+  await area("Server").click();
   assert(/50 von 12\d angezeigt/.test(await shelf.innerText()) && (await view.innerText()).includes("Hierher gehören: Hosts, virtuelle Maschinen und Container."), "An area narrows the list and says what belongs there");
   await shelf.getByRole("button", {name: "Weitere 50 laden"}).click();
   assert(await shelf.locator("tbody tr").count() === 100, "More are loaded on request");
@@ -1079,7 +1105,7 @@ async (page, screenshot) => {
   const held0 = proposals.length;
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   await shelf.locator("tbody tr").first().waitFor();
   const quickAct = async name => (await row(name).locator(".infra-quick button").allInnerTexts()).join("|");
   assert((await shelf.locator("thead").innerText()).replace(/\s+/g, " ").trim().startsWith("Name Betrieb Stabilität Performance Sicherheit"), "The list says for each part whether it runs: " + await shelf.locator("thead").innerText());
@@ -1119,7 +1145,7 @@ async (page, screenshot) => {
   state.stopped = true;
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   await row("vm-001").getByRole("button", {name: "Neu starten: vm-001"}).click();
   await actDialog.getByText("vmctl restart vm-001").waitFor();
   assert(await actDialog.getByRole("button", {name: "Ausführen"}).isDisabled() && (await actDialog.innerText()).includes("Not-Aus ist an") && (await actDialog.innerText()).includes("erwartet: läuft"), "With the emergency stop on, nothing can be run");
@@ -1129,7 +1155,7 @@ async (page, screenshot) => {
   // The part's page carries every action that fits in its head; what the task does not have yet is offered as a draft: „Kann Lumen hier noch nicht“.
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   await enter("vm-001");
   const heads = view.locator(".infra-headline"), acts = view.locator(".infra-acts");
   assert((await heads.locator("button").allInnerTexts()).join("|") === "Stoppen|Neu starten" && (await acts.innerText()).includes("Jede Aktion ist eine Zeile aus der Aufgabe „Steuern“ von virt-hauptsitz."), "The part's page has its actions: " + await view.innerText());
@@ -1141,7 +1167,7 @@ async (page, screenshot) => {
   vms[0].restore_points = [{name: "punkt-alt", at: earlier}, {name: "punkt-neu", at: now}];
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   await shelf.locator("tbody tr").first().waitFor();
   // Several parts at once: only start, stop and restart; a part the action does not fit is left out and named.
   const pick = name => row(name).getByRole("checkbox", {name: name + " wählen"}).check();
@@ -1208,7 +1234,7 @@ async (page, screenshot) => {
   systems[0].deploy = [{kind: "Virtuelle Maschinen", values: ["groesse"]}];
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   await shelf.getByRole("button", {name: "Bereitstellen …"}).click();
   await actDialog.getByRole("heading", {name: "Bereitstellen"}).waitFor();
   await actDialog.getByLabel("Name").fill("vm-neu");
@@ -1230,7 +1256,7 @@ async (page, screenshot) => {
   await shot("bereitstellen-fehlt");
   await actDialog.getByRole("button", {name: "Aufgabe entwerfen lassen"}).click();
   await until(() => calls.at(-1).path === "/infrastructure/tasks", "The draft of the task „Bereitstellen“");
-  assert(calls.at(-1).input.template === "deploy" && calls.at(-1).input.systems.join() === id("1", 2), "The draft names the ready-made task and the system");
+  assert(calls.at(-1).input.order === "entwerfen-deploy" && calls.at(-1).input.systems.join() === id("1", 2), "The draft names the ready-made task and the system");
   await side.getByRole("heading", {name: "Lumen"}).waitFor().catch(() => {});
   delete systems[0].deploy; delete vms[0].restore_points;
   // The deleted part comes back for the rest of the walk: its row is the widest of the list.
@@ -1241,7 +1267,7 @@ async (page, screenshot) => {
   systems[0].level = "read";
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   assert(await shelf.locator(".infra-quick button").count() === 0, "Read only: no button at a row");
   assert(await columns() === placed, "Without any action the columns of the list stand where they stood: " + await columns() + " / " + placed);
   await enter("vm-001");
@@ -1255,14 +1281,14 @@ async (page, screenshot) => {
   systems[0].notes.pop(); systems[0].approved--; able(false);
   await page.reload();
   await tab("Bestand").click();
-  await area("Compute").click();
+  await area("Server").click();
   assert(await shelf.locator(".infra-quick button").count() === 0, "No approved task, no button at a row");
   await enter("vm-001");
   assert((await view.innerText()).includes("Für virt-hauptsitz gibt es noch keine freigegebene Aufgabe „Steuern“."), "No approved task, no action: " + await view.innerText());
   await shot("aktion-fehlt");
   await view.getByRole("button", {name: "Lumen kann das noch nicht – Aufgabe entwerfen lassen"}).click();
   await until(() => calls.at(-1).path === "/infrastructure/tasks", "The draft of the task is shownAct of Lumen");
-  assert(calls.at(-1).input.kind === "draft" && calls.at(-1).input.template === "steer" && calls.at(-1).input.systems.join() === id("1", 1) && !("prompt" in calls.at(-1).input), "The draft names the ready-made task and the system that carries the part");
+  assert(calls.at(-1).input.order === "entwerfen-steer" && calls.at(-1).input.systems.join() === id("1", 1) && !("prompt" in calls.at(-1).input), "The draft names the ready-made task and the system that carries the part");
   await side.getByRole("heading", {name: "Lumen"}).waitFor();
   vms.forEach(item => { delete item.operation; delete item.actions; item.kind = "Virtuelle Maschinen"; });
   proposals.splice(0, proposals.length - held0);
@@ -1270,22 +1296,66 @@ async (page, screenshot) => {
   await page.reload();
 
   // Part 6: "Jetzt prüfen" and questions are ordinary tasks shown in the Lumen column.
-  await page.getByRole("button", {name: "Jetzt prüfen"}).click();
+  const checkNow = page.locator(".infra-head").getByRole("button", {name: "Jetzt prüfen"}), headed = () => page.locator(".infra-checked").innerText();
+  holds = "running";
+  await checkNow.click();
   await side.locator(".infra-working").waitFor();
-  assert(await page.getByRole("button", {name: "Jetzt prüfen"}).isDisabled() && (await page.locator(".infra-checked").innerText()).startsWith("Prüfung läuft"), "One check at a time");
-  assert(JSON.stringify(Object.keys(calls.at(-1).input).sort()) === '["idempotency_key","kind"]' && calls.at(-1).input.kind === "check", "A check carries no text of the page");
+  // While a run of hers is at work, no second paid check starts beside it, and the header says that Lumen works.
+  assert(await checkNow.isDisabled() && await headed() === "Lumen arbeitet …", "A check that runs blocks the next one: " + await headed());
+  const checkSent = calls.at(-1).input;
+  assert(JSON.stringify(Object.keys(checkSent).sort()) === '["idempotency_key","order","systems"]' && checkSent.order === "system-pruefen" && checkSent.systems.join() === systems.map(row => row.id).join(), "A check is a button text about every system: " + JSON.stringify(checkSent));
   await still(frame, "A running check keeps every frame");
   await shot("pruefung-laeuft");
+  await tab("Bestand").click();
+  await row(systems[0].name).getByRole("button", {name: systems[0].name, exact: true}).click();
+  const checkOne = view.locator(".infra-tools").getByRole("button", {name: "Jetzt prüfen"});
+  assert(await checkOne.isDisabled(), "The check of one system waits for the run too");
+  // Loaded again, the run stands in the column as before, and so do the header and the buttons.
+  await page.reload();
+  await side.locator(".infra-working").waitFor();
+  assert(await checkNow.isDisabled() && await headed() === "Lumen arbeitet …", "A run found again blocks a check as well");
+  holds = "waiting_approval";
+  await page.waitForFunction(() => document.querySelector(".infra-checked").textContent === "Wartet auf Erlaubnis");
+  assert(await checkNow.isDisabled(), "A run that waits for her Yes is not over");
+  holds = false;
   await side.locator(".answer").filter({hasText: "Geändert habe ich nichts"}).waitFor();
   await page.waitForFunction(() => document.querySelector(".infra-checked").textContent.startsWith("Zuletzt geprüft"));
+  assert(await checkNow.isEnabled(), "After the run the next check can start");
+  await tab("Bestand").click();
+  await row(systems[0].name).getByRole("button", {name: systems[0].name, exact: true}).click();
+  assert(await checkOne.isEnabled(), "The check of one system can start again");
+  await tab("Heute").click();
   assert(await side.locator(".tool-activity").count() === 1 && await geometry() === frame, "The steps stay with the answer");
   await side.getByLabel("Frage an Lumen").fill("Warum ist Storage rot?");
   await side.getByRole("button", {name: "Senden"}).click();
   await side.locator(".answer").filter({hasText: "47 Tagen"}).waitFor();
-  const asked = calls.at(-1).input;
-  assert(asked.kind === "ask" && asked.prompt === "Warum ist Storage rot?" && asked.parent_id === [...tasks.values()].find(row => row.check).id, "A question continues the conversation in the app");
+  const {path: askedAt, input: asked} = calls.at(-1);
+  assert(askedAt === "/tasks" && asked.kind === "assistant" && asked.prompt === "Warum ist Storage rot?" && asked.parent_id === [...tasks.values()].find(row => row.check).id,
+    "A question is an ordinary task, typed on in the conversation that stands there: " + JSON.stringify(calls.at(-1)));
   await still(frame, "An answer keeps every frame");
   await shot("frage");
+  // „Lumen fragen“ of the dialog stays in the dialog: the next question of the column continues what stood there, and
+  // what the start page of the other system shows is not sent with it.
+  const standing = [...tasks.keys()].at(-1);
+  await tab("Bestand").click();
+  await view.getByRole("button", {name: "System hinzufügen"}).click();
+  await sheet.getByLabel("Adresse").fill("fremd-08.intern.example");
+  await sheet.getByRole("button", {name: "Nachsehen"}).click();
+  await step("Lumen hat nachgesehen");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  await sheet.locator("summary").filter({hasText: "Wie nimmt dieses System einen Token?"}).click();
+  assert((await sheet.locator("details").innerText()).includes("nginx · „Verwaltung“"), "What the start page shows is there to read beside the product field");
+  await sheet.getByRole("button", {name: "Lumen fragen"}).click();
+  await until(() => calls.at(-1).path === "/tasks" && !calls.at(-1).input.prompt.includes("nginx"), "The start page does not go along");
+  await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  await sheet.getByRole("button", {name: "Abbrechen"}).click();
+  await sheet.waitFor({state: "detached"});
+  await side.getByLabel("Frage an Lumen").fill("Und daten-02?");
+  await side.getByRole("button", {name: "Senden"}).click();
+  await until(() => calls.at(-1).input?.prompt === "Und daten-02?", "The column asks on");
+  assert(calls.at(-1).input.parent_id === standing, "The question of the dialog is no turn of the column's conversation: " + JSON.stringify(calls.at(-1).input));
+  await side.locator(".answer").filter({hasText: "47 Tagen"}).waitFor();
 
   // Part 7: other themes and a narrow window; the Lumen column becomes a sheet.
   for (const theme of ["glass", "atelier", "midnight"]) {
@@ -1313,8 +1383,101 @@ async (page, screenshot) => {
   assert(await page.evaluate(() => document.scrollingElement.scrollWidth <= innerWidth), "A phone width has no sideways scroll");
   await shot("schmal-390");
 
+  // The same wait in English.
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.evaluate(() => localStorage.setItem("lumen-language", "en"));
+  await page.reload();
+  await page.locator(".infra-tabs button").filter({hasText: /^Inventory( \d+)?$/}).click();
+  await view.getByRole("button", {name: "Add system"}).click();
+  await sheet.getByLabel("Address").fill("fremd-08.intern.example");
+  await sheet.getByRole("button", {name: "Look"}).click();
+  await step("Lumen has looked");
+  await sheet.getByRole("button", {name: "Next"}).click();
+  await step("Access");
+  await sheet.locator("summary").filter({hasText: "How does this system take a token?"}).click();
+  await waitsForYes("Ask Lumen", "Waiting for permission", "Open conversation", "Lumen is working");
+  await shot("hinzufuegen-wartet-auf-erlaubnis-en");
+  holds = false;
+  await sheet.locator("details .answer").filter({hasText: "Zwei Dinge"}).waitFor();
+  await sheet.getByRole("button", {name: "Cancel"}).click();
+  await sheet.waitFor({state: "detached"});
+  holds = "running";
+  const checkEnglish = page.locator(".infra-head").getByRole("button", {name: "Check now"});
+  await checkEnglish.click();
+  await side.locator(".infra-working").waitFor();
+  assert(await checkEnglish.isDisabled() && await page.locator(".infra-checked").innerText() === "Lumen is working …", "The header says in English too that Lumen works");
+  await shot("pruefung-laeuft-en");
+  holds = false;
+  await side.locator(".answer").first().waitFor();
+  await page.evaluate(() => localStorage.removeItem("lumen-language"));
+
+  // Loaded again, the column is empty. An example question begins a conversation of her own, which says where it comes
+  // from; a step of it that waits for her is answered in that conversation.
+  holds = "waiting_approval";
+  await page.reload();
+  const example = side.locator(".infra-rows .infra-row").first();
+  const words = (await example.innerText()).trim();
+  await example.click();
+  await side.getByText("Wartet auf Erlaubnis", {exact: true}).waitFor();
+  const begun = calls.findLast(call => call.path === "/tasks").input;
+  assert(!("parent_id" in begun) && begun.kind === "assistant" && begun.prompt === words + "\n\n(Frage aus der Infrastruktur-App. Lade zuerst die Anleitung lumen-infrastructure.)",
+    "A new conversation says where it comes from: " + JSON.stringify(begun));
+  assert((await side.innerText()).includes(`Du: „${words}“`) && !await side.locator(".infra-working").count()
+    && await side.getByRole("link", {name: "Gespräch öffnen"}).getAttribute("href") === "/?app=conversations&task=" + [...tasks.keys()].at(-1),
+    "Her question as she asked it, and the way to her answer to the step");
+  await shot("frage-wartet");
+  holds = false;
+  await side.locator(".answer").filter({hasText: "47 Tagen"}).waitFor();
+  // A run that ended may still hold a step that waits for her: her question keeps the way to it.
+  assert(await side.getByRole("link", {name: "Gespräch öffnen"}).count() === 1, "The way to the conversation stays with the answer");
+  await shot("frage-beantwortet");
+  // Another question would follow on; „Neues Gespräch“ clears the answer, and the next question begins a conversation.
+  await side.getByRole("button", {name: "Neues Gespräch"}).click();
+  assert(!await side.locator(".answer").count() && await side.locator(".infra-rows .infra-row").count() > 0
+    && await side.getByLabel("Frage an Lumen").evaluate(node => node === document.activeElement), "The column is empty again, ready for a question");
+  await side.getByLabel("Frage an Lumen").fill("Und jetzt?");
+  await side.getByRole("button", {name: "Senden"}).click();
+  await side.locator(".answer").first().waitFor();
+  const anew = calls.findLast(call => call.path === "/tasks").input;
+  assert(!("parent_id" in anew) && anew.prompt.startsWith("Und jetzt?"), "The next question begins a conversation: " + JSON.stringify(anew));
+
+  // Part 7b: the phone app shows one view, so a link of the dialog takes the place of the page and of the dialog with
+  // it. With something typed there the app asks first.
+  await page.route("**/api/me", route => route.fulfill({json: {user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic",
+    device_kind: "mobile", device_id: "30000000-0000-4000-8000-000000000009", capabilities: ["infrastructure", "chat", "tasks", "notes", "services"]}, can_create: true}}));
+  await page.setViewportSize({width: 390, height: 844});
+  await page.goto(origin + "/?app=infrastructure&presentation=mobile");
+  await tab("Bestand").click();
+  holds = "waiting_approval";
+  await page.getByRole("button", {name: "System hinzufügen"}).first().click();
+  await sheet.getByLabel("Adresse").fill("lumen-lesen@speicher-09.intern.example");
+  await sheet.getByLabel("Adresse").press("Enter");
+  await step("Lumen hat nachgesehen");
+  await sheet.getByRole("button", {name: "Weiter"}).click();
+  await step("Zugang");
+  await sheet.locator("summary").filter({hasText: "Wie nimmt dieses System einen Token?"}).click();
+  await sheet.getByLabel("Produkt, wenn du es kennst").fill("RouterOS 7");
+  await sheet.getByRole("button", {name: "Lumen fragen"}).click();
+  await sheet.getByText("Wartet auf Erlaubnis", {exact: true}).waitFor();
+  const questions = []; let discard = false;
+  const answer = async question => { questions.push(question.message()); await (discard ? question.accept() : question.dismiss()); };
+  page.on("dialog", answer);
+  await sheet.getByRole("link", {name: "Gespräch öffnen"}).click();
+  await page.waitForTimeout(500);
+  assert(questions.join("|") === "Ungespeicherte Änderungen verwerfen?", "The phone leaves the dialog without asking: " + JSON.stringify(questions));
+  assert(await sheet.getByLabel("Produkt, wenn du es kennst").inputValue() === "RouterOS 7" && new URL(page.url()).searchParams.get("app") === "infrastructure",
+    "Staying keeps what was typed");
+  discard = true;
+  await sheet.getByRole("link", {name: "Gespräch öffnen"}).click();
+  await sheet.waitFor({state: "detached"});
+  assert(new URL(page.url()).searchParams.get("app") === "conversations", "Leaving opens the conversation: " + page.url());
+  page.off("dialog", answer);
+  await page.unroute("**/api/me");
+  await page.goto(origin + "/?app=infrastructure");
+  holds = false;
+
   // Part 8: nothing entered yet. The page says what to do and offers nothing that cannot work.
-  systems.length = findings.length = plans.length = log.length = state.connections.length = 0; state.last_check = null; state.can_add_ssh = false; state.services.length = 0; proposals.length = 0;
+  systems.length = findings.length = plans.length = log.length = state.connections.length = 0; state.checked = state.last_run = null; state.can_add_ssh = false; state.services.length = 0; proposals.length = 0;
   await page.setViewportSize({width: 1440, height: 900});
   await page.reload();
   await page.locator(".infra-empty").waitFor();

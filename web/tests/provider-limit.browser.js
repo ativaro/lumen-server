@@ -1,6 +1,7 @@
 // Lumen Infrastructure, a check the model provider refuses for its limit (HTTP 429), against synthetic responses:
-// while the engine waits the Lumen column says until when; a lasting refusal shows the fixed words and the provider's
-// own words as a marked quote; afterwards the page says the check could not run, which is no finding.
+// while the run waits, for the engine or queued for later, the Lumen column says when it tries next and can stop it; a
+// lasting refusal shows the fixed words and the provider's own words as a marked quote; afterwards the page says the
+// check could not run, which is no finding.
 // Playwright callback like the other *.browser.js files; `screenshot(name)` is optional, `seen` optional task rows
 // ({waiting, refused, later}) as tests/test_provider_limit.py recorded them with the real engine.
 async (page, screenshot, seen) => {
@@ -13,6 +14,7 @@ async (page, screenshot, seen) => {
     can_write: true, engine_trace: {provider}});
   const rows = {
     waiting: row("running", {state: "waiting", until: at(4e3), quote: "Rate limit reached for requests. Please try again in 3s."}),
+    queued: row("queued", {state: "waiting", until: at(26 * 3600e3), quote: "Overloaded."}),
     refused: row("failed", {state: "refused", quote: "You have reached your monthly usage limit. Key … was used."}, limited),
     later: row("failed", {state: "refused", until: at(7200e3), quote: "Too many requests: the quota resets in 2 hours."}, limited),
     ...(seen ?? {})};
@@ -22,8 +24,8 @@ async (page, screenshot, seen) => {
     standard: {}, states: {}, access_check: null, notes: [], approved: 0, notify: "important", without_asking: []};
   let shown = rows.waiting, last = {task_id: id, state: "running", started: at(-60e3), checked: at(-86400e3)};
   const state = () => ({access: "read_only", systems: [system], findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], inventory: [], deadlines: [],
-    last_check: last, schedules: [], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []});
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], inventory: [], deadlines: [],
+    checked: last.checked, last_run: last, metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []});
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});
@@ -42,16 +44,32 @@ async (page, screenshot, seen) => {
   await page.goto(origin + "/?app=infrastructure");
   await page.locator(".provider-note").waitFor();
   let said = await text();
-  assert(said.includes("Lumen wartet und versucht es noch einmal um") && said.includes("Der Modellanbieter schreibt:"), "The wait is not shown: " + said);
+  assert(said.includes("Wartet auf den Anbieter. Nächster Versuch:") && said.includes("Der Modellanbieter schreibt:"), "The wait is not shown: " + said);
   assert(!said.includes("APIError") && !said.includes(limited), "A waiting run shows a failure");
   await shot("wartet");
+
+  // Queued for later, a day ahead: the date with the time, and the person can stop it.
+  shown = rows.queued;
+  await side.getByText("Overloaded.", {exact: false}).waitFor({timeout: 5000});
+  said = await text();
+  assert(/Nächster Versuch: \d{1,2}\.\d{1,2}\.\d{2}/.test(said), "The next attempt a day ahead has no date: " + said);
+  await side.getByRole("button", {name: "Stoppen"}).waitFor();
+  assert(!said.includes("Lumen arbeitet"), "A run that waits for later claims to work: " + said);
+  await shot("wartet-spaeter");
+  // On a narrow screen the wait, which may take days, is still opened and stopped from the page.
+  await page.setViewportSize({width: 390, height: 844});
+  await page.getByRole("button", {name: "Mit Lumen besprechen"}).click();
+  await side.getByRole("button", {name: "Stoppen"}).waitFor();
+  await shot("wartet-spaeter-schmal");
+  await side.getByRole("button", {name: "Schließen"}).click();
+  await page.setViewportSize({width: 1440, height: 900});
 
   // The refusal stands: fixed words, the provider's words as a marked quote, never the old status line.
   shown = rows.refused;
   await side.getByText(limited).waitFor({timeout: 5000});
   said = await text();
   assert(said.includes("„" + rows.refused.engine_trace.provider.quote + "“") && !said.includes("APIError") && !said.includes("HTTP 429"), "The refusal reads wrong: " + said);
-  assert(!said.includes("Lumen wartet"), "A failed run still waits");
+  assert(!said.includes("Wartet auf den Anbieter"), "A failed run still waits");
   await shot("abgelehnt");
 
   // A wait past the run's time: from when on, by the provider.
@@ -60,6 +78,23 @@ async (page, screenshot, seen) => {
   await side.getByText("Laut Modellanbieter frühestens wieder ab", {exact: false}).waitFor();
   assert((await text()).includes(rows.later.engine_trace.provider.quote), "The later refusal has no quote");
   await shot("spaeter");
+
+  // Her replacement model took over: one plain sentence says which model works and why, and no wait is claimed.
+  shown = row("running", undefined);
+  shown.engine_trace = {fallback: {active: true, why: "limit", model: "fixture-spare", from: "fixture-main"}};
+  await page.reload();
+  await side.getByText("Dein Ersatzmodell fixture-spare ist eingesprungen, weil fixture-main keine Anfragen annahm.").waitFor();
+  assert(!(await text()).includes("Wartet auf den Anbieter"), "A run on the replacement still claims to wait");
+  await shot("ersatz");
+
+  // The task is finished and the main model did its end: that the replacement stood in stays said.
+  shown = row("completed", undefined);
+  shown.result = "Fertig.";
+  shown.engine_trace = {fallback: {active: false, why: "limit", model: "fixture-spare", from: "fixture-main"},
+    stood_in: {why: "limit", model: "fixture-spare", from: "fixture-main"}};
+  await page.reload();
+  await side.getByText("Dein Ersatzmodell fixture-spare ist eingesprungen, weil fixture-main keine Anfragen annahm.").waitFor();
+  await shot("ersatz-fertig");
 
   // Afterwards the page says the last check could not run.
   last = {...last, state: "failed", refused: true};

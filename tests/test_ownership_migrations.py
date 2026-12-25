@@ -256,7 +256,7 @@ def test_final_schema_has_37_concrete_owners_and_no_old_entity(isolated_database
         candidates = db.execute("""SELECT tablename,cmd,permissive,roles::text FROM pg_policies
             WHERE schemaname='public' AND policyname='event_candidates'""").fetchall()
         assert candidates == [('events', 'SELECT', 'RESTRICTIVE', '{lumen_app}')]
-        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1 + 1 + 3 + 4 + 1  # 360: chat guests; 370: marks and the unlink rule; 410: taking back what a step made
+        assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0] == 235 - 5 + 2 + 13 + 1 + 1 + 3 + 4 + 1 + 1 - 1 + 1 + 1 + 1 + 1 + 1  # 360: chat guests; 370: marks and the unlink rule; 410: taking back what a step made; 433: systems judged completely; 434: schedules are routines; 435: the sender lets a reference be read; 436: her own browser subscriptions; 441: her ended sign-ins; 449: the open questions of her services; 447: the Gmail records
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])

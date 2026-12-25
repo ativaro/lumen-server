@@ -233,9 +233,11 @@ pub(crate) async fn content(
     } else {
         let location = tx.file_storage(id).await?;
         tx.commit().await?;
-        let parsed =
-            crate::document_source::extract(&db, location, &row, &reading, offset, page, resume)
-                .await;
+        let wait = crate::waiting::WAIT;
+        let parsed = crate::document_source::extract(
+            &db, location, &row, &reading, offset, page, resume, wait,
+        )
+        .await;
         tx = db
             .begin(&headers, &Method::GET, Scope::Area("drive"))
             .await?;

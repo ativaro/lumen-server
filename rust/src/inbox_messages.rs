@@ -209,7 +209,9 @@ pub(crate) async fn read_reference(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin(&db, &headers).await?;
+    let tx = begin(&db, &headers).await?;
+    let principal = crate::mail_folders::Principal::Inbox(&headers);
+    let (mut tx, id) = crate::mail_google::successor(&db, principal, tx, id).await?;
     let result = metadata(reference(&mut tx, id, false).await?)?;
     tx.commit().await?;
     Ok(Json(result))
@@ -228,9 +230,10 @@ pub(crate) async fn read(
 pub(crate) async fn read_as(
     db: &Database,
     principal: crate::mail_folders::Principal<'_>,
-    mut tx: RequestTransaction,
+    tx: RequestTransaction,
     id: Uuid,
 ) -> Result<Value, ApiError> {
+    let (mut tx, id) = crate::mail_google::successor(db, principal, tx, id).await?;
     let (account, page) = page(&reference(&mut tx, id, false).await?)?;
     tx.commit().await?;
     let (mut tx, _, mut result) = crate::mail_folders::request_as(
@@ -245,7 +248,9 @@ pub(crate) async fn read_as(
     Ok(result)
 }
 /// Where a referenced message lives in its mailbox.
-fn page(selected: &Value) -> Result<(Uuid, crate::mail_transport::MessagePage), ApiError> {
+pub(crate) fn page(
+    selected: &Value,
+) -> Result<(Uuid, crate::mail_transport::MessagePage), ApiError> {
     let number = |key: &str| {
         selected[key]
             .as_u64()
@@ -358,7 +363,13 @@ pub(crate) async fn organized_in(
         .into_iter()
         .map(|v| metadata(v.0))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({"items":items,"next":next}))
+    let mut result = json!({"items":items,"next":next});
+    // Stored mail of a mailbox whose sign-in ended is old, and whoever reads it says so.
+    let stale = crate::account_sign_in::stale(tx, None).await?;
+    if !stale.is_empty() {
+        result["stale"] = json!(stale);
+    }
+    Ok(result)
 }
 #[derive(Deserialize)]
 pub(crate) struct Labels {
@@ -395,7 +406,7 @@ pub(crate) async fn labels_in(
     )
 }
 
-fn sent_time(value: &Value) -> i128 {
+pub(crate) fn sent_time(value: &Value) -> i128 {
     let Some(raw) = value.as_str() else { return 0 };
     if let Ok(time) = raw.parse::<jiff::Timestamp>() {
         return time.as_nanosecond();
@@ -416,9 +427,40 @@ pub(crate) async fn thread(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let mut tx = begin(&db, &headers).await?;
+    if let Some((account, page)) = carried(&mut tx, id).await? {
+        tx.commit().await?;
+        let principal = crate::mail_folders::Principal::Inbox(&headers);
+        return Ok(Json(carried_thread(&db, principal, account, page).await?));
+    }
     let value = thread_in(&mut tx, id).await?;
     tx.commit().await?;
     Ok(Json(value))
+}
+/// Where a referenced mail lies if a service connection carries its mailbox: Google then tells the conversation,
+/// with no transaction open.
+pub(crate) async fn carried(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+) -> Result<Option<(Uuid, crate::mail_transport::MessagePage)>, ApiError> {
+    let (account, page) = page(&reference(tx, id, false).await?)?;
+    let carried = crate::mail_google::carries(tx, account).await?;
+    Ok(carried.then_some((account, page)))
+}
+pub(crate) async fn carried_thread(
+    db: &Database,
+    principal: crate::mail_folders::Principal<'_>,
+    account: Uuid,
+    page: crate::mail_transport::MessagePage,
+) -> Result<Value, ApiError> {
+    let operation = crate::mail_folders::Read::Thread(page);
+    let (mut tx, _, mut result) =
+        crate::mail_folders::request_as(db, principal, account, operation).await?;
+    let items = result["messages"].as_array_mut().ok_or_else(invalid)?;
+    crate::mail_messages::remember(&mut tx, account, items).await?;
+    tx.commit().await?;
+    Ok(
+        json!({"items":result["messages"],"truncated":false,"coverage":"complete","hidden":result["hidden"]}),
+    )
 }
 /// Shared by the HTTP route and paired MCP; the caller commits.
 pub(crate) async fn thread_in(tx: &mut RequestTransaction, id: Uuid) -> Result<Value, ApiError> {
@@ -470,7 +512,9 @@ pub(crate) async fn thread_in(tx: &mut RequestTransaction, id: Uuid) -> Result<V
             .then_with(|| a["reference_id"].as_str().cmp(&b["reference_id"].as_str()))
     });
     let sync = crate::inbox_sync::public(tx, account).await?;
-    Ok(
-        json!({"items":items,"truncated":truncated,"coverage":if sync["complete"]==true {"complete"} else {"known_headers"}}),
-    )
+    let mut result = json!({"items":items,"truncated":truncated,"coverage":if sync["complete"]==true {"complete"} else {"known_headers"}});
+    if sync["sign_in_ended"] == true {
+        result["stale"] = json!(crate::account_sign_in::stale(tx, Some(account)).await?);
+    }
+    Ok(result)
 }

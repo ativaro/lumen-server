@@ -203,7 +203,7 @@ pub(crate) async fn edit(
     let uri = request.uri().clone();
     let method = request.method().clone();
     let paired = uri.path().starts_with("/bridge/");
-    let (headers, mut value, slot) = crate::notes::input(
+    let (headers, mut value, _) = crate::notes::input(
         &db,
         request,
         512 * 1024,
@@ -244,7 +244,6 @@ pub(crate) async fn edit(
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
     let revision = project_collections::item_revision(&body.revision)?;
     crate::telemetry::owned_request(async move {
-        let _slot=slot;
         let mut tx=project_collections::begin(&db,&headers,&method,&uri).await?;
         if paired && let Some(row)=crate::project_items::paired_item(&mut tx,project,id).await?
             && row["revision"].as_i64().is_some_and(|v|v>revision) {

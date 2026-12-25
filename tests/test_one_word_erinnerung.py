@@ -9,6 +9,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 BARE = re.compile(r"""(["'`])Erinnerung\1""")
 # The pages that mean a reminder at a time when they say the bare word.
@@ -36,7 +38,9 @@ def test_the_bare_word_is_the_reminder_and_the_memory_is_the_app():
 
 MEMORY = re.compile(r"(?i)\bmemor")
 MEMORY_DOCS = ("docs/memory/README.md", "docs/memory/learning.md", "docs/memory/sync.md", "docs/memory/tools.md",
-               "docs/native-memory.md", "docs/wissen.md")
+               "docs/native-memory.md", "docs/notes.md")
+# The specification is internal: the public source leaves it out, so its check stays where it exists.
+SPEC = ROOT / "SPEC-native-agent.md"
 
 
 def test_no_german_text_that_means_an_entry_of_the_memory_says_erinnerung():
@@ -61,13 +65,18 @@ def test_what_the_model_and_the_downloads_say_follows_the_same_word():
 
 def test_the_pages_about_the_memory_do_not_call_its_entries_erinnerungen():
     for name in MEMORY_DOCS:
-        assert "Erinnerung" not in (ROOT / name).read_text(encoding="utf-8"), name
+        assert not re.search(r"Erinnerung|(?i:\breminders?\b)", (ROOT / name).read_text(encoding="utf-8")), name
     # The messages of the program that handle an entry of the memory (the memory itself and the proposals to it).
     for path in sorted((ROOT / "rust/src").glob("memory_*.rs")) + sorted((ROOT / "rust/src").glob("proposal_*.rs")):
         assert "Erinnerung" not in path.read_text(encoding="utf-8"), path.name
     for path in [ROOT / "README.md", ROOT / "CAPABILITIES.md", *sorted((ROOT / "docs").rglob("*.md"))]:
-        said = re.findall(r"(?i)(?:bestätigte[nr]?|gespeicherte[nr]?) Erinnerung\w*", path.read_text(encoding="utf-8"))
+        said = re.findall(r"(?i)(?:bestätigte[nr]?|gespeicherte[nr]?) Erinnerung\w*|(?:confirmed|saved|stored) reminders?", path.read_text(encoding="utf-8"))
         assert not said, (path.name, said)
+
+
+@pytest.mark.skipif(not SPEC.exists(), reason="SPEC-native-agent.md is an internal specification, not part of the public source")
+def test_the_specification_does_not_call_the_entries_of_the_memory_erinnerungen():
+    assert "Erinnerung" not in SPEC.read_text(encoding="utf-8")
 
 
 def test_only_the_pages_of_a_reminder_say_the_bare_word():

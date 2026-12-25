@@ -808,6 +808,7 @@ pub(crate) async fn access(
             .bind(reader.map(SqlJson))
             .execute(tx.connection())
             .await?;
+            replaced(&mut tx, id).await?;
             tx.commit().await?;
             if let Some(gone) = gone {
                 match guides::access(Method::DELETE, &format!("/{gone}"), json!({}), owner, 40)
@@ -1161,8 +1162,8 @@ pub(crate) async fn remove_reader(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Notify {
-    /// `important` (Wichtig zeitnah, Hinweise in der täglichen Zusammenfassung), `digest` (alles in
-    /// der täglichen Zusammenfassung) or `inbox` (nur in Lumen).
+    /// `important` (important promptly, notices in the daily summary), `digest` (everything in
+    /// the daily summary) or `inbox` (only in Lumen).
     notify: String,
 }
 
@@ -1264,6 +1265,11 @@ struct Secret {
     token_secret: String,
     #[serde(default)]
     token_id: Option<String>,
+    /// As `service_access::save` takes them: keep what was permitted, and try the key first.
+    #[serde(default)]
+    keep: bool,
+    #[serde(default)]
+    check: bool,
 }
 
 /// `POST /api/infrastructure/systems/{id}/secret`: a new key for a system reached over a web
@@ -1274,7 +1280,7 @@ pub(crate) async fn secret(
     Path(id): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (_, _, value, mut tx) = input(&db, request).await?;
+    let (headers, uri, value, mut tx) = input(&db, request).await?;
     let body: Secret = serde_json::from_value(value).map_err(|_| invalid())?;
     let system = found(&mut tx, id).await?;
     let service = system.service.ok_or(ApiError(
@@ -1284,15 +1290,77 @@ pub(crate) async fn secret(
     if system.locked {
         return Err(LOCKED);
     }
+    let mut checked = None;
+    if body.check {
+        let (_, mut cfg) = crate::service_access::owned(&mut tx, service).await?;
+        if crate::infrastructure_changes::stopped(&mut tx).await? {
+            return Err(crate::service_access::HELD);
+        }
+        let origin = cfg["origin"].as_str().ok_or_else(invalid)?.to_owned();
+        crate::service_config::approved(&mut tx, &origin).await?;
+        cfg["token_secret"] = json!(body.token_secret);
+        if let Some(token) = &body.token_id {
+            cfg["token_id"] = json!(token);
+        }
+        crate::service_access::exchangeable(&cfg)?;
+        // No transaction waits on the system.
+        tx.commit().await?;
+        checked = Some(crate::service_access::try_key(&cfg, system.pin.as_deref()).await?);
+        tx = reopen(&db, &headers, &uri, &Method::POST).await?;
+        let now = found(&mut tx, id).await?;
+        if now.locked || now.service != Some(service) {
+            return Err(LOCKED);
+        }
+    }
     crate::service_access::replace_secret(
         &mut tx,
         service,
         &body.token_secret,
         body.token_id.as_deref(),
+        body.keep,
     )
     .await?;
+    replaced(&mut tx, id).await?;
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    let mut answer = json!({"ok":true});
+    if let Some(checked) = checked {
+        answer["checked"] = json!(checked);
+    }
+    Ok(Json(answer))
+}
+
+/// Whoever owns a system learns that someone else who manages the Bestand replaced its access (a token, or the SSH
+/// access), once per replacement.
+/// What was permitted keeps running; the owner's own replacement tells nothing.
+async fn replaced(tx: &mut RequestTransaction, system: Uuid) -> Result<(), ApiError> {
+    use crate::notification_delivery::{self as delivery, Notice};
+    let Some(name) = sqlx::query_scalar::<_, String>("SELECT name FROM infrastructure_systems WHERE id=$1 AND user_id=lumen_uid() AND coalesce(current_setting('lumen.infrastructure_member',true),'')<>''")
+        .bind(system)
+        .fetch_optional(tx.connection())
+        .await?
+    else {
+        return Ok(());
+    };
+    // The session acts for the owner from `enter` on, but keeps the name of the person who asks.
+    let body = format!("{} hat den Zugang von „{name}“ ersetzt.", tx.session.name);
+    let prefs = delivery::settings(tx).await?;
+    delivery::publish(
+        tx,
+        Notice {
+            task_id: None,
+            title: &format!("Infrastruktur: Zugang von „{name}“ ersetzt"),
+            body: &body,
+            kind: "result",
+            key: &format!("infrastructure-key:{system}:{}", Uuid::new_v4()),
+            origin: json!({"kind":"infrastructure","id":system}),
+            attention: false,
+            proactive: true,
+            visible: jiff::Timestamp::now(),
+        },
+        &prefs,
+    )
+    .await?;
+    Ok(())
 }
 
 fn counted(count: i64, word: &str) -> String {
@@ -1302,19 +1370,48 @@ fn counted(count: i64, word: &str) -> String {
     )
 }
 
-/// A check of the app has completed (`task`, in the transaction that completed it). For each
-/// system it covered, one notice in the server's fixed words with the number of open findings per
-/// grade, under one key per system so that it is updated, not stacked. It reaches the owner again
-/// only when there are more findings „Wichtig“ or „Hinweis“ than the last time, then the way the
-/// system says; with none left it is settled. The account's quiet hours hold as for any notice.
+/// A run has completed (`task`, in the transaction that completed it). Without a report of its own that it assessed a
+/// system completely, nothing happens. With one: the findings and notices that no longer hold are removed, and for each
+/// system it covered, one notice in the server's fixed words with the number of open findings per grade, under one key
+/// per system so that it is updated, not stacked. It reaches the owner again only when there are more findings „Wichtig“
+/// or „Hinweis“ than the last time, then the way the system says; with none left it is settled. The account's quiet
+/// hours hold as for any notice.
 pub(crate) async fn checked(tx: &mut RequestTransaction, task: Uuid) -> Result<(), ApiError> {
     use crate::notification_delivery::{self as delivery, Mode, Notice};
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM infrastructure_assessed WHERE task_id=$1 AND user_id=lumen_uid())",
+    )
+    .bind(task)
+    .fetch_one(tx.connection())
+    .await?
+    {
+        return Ok(());
+    }
+    // Every system of the stock in one run: it assessed the whole stock, so findings of no system are superseded too.
+    sqlx::query("INSERT INTO infrastructure_assessed(task_id,user_id,system_id) SELECT $1,lumen_uid(),NULL WHERE NOT EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.user_id=lumen_uid() AND NOT EXISTS(SELECT 1 FROM infrastructure_assessed a WHERE a.task_id=$1 AND a.system_id=s.id)) ON CONFLICT DO NOTHING")
+        .bind(task)
+        .execute(tx.connection())
+        .await?;
+    // What a report superseded and what an abandoned run that reported left is not kept. A run whose request names
+    // every system of the stock (or that assessed it) also replaces what belongs to no system, though one of them may
+    // not have been judged: that system's own findings stay, and the stock does not count as assessed.
+    sqlx::query(concat!(
+        "DELETE FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND (f.created<",
+        crate::infrastructure::baseline!(),
+        " OR EXISTS(SELECT 1 FROM infrastructure_assessed a JOIN tasks t ON t.id=a.task_id WHERE a.task_id=f.task_id AND t.state IN ('failed','cancelled','interrupted'))",
+        " OR f.system_id IS NULL AND f.created<(SELECT created FROM tasks WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM infrastructure_systems s WHERE s.user_id=lumen_uid()",
+        " AND NOT EXISTS(SELECT 1 FROM infrastructure_assessed a WHERE a.task_id=$1 AND a.system_id=s.id) AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks i WHERE i.task_id=$1 AND s.id=ANY(i.systems))))"
+    ))
+    .bind(task)
+    .execute(tx.connection())
+    .await?;
+    crate::infrastructure_advisories::settle(tx).await?;
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('id',s.id,'name',s.name,'notify',s.notify,'before',(SELECT n.origin FROM notifications n WHERE n.user_id=lumen_uid() AND n.source_key='infrastructure-findings:'||s.id),",
-        "'counts',(SELECT jsonb_build_object('important',count(*) FILTER (WHERE f.severity='important'),'notice',count(*) FILTER (WHERE f.severity='notice')) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.system_id=s.id AND f.kind='finding' AND f.created>=",
-        crate::infrastructure::baseline!(),
-        " AND NOT EXISTS(SELECT 1 FROM infrastructure_tasks j JOIN tasks t ON t.id=j.task_id WHERE j.task_id=f.task_id AND j.kind='check' AND t.state<>'completed')))",
-        " FROM infrastructure_tasks i JOIN infrastructure_systems s ON s.user_id=i.user_id AND (i.system_id IS NULL AND cardinality(i.systems)=0 OR s.id=i.system_id OR s.id=ANY(i.systems)) WHERE i.task_id=$1 AND i.kind='check' ORDER BY s.created,s.id"
+        "'counts',(SELECT jsonb_build_object('important',count(*) FILTER (WHERE f.severity='important'),'notice',count(*) FILTER (WHERE f.severity='notice')) FROM infrastructure_findings f WHERE f.user_id=lumen_uid() AND f.system_id=s.id AND f.kind='finding' AND ",
+        crate::infrastructure::holding!(),
+        "))",
+        " FROM infrastructure_systems s WHERE s.user_id=lumen_uid() AND EXISTS(SELECT 1 FROM infrastructure_assessed a WHERE a.task_id=$1 AND (a.system_id IS NULL OR a.system_id=s.id)) ORDER BY s.created,s.id"
     ))
     .bind(task)
     .fetch_all(tx.connection())

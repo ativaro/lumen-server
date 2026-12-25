@@ -37,14 +37,22 @@ struct Arguments {
 /// How many conversations one page of a search names, and how many it opens at most to find them.
 const FOUND: usize = 10;
 const OPENED: usize = 30;
+/// In place of what a call got back where a connected service of its turn is no longer asked the way it was.
+pub(crate) const CLOSED: &str = "What came back is not shown: a connected service used in this turn is no longer connected as it was then. The tool, the arguments and the state are as recorded.";
 /// A turn of another conversation that a run may be shown (`$1` is what the run writes for): what the task list
 /// shows it (`lumen_tasks_list`), and of that the conversations.
 macro_rules! elsewhere {
     () => {
+        elsewhere!("false")
+    };
+    // `$also`: what may be opened although the list does not show it.
+    ($also:literal) => {
         concat!(
-            "t.kind='assistant' AND NOT t.dismissed AND ",
+            "t.kind='assistant' AND NOT t.dismissed AND (",
             crate::task_read::listed!("t"),
-            " AND t.data_owner IN ",
+            " OR ",
+            $also,
+            ") AND t.data_owner IN ",
             crate::task_read::shown_to!("$1")
         )
     };
@@ -64,12 +72,17 @@ async fn open(
     turn: &Value,
 ) -> Result<bool, ApiError> {
     let id = uuid(&turn["id"])?;
+    // A turn to be shown stands only with every connected service of it asked as ever.
+    let mut shown_to = current.clone();
+    if shown_to["services"].is_null() {
+        shown_to["services"] = json!("asked");
+    }
     sqlx::query("SAVEPOINT quoted")
         .execute(tx.connection())
         .await?;
     let checked = async {
         crate::task_control::original(db, tx, id, turn, db.origin(), false).await?;
-        crate::proposal_sources::elsewhere(db, tx, current, turn).await
+        crate::proposal_sources::elsewhere(db, tx, &shown_to, turn).await
     }
     .await;
     let shown = match checked {
@@ -334,16 +347,24 @@ pub(crate) async fn execute(
             "Dieser Auftrag ist kein Gespräch.",
         ));
     }
+    // Her calls stay hers to read when a connected service is no longer asked the way it was: what Lumen wrote into
+    // them needs no word of the service (`mcp_tasks::receipt`). What came back is judged whole below, as every turn
+    // that is shown.
+    let mut judging = current.clone();
+    judging["services"] = json!(if calls { "unasked" } else { "asked" });
+    // The running task's own conversation is never ended by such a service: what a turn said then stays closed.
+    let mut own = current.clone();
+    own["services"] = json!("unasked");
     let alias = if calls { "c" } else { "t" };
     let other = args
         .conversation
         .filter(|id| current["conversation_id"] != id.to_string());
     if (searching || other.is_some())
-        && (crate::tool_dispatch::asked_by_member(current, tx.session.id)
+        && (crate::tool_dispatch::bestand_only(tx, uuid(&current["id"])?).await?
             || crate::project_chat::shared(tx, uuid(&current["id"])?).await?)
     {
         // As the task list: a conversation others read shows nothing of other conversations. A member's
-        // question in a shared Bestand runs as its owner, whose conversations are not the member's.
+        // button run in a shared Bestand runs as its owner, whose conversations are not the member's.
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "Ein Gespräch, das andere mitlesen, durchsucht und öffnet keine anderen Gespräche.",
@@ -351,21 +372,30 @@ pub(crate) async fn execute(
     }
     if searching || other.is_some() {
         // The running task's own sources first: what fails below is then the other conversation's.
-        crate::proposal_sources::conversation(db, tx, current, &[]).await?;
+        crate::proposal_sources::conversation(db, tx, &own, &[]).await?;
     }
     if searching {
         return search(db, tx, current, &args).await;
     }
+    // Work the running one goes on from is hers to read where its notice names it, also a finished subtask or a
+    // completed try, which the list leaves out.
+    let mut earlier = Vec::new();
+    if let Some(conversation) = other {
+        earlier = crate::taskexec_resume::earlier_runs(tx, uuid(&current["id"])?).await?;
+        earlier.retain(|run| run.1 == conversation);
+    }
+    let earlier: Vec<Uuid> = earlier.into_iter().map(|run| run.0).collect();
     let span = match other {
         None => span(current, true)?,
         Some(conversation) => {
             let newest: Json<Value> = sqlx::query_scalar(concat!(
                 "SELECT to_jsonb(t) FROM tasks t WHERE ",
-                elsewhere!(),
+                elsewhere!("t.id=ANY($3)"),
                 " AND t.conversation_id=$2 ORDER BY t.created DESC,t.id DESC LIMIT 1"
             ))
             .bind(crate::photo_publish::owner(current)?.sql())
             .bind(conversation)
+            .bind(&earlier)
             .fetch_optional(tx.connection())
             .await?
             .ok_or_else(unreadable)?;
@@ -373,7 +403,9 @@ pub(crate) async fn execute(
         }
     };
     let gone = if span.own { missing } else { unreadable };
-    let holds = !span.own || crate::outflow::foreign(tx, span.task).await?;
+    // The conversation of an earlier try at what this run is asked is her own work: like her own conversation it
+    // marks the run only where a run there read what is not hers. Every other one counts as foreign.
+    let holds = !span.own && earlier.is_empty() || crate::outflow::foreign(tx, span.task).await?;
     let cursor = if let Some(before) = args.before {
         let mut query = query(calls, &span);
         query
@@ -425,6 +457,13 @@ pub(crate) async fn execute(
     }
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
+    // A receipt says what held when the call was made; her yes or a later step may have changed it.
+    let ids = rows
+        .iter()
+        .filter(|_| calls)
+        .map(|r| uuid(&r.0["id"]))
+        .collect::<Result<Vec<_>, _>>()?;
+    let now = crate::taskexec_resume::since_then(tx, &ids).await?;
     let identities = rows
         .iter()
         .map(|r| uuid(&r.0[if calls { "task_id" } else { "id" }]))
@@ -444,6 +483,7 @@ pub(crate) async fn execute(
     let mut readable = BTreeSet::new();
     let mut evidence = Vec::new();
     let mut boundary = None;
+    let mut shut = BTreeSet::new();
     if span.own {
         let selection = crate::conversation_context::load(tx, current).await?;
         let selected = selection
@@ -464,12 +504,18 @@ pub(crate) async fn execute(
             }
         }
         if !readable.is_empty() {
-            crate::proposal_sources::conversation(db, tx, current, &quoted).await?;
+            crate::proposal_sources::conversation(db, tx, &own, &quoted).await?;
         }
+        let ids = selected
+            .iter()
+            .chain(&readable)
+            .copied()
+            .collect::<Vec<_>>();
+        shut = crate::proposal_sources::closed(db, tx, current, &ids).await?;
         boundary = selection.boundary;
     } else {
         for Json(turn) in &turns {
-            if open(db, tx, current, turn).await? {
+            if open(db, tx, &judging, turn).await? {
                 readable.insert(uuid(&turn["id"])?);
                 evidence.push(evidence_of(turn));
             }
@@ -488,10 +534,19 @@ pub(crate) async fn execute(
                 if row["source_revisions"].get("_remote_mcp").is_some() {
                     crate::mcp_tasks::receipt(db, tx, current, row).await?;
                 }
-                items.push(json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row),"this_run":row["task_id"]==current["id"]}));
+                let mut item = json!({"id":row["id"],"task_id":row["task_id"],"name":row["name"],"state":row["state"],"created":row["created"],"finished":row["finished"],"uncertain":uncertain(row),"this_run":row["task_id"]==current["id"]});
+                if let Some(now) = now.get(&uuid(&row["id"])?) {
+                    item["now"] = json!(now);
+                }
+                items.push(item);
             } else if readable.contains(&uuid(&row["id"])?) {
                 let prompt = excerpt(&row["prompt"], 400) + &added(row, 400);
-                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":prompt,"result":excerpt(&row["result"],600)}));
+                let result = if shut.contains(&uuid(&row["id"])?) {
+                    CLOSED.to_owned()
+                } else {
+                    excerpt(&row["result"], 600)
+                };
+                items.push(json!({"id":row["id"],"parent_id":row["parent_id"],"state":row["state"],"prompt":prompt,"result":result}));
             } else {
                 let reason = if span.own {
                     "Earlier source context was replaced."
@@ -509,8 +564,14 @@ pub(crate) async fn execute(
     let mut computers = Vec::new();
     let text = if calls {
         let mut result = row["result"].clone();
+        // Only a turn that stands whole, its connected services asked as ever, shows what came back.
+        let Json(turn) = turns.first().ok_or_else(gone)?;
+        let shut = if span.own {
+            shut.contains(&uuid(&turn["id"])?)
+        } else {
+            !open(db, tx, current, turn).await?
+        };
         if row["source_revisions"].get("_remote_mcp").is_some() {
-            crate::mcp_tasks::receipt(db, tx, current, row).await?;
             let mut public = serde_json::Map::new();
             for key in [
                 "status",
@@ -523,7 +584,9 @@ pub(crate) async fn execute(
                     public.insert(key.into(), v.clone());
                 }
             }
-            if let Some(cipher) = result["content_cipher"].as_str() {
+            if let Some(cipher) = result["content_cipher"].as_str()
+                && !shut
+            {
                 let content = crate::file_storage::config(Some(cipher))?;
                 if serde_json::to_vec(&content).map_err(|_| invalid())?.len() > 65536 {
                     return Err(invalid());
@@ -532,6 +595,9 @@ pub(crate) async fn execute(
                 public.insert("untrusted_source".into(), json!(true));
             }
             result = Value::Object(public);
+        } else if shut {
+            // An own call may hold the service's words, read or handed on.
+            result = json!({});
         } else if row["name"] == "lumen_conversation_read"
             && let Some(cipher) = result["_conversation_cipher"].as_str()
         {
@@ -542,6 +608,9 @@ pub(crate) async fn execute(
             &row["arguments"],
             &result,
         )?;
+        if shut {
+            result["closed"] = json!(CLOSED);
+        }
         let mut arguments = row["arguments"].clone();
         if let Some(fields) = arguments.as_object_mut() {
             fields.remove("quellen");
@@ -552,11 +621,24 @@ pub(crate) async fn execute(
             "User:\n{}{}\n\nEarlier assistant answer (not execution proof):\n{}",
             row["prompt"].as_str().unwrap_or_default(),
             added(row, usize::MAX),
-            row["result"].as_str().unwrap_or_default()
+            if shut.contains(&uuid(&row["id"])?) {
+                CLOSED
+            } else {
+                row["result"].as_str().unwrap_or_default()
+            }
         )
     };
     let (text, next_offset) = part(&text, args.offset);
     let mut page = json!({"id":row["id"],"state":row["state"],"uncertain":calls && uncertain(row),"text":text,"next_offset":next_offset,"evidence":{"turns":evidence},"holds_foreign":holds});
+    // Which tool of which connection a call went to, without listing the conversation first.
+    if calls {
+        page["name"] = row["name"].clone();
+    }
+    if let Some(now) = now.get(&uuid(&row["id"])?) {
+        page["now"] = json!(format!(
+            "{now} The result above is what held when the call was made."
+        ));
+    }
     if !computers.is_empty() {
         page["_confirm_computers"] = json!(computers);
     }

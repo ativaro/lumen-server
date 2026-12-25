@@ -25,7 +25,7 @@ def mirror(tmp_path):
     for name in ("web/src/en.json", "web/src/code-library-help.json", "web/src/code-creation-ideas.json",
                  "web/scripts/english-exempt.json", "server/lumen_about.json", "server/code_capabilities.json",
                  "server/inbox_templates.json", "server/audio_orders.json", "server/infrastructure_orders.json",
-                 "server/tool_contract.json"):
+                 "server/tool_contract.json", "server/service_directory.json"):
         shutil.copy(ROOT / name, tmp_path / name)
 
 

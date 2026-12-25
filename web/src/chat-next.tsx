@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import { CalendarDays } from "lucide-react";
 import { api } from "./api";
-import { isDesktopPresentation } from "./app-routes";
 import type { CalendarInfo } from "./calendar-sharing";
 import { locale, tr } from "./i18n";
 
@@ -27,8 +26,6 @@ export const nextSentences = (next: Appointment) => ({
 export function NextAppointment({ ask }: { ask: (next: Appointment) => void }) {
   const [next, setNext] = useState<Appointment>();
   useEffect(() => {
-    // A chat window of the desktop may not read a calendar.
-    if (isDesktopPresentation()) return;
     let live = true;
     void (async () => {
       const calendars = (await api<CalendarInfo[]>("/calendar/overview")).filter(row => row.role !== "invited" && !row.archived).slice(0, 50);

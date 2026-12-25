@@ -107,16 +107,16 @@ struct Transfer {
 }
 
 /// The file between its two ends.
-struct Held {
-    file: File,
-    name: String,
+pub(crate) struct Held {
+    pub(crate) file: File,
+    pub(crate) name: String,
     mime: String,
     size: u64,
     sha256: String,
 }
 
 /// One computer end.
-enum Computer {
+pub(crate) enum Computer {
     Server {
         owner: Uuid,
         conversation: Uuid,
@@ -217,7 +217,7 @@ async fn folder_ready(call: &mut ToolCall, folder: Option<Uuid>) -> Result<(), A
 
 /// The computer an end names: without a name Lumen's own, with the folder of this conversation (in a Code
 /// conversation the project folder). The inner error is her missing yes (`own_computer::admit`).
-async fn computer(
+pub(crate) async fn computer(
     call: &mut ToolCall,
     receipt: Uuid,
     task: Uuid,
@@ -325,11 +325,12 @@ async fn from_mail(
     })
 }
 
-async fn from_computer(
+pub(crate) async fn from_computer(
     computer: Computer,
     receipt: Uuid,
     path: &str,
     mut file: File,
+    limit: u64,
 ) -> Result<Held, ApiError> {
     let (mut offset, mut size, mut digest) = (0, None, Sha256::new());
     loop {
@@ -337,7 +338,7 @@ async fn from_computer(
             .ask(receipt, json!({"op":"take","path":path,"offset":offset}))
             .await?;
         let total = answer["size"].as_u64().ok_or(CHANGED)?;
-        if total > LIMIT {
+        if total > limit {
             return Err(TOO_LARGE);
         }
         if size.is_none() {
@@ -534,7 +535,7 @@ async fn transfer(
         Source::Computer { path, .. } => {
             // No task or source lock is held while a computer is asked.
             call.finish().await?;
-            from_computer(source.ok_or_else(invalid)?, receipt, &path, output).await?
+            from_computer(source.ok_or_else(invalid)?, receipt, &path, output, LIMIT).await?
         }
     };
     match to {

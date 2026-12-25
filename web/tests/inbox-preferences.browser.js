@@ -9,9 +9,9 @@ async tab=>{
  assert(await page.getByRole('button',{name:'Post',exact:true}).isEnabled(),'Read-only loading must not lock navigation as unsaved changes');
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&templates=1&groups=1&saved-searches=1');
  await page.getByRole('switch',{name:'Mit Tastenkürzeln arbeiten',exact:true}).press('Space');
- await button('Hinweise').click();
+ await button('Mitteilungen').click();
  await page.getByRole('switch',{name:'An Termine erinnern',exact:true}).check();
- assert(await page.getByText('In deiner Ruhezeit hält Lumen auch Inbox-Hinweise zurück.',{exact:false}).isVisible(),'The one quiet time is named, not a second one');
+ assert(await page.getByText('In deiner Ruhezeit hält Lumen auch Inbox-Mitteilungen zurück.',{exact:false}).isVisible(),'The one quiet time is named, not a second one');
  await button('Vorlagen & Suchen').click();await button('Vorlage hinzufügen').click();
  await page.getByRole('textbox',{name:'Name',exact:true}).last().fill('Kurze Rückfrage');
  await button('Lesen & Schreiben').click();await button('Speichern').click();

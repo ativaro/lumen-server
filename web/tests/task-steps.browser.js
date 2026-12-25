@@ -52,6 +52,18 @@ async (page, screenshot) => {
   assert(await page.locator('.approval-card li').count() === 1, 'The card of a run at work names the one step held so far');
   assert(await yes.isDisabled(), 'Allowed while the run still works');
   assert(await page.locator('.approval-card').getByRole('button', {name:'Nicht jetzt'}).isDisabled(), 'Declined while the run still works');
+  // Queued but not yet waiting for anything: still at work. Waiting for the model provider: the card is complete for now and
+  // the server takes her yes (`wake` tells the run later).
+  Object.assign(task, {state:'queued', engine_trace:null});
+  await page.reload();
+  await yes.waitFor();
+  assert(await yes.isDisabled(), 'Allowed while the run is queued for its next turn');
+  task.engine_trace = {provider:{state:'waiting'}};
+  await page.reload();
+  await yes.waitFor();
+  await page.waitForFunction(() => [...document.querySelectorAll('.approval-card button')].every(button => !button.disabled), null, {timeout:5000}).catch(() => assert(false, 'No yes while the run waits for the provider'));
+  if (screenshot) { await yes.scrollIntoViewIfNeeded(); await screenshot('schritte-wartet-' + width); }
+  delete task.engine_trace;
   // All steps collected: one card, one yes for all of them.
   task.state = 'completed';
   acts = [step(2, 'Notiz zwei'), step(1, 'Notiz eins')];

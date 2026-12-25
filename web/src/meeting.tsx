@@ -14,7 +14,7 @@ type Props = {
   title: string;
   /** For a guest without an account, who gives their name, or has one from the chat that let them in. */
   invite?: { heading: string; detail: string; name?: string };
-  enter: (name: string) => Promise<{ url: string; token: string; meeting: string; ticket: string; script: boolean; id?: string; host?: boolean }>;
+  enter: (name: string) => Promise<{ url: string; token: string; meeting: string; ticket: string; script: boolean; ports?: [number, number] | null; id?: string; host?: boolean }>;
   /** Whether the transcript runs, as the entrance knows it. */
   scripted?: boolean;
   back?: () => void;
@@ -180,10 +180,17 @@ export function MeetingRoom({ title, invite, enter, back, talk, setTalk, link, c
       setReason(why); setReconnecting(false); setPeople(false); setError(""); setTalk?.(false); setPhase("after");
     });
     room.current = next; entry.current = access; ended.current = false;
+    // Whether the service answered: then what fails after it is the way of sound and picture, its two ports.
+    let answered = false;
+    next.on(RoomEvent.SignalConnected, () => { answered = true; });
     try { await next.connect(access.url, access.token); }
     catch {
       room.current = null; void next.disconnect();
-      setError(tr("Die Verbindung zur Besprechung klappt nicht. Bitte versuche es noch einmal.")); setPhase("before");
+      const [tcp, udp] = access.ports ?? [];
+      setError(!answered ? tr("Die Verbindung zur Besprechung klappt nicht. Bitte versuche es noch einmal.")
+        : tcp ? say("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall den Anschluss (Port) {0} für „TCP“ und {1} für „UDP“ freigeben.", String(tcp)).replace("{1}", String(udp))
+        : tr("Ton und Bild kommen nicht durch: Wer Lumen betreibt, muss im Router oder in der Firewall die Anschlüsse (Ports) des Besprechungsdienstes freigeben."));
+      setPhase("before");
       return;
     }
     since.current = Date.now(); setPhase("in");

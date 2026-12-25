@@ -4,14 +4,18 @@ person watches has the tool, a run nobody watches has the step at the level of i
 Only the IMAP test server of the Inbox tests answers; no real mailbox."""
 import base64
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
+import native_worker
 import tool_dispatch
 from fastapi import HTTPException
 
 from database import connection
 from rust_tool_fixture import drive_tools as drive_tools, invoke, receipt, running
+from test_due_work import held
 from test_projects import collection
 from test_rust_mail_folders import imap_server as imap_server
 from test_rust_routine_news import every_hour, filled, reference, tick
@@ -144,6 +148,47 @@ def test_a_run_nobody_watches_changes_the_mail_as_a_step_with_a_way_back(imap_se
     no = step(run, "star", reference(user, cfg, 3), revision(user, reference(user, cfg, 3)))
     assert owner.post("/api/acts/" + no["act"] + "/decision", json=dict(allow=False)).json()["state"] == "declined"
     assert imap_server["changes"] == 2
+
+
+def test_a_taking_back_that_is_still_under_way_is_never_taken_for_a_hanging_one(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)
+    identity = step(run, "read", mail, revision(user, mail))["act"]
+    owner.post("/api/acts/" + identity + "/decision", json=dict(allow=True)).raise_for_status()
+    with connection() as db:
+        db.execute("CREATE FUNCTION slow_mail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(4); RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER slow_mail BEFORE INSERT ON inbox_mail_operations FOR EACH ROW EXECUTE FUNCTION slow_mail()")
+    with ThreadPoolExecutor(1) as pool:
+        back = pool.submit(owner.post, "/api/acts/" + identity + "/undo")
+        until = time.monotonic() + 20
+        with connection() as db:
+            while not db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='PgSleep'").fetchone():
+                assert time.monotonic() < until and not back.done(), back
+                db.rollback()  # the activity view is read once per transaction
+                time.sleep(0.05)
+            # Her yes and the step are old, as they are whenever she takes something back.
+            db.execute("UPDATE acts SET created=created-interval '1 hour',decided=decided-interval '1 hour' WHERE id=%s", (identity,))
+        native_worker.step("requests")
+        assert act(identity)["state"] == "undoing" and not back.done()
+        assert back.result(timeout=30).json()["state"] == "undone"
+
+
+def test_a_receipt_the_database_cannot_take_at_once_is_asked_again_and_the_mailbox_never(imap_server, clock, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    writable(imap_server)
+    run = silent(owner, clock)
+    mail = reference(user, cfg, 2)
+    identity = step(run, "read", mail, revision(user, mail))["act"]
+    with connection() as db:
+        # Once, as where no connection is free; a sequence keeps its count through the rollback.
+        db.execute("CREATE SEQUENCE receipts")
+        db.execute("CREATE FUNCTION once() RETURNS trigger SECURITY DEFINER LANGUAGE plpgsql AS $$ BEGIN IF nextval('receipts')=1 THEN RAISE lock_not_available; END IF; RETURN NEW; END $$")
+        db.execute("CREATE TRIGGER once BEFORE UPDATE ON inbox_mail_operations FOR EACH ROW WHEN (NEW.state<>'sending') EXECUTE FUNCTION once()")
+    done = owner.post("/api/acts/" + identity + "/decision", json=dict(allow=True))
+    assert done.status_code == 200 and done.json()["state"] == "done", done.text
+    assert imap_server["changes"] == 1
 
 
 def test_without_a_yes_only_where_the_person_allowed_it_and_nothing_older_is_overwritten(imap_server, clock, monkeypatch, tmp_path):
@@ -341,3 +386,13 @@ def test_somebody_else_changing_the_mail_between_two_ways_back_keeps_the_earlier
     changes = imap_server["changes"]
     assert owner.post("/api/acts/" + first["act"] + "/undo").status_code == 409 and imap_server["changes"] == changes
     assert b"\\Seen" in flags(imap_server, 2) and act(first["act"])["state"] == "done"
+
+
+def test_a_tool_hears_that_the_mailbox_is_busy_before_its_time_is_up(imap_server, monkeypatch, tmp_path):
+    owner, user, cfg, arrive = filled(imap_server, monkeypatch, tmp_path)
+    turn = running(owner, user)
+    args = dict(account_id=cfg["id"])
+    call = receipt(turn, "lumen_inbox_folders", args)
+    with held("mail", cfg["id"]), pytest.raises(HTTPException) as busy:  # as long as a sync round may have it
+        tool_dispatch.invoke(turn, "lumen_inbox_folders", args, call)
+    assert (busy.value.status_code, busy.value.detail) == (429, "Eine Postfachanfrage läuft bereits.")

@@ -1,6 +1,13 @@
+#[path = "../../rust/src/bridge_versions.rs"]
+mod bridge_versions;
+mod bridges;
+mod meetings;
 mod model;
 mod renewal;
 mod runtime;
+mod snapshot;
+#[path = "../../rust/src/update_window.rs"]
+mod update_window;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Timelike, Utc};
@@ -27,9 +34,24 @@ enum Request {
     Status,
     Check,
     Download,
-    Install { sequence: u64 },
-    Rollback { sequence: u64 },
-    Policy { mode: Mode, hour: u8 },
+    Install {
+        sequence: u64,
+    },
+    Schedule {
+        offer: String,
+        start: Option<i64>,
+        confirmed: bool,
+    },
+    Cancel {
+        id: String,
+    },
+    Rollback {
+        sequence: u64,
+    },
+    Policy {
+        mode: Mode,
+        hour: u8,
+    },
 }
 
 async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
@@ -41,6 +63,15 @@ async fn perform(runtime: &Runtime, request: Request) -> Result<()> {
         return runtime.check().await;
     }
     match request {
+        Request::Schedule {
+            offer,
+            start,
+            confirmed,
+        } => {
+            ensure!(confirmed, "Bitte das Update bestätigen.");
+            runtime.schedule(&offer, start)
+        }
+        Request::Cancel { id } => runtime.cancel(&id),
         Request::Download => runtime.download().await,
         Request::Install { sequence } => runtime.install(sequence).await,
         Request::Rollback { sequence } => runtime.rollback(sequence).await,
@@ -90,14 +121,23 @@ async fn connection(mut stream: UnixStream, runtime: Arc<Runtime>) -> Result<()>
     ) {
         json!({"ok": false, "error": "Zuerst die Wiederherstellung am Host abschließen."})
     } else if let Ok(guard) = runtime.operation.clone().try_lock_owned() {
-        let worker = runtime.clone();
-        tokio::spawn(async move {
-            if let Err(error) = perform(&worker, request).await {
-                failure(&worker, error).await;
+        if matches!(request, Request::Schedule { .. } | Request::Cancel { .. }) {
+            match perform(&runtime, request).await {
+                Ok(()) => json!({"ok": true,"data":{"accepted":true}}),
+                Err(err) => json!({"ok":false,"error":err.to_string()}),
             }
-            drop(guard);
-        });
-        json!({"ok": true, "data": {"accepted": true}})
+        } else if runtime.state.lock().unwrap().plan.is_some() {
+            json!({"ok": false, "error":"Zuerst das geplante Update abbrechen."})
+        } else {
+            let worker = runtime.clone();
+            tokio::spawn(async move {
+                if let Err(error) = perform(&worker, request).await {
+                    failure(&worker, error).await;
+                }
+                drop(guard);
+            });
+            json!({"ok": true, "data": {"accepted": true}})
+        }
     } else {
         json!({"ok": false, "error": "Ein Updatevorgang läuft bereits."})
     };
@@ -123,6 +163,10 @@ async fn scheduled(runtime: Arc<Runtime>) {
         let Ok(_guard) = runtime.operation.try_lock() else {
             continue;
         };
+        // Never a matter of the update page: meetings have their own note, and their own failures.
+        if let Err(error) = runtime.meetings().await {
+            eprintln!("Lumen Updater: {error:#}");
+        }
         let Ok(host) = runtime.host_lock_synced() else {
             continue;
         };
@@ -131,6 +175,13 @@ async fn scheduled(runtime: Arc<Runtime>) {
             continue;
         }
         let now = Utc::now();
+        if let Some(plan) = state.plan {
+            if let Err(err) = runtime.run_plan(&plan, now.timestamp()).await {
+                let _ = runtime.finish_plan("failed");
+                failure(&runtime, err).await;
+            }
+            continue;
+        }
         // The check does not keep the host lock for the network (see `perform`); `_guard` keeps the operation single.
         drop(host);
         if state
@@ -161,7 +212,9 @@ async fn scheduled(runtime: Arc<Runtime>) {
         {
             continue;
         }
-        if state.held_sequence == Some(release.sequence) {
+        if state.held_sequence == Some(release.sequence)
+            || Runtime::bridge_contract(state.current.as_ref(), &release).is_err()
+        {
             continue;
         }
         if state.mode != Mode::Notify
@@ -173,6 +226,7 @@ async fn scheduled(runtime: Arc<Runtime>) {
         }
         let day = now.format("%Y-%m-%d").to_string();
         if state.mode == Mode::Automatic
+            && release.bridges.is_none()
             && now.hour() == u32::from(state.hour)
             && state.attempted_day != day
         {
@@ -230,8 +284,9 @@ async fn run() -> Result<()> {
     let command = args
         .next()
         .context("Befehl fehlt: configure, serve oder call")?;
-    // These two run in a short-lived container of their own, without the data folder.
+    // These commands run in a short-lived container of their own, without the data folder.
     match command.as_str() {
+        "snapshot" => return snapshot::run(&args.collect::<Vec<_>>()).await,
         "spawn" => {
             let mut value = || args.next().context("Wert fehlt.");
             let (root, name, image) = (value()?, value()?, value()?);

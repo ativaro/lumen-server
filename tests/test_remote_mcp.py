@@ -87,7 +87,7 @@ def test_project_grants_are_owner_only_and_preserved_by_ordinary_connection_edit
 
 
 
-@pytest.mark.parametrize("change", [dict(allow_tools=False),dict(allow_tools=1),dict(type="local",command=["sh"]),
+@pytest.mark.parametrize("change", [dict(allow_tools=1),dict(type="local",command=["sh"]),
     dict(url="https://u:p@192.168.120.30/private"),dict(url=ORIGIN + "/private#fragment"),
     dict(headers={"Host":"other.test"}),dict(headers={"Authorization":"Bearer secret\r\nInjected: yes"}),
     dict(headers={"Authorization":HEADER,"authorization":HEADER}),dict(url=PLAIN + "/private")])

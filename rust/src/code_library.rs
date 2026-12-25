@@ -350,8 +350,12 @@ pub(crate) async fn begin(
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     match &tx.session.device {
         Device::Browser => {}
-        Device::Mobile(id) => {
-            let id = *id;
+        // Her phone and the chat window of her desktop, which holds what its device holds as the phone does.
+        device @ (Device::Mobile(_) | Device::Desktop { .. }) if device.app_window().is_none() => {
+            let phone = match device {
+                Device::Mobile(id) => Some(*id),
+                _ => None,
+            };
             let areas = route.mobile().ok_or(ApiError(
                 StatusCode::FORBIDDEN,
                 "Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.",
@@ -363,6 +367,8 @@ pub(crate) async fn begin(
                         "Diese Gerätefähigkeit ist nicht freigegeben.",
                     ));
                 }
+                // The window's device row is held since its session was read.
+                let Some(id) = phone else { continue };
                 sqlx::query("SELECT lumen_lock_mobile($1,$2)")
                     .bind(id)
                     .bind(*area)
@@ -403,7 +409,7 @@ pub(crate) async fn begin(
                 principal(&mut tx).await?;
             }
         }
-        Device::Paired(_) | Device::Worker => return Err(APP_DENIED),
+        _ => return Err(APP_DENIED),
     }
     Ok(tx)
 }

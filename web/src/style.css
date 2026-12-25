@@ -658,6 +658,18 @@ code {
   min-height: 44px;
   margin-block: -14px;
 }
+/* A part that could not be fetched (`later`, ui.tsx): a note where it would stand, also in a flex row of full height. */
+.part-missing {
+  flex: none;
+  flex-wrap: wrap;
+  align-self: center;
+  gap: 12px;
+  max-width: 640px;
+  margin: 16px auto;
+}
+.part-missing > span {
+  flex: 1 1 240px;
+}
 /* The cross that closes it has only its icon (16 px, in a button as wide as its padding and the room the line leaves): 44 px to
    hit across as well, from a layer that takes no room, so that the cross, the line and the notice stay where they are. */
 .error.notice > button:has(> svg:only-child) {
@@ -2079,6 +2091,9 @@ option {
 .connection-advanced[open] summary > svg {
   transform: rotate(180deg);
 }
+.connection-advanced > p {
+  margin: 8px 0 12px;
+}
 /* The confirmation of an unencrypted address: an info area as in the Panorama reference (symbol, title, muted text), on the
    window colour because the panel around it is already the content colour. Spacing 12/16 and 14 px text: the reference
    shows 15/17 and 12 px, off the standard's scale and below its size for anything essential. */
@@ -2499,6 +2514,21 @@ option {
 .service-panel details {
   margin-block: 1rem;
 }
+.service-panel .service-form .checkbox-label {
+  flex-direction: row;
+  align-items: flex-start;
+  text-align: left;
+}
+.service-panel .service-form .checkbox-label input {
+  flex: none;
+  width: auto;
+  margin-top: 4px;
+}
+.service-panel .service-form .inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .service-panel summary {
   cursor: pointer;
   padding-block: 0.75rem;
@@ -2893,10 +2923,15 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-decision::backdrop {background:#0009}
 .notification-decision pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:35dvh;overflow:auto;padding:16px;background:var(--window);border-radius:8px}
 .notification-decision .notification-request {overflow-wrap:anywhere;margin:20px 0}
+.browser-push {margin-top:16px;display:grid;gap:8px;justify-items:start;max-width:680px}
+.browser-push h4,.browser-push p {margin:0}
+.browser-push button,.push-strip button {min-height:44px}
+.browser-push-acts {display:flex;flex-wrap:wrap;gap:8px}
+.push-strip {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:12px 16px;background:var(--soft);border-bottom:1px solid var(--line)}
 .notification-delivery {margin-top:24px}
 .notification-delivery summary {cursor:pointer;padding:14px 0}
 .notification-delivery fieldset {border:0;padding:16px 0;display:grid;gap:16px;max-width:680px}
-.notification-delivery label {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.notification-delivery label {align-items:flex-start}
 .notification-delivery select,.notification-delivery input {max-width:100%;min-height:44px}
 
 .cs-git-pr>a{display:block;margin-block:1rem;overflow-wrap:anywhere}.cs-git-pr blockquote{margin:1rem 0;padding:.75rem 1rem;border-inline-start:2px solid var(--accent)}.cs-git-pr blockquote p{white-space:pre-wrap}

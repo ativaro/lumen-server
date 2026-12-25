@@ -534,14 +534,13 @@ pub(crate) async fn close(
     let task = crate::task_create::infrastructure(
         &mut tx,
         text,
-        None,
         format!("infrastructure-incident-report:{id}"),
         db.origin(),
-        crate::task_create::Start::Clock,
         json!({"foreign":true}),
+        crate::task_create::Start::Clock,
     )
     .await?;
-    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,kind,system_id) VALUES($1,lumen_uid(),'ask',$2) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO infrastructure_tasks(task_id,user_id,system_id) VALUES($1,lumen_uid(),$2) ON CONFLICT DO NOTHING")
         .bind(task)
         .bind(system)
         .execute(tx.connection())

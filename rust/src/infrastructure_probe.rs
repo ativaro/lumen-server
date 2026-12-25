@@ -312,7 +312,7 @@ pub(crate) async fn probe(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         4096,
@@ -493,7 +493,7 @@ pub(crate) async fn scan(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         4096,

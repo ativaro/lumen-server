@@ -2,7 +2,7 @@
 
 Procrastinate uses the same PostgreSQL service as Lumen. An outbox transaction creates the task before the dispatcher publishes it. Duplicate delivery is harmless because execution claims only a queued task. The completed database state and artifact record commit together. This is not an
 exactly-once guarantee for external systems: an uncertain external write is not
-blindly replayed, and stopping a task does not undo a completed external action. Files use a deterministic task identity, so recovery does not create a second result file.
+blindly replayed, and stopping a task does not take back a completed external action. Files use a deterministic task identity, so recovery does not create a second result file.
 
 A running task owns a renewable 60-second lease. An expired lease becomes `interrupted`, except for a run with tools that works in a run folder of its own: that run is queued again as the next generation and continues in its engine session, at most three times in a row (`docs/agent-continuity.md`). Restarting a worker never automatically repeats an uncertain external operation: the continuation closes every tool step the engine left open with what the receipts say, marks what was carried out, and a call whose outcome is unclear is neither told as done nor repeated. The user can inspect the result and deliberately create another task. Procrastinate's delivery record may remain `doing` after a killed process; Lumen's durable task state is authoritative and prevents its replay from repeating effects.
 

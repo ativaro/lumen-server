@@ -31,6 +31,7 @@ struct Draft {
     id: Uuid,
     account_id: Uuid,
     from_message: Option<Uuid>,
+    from_address: Option<String>,
     #[serde(default)]
     recipients: Vec<String>,
     #[serde(default)]
@@ -135,6 +136,7 @@ impl Input {
 fn same(row: &Value, body: &Draft) -> bool {
     let details = &row["details"];
     row["account_id"] == body.account_id.to_string()
+        && details["from_address"] == json!(body.from_address)
         && row["recipients"] == json!(body.recipients)
         && row["subject"] == body.subject
         && row["body"] == body.body
@@ -216,7 +218,7 @@ pub(crate) async fn edit(
 
 async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         2 * 1024 * 1024,
@@ -238,7 +240,6 @@ async fn write(db: Database, id: Option<Uuid>, request: Request) -> Result<Json<
         ));
     }
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
         save(&db, &headers, &method, input, id.is_some()).await
     })
     .await
@@ -306,7 +307,10 @@ async fn store(
         .execute(tx.connection())
         .await?;
     crate::inbox_messages::account(tx, body.account_id).await?;
-    let account:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('data_owner',to_jsonb(data_owner),'preferences',preferences) FROM mail_accounts WHERE id=$1").bind(body.account_id).fetch_one(tx.connection()).await?;
+    let account:SqlJson<Value>=sqlx::query_scalar("SELECT jsonb_build_object('data_owner',to_jsonb(data_owner),'preferences',preferences,'address',address,'user_id',user_id,'imap_target',imap_target,'smtp_target',smtp_target,'service_id',service_id,'auth_provider',auth_provider) FROM mail_accounts WHERE id=$1").bind(body.account_id).fetch_one(tx.connection()).await?;
+    if body.from_address.as_deref().is_some_and(|s| !s.is_empty()) {
+        crate::inbox_bridge::sender(&account.0, body.from_address.as_deref())?;
+    }
     let old = inbox_drafts::optional(tx, body.id, true).await?;
     if let Some(row) = &old {
         if !update
@@ -334,10 +338,24 @@ async fn store(
     } else if update {
         return Err(ApiError(StatusCode::NOT_FOUND, "Entwurf nicht gefunden."));
     }
+    // Nothing new goes to a resting account; what is there already stays hers to change.
+    if crate::account_sign_in::moved(&account.0)
+        && old
+            .as_ref()
+            .is_none_or(|row| row["account_id"] != body.account_id.to_string())
+    {
+        return Err(crate::account_sign_in::MOVED);
+    }
     let created = old.is_none();
     let empty = json!({});
     let old = old.as_ref().unwrap_or(&empty);
     let mut details = source_headers(tx, old, &body).await?;
+    if let Some(address) = body.from_address.as_deref() {
+        if !old["details"]["calendar"].is_null() && account.0["address"] != address {
+            return Err(invalid());
+        }
+        details.insert("from_address".into(), json!(address));
+    }
     for id in input.images {
         let id = id.to_string();
         if old["details"]["image_types"].get(&id).is_none()

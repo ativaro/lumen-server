@@ -74,7 +74,19 @@ pub(crate) async fn remember(
     id: Uuid,
     messages: &mut [Value],
 ) -> Result<(), ApiError> {
-    remember_in(tx, id, messages, false).await.map(|_| ())
+    remember_in(tx, id, messages, false, false)
+        .await
+        .map(|_| ())
+}
+
+/// `remember` for the background sync: a row that already says the same is left as it is, or every round would write
+/// the whole mailbox again. A read for the app writes it: `updated` tells it apart from what the last round saw.
+pub(crate) async fn remember_changes(
+    tx: &mut RequestTransaction,
+    id: Uuid,
+    messages: &mut [Value],
+) -> Result<(), ApiError> {
+    remember_in(tx, id, messages, false, true).await.map(|_| ())
 }
 
 pub(crate) async fn remember_source(
@@ -82,7 +94,7 @@ pub(crate) async fn remember_source(
     id: Uuid,
     message: &mut Value,
 ) -> Result<String, ApiError> {
-    let proofs = remember_in(tx, id, std::slice::from_mut(message), true).await?;
+    let proofs = remember_in(tx, id, std::slice::from_mut(message), true, false).await?;
     let reference = crate::automation_policy::id(message, "reference_id")?;
     proofs.get(&reference).cloned().ok_or_else(invalid)
 }
@@ -92,6 +104,7 @@ async fn remember_in(
     id: Uuid,
     messages: &mut [Value],
     source_proof: bool,
+    keep: bool,
 ) -> Result<HashMap<Uuid, String>, ApiError> {
     let values=messages.iter().map(|value| {
         let key=format!("{}:{}:{}",value["folder"].as_str().unwrap_or("INBOX"),value["validity"].as_str().unwrap_or_default(),value["uid"]);
@@ -100,14 +113,19 @@ async fn remember_in(
     }).collect::<Vec<_>>();
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"WITH incoming AS (
         SELECT (v->>'id')::uuid id,v->>'folder' folder,(v->>'validity')::bigint validity,(v->>'uid')::bigint uid,v->'metadata' metadata,(v->>'favorite')::boolean favorite FROM jsonb_array_elements($2) v
+    ), kept AS (
+        SELECT s.id,s.account_id,s.folder,s.validity,s.uid,s.metadata,s.favorite,s.snoozed_until,s.followup_at,s.wait_for_reply,s.revision
+        FROM incoming i JOIN inbox_message_states s ON s.account_id=$1 AND s.folder=i.folder AND s.validity=i.validity AND s.uid=i.uid
+        WHERE $4 AND s.favorite=i.favorite AND s.metadata=s.metadata||i.metadata
     ), saved AS (
         INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
-        SELECT id,lumen_uid(),$1,folder,validity,uid,metadata,favorite FROM incoming
+        SELECT id,lumen_uid(),$1,folder,validity,uid,metadata,favorite FROM incoming i
+        WHERE NOT EXISTS(SELECT 1 FROM kept k WHERE k.folder=i.folder AND k.validity=i.validity AND k.uid=i.uid)
         ON CONFLICT(account_id,folder,validity,uid) DO UPDATE SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=excluded.favorite,updated=now(),
         revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR inbox_message_states.favorite<>excluded.favorite THEN 1 ELSE 0 END
         RETURNING id,account_id,folder,validity,uid,metadata,favorite,snoozed_until,followup_at,wait_for_reply,revision)
-        SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision,'_source_metadata_sha256',CASE WHEN $3 THEN encode(sha256(convert_to(metadata::text,'UTF8')),'hex') ELSE NULL END) FROM saved"#)
-        .bind(id).bind(SqlJson(json!(values))).bind(source_proof).fetch_all(tx.connection()).await?;
+        SELECT metadata||jsonb_build_object('reference_id',id,'account_id',account_id,'folder',folder,'uid',uid,'validity',validity::text,'favorite',favorite,'snoozed_until',snoozed_until,'followup_at',followup_at,'wait_for_reply',wait_for_reply,'reference_revision',revision,'_source_metadata_sha256',CASE WHEN $3 THEN encode(sha256(convert_to(metadata::text,'UTF8')),'hex') ELSE NULL END) FROM (SELECT * FROM saved UNION ALL SELECT * FROM kept) saved"#)
+        .bind(id).bind(SqlJson(json!(values))).bind(source_proof).bind(keep).fetch_all(tx.connection()).await?;
     let mut rows = rows
         .into_iter()
         .map(crate::drive::public_row)

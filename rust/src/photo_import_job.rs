@@ -154,10 +154,13 @@ async fn preview(db: &Database, task: &Value, file: Uuid) -> Result<(), ApiError
     let row:Json<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT to_jsonb(f) FROM files f WHERE id=$2 AND data_owner=(SELECT data_owner FROM tasks WHERE id=$3) AND {}",crate::photo_catalog::ELIGIBLE))).bind(crate::photo_catalog::mimes()).bind(file).bind(id(task,"id")?).fetch_optional(tx.connection()).await?.ok_or(crate::access::Error::Scope)?;
     let location = tx.file_storage(file).await?;
     tx.commit().await?;
-    let _slot = db.pdf_read_slot().await?.ok_or(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-    ))?;
+    let _slot = db
+        .reading_place(false, crate::waiting::WAIT)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
+        ))?;
     let directory = tempfile::Builder::new()
         .prefix(&format!("{}-", id(task, "id")?))
         .tempdir_in(root()?)

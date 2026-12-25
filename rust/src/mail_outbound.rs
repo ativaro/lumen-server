@@ -62,7 +62,7 @@ fn paragraphs(value: &str) -> String {
             .replace('\n', "<br>")
     )
 }
-fn content(row: &Value) -> (String, Option<String>) {
+pub(crate) fn content(row: &Value) -> (String, Option<String>) {
     let body = row["body"].as_str().unwrap_or("");
     let html = row["details"]["body_html"].as_str();
     let original = &row["details"]["forwarded"];

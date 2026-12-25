@@ -59,6 +59,18 @@ def test_shared_model_budget_counts_automatic_runs():
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(regular['id'],)).fetchone()['n']==1
 
 
+def test_a_run_that_used_more_than_was_held_back_for_it_counts_in_full():
+    """Read-again text counts a tenth against the limit of a run, so a run can use more than the budget holds back."""
+    client,_=account()
+    no_quiet(client)
+    client.put('/api/automation-budget',json={'limit':8*oracle.RUN,'revision':0}).raise_for_status()
+    first=first_run(client)
+    for state in ('queued','completed'):
+        with connection() as db:oracle.spend(db,first,3*oracle.RUN,state=state)
+        budget=client.get('/api/automation-budget').json()
+        assert (budget['used'],budget['remaining'])==(3*oracle.RUN,5*oracle.RUN),(state,budget)
+
+
 def test_two_project_automations_stop_at_first_return_to_origin():
     from test_projects import collection, create
     from test_code_triggers_v3 import test_saved, enable

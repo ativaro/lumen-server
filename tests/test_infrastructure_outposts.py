@@ -19,7 +19,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (call, guide, propose_in_task, run, sectioned, settled, shown_plan, start, target as target,  # noqa: F401
+from test_infrastructure import (call, follow_up, guide, propose_in_task, run, sectioned, settled, shown_plan, target as target,  # noqa: F401
                                  value)
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
@@ -169,7 +169,7 @@ def test_an_outpost_reaches_a_system_only_as_the_server_and_its_own_check_allow(
             return "Gelesen."
 
         monkeypatch.setattr(native_worker, "respond", respond)
-        step, task = run(start(owner, "ask", prompt="Lies den Stand.").json()["id"])
+        step, task = run(follow_up(owner, "Lies den Stand.").json()["id"])
         assert task["state"] == "completed", task["error"]
         assert value(seen["read"])["exit_code"] == 0 and "Linux" in value(seen["read"])["output"], seen
 
@@ -215,7 +215,7 @@ def test_an_outpost_reaches_a_system_only_as_the_server_and_its_own_check_allow(
         assert outposts(owner)[0]["revoked"]
         seen.clear()
         monkeypatch.setattr(native_worker, "respond", respond)
-        step, task = run(start(owner, "ask", prompt="Lies den Stand.").json()["id"])
+        step, task = run(follow_up(owner, "Lies den Stand.").json()["id"])
         assert "widerrufen" in seen["read"]["content"][0]["text"], seen
     finally:
         if program.poll() is None:

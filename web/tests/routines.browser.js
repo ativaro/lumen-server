@@ -149,7 +149,7 @@ async page => {
   assert(await main.getByRole('button',{name:'Stündlich · 8 bis 21 Uhr'}).getAttribute('aria-pressed')==='true','The hourly start is chosen');
   const beat=await main.getByPlaceholder('Was soll Lumen prüfen oder erledigen?').inputValue();
   for(const part of ['fällige Aufgaben in meinen Projekten','wichtige neue Mails','Termine heute und morgen','fehlgeschlagene Aufträge','Notiz „Herzschlag“','melde nichts zweimal','Schicke nur dann eine Mitteilung'])assert(beat.includes(part),'The task of the Herzschlag names: '+part);
-  assert((await main.innerText()).includes('„Zusätzlich aufs Handy“'),'The template says where its notices reach the phone');
+  assert((await main.innerText()).includes('„Zusätzlich auf deine Geräte“'),'The template says where its notices reach the phone');
   const onlyNew=main.getByRole('checkbox',{name:/Nur wenn es Neues gibt/});
   assert(await onlyNew.isChecked(),'The Herzschlag starts only when there is something new');
   assert((await main.getByRole('complementary',{name:'Zusammenfassung'}).innerText()).includes('nur wenn es Neues gibt'),'The summary says so');

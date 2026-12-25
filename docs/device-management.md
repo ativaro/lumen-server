@@ -1,52 +1,51 @@
-# Gezielte Desktop-Verwaltung
+# Targeted desktop management
 
-Unter **Geräte → Verbindung → Freigegebene Fähigkeiten** ist „Lumen-Dienste und Updates verwalten“
-standardmäßig aus. Zusammen mit „Übergaben an diesen Desktop“ erlaubt sie feste
-Verwaltungsaktionen über den laufenden Verbindungsdienst. Eine einmal erlaubte
-Aktion benötigt keine zusätzliche lokale Dialogbestätigung.
+Under **Devices → Connection → Allowed capabilities**, “Manage Lumen services and
+updates” is off by default. Together with “Requests to this desktop” it allows
+fixed management actions through the running connection service. An action that
+has been allowed once needs no additional local dialog confirmation.
 
-- Dienste prüfen: Status von Lumen-Wächter, Auftragsdienst und Verbindungsdienst.
-- Lumen-Wächter oder Auftragsdienst neu starten; kein Neustart des Connectors selbst.
-- Lumen-Update prüfen: der vorhandene Updater ermittelt die Revision.
-- Geprüftes Lumen-Update installieren: exakt diese Revision über den bestehenden
-  Updater, einschließlich dessen Dateiprüfung und Sperre. Keine Systempakete und
-  keine beliebigen Befehle. Falls die vorhandene Installation Betriebssystemrechte
-  benötigt, bleibt deren lokale Autorisierung erforderlich.
+- Check services: status of Lumen watcher, task service and connection service.
+- Restart the Lumen watcher or task service; no restart of the connector itself.
+- Check for a Lumen update: the existing updater determines the revision.
+- Install a checked Lumen update: exactly this revision through the existing
+  updater, including its file check and lock. No system packages and no arbitrary
+  commands. If the existing installation needs operating system rights, their
+  local authorization remains required.
 
-**Verwaltung freigeben** berechtigt ein anderes aktives Lumen-Konto nur für die
-gewählten Aktionen. Ein Serveradministrator erhält keine impliziten Geräterechtе.
-Ändern oder Widerrufen einer Freigabe entwertet noch wartende Aufträge. Jede Aktion
-prüft die Rechte unmittelbar vor Ausführung erneut. Bereits begonnene lokale
-Betriebssystemaktionen lassen sich durch Widerruf nicht rückwirkend zurücknehmen.
+**Delegate management** authorizes another active Lumen account only for the
+chosen actions. A server administrator gets no implicit device rights. Changing or
+revoking a delegation invalidates tasks that are still waiting. Every action
+checks the rights again immediately before execution. Local operating system
+actions that have already begun cannot be taken back retroactively by revocation.
 
-Pro Ziel eigener Status, 30 Minuten Gültigkeit und feste Quittung. Eine verlorene
-Antwort wird mit derselben Anfragekennung abgefragt. Der Connector protokolliert
-die Lieferung vor dem Start und wiederholt keine möglicherweise ausgeführte Aktion.
-Ein Prozessabbruch kann daher einen unbestätigten statt fälschlich erfolgreichen
-Status hinterlassen. Es gibt keine automatische Wiederholung von Installationen.
+A status per target, 30 minutes validity and a fixed receipt. A lost response is
+queried with the same request identifier. The connector logs the delivery before
+the start and repeats no action that may have been executed. A process abort can
+therefore leave an unconfirmed status instead of a falsely successful one. There
+is no automatic repetition of installations.
 
-## Zeitpläne und Ringe
+## Schedules and rings
 
-Die ausgewählte Aktion und Zielgeräte können als stündlicher, täglicher oder
-wöchentlicher Zeitplan ab einem gewählten Zeitpunkt gespeichert werden. Eine
-Gruppe dient zur Auswahl; spätere Gruppenänderungen erweitern keine Freigabe.
-Pilot-/Produktivringe sind benannte Gruppen mit getrennten Zeitplänen. Installationen
-bleiben auf die ausdrücklich geprüfte Revision festgelegt, nicht auf „jeweils neueste“.
-Fehlende Rechte oder eine volle Gerätewarteschlange pausieren den Plan sichtbar.
-Ein verpasster Lauf wird einmal nachgeholt, kein Rückstau abgearbeitet. Entfernen
-eines Zeitplans stoppt künftige Läufe; bereits erteilte Aufträge behalten ihre Frist.
+The selected action and target devices can be saved as an hourly, daily or weekly
+schedule from a chosen time. A group serves for selection; later group changes do
+not extend any share. Pilot and production rings are named groups with separate
+schedules. Installations stay pinned to the explicitly checked revision, not to
+“the latest at the time”. Missing rights or a full device queue visibly pause the
+schedule. A missed run is made up once, no backlog is worked off. Removing a
+schedule stops future runs; tasks already issued keep their deadline.
 
 
-## Geräte-Arbeitsplatz (Connector 1.3)
+## Device workspace (Connector 1.3)
 
-Die Einzelgeräteansicht zeigt unterstützte und freigegebene Operationen direkt
-beim ausgewählten Desktop. `system_read` erlaubt dem Besitzer auch die festen
-lesenden Operationen `services` und `update-check`; lokal ist dafür die einmalige
-Systemfreigabe erforderlich. Neustarts und Installation bleiben an `manage`
-gebunden. Delegationen setzen weiterhin `manage` und ihre konkreten Rechte voraus.
-Ein Leserprofil kann keine Neustarts oder Updates installieren. Einzelne
-Änderungsaufträge werden im Browser bestätigt; zusätzliche native Dialoge sind
-für diese freigegebenen festen Operationen nicht nötig.
+The single device view shows supported and allowed operations directly at the
+selected desktop. `system_read` also allows the owner the fixed read-only
+operations `services` and `update-check`; locally, the one-time system permission
+is required for this. Restarts and installation stay tied to `manage`.
+Delegations still require `manage` and their specific rights. A reader profile
+cannot install restarts or updates. Individual change tasks are confirmed in the
+browser; additional native dialogs are not needed for these allowed fixed
+operations.
 
-Gruppen, delegierte Verwaltung und Zeitpläne bleiben über **Mehrere Geräte** bzw.
-**Verbindung → Verwaltung freigeben** verfügbar.
+Groups, delegated management and schedules remain available through **Multiple
+devices** or **Connection → Delegate management**.

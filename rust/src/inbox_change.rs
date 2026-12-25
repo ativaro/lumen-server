@@ -24,6 +24,9 @@ pub(crate) struct Change {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// Of a Gmail way back only: the folder the move put the mail in, whose label it leaves again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Change {
@@ -57,6 +60,7 @@ impl Change {
             }],
             action: self.action.clone(),
             destination: self.folder.clone(),
+            source: self.source.clone().filter(|_| moving),
         })
     }
 
@@ -86,6 +90,7 @@ impl Change {
             revision,
             action: action.into(),
             folder,
+            source: self.folder.clone().filter(|_| before["gmail"] == true),
         }
     }
 }
@@ -141,8 +146,13 @@ pub(crate) async fn tool(
             .0;
         let old =
             crate::inbox_messages::reference(&mut call.request, change.message_id, false).await?;
+        let account = old["account_id"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(invalid)?;
         before = json!({"unread":old["metadata"]["unread"].as_bool().unwrap_or(false),
-            "favorite":old["favorite"].as_bool().unwrap_or(false),"folder":old["folder"]});
+            "favorite":old["favorite"].as_bool().unwrap_or(false),"folder":old["folder"],
+            "gmail":crate::mail_google::carries(&mut call.request, account).await?});
     }
     let action = change.action(operation)?;
     // The mailbox answers while no lock is held on the task; every transaction of the change proves the call again.
@@ -166,11 +176,10 @@ pub(crate) async fn tool(
         // Refused before the mailbox changed anything: the step failed.
         Some("rejected") => Err(ApiError(
             StatusCode::CONFLICT,
-            if receipt["detail"] == STALE {
-                STALE
-            } else {
-                "Nichts wurde geändert."
-            },
+            [STALE, crate::mail_google::ONLY_HER.1]
+                .into_iter()
+                .find(|why| receipt["detail"] == *why)
+                .unwrap_or("Nichts wurde geändert."),
         )),
         // Unclear whether the mailbox changed anything: never repeated.
         _ => Err(ApiError(
@@ -190,6 +199,7 @@ mod tests {
             revision: 3,
             action: action.into(),
             folder: folder.map(str::to_owned),
+            source: None,
         }
     }
 
@@ -227,6 +237,11 @@ mod tests {
         assert_eq!(back("star").action, "unstar");
         assert_eq!(back("unstar").action, "unstar");
         let moved = change("move", Some("QXJjaGl2ZQ")).inverse(&before, 9);
+        assert_eq!(moved.source, None);
+        let mut labelled = before.clone();
+        labelled["gmail"] = json!(true);
+        let back_in_gmail = change("move", Some("QXJjaGl2ZQ")).inverse(&labelled, 9);
+        assert_eq!(back_in_gmail.source.as_deref(), Some("QXJjaGl2ZQ"));
         assert_eq!(
             (
                 moved.action.as_str(),

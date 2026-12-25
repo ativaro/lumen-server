@@ -595,9 +595,7 @@ impl Body {
             })
         });
         // A turn that only plans has the tool policy „nur lesen“; every other has the catalogue by the person's rights.
-        let tools = self
-            .dispatcher_for(std::mem::take(&mut remote.refs), !build, check)
-            .await?;
+        let tools = self.dispatcher_for(!build, check).await?;
         tools.validate().await.map_err(hidden)?;
         let hook = tools.clone();
         let relay = commands.clone();
@@ -625,7 +623,7 @@ impl Body {
         let mut servers = serde_json::Map::new();
         servers.insert(
             "lumen".into(),
-            json!({"type":"remote","url":format!("http://127.0.0.1:{port}/mcp"),"enabled":true,"oauth":false,"headers":bearer}),
+            json!({"type":"remote","url":format!("http://127.0.0.1:{port}/mcp"),"enabled":true,"oauth":false,"headers":bearer,"timeout":crate::tool_host::ENGINE_WAIT_MS}),
         );
         let mut services = vec![];
         for (alias, mut entry) in remote.entries {
@@ -640,7 +638,7 @@ impl Body {
             services.push(format!("s_{name}"));
             servers.insert(
                 format!("s_{name}"),
-                json!({"type":"remote","url":format!("http://127.0.0.1:{port}/stdio/{name}"),"headers":bearer,"enabled":true,"oauth":false}),
+                json!({"type":"remote","url":format!("http://127.0.0.1:{port}/stdio/{name}"),"headers":bearer,"enabled":true,"oauth":false,"timeout":crate::tool_host::ENGINE_WAIT_MS}),
             );
         }
         let run = async {
@@ -775,7 +773,8 @@ impl Body {
             }
             if let Some(mut binding) = wait {
                 binding["write"] = json!(write);
-                let saved=sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{code_wait}',$3::jsonb)
+                // A Code turn has no words of its own in `result` while it works, only the line that says it works.
+                let saved=sqlx::query("UPDATE tasks SET result='',engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{code_wait}',$3::jsonb)
                     WHERE id=$1 AND generation=$2 AND state='running'
                       AND engine_trace->>'code_snapshot' IS NULL AND lease_until>clock_timestamp()")
                     .bind(self.id).bind(self.generation).bind(binding).execute(tx.connection()).await?;

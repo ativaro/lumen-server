@@ -25,7 +25,11 @@ function read(): Theme {
   const mobile = document.documentElement.dataset.theme;
   return desktopTheme() ?? (isMobilePresentation() && isTheme(mobile) ? mobile : stored());
 }
-function apply(theme: Theme) { document.documentElement.dataset.theme = theme; }
+function apply(theme: Theme) {
+  document.documentElement.dataset.theme = theme;
+  // The bar of the installed app, and of a phone's browser, takes the theme's window colour.
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", getComputedStyle(document.documentElement).getPropertyValue("--window").trim());
+}
 apply(read());
 function acceptsDesktopTheme() {
   return isDesktopPresentation() && (!Object.hasOwn(window, "__lumenDesktopTheme") || isTheme(desktopWindow.__lumenDesktopTheme));

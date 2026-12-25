@@ -4,7 +4,7 @@ import { locale, tr } from "./i18n";
 
 type Row = TokenCounts & { month: string; provider: string; model: string; sessions: number; measured: number };
 
-const labels: Record<keyof TokenCounts, string> = { input: "Eingabe", output: "Ausgabe", reasoning: "Reasoning", cache_read: "Cache gelesen", cache_write: "Cache geschrieben" };
+const labels: Record<keyof TokenCounts, string> = { input: "Eingabe", output: "Ausgabe", reasoning: "Überlegungen", cache_read: "Cache gelesen", cache_write: "Cache geschrieben" };
 const keys = Object.keys(labels) as (keyof TokenCounts)[];
 
 export function addCounts(rows: TokenCounts[]): TokenCounts {
@@ -25,7 +25,7 @@ export function TokenFacts({ counts, exact = true }: { counts: TokenCounts; exac
   )}</dl>;
 }
 export function measuredSessions(measured: number, sessions: number) {
-  return `${tr("Modellsitzungen mit Messwerten")}: ${measured} / ${sessions}`;
+  return tr("Gemessen bei {0} von {1} Läufen").replace("{0}", () => String(measured)).replace("{1}", () => String(sessions));
 }
 
 function monthName(month: string) {

@@ -37,12 +37,13 @@ def test_every_route_is_admin_only_and_needs_a_browser_session(isolated_database
     stranger, _ = account()
     for method, path in STORAGE_ADMIN:
         path = path.replace("{id}", str(uuid4()))
-        response = stranger.request(method, path, json={})
+        # Without a body: refused before it is read, a late one ends the line the next request goes out on.
+        response = stranger.request(method, path)
         assert response.status_code == 403, (method, path)
         assert response.json()["detail"] == "Nur für die Serververwaltung.", (method, path)
         anonymous, _ = account()
         anonymous.cookies.clear()
-        assert anonymous.request(method, path, json={}).status_code == 401, (method, path)
+        assert anonymous.request(method, path).status_code == 401, (method, path)
 
 
 def test_settings_shape_order_and_capacity(monkeypatch, tmp_path, isolated_database):

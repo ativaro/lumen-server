@@ -340,7 +340,7 @@ pub(crate) async fn labels_with_contents(
                 if principal.bound {
                     principal.area(tx, "notifications").await?;
                 }
-                "Persönliche Lumen-Benachrichtigungen".into()
+                "Persönliche Mitteilungen".into()
             }
             _ => text.into(),
         };

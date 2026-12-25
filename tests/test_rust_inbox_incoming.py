@@ -1,6 +1,8 @@
 """Source attachments cross real IMAP TLS into the native encrypted draft store."""
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
 import pytest
@@ -165,3 +167,43 @@ def test_native_compose_preserves_recipients_signature_and_original(
     if mode == "forward":
         assert value["source_attachments"][0]["name"] == "report.pdf" and value["forwarded"]["body"]
     assert owner.get("/api/inbox/drafts").json() == []
+
+
+@pytest.mark.parametrize('route', ['action', 'copy'])
+def test_two_mailboxes_that_do_not_answer_keep_nobody_from_saving(
+    inbox_target, imap_server, request, monkeypatch, tmp_path, route
+):
+    owner, user, cfg, _, _, native, _ = prepared(request, imap_server, monkeypatch, tmp_path)
+    imap_server['allow_write'] = True
+    stuck = []
+    for _ in range(2):
+        person, _ = account()
+        body = {**cfg, 'id': str(uuid4())}
+        person.post('/api/inbox/accounts', json=body).raise_for_status()
+        found = native.get('/api/inbox/accounts/' + body['id'] + '/messages/1', headers=auth(person), params={'validity': 7})
+        found.raise_for_status()
+        stuck.append((person, found.json()))
+
+    def ask(person, mail):
+        if route == 'copy':
+            path = f"/api/inbox/messages/{mail['reference_id']}/attachments/0/copy"
+            body = dict(operation_id=str(uuid4()), target='drive')
+        else:
+            path = '/api/inbox/messages/actions'
+            message = dict(id=mail['reference_id'], revision=mail['reference_revision'])
+            body = dict(operation_id=str(uuid4()), action='read', messages=[message])
+        return native.post(path, headers=auth(person), json=body, timeout=60)
+
+    third, _ = account()
+    signed_in = imap_server['verbs'].count(b'LOGIN')
+    imap_server['login_delay'] = 6
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        waiting = [pool.submit(ask, person, mail) for person, mail in stuck]
+        deadline = time.monotonic() + 20
+        while imap_server['verbs'].count(b'LOGIN') < signed_in + 2 and time.monotonic() < deadline:
+            time.sleep(.05)
+        began = time.monotonic()
+        saved = native.patch('/api/inbox/preferences/calendar', headers=auth(third), json={})
+        assert saved.status_code == 200 and time.monotonic() - began < 1, saved.text
+        imap_server['login_delay'] = 0
+        assert [f.result().status_code for f in waiting] == [200, 200], [f.result().text for f in waiting]

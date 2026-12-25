@@ -13,6 +13,7 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::Offset, tz::TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 /// The stored preference fields this body reads; validation stays with the preference writer.
@@ -63,7 +64,7 @@ async fn owner(db: &Database, actor: Uuid) -> Result<RequestTransaction, ApiErro
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn notify(
+pub(crate) async fn notify(
     tx: &mut RequestTransaction,
     now: Timestamp,
     title: &str,
@@ -174,6 +175,8 @@ async fn monitor(
     }
     let mut tx = owner(db, actor).await?;
     crate::inbox_messages::account(&mut tx, account).await?;
+    // A mailbox a connection carries is not read here: the sync says what arrived, and asking costs Google nothing.
+    let carried = crate::mail_google::carries(&mut tx, account).await?;
     let prior: Option<(Option<i64>, Option<i64>, bool)> = sqlx::query_as(
         "SELECT latest_uid,validity,coalesce(monitored_at>$2::text::timestamptz-make_interval(mins=>$3::int),false) FROM inbox_account_processing WHERE account_id=$1",
     )
@@ -183,72 +186,83 @@ async fn monitor(
     .fetch_optional(tx.connection())
     .await?;
     tx.commit().await?;
-    if prior.is_some_and(|(_, _, recent)| recent) {
+    if !carried && prior.is_some_and(|(_, _, recent)| recent) {
         return Ok(());
     }
     let principal = Principal::Actor(actor);
-    let (Some(after), Some(validity)) = (prior.and_then(|p| p.0), prior.and_then(|p| p.1)) else {
-        // The first pass records the current mailbox head; earlier mail never raises notices.
-        let page = crate::mail_transport::HeaderPage {
-            folder: "INBOX".into(),
-            before: None,
-            search: String::new(),
-            include_folders: false,
+    let (validity, messages) = if carried {
+        let after = prior.and_then(|p| p.0);
+        let Some(found) = arrivals(db, actor, account, after, now).await? else {
+            return Ok(());
         };
-        let (read, _, result) =
-            crate::mail_folders::request_as(db, principal, account, Read::Headers(page)).await?;
-        read.commit().await?;
-        let latest = result["messages"]
-            .as_array()
-            .ok_or_else(invalid)?
-            .iter()
-            .map(|m| number(&m["uid"]))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .max()
-            .unwrap_or(0);
-        let mut tx = owner(db, actor).await?;
-        sqlx::query("INSERT INTO inbox_account_processing(account_id,owner_id,validity,latest_uid,monitored_at) VALUES($1,lumen_uid(),$2,$3,$4::text::timestamptz) ON CONFLICT(account_id) DO UPDATE SET validity=excluded.validity,latest_uid=excluded.latest_uid,monitored_at=excluded.monitored_at")
+        (1, found)
+    } else {
+        let (Some(after), Some(validity)) = (prior.and_then(|p| p.0), prior.and_then(|p| p.1))
+        else {
+            // The first pass records the current mailbox head; earlier mail never raises notices.
+            let page = crate::mail_transport::HeaderPage {
+                folder: "INBOX".into(),
+                before: None,
+                search: String::new(),
+                include_folders: false,
+            };
+            let (read, _, result) =
+                crate::mail_folders::request_as(db, principal, account, Read::Headers(page))
+                    .await?;
+            read.commit().await?;
+            let latest = result["messages"]
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|m| number(&m["uid"]))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            let mut tx = owner(db, actor).await?;
+            sqlx::query("INSERT INTO inbox_account_processing(account_id,owner_id,validity,latest_uid,monitored_at) VALUES($1,lumen_uid(),$2,$3,$4::text::timestamptz) ON CONFLICT(account_id) DO UPDATE SET validity=excluded.validity,latest_uid=excluded.latest_uid,monitored_at=excluded.monitored_at")
             .bind(account).bind(i64::from(number(&result["validity"])?)).bind(i64::from(latest)).bind(now.to_string())
             .execute(tx.connection()).await?;
-        return Ok(tx.commit().await?);
-    };
-    let scan = crate::mail_transport::HeaderScan {
-        validity: Some(u32::try_from(validity).map_err(|_| invalid())?),
-        after: Some(u32::try_from(after).map_err(|_| invalid())?),
-        ..crate::mail_transport::HeaderScan::simple(crate::mail_transport::HeaderPage {
-            folder: "INBOX".into(),
-            before: None,
-            search: String::new(),
-            include_folders: false,
-        })
-    };
-    let (mut tx, _, mut page) = match crate::mail_folders::request_as(
-        db,
-        principal,
-        account,
-        Read::Scan(scan),
-    )
-    .await
-    {
-        Ok(value) => value,
-        Err(ApiError(StatusCode::CONFLICT, _)) => {
-            let mut tx = db.mcp_actor(actor).await?;
-            sqlx::query("UPDATE inbox_account_processing SET latest_uid=NULL,last_error='Postfach erneuert. Abgleich beginnt ab neuer Post.',monitored_at=$2::text::timestamptz WHERE account_id=$1")
-                .bind(account).bind(now.to_string()).execute(tx.connection()).await?;
             return Ok(tx.commit().await?);
-        }
-        Err(error) => return Err(error),
-    };
-    sqlx::query("SELECT lumen_lock_inbox_task(NULL)")
-        .execute(tx.connection())
+        };
+        let scan = crate::mail_transport::HeaderScan {
+            validity: Some(u32::try_from(validity).map_err(|_| invalid())?),
+            after: Some(u32::try_from(after).map_err(|_| invalid())?),
+            ..crate::mail_transport::HeaderScan::simple(crate::mail_transport::HeaderPage {
+                folder: "INBOX".into(),
+                before: None,
+                search: String::new(),
+                include_folders: false,
+            })
+        };
+        let (mut tx, _, mut page) = match crate::mail_folders::request_as(
+            db,
+            principal,
+            account,
+            Read::Scan(scan),
+        )
         .await
-        .map_err(|e| crate::task_read::policy(e, "Die Inbox-Freigabe wurde entzogen."))?;
-    let validity = i64::from(number(&page["validity"])?);
-    let messages = page["messages"].as_array_mut().ok_or_else(invalid)?;
-    crate::mail_messages::remember(&mut tx, account, messages).await?;
-    tx.commit().await?;
-    for item in messages.iter() {
+        {
+            Ok(value) => value,
+            Err(ApiError(StatusCode::CONFLICT, _)) => {
+                let mut tx = db.mcp_actor(actor).await?;
+                sqlx::query("UPDATE inbox_account_processing SET latest_uid=NULL,last_error='Postfach erneuert. Abgleich beginnt ab neuer Post.',monitored_at=$2::text::timestamptz WHERE account_id=$1")
+                .bind(account).bind(now.to_string()).execute(tx.connection()).await?;
+                return Ok(tx.commit().await?);
+            }
+            Err(error) => return Err(error),
+        };
+        sqlx::query("SELECT lumen_lock_inbox_task(NULL)")
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, "Die Inbox-Freigabe wurde entzogen."))?;
+        let validity = i64::from(number(&page["validity"])?);
+        let messages = page["messages"].as_array_mut().ok_or_else(invalid)?;
+        crate::mail_messages::remember(&mut tx, account, messages).await?;
+        tx.commit().await?;
+        (validity, std::mem::take(messages))
+    };
+    for item in &messages {
         let reference = crate::drive_edit::id(item, "reference_id")?.ok_or_else(invalid)?;
         let mut tx = owner(db, actor).await?;
         let current = stored_preferences(&mut tx).await?.ok_or_else(invalid)?;
@@ -269,22 +283,26 @@ async fn monitor(
             item["in_reply_to"].as_str().unwrap_or(""),
             item["references"].as_str().unwrap_or("")
         ));
-        if !ids.is_empty() {
-            let replied: Vec<Uuid> = sqlx::query_scalar("UPDATE inbox_message_states SET wait_for_reply=false,followup_at=NULL,revision=revision+1,updated=now() WHERE account_id=$1 AND wait_for_reply AND metadata->>'message_id'=ANY($2::text[]) RETURNING id")
-                .bind(account).bind(&ids).fetch_all(tx.connection()).await?;
-            for row in replied {
-                if current.notify_followup && !current.notify_mail {
-                    notify(
-                        &mut tx,
-                        now,
-                        "Eine Antwort ist eingetroffen",
-                        "Öffne den Gesprächsverlauf in Inbox.",
-                        &format!("inbox:reply:{row}:{reference}"),
-                        message_origin(&json!(row)),
-                        "message",
-                    )
-                    .await?;
-                }
+        let replied: Vec<Uuid> = if carried {
+            crate::mail_google::answered(&mut tx, account, reference).await?
+        } else if ids.is_empty() {
+            vec![]
+        } else {
+            sqlx::query_scalar("UPDATE inbox_message_states SET wait_for_reply=false,followup_at=NULL,revision=revision+1,updated=now() WHERE account_id=$1 AND wait_for_reply AND metadata->>'message_id'=ANY($2::text[]) RETURNING id")
+                .bind(account).bind(&ids).fetch_all(tx.connection()).await?
+        };
+        for row in replied {
+            if current.notify_followup && !current.notify_mail {
+                notify(
+                    &mut tx,
+                    now,
+                    "Eine Antwort ist eingetroffen",
+                    "Öffne den Gesprächsverlauf in Inbox.",
+                    &format!("inbox:reply:{row}:{reference}"),
+                    message_origin(&json!(row)),
+                    "message",
+                )
+                .await?;
             }
         }
         tx.commit().await?;
@@ -305,7 +323,7 @@ async fn monitor(
         }
         let mut tx = owner(db, actor).await?;
         sqlx::query("UPDATE inbox_account_processing SET latest_uid=$2,validity=$3,monitored_at=$4::text::timestamptz WHERE account_id=$1")
-            .bind(account).bind(i64::from(number(&item["uid"])?)).bind(validity).bind(now.to_string())
+            .bind(account).bind(item["uid"].as_i64().ok_or_else(invalid)?).bind(validity).bind(now.to_string())
             .execute(tx.connection()).await?;
         tx.commit().await?;
     }
@@ -316,6 +334,35 @@ async fn monitor(
         .execute(tx.connection())
         .await?;
     Ok(tx.commit().await?)
+}
+
+/// What the sync found in a connected mailbox since the last pass (`inbox_sync_job`), oldest first. The cursor is the
+/// event that told of the mail. `None` on the first pass, which only records the newest event.
+// reads the events since the last mail of this mailbox; an index on their account if that shows up.
+async fn arrivals(
+    db: &Database,
+    actor: Uuid,
+    account: Uuid,
+    after: Option<i64>,
+    now: Timestamp,
+) -> Result<Option<Vec<Value>>, ApiError> {
+    let mut tx = owner(db, actor).await?;
+    let Some(after) = after else {
+        sqlx::query("INSERT INTO inbox_account_processing(account_id,owner_id,validity,latest_uid,monitored_at) SELECT $1,lumen_uid(),1,coalesce(max(id),0),$2::text::timestamptz FROM events ON CONFLICT(account_id) DO UPDATE SET validity=1,latest_uid=excluded.latest_uid,monitored_at=excluded.monitored_at")
+            .bind(account)
+            .bind(now.to_string())
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        return Ok(None);
+    };
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT jsonb_build_object('reference_id',m.id,'subject',m.metadata->>'subject','uid',e.id) FROM events e JOIN inbox_message_states m ON m.id=(e.payload->>'id')::uuid AND m.account_id=$1 WHERE e.id>$2 AND e.kind='mail.received' AND e.payload->>'account'=$1::text ORDER BY e.id LIMIT 100")
+        .bind(account)
+        .bind(after)
+        .fetch_all(tx.connection())
+        .await?;
+    tx.commit().await?;
+    Ok(Some(rows.into_iter().map(|row| row.0).collect()))
 }
 
 async fn analysis_notices(
@@ -565,7 +612,8 @@ async fn account_owner(
 ) -> Result<(), ApiError> {
     let mut tx = owner(db, actor).await?;
     let accounts: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM mail_accounts WHERE NOT revoked ORDER BY id")
+        // A mailbox whose sign-in ended, or that waits after failed tries, is left to the mail sync.
+        sqlx::query_scalar("SELECT id FROM mail_accounts a WHERE NOT revoked AND auth_provider<>'google' AND NOT EXISTS(SELECT 1 FROM account_sign_ins g LEFT JOIN inbox_sync_state s ON s.account_id=g.account_id WHERE g.account_id=a.id AND g.store='mail' AND (g.ended IS NOT NULL OR s.next_due>now())) ORDER BY id")
             .fetch_all(tx.connection())
             .await?;
     tx.commit().await?;
@@ -608,8 +656,8 @@ async fn notices(db: &Database, now: Timestamp) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// One run; a second worker replica skips while another holds the run lock.
-pub(crate) async fn process(db: &Database) -> Result<(), ApiError> {
+/// One run; a second worker replica skips while another holds the run lock. `stopping` is the worker's.
+pub(crate) async fn process(db: &Database, stopping: &AtomicBool) -> Result<(), ApiError> {
     let mut slot = db.worker_transaction().await?;
     let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(86341179)")
         .fetch_one(&mut *slot)
@@ -621,40 +669,127 @@ pub(crate) async fn process(db: &Database) -> Result<(), ApiError> {
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
         .execute(&mut *slot)
         .await?;
-    let scheduled: Vec<(Uuid, Uuid, i32)> = sqlx::query_as("SELECT d.id,d.user_id,d.revision FROM mail_drafts d JOIN users u ON u.id=d.user_id WHERE d.state IN ('scheduled','queued') AND d.scheduled_at<=now() AND u.active ORDER BY d.scheduled_at LIMIT 20")
-        .fetch_all(&mut *slot).await?;
-    notices(db, Timestamp::now()).await?;
-    for (id, actor, revision) in scheduled {
-        let Ok(result) = crate::inbox_send::dispatch(db, actor, id, revision).await else {
-            continue;
-        };
-        if matches!(result["state"].as_str(), Some("pending" | "uncertain")) {
-            let mut tx = db.mcp_actor(actor).await?;
-            let delivery = notification_delivery::settings(&mut tx).await?;
-            let body = format!(
-                "{} Öffne Inbox → Versandverlauf oder Entwürfe.",
-                result["detail"].as_str().unwrap_or("")
-            );
-            notification_delivery::publish(
-                &mut tx,
-                Notice {
-                    task_id: None,
-                    title: "Mailversand bitte prüfen",
-                    body: &body,
-                    kind: "problem",
-                    key: &format!("inbox-send:{id}:{revision}"),
-                    origin: json!({}),
-                    attention: false,
-                    proactive: false,
-                    visible: Timestamp::now(),
-                },
-                &delivery,
-            )
-            .await?;
-            tx.commit().await?;
+    // Notices and sends go on side by side: a run lasts as long as an outbox hangs, and no notice waits for that.
+    let delivering = AtomicBool::new(true);
+    let (sent, noticed) = tokio::join!(
+        async {
+            let sent = deliver(db, stopping).await;
+            delivering.store(false, Ordering::Relaxed);
+            sent
+        },
+        async {
+            loop {
+                notices(db, Timestamp::now()).await?;
+                if !delivering.load(Ordering::Relaxed) {
+                    return Ok::<_, ApiError>(());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    );
+    sent.and(noticed)?;
+    Ok(slot.commit().await?)
+}
+
+/// Persons whose scheduled mail is on its way at once; each one's mails go one after the other. While an outbox takes a
+/// mail, its send holds a connection of the worker's pool and now and then a second one; with one for the run lock and
+/// one for the notices beside them, these are the eight the pool keeps beside its runs (`database_budget`).
+/// fixed; three outboxes that hang at once still hold up the others.
+const SENDING: usize = 3;
+
+/// Hands over what is due until nothing is due or on its way. Persons go beside each other, so that a hanging outbox
+/// holds up only its own person's mail, also against mail that becomes due meanwhile. A stopping worker takes no
+/// further mail: what stays due goes with the next run.
+async fn deliver(db: &Database, stopping: &AtomicBool) -> Result<(), ApiError> {
+    let mut sending = tokio::task::JoinSet::new();
+    let (mut busy, mut broken, mut failed) = (Vec::new(), Vec::new(), None);
+    loop {
+        while failed.is_none() && sending.len() < SENDING && !stopping.load(Ordering::Relaxed) {
+            match next(db, &busy, &broken).await {
+                Ok(Some((id, actor, revision))) => {
+                    busy.push(actor);
+                    let db = db.clone();
+                    sending.spawn(async move { (id, actor, send(&db, actor, id, revision).await) });
+                }
+                Ok(None) => break,
+                Err(error) => failed = Some(error),
+            }
+        }
+        // An error ends the run only after what is on its way: dropping a send would leave its mail unclear.
+        if sending.is_empty() {
+            return failed.map_or(Ok(()), Err);
+        }
+        tokio::select! {
+            Some(ended) = sending.join_next() => match ended {
+                Ok((id, actor, sent)) => {
+                    busy.retain(|other| *other != actor);
+                    match sent {
+                        // Still due: the next run tries it again.
+                        Ok(false) => broken.push(id),
+                        Ok(true) => {}
+                        Err(error) => failed = Some(error),
+                    }
+                }
+                Err(_) => failed = Some(invalid()),
+            },
+            // What becomes due meanwhile does not wait for what is on its way.
+            () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
         }
     }
-    Ok(slot.commit().await?)
+}
+
+/// The oldest due mail of a person none of whose mails is on its way. Asked in a transaction of its own: in the one of
+/// the run lock `now()` stands still.
+async fn next(
+    db: &Database,
+    busy: &[Uuid],
+    broken: &[Uuid],
+) -> Result<Option<(Uuid, Uuid, i32)>, ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    let mail = sqlx::query_as(concat!(
+        "SELECT d.id,d.user_id,d.revision FROM mail_drafts d JOIN users u ON u.id=d.user_id WHERE u.active AND ",
+        crate::inbox_send::due!(),
+        " AND d.user_id<>ALL($1) AND d.id<>ALL($2) ORDER BY d.scheduled_at LIMIT 1"
+    ))
+    .bind(busy)
+    .bind(broken)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(mail)
+}
+
+/// One due mail; what needs her look is told to her. `false`: the try failed and left the mail as it was.
+async fn send(db: &Database, actor: Uuid, id: Uuid, revision: i32) -> Result<bool, ApiError> {
+    let Ok(result) = crate::inbox_send::dispatch(db, actor, id, revision).await else {
+        return Ok(false);
+    };
+    if matches!(result["state"].as_str(), Some("pending" | "uncertain")) {
+        let mut tx = db.mcp_actor(actor).await?;
+        let delivery = notification_delivery::settings(&mut tx).await?;
+        let body = format!(
+            "{} Öffne Inbox → Versandverlauf oder Entwürfe.",
+            result["detail"].as_str().unwrap_or("")
+        );
+        notification_delivery::publish(
+            &mut tx,
+            Notice {
+                task_id: None,
+                title: "Mailversand bitte prüfen",
+                body: &body,
+                kind: "problem",
+                key: &format!("inbox-send:{id}:{revision}"),
+                origin: json!({}),
+                attention: false,
+                proactive: false,
+                visible: Timestamp::now(),
+            },
+            &delivery,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

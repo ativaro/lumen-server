@@ -44,6 +44,24 @@ def test_dispatch_enqueues_and_acknowledges_exactly_once(queued_task):
                                 "queueing_lock": queued_task["task_id"] + ":1", "args": queued_task}]
 
 
+def test_a_task_whose_job_ended_without_beginning_it_is_handed_over_again(queued_task):
+    """A worker that gets no database at that moment ends the job as failed; the task must not wait for it for good."""
+    assert native_worker.dispatch() == 1
+    with connection() as db:
+        db.execute("UPDATE tasks SET updated=now()-interval '2 minutes'")
+        native_worker.recover_expired(db)
+    assert native_worker.dispatch() == 0  # its job still waits
+    with connection() as db:
+        db.execute("UPDATE procrastinate_jobs SET status='failed'")
+        native_worker.recover_expired(db)
+    assert native_worker.dispatch() == 1
+    assert [job["queueing_lock"] for job in snapshot(queued_task)[1]] == [queued_task["task_id"] + ":1"] * 2
+    with connection() as db:
+        db.execute("UPDATE procrastinate_jobs SET status='failed'")
+        native_worker.recover_expired(db)
+    assert native_worker.dispatch() == 0  # not again within the same minute
+
+
 def test_pending_approval_only_blocks_its_own_conversation(isolated_database, drive_tools):
     with connection() as db:
         native_worker.apply_schema(db)
@@ -198,3 +216,30 @@ def test_only_an_edit_that_loads_a_model_waits_for_the_one_before_it(isolated_da
             claimed.append(job["task"])
     # The upscale, then the mask and the turn; cutout and restore wait their turn.
     assert claimed == [tasks[0], tasks[2], tasks[4]]
+
+
+def test_one_persons_backlog_does_not_stand_before_another(isolated_database, drive_tools):
+    """Her second run waits behind everybody's first, although all of hers were asked first."""
+    with connection() as db:
+        native_worker.apply_schema(db)
+    a, _ = account()
+    b, _ = account()
+
+    def ask(client):
+        response = client.post("/api/tasks", json={"prompt": "Synthetic queue contract", "idempotency_key": str(uuid4())})
+        assert response.status_code == 200, response.text
+        return response.json()["id"]
+
+    hers = [ask(a) for _ in range(4)]
+    assert native_worker.dispatch() == 4
+    theirs = [ask(b) for _ in range(2)]
+    assert native_worker.dispatch() == 2
+    claimed = []
+    with connection() as db:
+        worker = db.execute("INSERT INTO procrastinate_workers DEFAULT VALUES RETURNING id").fetchone()["id"]
+        while job := db.execute("SELECT args->>'task_id' AS task FROM procrastinate_fetch_job_v2(ARRAY['default']::varchar[], %s)",
+                                (worker,)).fetchone():
+            if not job["task"]:
+                break
+            claimed.append(job["task"])
+    assert claimed == [hers[0], theirs[0], hers[1], theirs[1], hers[2], hers[3]]

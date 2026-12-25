@@ -15,6 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -100,9 +101,17 @@ async fn context(
                 } else if reading.supported || reading.format == "wav" {
                     let location = tx.file_storage(source.id).await?;
                     tx.commit().await?;
-                    let result =
-                        document_source::extract(db, location, &row, &reading, 0, None, resume)
-                            .await;
+                    let result = document_source::extract(
+                        db,
+                        location,
+                        &row,
+                        &reading,
+                        0,
+                        None,
+                        resume,
+                        crate::waiting::WAIT,
+                    )
+                    .await;
                     tx = reenter(db, headers, task).await?;
                     result
                 } else {
@@ -173,14 +182,66 @@ async fn context(
     Ok((tx, text))
 }
 
+/// What Lumen itself wrote into the calls `notice` names, as a run reads it (`lumen_conversation_read`, view=call):
+/// the arguments, never what came back. The device reads no receipts, so they go with the notice: judged for this
+/// device like a turn it goes on from, and no longer than one part of that reading.
+// one part, the oldest calls first; page them if a device ever needs more than that.
+async fn written(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    task: Uuid,
+    notice: &str,
+) -> Result<String, ApiError> {
+    let runs = crate::taskexec_resume::earlier_runs(tx, task)
+        .await?
+        .into_iter()
+        .map(|run| run.0)
+        .collect::<Vec<_>>();
+    let calls: Vec<(Uuid, Uuid, SqlJson<Value>)> = sqlx::query_as("SELECT id,task_id,arguments FROM assistant_tool_calls WHERE task_id=ANY($1) AND actor_id=lumen_uid() ORDER BY created,id")
+        .bind(runs)
+        .fetch_all(tx.connection())
+        .await?;
+    let (mut judged, mut text) = (BTreeMap::new(), String::new());
+    for (call, turn, SqlJson(mut arguments)) in calls {
+        if !notice.contains(&format!("receipt {call},")) {
+            continue;
+        }
+        let readable = match judged.get(&turn) {
+            Some(readable) => *readable,
+            None => {
+                let readable = crate::proposal_sources::carries_on(db, tx, turn).await?;
+                judged.insert(turn, readable);
+                readable
+            }
+        };
+        if readable {
+            if let Some(fields) = arguments.as_object_mut() {
+                fields.remove("quellen");
+            }
+            text += &format!("\n- receipt {call}: {arguments}");
+        }
+    }
+    if text.is_empty() {
+        return Ok(text);
+    }
+    let (part, more) = crate::conversation_read::part(&text, 0);
+    let rest = if more.is_some() {
+        "\n[the rest is left out]"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "\n\nWhat Lumen itself wrote into these calls (never what came back):{part}{rest}"
+    ))
+}
+
 pub(crate) async fn claim(
     State(db): State<Database>,
     Path(identity): Path<String>,
     request: Request,
 ) -> Result<Response, ApiError> {
     let id = identity.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, _slot) =
-        crate::notes::input(&db, request, 16 * 1024, None, "tasks").await?;
+    let (headers, value, _) = crate::notes::input(&db, request, 16 * 1024, None, "tasks").await?;
     let input: Generation = serde_json::from_value(value).map_err(|_| invalid())?;
     if input.generation < 1 || input.revision < 1 {
         return Err(invalid());
@@ -220,6 +281,14 @@ pub(crate) async fn claim(
     let current = crate::task_device::owned(&mut tx, id).await?;
     same(&current, &task)?;
     task_read::audio_sources(&mut tx, id).await?;
+    // The device starts with nothing of what was done for this request before.
+    let context = match crate::taskexec_resume::earlier(&mut tx, id).await? {
+        Some(done) => {
+            let written = written(&db, &mut tx, id, &done).await?;
+            format!("{context}\n\n{done}{written}")
+        }
+        None => context,
+    };
     let version:Option<i32>=sqlx::query_scalar("UPDATE tasks SET state='device_running',lease_until=now()+interval '60 seconds',revision=revision+1 WHERE id=$1 AND expires>clock_timestamp() RETURNING revision").bind(id).fetch_optional(tx.connection()).await?;
     let version = version.ok_or(ApiError(StatusCode::GONE, "Übergabe abgelaufen."))?;
     let owner = crate::file_upload::Owner(tx.session.id, None);

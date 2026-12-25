@@ -4,17 +4,17 @@ async page => {
  await page.goto(origin+'/tests/api-deadline.html');await page.waitForFunction(()=>!!window.__api);
  return page.evaluate(async()=>{
   const assert=(value,message)=>{if(!value)throw Error(message);};
-  const busy='Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.';
+  const busy='Der Dienst ist vorübergehend nicht verfügbar.', soon={'retry-after':'1'};
   let busyCalls=0;
-  window.fetch=async()=>++busyCalls===1?Response.json({detail:busy},{status:503}):Response.json({ok:true});
+  window.fetch=async()=>++busyCalls===1?Response.json({detail:busy},{status:503,headers:soon}):Response.json({ok:true});
   assert((await window.__api('/busy-once')).ok===true&&busyCalls===2,'Transient read fence was treated as failure');
-  for(const [path,method,detail,status,expected] of [['/busy-write','POST',busy,503,1],['/busy-denied','GET','Revoked',403,1],['/busy-provider','GET','Provider unavailable',503,1],['/busy-persistent','GET',busy,503,4]]){
-   busyCalls=0;window.fetch=async()=>{busyCalls++;return Response.json({detail},{status});};
+  for(const [path,method,detail,status,expected,headers] of [['/busy-write','POST',busy,503,1,soon],['/busy-denied','GET','Revoked',403,1,soon],['/busy-provider','GET','Provider unavailable',503,1],['/busy-persistent','GET',busy,503,4,soon],['/busy-maintenance','GET',busy,503,1,{'retry-after':'30'}]]){
+   busyCalls=0;window.fetch=async()=>{busyCalls++;return Response.json({detail},{status,headers});};
    await window.__api(path,method==='POST'?{idempotency_key:'no-replay'}:undefined,method).then(()=>{throw Error('Expected rejection');},error=>assert(error.status===status,'Read guard status changed'));
    assert(busyCalls===expected,'Incorrect retry boundary: '+path);
   }
   busyCalls=0;const busyAbort=new AbortController();
-  window.fetch=async()=>{busyCalls++;queueMicrotask(()=>busyAbort.abort());return Response.json({detail:busy},{status:503});};
+  window.fetch=async()=>{busyCalls++;queueMicrotask(()=>busyAbort.abort());return Response.json({detail:busy},{status:503,headers:soon});};
   await window.__api('/busy-abort',undefined,undefined,busyAbort.signal).then(()=>{throw Error('Abort lost');},()=>{});
   assert(busyCalls===1,'Aborted guard was retried');
   const timers=new Map();let serial=0;const calls=[];

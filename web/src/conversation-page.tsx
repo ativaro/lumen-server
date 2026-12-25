@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, Ellipsis, FileText, ListTree, MessageCircle, Plus, X } from "lucide-react";
-import { api, isWoken, stateLabel, takesWords, waitsForPart, type Said, type Task } from "./api";
+import { api, isWoken, mayRerun, stateLabel, takesWords, waitsForPart, waitsForProvider, type Said, type Task } from "./api";
 import { isDesktopPresentation, isMobilePresentation, replaceRoute } from "./app-routes";
 import { tr, order } from "./i18n";
 import { InChat } from "./chat-links";
 import { PageTitle, Empty } from "./ui";
-import { ConversationMessages, ConversationHistory, WakeStatus } from "./conversations";
+import { ConversationMessages, ConversationHistory, useRerun, WakeStatus } from "./conversations";
 import { MemorySources } from "./memory-sources";
 import { ToolActivity } from "./tool-activity";
 import { ToolApprovals } from "./tool-approval";
@@ -94,6 +94,8 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       view.style.setProperty("--turn-height", Math.max(0, view.clientHeight - top - bottom) + "px");
       if (anchorTurn.current && turn.current) {
         view.scrollTop += turn.current.getBoundingClientRect().top - view.getBoundingClientRect().top - top;
+        // What waits for her yes is in view at once, also below a long question; on a phone the page scrolls there.
+        if (needsDecision) turn.current.querySelector(".conversation-asks")?.scrollIntoView({ block: "nearest" });
       }
       measure();
     };
@@ -146,6 +148,18 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       await refresh();
     } catch (e) { if (selectedId.current === id) setError((e as Error).message); }
   } : undefined;
+  /** „Erneut versuchen“ at the answer that failed or was stopped. */
+  const rerun = useRerun();
+  const again = writable && selected && selected.state !== "completed" && mayRerun(selected) ? async () => {
+    const id = selected.id;
+    setError("");
+    try {
+      const next = await rerun(selected);
+      if (selectedId.current !== id) return;
+      select(next);
+      await refresh();
+    } catch (e) { if (selectedId.current === id) setError((e as Error).message); }
+  } : undefined;
   const changes = selected && !projectOnly && <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>;
   const materials = selected && <>
     <summary><FileText size={15}/>{tr("Quellen")}</summary>
@@ -154,6 +168,15 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
     </section>}
   </>;
+  // The steps and what waits for her yes stand below the question they answer; in a woken turn they are the turn's
+  // before, so they stay above the continuation.
+  const cards = selected && <div className="conversation-asks">
+    {needsDecision && <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>}
+    <TaskSteps key={"acts-" + selected.id} task={selected.id} from={isWoken(selected) ? selected.parent_id ?? undefined : undefined} state={selected.waits_for_part ? "running" : waitsForProvider(selected) ? "waiting_provider" : selected.state}>
+      {needsDecision && <ToolApprovals key={selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
+    </TaskSteps>
+    {needsDecision && changes}
+  </div>;
   return <>
     {!resultView&&<PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
       <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
@@ -172,12 +195,8 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {selected ? <>
           {!resultView&&<ConversationHistory key={"history-" + selected.id} task={selected} dialog/>}
           <div className="conversation-current-turn" ref={turn}>
-          {needsDecision && <p className="decision-status" role="status">{tr("Lumen wartet auf deine Entscheidung.")}</p>}
-          <TaskSteps key={"acts-" + selected.id} task={selected.id} from={isWoken(selected) ? selected.parent_id ?? undefined : undefined} state={selected.waits_for_part ? "running" : selected.state}>
-            {needsDecision && <ToolApprovals key={selected.id} task={selected.id} writable={writable} plans={selected.infrastructure_plans} service={selected.waits_for_service}/>}
-          </TaskSteps>
-          {needsDecision && changes}
-          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result} resend={resend}>
+          {(resultView || isWoken(selected)) && cards}
+          {resultView?result:<ConversationMessages key={"messages-" + selected.id} task={selected} result={result} resend={resend} again={again} cards={isWoken(selected) ? undefined : cards}>
           {projectOnly ? <details className="conversation-materials">{materials}</details>
             : <MemorySources key={"sources-" + selected.id} task={selected} writable={writable}>{materials}</MemorySources>}
           {!projectOnly && <details className="conversation-more" onKeyDown={e => { if (e.key === "Escape") { e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}>
@@ -200,7 +219,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
           </div>
-        </> : <Empty icon={MessageCircle} title={tr("Was möchtest du besprechen?")} text={tr("Stelle eine Frage oder knüpfe links an ein Gespräch an.")}/>}
+        </> : <Empty icon={MessageCircle} title={tr("Was möchtest du besprechen?")} text={tr("Stelle eine Frage oder knüpfe an ein Gespräch an.")}/>}
         </div>
         </div>
         {!resultView && newerBelow && <button className="conversation-latest" onClick={goToLatest} aria-label={tr("Zur neuesten Nachricht")}><ArrowDown size={16}/>{tr("Zur neuesten Nachricht")}</button>}
@@ -212,7 +231,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
       <aside id="conversation-steps" className="conversation-context" aria-label={tr("Arbeitsschritte")} hidden={!steps}>
         <div className="conversation-step-heading"><h2>{tr("Arbeitsschritte")}</h2><button aria-label={tr("Schließen")} onClick={() => setSteps(false)}><X size={17}/></button></div>
         {steps && (selected ? <>
-          <p className="conversation-progress" role="status"><LumenHalo active={active && !waiting}/>{tr(stateLabel(selected))}</p>
+          <p className="conversation-progress" role="status"><LumenHalo active={active && !waiting && !waitsForProvider(selected)}/>{tr(stateLabel(selected))}</p>
           <ToolActivity key={"tools-" + selected.id} task={selected} expanded openPart={async id => { try { diagnose(await api<Task>("/tasks/" + id)); } catch (e) { setError((e as Error).message); } }}/>
           {!projectOnly&&<button className="text-button" onClick={() => diagnose(selected)}>{tr("Ausführung prüfen")}</button>}
         </> : <p>{tr("Noch keine Arbeitsschritte.")}</p>)}

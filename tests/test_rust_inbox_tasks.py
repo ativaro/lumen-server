@@ -1,5 +1,6 @@
 """Existing Inbox task contracts through native HTTP and the real object store."""
 import httpx
+import json
 import pytest
 from starlette.testclient import TestClient
 from uuid import uuid4
@@ -13,7 +14,9 @@ from rust_tool_fixture import drive_tools as drive_tools
 from database import connection
 import object_store as storage
 from test_auth import account
-from test_rust_api import rust_server as rust_server
+from test_rust_api import auth, rust_server as rust_server
+from test_due_work import silent
+from service_keys import cipher
 from test_inbox_tasks import inbox_target as inbox_target
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -184,3 +187,33 @@ def test_native_empty_task_context_does_not_start_model_or_notify(native_tasks, 
 
 def test_native_full_task_page_never_loads_object_bodies(native_tasks, inbox_target, monkeypatch):
     contexts.test_full_task_list_stays_bounded_and_does_not_read_bodies(inbox_target, monkeypatch)
+
+
+def test_two_bodies_at_a_store_that_does_not_answer_keep_nobody_from_saving(inbox_target, request, monkeypatch):
+    with silent('127.0.0.1') as listener:
+        listener.settimeout(20)
+        endpoint = 'http://127.0.0.1:%d' % listener.getsockname()[1]
+        config = dict(endpoint=endpoint, region='us-east-1', bucket='silent', access_key='test', secret_key='test')
+        # before the server starts, which the first account does
+        monkeypatch.setenv('LUMEN_STORAGE_S3_ORIGINS', endpoint)
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET kind='s3',config_cipher=%s WHERE id=%s",
+                       (cipher().encrypt(json.dumps(config).encode()).decode(), inbox_target[0]))
+        native = request.getfixturevalue('rust_server')
+        first, second, third = [account()[0] for _ in range(3)]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            waiting = [pool.submit(native.post, '/api/inbox/tasks', headers=auth(person), json=cases.draft(), timeout=60)
+                       for person in (first, second)]
+            stalled, _ = listener.accept()  # one body is on its way; a store takes one writer at a time
+            with connection() as db:
+                for _ in range(200):
+                    if db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted").fetchone():
+                        break  # and the other waits for it
+                    time.sleep(.01)
+            began = time.monotonic()
+            saved = native.patch('/api/inbox/preferences/calendar', headers=auth(third), json={})
+            assert saved.status_code == 200 and time.monotonic() - began < 1, saved.text
+            listener.close()
+            stalled.close()
+            assert [f.result().status_code for f in waiting] == [503, 503]
+

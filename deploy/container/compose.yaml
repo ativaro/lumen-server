@@ -17,7 +17,7 @@ x-app: &app
     LUMEN_SERVICE_ORIGINS: ${LUMEN_SERVICE_ORIGINS:-}
     LUMEN_AUTOMATIC_MODEL_TOKENS_MAX: ${LUMEN_AUTOMATIC_MODEL_TOKENS_MAX:-2560000000}
     LUMEN_AUTOMATIC_MODEL_TOKENS: ${LUMEN_AUTOMATIC_MODEL_TOKENS:-480000000}
-    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-3}
+    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-}
     LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
     LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
     LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
@@ -29,7 +29,10 @@ x-app: &app
     LUMEN_COMPOSE_SCRATCH: /compose-scratch
     LUMEN_VAULT_CONNECTOR_URL: http://127.0.0.1:8090
     LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
-    # Meetings: empty until a LiveKit server is set up (rust/src/livekit.rs); then all four.
+    # Meetings (rust/src/livekit.rs): all four name the operator's own LiveKit server; with none of them the bundled
+    # lumen-meet counts, with the key Lumen makes and the note of the update service.
+    LUMEN_MEET_KEY_FILE: /service-keys/meetings/key
+    LUMEN_MEET_NOTE: /run/lumen-updater/meetings.json
     LUMEN_LIVEKIT_URL: ${LUMEN_LIVEKIT_URL:-}
     LUMEN_LIVEKIT_API: ${LUMEN_LIVEKIT_API:-}
     LUMEN_LIVEKIT_KEY: ${LUMEN_LIVEKIT_KEY:-}
@@ -57,6 +60,8 @@ services:
       POSTGRES_USER: lumen
       POSTGRES_DB: lumen
       POSTGRES_PASSWORD: ${LUMEN_DB_PASSWORD:?}
+    # Room for all the server can hold at once (rust/src/database_budget.rs).
+    command: [-c, max_connections=450]
     volumes:
       - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/db', target: /var/lib/postgresql, bind: {create_host_path: false}}
     networks: [private]
@@ -112,8 +117,6 @@ services:
       LUMEN_CODE_LOG_BYTES: ${LUMEN_CODE_LOG_BYTES:-16777216}
       LUMEN_CODE_LOG_RETENTION_DAYS: ${LUMEN_CODE_LOG_RETENTION_DAYS:-7}
       LUMEN_CODE_GIT_MEMORY_BYTES: ${LUMEN_CODE_GIT_MEMORY_BYTES:-134217728}
-      LUMEN_CODE_MEMORY_BYTES: ${LUMEN_CODE_MEMORY_BYTES:-4294967296}
-      LUMEN_CODE_CPUS: ${LUMEN_CODE_CPUS:-4}
       LUMEN_CODE_PIDS: ${LUMEN_CODE_PIDS:-4096}
       LUMEN_CODE_RUNTIME_TOKEN_FILE: /runtime-key/token
     volumes:
@@ -124,8 +127,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     pids_limit: ${LUMEN_CODE_PIDS:-4096}
-    mem_limit: 2g
-    cpus: 1
+    mem_limit: ${LUMEN_CODE_MEMORY:-2g}
+    cpus: ${LUMEN_CODE_CPUS:-1}
     healthcheck:
       test: [CMD, /usr/local/bin/lumen-backend, code-runtime, --health]
       interval: 10s
@@ -162,7 +165,7 @@ services:
       LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
       LUMEN_TLS: ${LUMEN_TLS:-internal}
       LUMEN_LIVEKIT_URL: ${LUMEN_LIVEKIT_URL:-}
-      LUMEN_LIVEKIT_UPSTREAM: ${LUMEN_LIVEKIT_UPSTREAM:-livekit.invalid:7880}
+      LUMEN_LIVEKIT_UPSTREAM: ${LUMEN_LIVEKIT_UPSTREAM:-lumen-meet:7880}
     ports: ['${LUMEN_BIND:-127.0.0.1}:${LUMEN_PORT:-18443}:${LUMEN_PORT:-18443}']
     volumes:
       - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/caddy-data', target: /data, bind: {create_host_path: false}}
@@ -173,6 +176,44 @@ services:
     depends_on:
       api: {condition: service_healthy}
     security_opt: [no-new-privileges:true]
+  # Meetings: sound, picture and shared screen go through LiveKit, signalling through web (/rtc). It is in a profile so
+  # that no `up` starts it: the update service does, after and apart from an update, with free ports and Lumen's address
+  # (updater/src/meetings.rs). Devices reach the two ports directly, under the same numbers inside and outside.
+  lumen-meet:
+    profiles: [meet]
+    # The update service names the registry of the other images: an unchanged copy, as with the database image.
+    image: ${LUMEN_MEET_REGISTRY:-livekit}/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+    restart: unless-stopped
+    logging: *logs
+    user: '10001:10001'
+    environment:
+      # Without stun_servers LiveKit names public ones to the browsers, and none is needed: node_ip is the address the
+      # devices use. So the entry is its own address with a port where nothing answers UDP (the TCP one). It must not be
+      # the media port: a browser then takes every packet from there for an answer of that entry, and UDP never connects.
+      LIVEKIT_CONFIG: |
+        port: 7880
+        key_file: /meet/key
+        rtc:
+          tcp_port: ${LUMEN_MEET_TCP:-7881}
+          udp_port: ${LUMEN_MEET_UDP:-7882}
+          use_external_ip: false
+          node_ip: ${LUMEN_MEET_ADDRESS:-127.0.0.1}
+          stun_servers: ["${LUMEN_MEET_ADDRESS:-127.0.0.1}:${LUMEN_MEET_TCP:-7881}"]
+        webhook:
+          api_key: lumen
+          urls: ["http://api:8090/api/meetings/webhook"]
+    volumes:
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys/meetings', target: /meet, read_only: true, bind: {create_host_path: false}}
+    ports:
+      - '${LUMEN_BIND:-127.0.0.1}:${LUMEN_MEET_TCP:-7881}:${LUMEN_MEET_TCP:-7881}/tcp'
+      - '${LUMEN_BIND:-127.0.0.1}:${LUMEN_MEET_UDP:-7882}:${LUMEN_MEET_UDP:-7882}/udp'
+    networks: [outside]
+    read_only: true
+    tmpfs: ['/tmp:mode=1777,size=64m']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    mem_limit: 1g
 networks:
   private:
     internal: true

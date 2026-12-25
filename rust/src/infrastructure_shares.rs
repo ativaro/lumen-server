@@ -3,7 +3,7 @@
 //! A Bestand is the systems of one person. That person, or someone who manages the Bestand, can
 //! share it with further active accounts, each with one role: „lesen“ (`read`: sees what the app
 //! shows, never a credential, and may switch the Not-Aus on), „mit Erlaubnis ändern“ (`change`: also says
-//! yes or no to plans and actions, starts checks and questions, closes Störfälle) or „verwalten“
+//! yes or no to plans and actions, starts checks, closes Störfälle) or „verwalten“
 //! (`manage`: also accesses, approvals, allowances, settings and sharing). It is the pattern of
 //! project and vault members, kept apart from them: a project role never gives a yes at a system.
 //!
@@ -148,6 +148,66 @@ pub(crate) async fn enter(
         role,
         ..me
     })
+}
+
+pub(crate) const NO_VISIT: ApiError = ApiError(
+    StatusCode::FORBIDDEN,
+    "Einen geteilten Bestand liest mit bestand nur eine Frage, die jemand mit „mit Erlaubnis ändern“ oder „verwalten“ selbst stellt.",
+);
+
+/// On the receipt of a reading with `bestand`, and of every reading of turns that rest on one, the source it came
+/// from: `bestand:<owner>:<role>`, the role it was read with. `proposal_sources` judges it at every later reading.
+pub(crate) const BESTAND_SOURCE: &str = "bestand:";
+
+/// The role with which the run `task`, its person's own, may read in the Bestand `owner` shares with her; `None` else.
+/// Asked for the reading itself and again for every later reading of what it gave.
+pub(crate) async fn may_visit(
+    tx: &mut RequestTransaction,
+    owner: Uuid,
+    task: Uuid,
+) -> Result<Option<String>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT lumen_infrastructure_role($1) FROM tasks WHERE id=$2 AND actor_id=lumen_uid() AND coalesce(initiator_id,actor_id)=actor_id AND lumen_infrastructure_role($1) IN ('change','manage')")
+        .bind(owner)
+        .bind(task)
+        .fetch_optional(tx.connection())
+        .await?)
+}
+
+/// `lumen_infrastructure_read` with `bestand`: the run `task`, a person's own, reads in the Bestand `owner` shares with
+/// her, as a request of the app with `?owner=` does. Only until `leave`: the savepoint gives back who the transaction
+/// works for, also after a statement failed. Answers with her role in it.
+pub(crate) async fn visit(
+    tx: &mut RequestTransaction,
+    owner: Uuid,
+    task: Uuid,
+) -> Result<((Uuid, bool), String), ApiError> {
+    let back = (tx.session.id, tx.session.admin);
+    let role = may_visit(tx, owner, task).await?.ok_or(NO_VISIT)?;
+    sqlx::query("SAVEPOINT shared_inventory")
+        .execute(tx.connection())
+        .await?;
+    act_as(tx, owner).await?;
+    sqlx::query("SELECT set_config('lumen.infrastructure_member',$1,true)")
+        .bind(back.0.to_string())
+        .execute(tx.connection())
+        .await?;
+    tx.session.admin = false;
+    Ok((back, role))
+}
+
+pub(crate) async fn leave(
+    tx: &mut RequestTransaction,
+    (person, admin): (Uuid, bool),
+) -> Result<(), ApiError> {
+    sqlx::query("ROLLBACK TO SAVEPOINT shared_inventory")
+        .execute(tx.connection())
+        .await?;
+    sqlx::query("RELEASE SAVEPOINT shared_inventory")
+        .execute(tx.connection())
+        .await?;
+    tx.session.id = person;
+    tx.session.admin = admin;
+    Ok(())
 }
 
 /// Keep the member's read rights when a worker acts in the owner's session.

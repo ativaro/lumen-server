@@ -1,146 +1,151 @@
-# Lumen Code: Bausteinläufe auf dem Server
+# Lumen Code: block runs on the server
 
-Dieser Quellvertrag gehört zum Ausbau der Desktop-/Server-Parität. Er ist kein
-Nachweis einer Veröffentlichung; kombinierte UI-Abnahme, Staging und Produktion
-haben getrennte Freigaben und Belege.
+This source contract belongs to the extension of desktop/server parity. It is not
+evidence of a publication; combined UI acceptance, staging and production
+have separate approvals and records.
 
-Gespeicherte v2-Bausteine behalten ihre Daten, IDs und Laufstände.
-Neue v3-Pläne verwenden dieselbe Code-Sammlung und `code_block_runs`. Die additive
-Migration `116_code_v3.sql` ergänzt ausschließlich private Auslöserkonfigurationen.
-Bestehende Speicher-/ACL-Kompatibilität wird nicht zu einem neuen Produktmodell.
+Saved v2 blocks keep their data, IDs and run states.
+New v3 plans use the same Code collection and `code_block_runs`. The additive
+migration `116_code_v3.sql` adds only private trigger configurations.
+Existing storage/ACL compatibility does not become a new product model.
 
-## Eingaben und Ausführung
+## Inputs and execution
 
-Ein v3-Start enthält einen typisierten JSON-Wert in `manual.config`: Text, eine
-ausdrücklich ausgewählte Kontextreferenz, eingefügte Nachricht oder Termindaten
-oder ein Lumen-Projekt mit seiner Collectionrevision. Nachricht/Termin sind
-eingefügte Daten; sie behaupten keine Live-Inbox-/Kalenderverbindung. Quellen
-verwenden den gemeinsamen `ContextRef` und `context.read`, einschließlich dessen
-begrenztem Office-/PDF-Leser und ausdrücklich ausgewählten Gesprächsbeiträgen.
-Es gibt keine lokale Pfad-, Ordnernamen- oder Netzwerkinterpretation.
+A v3 start contains a typed JSON value in `manual.config`: text, an
+explicitly selected context reference, inserted message or appointment data,
+or a Lumen project with its collection revision. Message and appointment are
+inserted data; they do not claim a live Inbox or calendar connection. Sources
+use the shared `ContextRef` and `context.read`, including its
+limited Office/PDF reader and explicitly selected conversation entries.
+There is no interpretation of local paths, folder names or networks.
 
-Projektquellen enthalten nur Projektbasis und Aufgabenstatus-Metadaten. Sie lesen
-keine angehängten Materialien oder Aufgabennotizen implizit. Collectionrevision,
-`project.changed`-Cursor und eine sortierte Signatur aus Aufgabe/Art/Erledigtstatus/
-letztem Auftragsstatus bleiben getrennte Belege. Eine nichtleere aktive Aufgabenmenge
-ist `completed`, wenn alle manuellen Aufgaben erledigt und alle anderen Aufgaben
-zuletzt abgeschlossen sind; sonst `open`. So werden auch Worker-Abschlüsse ohne
-zusätzliches Projektänderungsereignis erkannt. Eigene Ergebnisaktionen aktualisieren
-nur ihre bekannten Änderungen, damit sie ihren Auslöser nicht selbst wiederholen.
+Project sources contain only the project basis and task status metadata. They do not
+implicitly read attached materials or task notes. Collection revision,
+`project.changed` cursor and a sorted signature of task/kind/done status/
+last task status remain separate records. A non-empty set of active tasks
+is `completed` if all manual tasks are done and all other tasks
+have last finished; otherwise `open`. This also detects worker completions without
+an additional project change event. Its own result actions update
+only their known changes, so that they do not retrigger themselves.
 
-AND/OR/NOT, mehrere Wege, KI-Prüfung, Textfilter, begrenzte Wiederholungen und Warten
-arbeiten mit gespeicherten Kontexten. Ein Übergang sperrt Entry vor Run, prüft
-Planrevision und aktuelle Quellenrechte und speichert seinen Checkpoint. KI ist
-ein eigener werkzeugloser `text_transform`-Auftrag. Ein wartender Elternauftrag
-belegt keinen Workerplatz. Auch die echte `rerun_of`-Kette eines KI-Kindes wird vor
-dem Modell erneut gegen ursprünglichen Lauf, Abbruch, Plan und Quellen geprüft.
+AND/OR/NOT, several paths, AI check, text filter, limited repeats and waiting
+work with saved contexts. A transition locks the entry before the run, checks
+the plan revision and current source rights and saves its checkpoint. AI is
+its own `text_transform` task without tools. A waiting parent task
+occupies no worker slot. The real `rerun_of` chain of an AI child is also
+checked again against the original run, cancellation, plan and sources before the model.
 
-Testläufe lesen Quellen und führen KI wirklich aus, legen aber keine Ergebnisdatei,
-Notiz, Aufgabe oder Benachrichtigung an. Echte Ergebnisaktionen verwenden einen
-stabilen Schlüssel aus Run, Baustein und verschachtelter Iteration. Wiederholung
-und Fortsetzen erzeugen damit keine zweite Ausgabe derselben Iteration.
-Notes-Ausgaben sind standardmäßig nicht für weitere KI-Nutzung freigegeben.
-Schreibziele behalten ihre bestehenden Rollen- und Empfängerkreisprüfungen.
+A Lumen step is an ordinary run with tools. It hands on the last message of that run, not what
+the run said on the way.
 
-Manuelle v3-Läufe gehen nach Schließen des Browsers serverseitig weiter. Pausieren,
-Fortsetzen, Bestätigen und Abbrechen verwenden die aktuelle Runrevision. Eine
-menschliche Bestätigung wird niemals durch ein Gesprächswerkzeug erteilt. Fehler
-bleiben mit Ursache gespeichert. Alte Fassungen werden nicht unter neuen Plänen
-fortgesetzt; ausdrückliches Abbrechen erhält ihre bisherigen Ergebnisse.
+Test runs read sources and really run AI, but create no result file,
+note, task or notification. Real result actions use a
+stable key made of run, block and nested iteration. Repeating
+and resuming therefore produce no second output of the same iteration.
+Notes outputs are by default not shared for further AI use.
+Write targets keep their existing role and recipient circle checks.
 
-## Starts, Bearbeiten und Grenzen
+Manual v3 runs continue on the server after the browser is closed. Pausing,
+resuming, confirming and cancelling use the current run revision. A
+human confirmation is never given by a conversation tool. Errors
+remain stored with their cause. Old versions are not continued under new plans;
+an explicit cancellation keeps their previous results.
 
-Automatische Starts sind Zeitpläne sowie Änderungen genau einer ausgewählten
-Drive-Versionsfamilie oder eines ausgewählten Projekts. Ein Dateiereignis friert
-Familie, konkrete neue Datei-ID, Version und SHA ein. Rechte am Original und am
-aktuellen Kopf werden erneut geprüft. Es gibt keine Namens-/Ordner-Wildcards oder
-automatische Erweiterung auf andere Dateien. Wiederholte Uhrzeiten eines
-Intervalls unterscheiden ihre UTC-Instants; Kalenderstarts behalten die vorhandene
-einmalige Wall-Time-Semantik und ihre ausdrücklich gewählte IANA-Zeitzone.
+## Starts, editing and limits
 
-Weitere Ereignisstarts der Bausteine (Ordner, Notes, Nachricht, Termin und der
-authentifizierte Dienst-Eingang) beschreibt [mobile-code-events.md](mobile-code-events.md).
-Ein Start durch ein **externes Ereignis**, nach dem Lumen über eine Remote-MCP-Verbindung
-handeln soll, gehört nicht zu den Bausteinen, sondern zu den KI-Routinen: Nur sie erhalten
-Hintergrundfreigaben. Vertrag: [remote-mcp.md](remote-mcp.md), Abschnitt „Externes
-Ereignis als Start einer KI-Routine“.
+Automatic starts are schedules as well as changes to exactly one selected
+Drive version family or one selected project. A file event freezes
+family, concrete new file ID, version and SHA. Rights on the original and on the
+current head are checked again. There are no name or folder wildcards and no
+automatic extension to other files. Repeated clock times of an
+interval differ by their UTC instants; calendar starts keep the existing
+one-time wall time semantics and their explicitly chosen IANA time zone.
 
-Aktivieren verlangt einen erfolgreichen Test genau des gespeicherten Plans und
-der Entryrevision sowie aktuelle Quellen-/Aktionsrechte und geschlossene offene
-Läufe. Speichern pausiert Starts und laufende Schritte, invalidiert den Test und
-aktiviert nichts. Ein expliziter Bearbeitungsbeginn kann mit
-`PATCH /api/code-library/:id/block-trigger` und
-`{revision,trigger_revision,enabled:false,pause_runs:true}` atomar alle laufenden
-oder bestätigungspflichtigen Läufe pausieren. Modellaufträge werden dabei nicht
-still abgebrochen. Normales Deaktivieren pausiert nur automatische Läufe.
+Further event starts of the blocks (folder, Notes, message, appointment and the
+authenticated service inbound) are described in [mobile-code-events.md](mobile-code-events.md).
+A start by an **external event**, after which Lumen is to act over a remote MCP connection,
+does not belong to the blocks but to the AI routines: only they get
+background permissions. Contract: [remote-mcp.md](remote-mcp.md), section “External
+event as the start of an AI routine”.
 
-Die Trigger-API nutzt getrennte Entry-/Triggerrevisionen. `block_trigger_enabled`
-in Sammlung und Detail ist `null` für manuelle/alte Einträge, sonst der aktuelle
-Aktiv-/Pausiertzustand; der letzte Durchlaufstatus bleibt separat. Die Laufanzeige
-liefert fünf neueste Ergebnisse **und alle offenen Läufe**, damit ältere Arbeit
-weiter erreichbar und ausdrücklich abschließbar bleibt.
+Activating requires a successful test of exactly the saved plan and
+the entry revision, current source and action rights, and closed open
+runs. Saving pauses starts and running steps, invalidates the test and
+activates nothing. An explicit start of editing can atomically pause all running
+or confirmation-pending runs with
+`PATCH /api/code-library/:id/block-trigger` and
+`{revision,trigger_revision,enabled:false,pause_runs:true}`. Model tasks are not
+cancelled silently in the process. Normal deactivation pauses only automatic runs.
 
-Grenzen: 60 Bausteine, drei verschachtelte Steuerungsebenen, 20 nichtleere Zeilen
-je Wiederholung, 8.000 Zeichen je Zeile und 120.000 Zeichen gesammelte Ausgabe.
-Höchstens 1.000 tatsächliche Bausteinausführungen je Lauf bleiben einschließlich
-Retries gespeichert; es gibt keine zusätzliche 20-KI-Schritte-Grenze. Warten ist
-auf 3.600 Sekunden je Schritt begrenzt und speichert die Frist ohne Schlafen in
-einem Worker/SQL-Lock. Pro Konto dürfen zehn Läufe offen sein, pro Automation ein automatischer Lauf.
-Ein automatischer KI-Schritt verwendet das KI-Budget des Kontos: die Token (verbrauchte Textmenge, auch aus dem
-Zwischenspeicher gelesene), die automatisch gestartete Modellaufträge in den letzten 24 Stunden verbrauchten. Standard
-480 Millionen Token, das sind 96 Läufe zu höchstens 5 Millionen Token, der Grenze für einen Lauf (Betreiber:
-`LUMEN_AUTOMATIC_MODEL_TOKENS`, Obergrenze `LUMEN_AUTOMATIC_MODEL_TOKENS_MAX`, ab Werk 512 solche Läufe). Ein
-Lauf zählt, was er verbrauchte, mindestens 20 000 Token (ein Schritt mit Werkzeugen); ein noch nicht beendeter Lauf
-hält 5 Millionen Token zurück, bis er endet, damit gleichzeitig begonnene Läufe das Budget nicht gemeinsam überziehen.
-Ein Lauf beginnt nur, solange etwas vom Budget frei ist; der letzte darf zu Ende laufen. Manuelle Aufträge, einfache
-Erinnerungen und modellfreie Routineberichte verbrauchen nichts.
-Text, Benachrichtigungen und andere Schritte ohne Modell laufen auch bei ausgeschöpftem
-Budget weiter, soweit sie kein noch ausstehendes KI-Ergebnis brauchen. Das Kontolimit
-steht unter Routinen → KI-Budget. Erreicht eine Kette interner
-Änderungen ihren auslösenden Ablauf erneut, pausiert Lumen diesen Ablauf. Bei
-sechs unabhängigen Ereignisstarts in fünf Minuten wartet nur der betroffene Auslöser. KI-Aufträge nutzen weiterhin die vorhandene Kontowarteschlange.
+The trigger API uses separate entry and trigger revisions. `block_trigger_enabled`
+in the collection and detail is `null` for manual or old entries, otherwise the current
+active/paused state; the status of the last pass stays separate. The run display
+returns the five newest results **and all open runs**, so that older work
+stays reachable and can be completed explicitly.
 
-Der Dispatcher bearbeitet begrenzte faire Batches. Er überspringt bereits
-gesperrte Entries und Runs, statt fremde Läufe dahinter anzuhalten. Fehler werden
-unter den gehaltenen Sperren gespeichert; außerhalb notwendige Fehlerbehandlung
-ist zusätzlich an die beobachtete Revision gebunden. Eine verspätete Fehlermeldung
-überschreibt dadurch keinen neu aktivierten oder fortgesetzten Zustand.
+Limits: 60 blocks, three nested control levels, 20 non-empty lines
+per repeat, 8,000 characters per line and 120,000 characters of collected output.
+At most 1,000 actual block executions per run stay stored, including
+retries; there is no additional limit of 20 AI steps. Waiting is
+limited to 3,600 seconds per step and stores the deadline without sleeping in
+a worker or SQL lock. Ten runs may be open per account, one automatic run per automation.
+An automatic AI step uses the account's AI budget: the tokens (amount of text consumed, including text read
+from the cache) that automatically started model tasks consumed in the last 24 hours. The default is
+480 million tokens, which is 96 runs of 5 million tokens, the limit for one run (operator:
+`LUMEN_AUTOMATIC_MODEL_TOKENS`, upper limit `LUMEN_AUTOMATIC_MODEL_TOKENS_MAX`, as shipped 512 such runs). A
+run counts what it consumed, at least 20,000 tokens (one step with tools); a run that has not ended yet
+holds back 5 million tokens until it ends, so that runs started at the same time do not overdraw the budget together.
+Text read again from the cache counts only a tenth towards the limit for one run, but in full towards the budget:
+a run can therefore count more than 5 million tokens, and runs started at the same time can overdraw the budget by
+this part. A run only starts while some budget is free; the last one may run to its end. Manual tasks, simple
+reminders and model-free routine reports consume nothing.
+Text, notifications and other steps without a model keep running even when the
+budget is exhausted, as long as they need no AI result that is still outstanding. The account limit
+is under Routines → AI budget. If a chain of internal
+changes reaches the workflow that triggered it again, Lumen pauses that workflow. With
+six independent event starts in five minutes, only the trigger concerned waits. AI tasks keep using the existing account queue.
 
-## Gesprächswerkzeuge und gepaarte MCP-Clients
+The dispatcher processes limited, fair batches. It skips entries and runs that are already
+locked instead of stopping other runs behind them. Errors are
+stored under the held locks; error handling needed outside them
+is additionally bound to the observed revision. A late error report
+therefore does not overwrite a newly activated or resumed state.
 
-Discovery erfolgt mit **`lumen_code_list`** im Gespräch bzw.
-**`lumen_server_code_list`** am gepaarten MCP. Deren additive `capabilities`-Antwort
-enthält auch bei leerer Sammlung den gemeinsamen Katalog, bedingungsfähige Felder,
-Operatoren, aktuelle Kontextreferenzschema, gültige Sourceconfig-Beispiele,
-Bausteinkonfigurationen und Grenzen. `condition_fields_by_source` bezeichnet
-Laufzeitfelder, keine erlaubten Sourceconfig-Schlüssel. Ein Sourceconfig-Beispiel
-wird für `manual.config` als JSON-String serialisiert.
+## Conversation tools and paired MCP clients
 
-Lesen, Entwurf speichern, Test/live starten, Pause/Fortsetzen/Abbrechen und
-Aktivieren/Deaktivieren rufen dieselben API-Handler auf. Entwurfserstellung verwendet
-eine kontogebundene stabile Request-ID; Bearbeiten erfordert CAS und pausiert.
-Gesprächswerkzeuge kehren nach Start sofort zurück und sollen ihren Elternauftrag
-beenden, damit ein wartendes KI-Kind danach ausgeführt werden kann. Frühere
-Werkzeugantworten bleiben an aktuelle Zugriffe gebunden. Nur aufgezeichnete eigene
-CAS-Nachfolger können frühere Planlesestände desselben Auftrags ablösen; fremde
-Änderungen erlauben das nicht, und Originalbelege werden nicht umgeschrieben.
+Discovery happens with **`lumen_code_list`** in the conversation or
+**`lumen_server_code_list`** on the paired MCP. Their additive `capabilities` response
+contains, even with an empty collection, the shared catalogue, fields usable in conditions,
+operators, the current context reference schema, valid source config examples,
+block configurations and limits. `condition_fields_by_source` names
+runtime fields, not allowed source config keys. A source config example
+is serialised for `manual.config` as a JSON string.
 
-Gepaarte Clients benötigen Tasks und die konkret betroffenen Notiz-/Datei-/Projekt-/
-Benachrichtigungsrechte. Läufe und Aktivierungen behalten ihre auslösende Geräte-ID,
-damit ein späterer Entzug vor weiteren Schritten wirkt. Diese Erweiterung gibt
-keinen mobilen Schreibeditor frei; dort bleiben unbekannte Werkzeuge/Wege gesperrt.
+Reading, saving a draft, starting test/live, pause/resume/cancel and
+activating/deactivating call the same API handlers. Creating a draft uses
+an account-bound stable request ID; editing requires CAS and pauses.
+Conversation tools return immediately after a start and are meant to end their parent
+task, so that a waiting AI child can run afterwards. Earlier
+tool responses stay bound to current access. Only your own recorded
+CAS successors can replace earlier plan read states of the same task; changes by others
+do not allow this, and original records are not rewritten.
 
-## Beschreiben und als Entwurf übernehmen
+Paired clients need Tasks and the note/file/project/
+notification rights actually concerned. Runs and activations keep the ID of the triggering device,
+so that a later revocation takes effect before further steps. This extension does not
+enable a mobile write editor; there, unknown tools and paths stay blocked.
 
-Der Vorschlagweg verwendet den gemeinsamen v3-Katalog mit gültigem Formatbeispiel.
-`GET /api/code-library/:entry/block-proposal/:task?revision=N` liefert direkt einen
-geprüften `{version:3,nodes}`-Plan, keinen Wrapper. Task-Namespace, Eigentümer,
-Abschluss und ursprüngliche Entryrevision müssen passen. Quellen und Projektziele
-werden auch aus strukturell gültigen Modellantworten nicht übernommen; der Nutzer
-wählt sie erneut ausdrücklich. Das Lesen speichert oder startet nichts.
+## Describing and taking over as a draft
 
-Ungültige Antworten bleiben Fehler und ersetzen keinen Entwurf. V2-Vorschläge
-bekommen weiterhin ausschließlich ihren bisherigen Katalog und behalten ihren
-bestehenden Übernahmeweg. Die ungenutzte serverseitige `LATER`-Liste wurde nach
-Caller-Census entfernt; sie bezeichnet implementierte v3-Fähigkeiten nicht weiter
-als Zukunftsfunktionen und behauptet keine Live-Nachrichten-/Terminverbindung.
+The proposal path uses the shared v3 catalogue with a valid format example.
+`GET /api/code-library/:entry/block-proposal/:task?revision=N` returns directly a
+checked `{version:3,nodes}` plan, not a wrapper. Task namespace, owner,
+completion and original entry revision must match. Sources and project targets
+are not taken over even from structurally valid model answers; the user
+chooses them again explicitly. Reading saves or starts nothing.
+
+Invalid answers remain errors and replace no draft. V2 proposals
+still get only their previous catalogue and keep their
+existing takeover path. The unused server-side `LATER` list was removed after a
+caller census; it no longer describes implemented v3 capabilities as
+future functions and claims no live message or appointment connection.

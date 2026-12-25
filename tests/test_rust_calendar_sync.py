@@ -44,7 +44,7 @@ def test_native_calendar_background_refresh_retains_ids_and_real_last_use(
     owner, user, account, peer, native, calendar, path, params = opened(calendar_account, request)
     with connection(user["id"]) as db:
         prior = db.execute(
-            "UPDATE calendar_external_ranges SET requested_at=now()-interval '1 day',refresh_after=now()-interval '1 minute' RETURNING requested_at"
+            "UPDATE calendar_external_ranges SET requested_at=now()-interval '1 day',refreshed_at=now()-interval '5 minutes',refresh_after=now()-interval '1 minute' RETURNING requested_at"
         ).fetchone()["requested_at"]
     peer["data"]["ics"] = peer["data"]["ics"].replace("Expanded occurrence", "Refreshed in background")
     assert run(account=account["id"]) is True

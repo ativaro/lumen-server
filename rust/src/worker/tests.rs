@@ -86,3 +86,16 @@ fn the_models_that_are_heavy_run_one_task_at_a_time_and_every_other_task_does_no
         "lumen.execute"
     );
 }
+
+#[test]
+fn the_places_follow_the_memory_and_one_account_leaves_some_for_the_others() {
+    const GIB: u64 = 1024 * 1024 * 1024;
+    // Never none, never fewer than the three of before in the 4 GiB of Compose, thirty questions' worth with 10 GiB.
+    assert_eq!(jobs::carried(GIB), 1);
+    assert!(jobs::carried(4 * GIB) >= 3);
+    assert!(jobs::carried(6 * GIB) >= 12);
+    assert!(jobs::carried(10 * GIB) >= 28);
+    // A large worker stops where it was measured.
+    assert_eq!(jobs::carried(64 * GIB), jobs::MOST);
+    assert_eq!([1, 2, 3, 4, 8, 32].map(jobs::share), [1, 2, 3, 3, 6, 24]);
+}

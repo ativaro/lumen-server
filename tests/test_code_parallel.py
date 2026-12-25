@@ -18,6 +18,7 @@ def test_parallel_copies_have_independent_processes_branches_and_conflict_safe_m
             time.sleep(.03)
         raise AssertionError('Synthetic command did not complete')
     with runtime(tmp_path/'code') as projects:
+        monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL',str(projects.client.base_url).rstrip('/'))
         entry=client.post('/api/code-library',json={'kind':'code','title':'Parallel source'}).json()
         base='/api/code-library/'+entry['id']+'/runtime'
         assert client.post(base+'/create',json={'entry_revision':1}).status_code==200

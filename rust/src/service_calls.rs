@@ -101,7 +101,7 @@ async fn read_receipt(
     let Some(id) = call["task_id"].as_str() else {
         return Ok(());
     };
-    if matches!(tx.session.device, Device::Mobile(_) | Device::Paired(_))
+    if (tx.session.device.phone_like() || matches!(tx.session.device, Device::Paired(_)))
         && !tx.session.capabilities.iter().any(|value| value == "tasks")
     {
         return Err(ApiError(
@@ -443,10 +443,17 @@ const OVERDUE: &str = "WITH overdue AS (SELECT id FROM service_calls WHERE user_
 /// after a No; a request whose task is over is declined with it. The clock calls this, for every
 /// run alike. Returns how many requests it declined and how many it closed as unclear.
 pub(crate) async fn lapse(db: &Database) -> Result<(usize, usize), ApiError> {
+    let ended = overdue(db).await;
+    // Held steps and the Mitteilungen of what waits: after what was due has ended, and also where that failed for one.
+    crate::acts::tidy(db).await?;
+    ended
+}
+
+async fn overdue(db: &Database) -> Result<(usize, usize), ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let due: Vec<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT c.id,c.user_id,t.state IN ('cancelled','failed','interrupted','completed') FROM service_calls c JOIN tasks t ON t.id=c.task_id WHERE c.state='pending' AND (c.expires<clock_timestamp() OR t.state IN ('cancelled','failed','interrupted','completed')) ORDER BY c.expires,c.id LIMIT 100")
+    let due: Vec<(Uuid, Uuid, bool)> = sqlx::query_as("SELECT c.id,c.user_id,t.state IN ('cancelled','failed','interrupted','completed') FROM service_calls c JOIN tasks t ON t.id=c.task_id JOIN users u ON u.id=c.user_id WHERE u.active AND c.state='pending' AND (c.expires<clock_timestamp() OR t.state IN ('cancelled','failed','interrupted','completed')) ORDER BY c.expires,c.id LIMIT 100")
         .fetch_all(&mut *tx).await?;
-    let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT user_id FROM service_calls WHERE state='executing' AND started<now()-interval '2 minutes'")
+    let stale: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT c.user_id FROM service_calls c JOIN users u ON u.id=c.user_id WHERE u.active AND c.state='executing' AND c.started<now()-interval '2 minutes'")
         .fetch_all(&mut *tx).await?;
     // Apply the existing expiry rules to the plans a task waits for even when nobody opens the app.
     let plan_owners: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT p.user_id FROM infrastructure_proposals p JOIN tasks t ON t.id=p.task_id JOIN users u ON u.id=p.user_id WHERE u.active AND t.state='waiting_approval' AND p.task_generation=t.generation AND (p.state='pending' AND p.expires<=clock_timestamp() OR p.state='executing')")

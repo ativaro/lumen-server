@@ -67,7 +67,7 @@ async page => {
     await page.getByRole('heading', { name: 'Soll ich das tun?' }).waitFor();
     assert((await side().innerText()).includes('Name: Ablage'), 'the card says what it would do');
     assert((await side().innerText()).includes('Ordner anlegen') && !(await side().innerText()).includes('Änderung von Lumen'), 'the card names the tool as she reads it');
-    assert(await page.getByText('Wartet auf dein Ja im Browser oder am Handy').count() === 0, 'no hint where the card stands');
+    assert(await page.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').count() === 0, 'no hint where the card stands');
     one.cardOverflow = await wide();
     await press(page.getByRole('button', { name: 'Erlauben', exact: true }));
     await page.getByRole('button', { name: /^Zurücknehmen/ }).waitFor();
@@ -86,7 +86,7 @@ async page => {
     sent.length = 0; barred = true;
     runs = [{ task, key: 'r3', message: null, created: at(23), state: 'completed', steps: null, waiting: 1, question: null, result: null }];
     await open();
-    await page.getByText('Wartet auf dein Ja im Browser oder am Handy').waitFor();
+    await page.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').waitFor();
     assert(await page.getByRole('button', { name: 'Erlauben', exact: true }).count() === 0 && sent.length === 0, 'nothing to press without the right');
     one.barredOverflow = await wide();
     assert(one.cardOverflow <= 0 && one.barredOverflow <= 0, 'no sideways scrolling: ' + JSON.stringify(one));

@@ -1,67 +1,67 @@
-# Geräte per Wake-on-LAN aufwecken
+# Waking devices with Wake-on-LAN
 
-**Geräte → Fähigkeiten verwalten:** Auf einem eingeschalteten Desktop im selben
-LAN sowohl **Übergaben an diesen Desktop** als auch **Geräte im lokalen Netzwerk
-aufwecken** erlauben. Die neue Fähigkeit ist standardmäßig aus. Dieser Desktop
-benötigt den aktuellen Lumen-Verbindungsdienst; sein Fenster muss nicht offen sein.
+**Devices → Manage capabilities:** On a switched-on desktop in the same LAN,
+allow both **Requests to this desktop** and **Wake devices on the local
+network**. The new capability is off by default. This desktop needs the current
+Lumen connection service; its window does not have to be open.
 
-Beim Zielgerät **Wake-on-LAN einrichten** öffnen: sendendes Gerät, Ethernet-MAC
-und Broadcast-Adresse seines lokalen Netzwerks hinterlegen. Anschließend steht
-**Gerät aufwecken** bereit. Die Netzwerkadresse hängt vom tatsächlichen Subnetz ab;
-`192.168.1.255` ist nur ein Beispiel für `192.168.1.0/24`.
+On the target device, open **Set up Wake-on-LAN**: store the sending device, the
+Ethernet MAC and the broadcast address of its local network. After that, **Wake
+device** is available. The network address depends on the actual subnet;
+`192.168.1.255` is only an example for `192.168.1.0/24`.
 
-Wake-on-LAN muss vom Ziel unterstützt und in Firmware sowie Betriebssystem
-aktiviert sein. Geräte ohne Strom oder ohne entsprechende Netzwerkkartenunterstützung
-lassen sich so nicht starten. WLAN benötigt eigene Hardware-/Treiberunterstützung.
-Das ist kein PXE-Neustart und kein Ersatz für die Fernsteuerung eines hängenden
-Betriebssystems auf einem bereits eingeschalteten Gerät.
+Wake-on-LAN has to be supported by the target and enabled in firmware and
+operating system. Devices without power or without the corresponding network card
+support cannot be started this way. Wi-Fi needs its own hardware and driver
+support. This is no PXE restart and no replacement for remote control of a frozen
+operating system on a device that is already switched on.
 
-Ein VPS muss das private LAN nicht direkt erreichen: der gekoppelte Sender holt
-den Auftrag über die bestehende ausgehende HTTPS-Verbindung und sendet lokal.
-Keine UDP-Portfreigabe ins Internet, kein Docker-Host-Netzwerk erforderlich. Ohne
-passendes eingeschaltetes sendendes Gerät ist diese Funktion nicht verfügbar.
+A VPS does not have to reach the private LAN directly: the paired sender fetches
+the task through the existing outgoing HTTPS connection and sends locally.
+No UDP port forwarding to the internet, no Docker host network required. Without
+a suitable switched-on sending device this function is not available.
 
-## Verhalten und Grenzen
+## Behavior and limits
 
-- Eigene gekoppelte Ziel-/Sendergeräte; kein Zugriff auf Geräte fremder Nutzer,
-  auch nicht allein aufgrund der Serveradministratorrolle.
-- Sender benötigt `desktop` und die ausdrücklich erteilte Fähigkeit `wake`.
-  Das konfigurierte Ziel darf nicht der Sender selbst sein. Vor jeder neuen
-  Anfrage muss der Sender innerhalb der letzten 90 Sekunden verbunden gewesen sein.
-- Fester Auftrag: 102 Byte Magic Packet, UDP Port 9, mit gültiger Unicast-MAC.
-  Der lokale Dienst verifiziert mit `ip -j -4 addr show up`, dass die Broadcast-
-  Adresse genau einem direkt verbundenen IPv4-Netz/Quelladresse zuzuordnen ist,
-  und bindet den Socket daran. Keine URLs, DNS-Auflösung, Shelltexte oder frei
-  wählbaren Ports/Paketdaten. Kein zusätzliches Python-Paket erforderlich.
-- Konfiguration und Rechte werden erneut vor dem Versand geprüft. Entfernen oder
-  Ändern der Konfiguration macht offene Aufträge ungültig. Bereits versendete Pakete
-  können nicht zurückgerufen werden.
-- UUID-Quittung, fünf Minuten Ablaufzeit, maximal ein neuer Versuch je Ziel in
-  30 Sekunden und bestehende Grenze von fünf offenen Anfragen je Sender. Die
-  lokale Quittung wird vor Ausführung gespeichert. Antwortverlust/Absturz startet
-  keinen automatischen Wiederholungsversuch; ein solcher Ausgang bleibt unbestätigt.
-- „Wecksignal gesendet“ bedeutet nur erfolgreichen lokalen Versand. Erst eine
-  erneute authentifizierte Zielverbindung ergibt „Gerät wieder verbunden“.
-  Ein manuell erneut gestarteter Versuch ist eine neue bewusste Aktion.
+- Own paired target and sending devices; no access to other users' devices, not
+  even solely because of the server administrator role.
+- The sender needs `desktop` and the explicitly granted capability `wake`.
+  The configured target must not be the sender itself. Before every new request,
+  the sender must have been connected within the last 90 seconds.
+- Fixed task: 102-byte magic packet, UDP port 9, with a valid unicast MAC.
+  The local service verifies with `ip -j -4 addr show up` that the broadcast
+  address can be assigned to exactly one directly connected IPv4 network/source
+  address, and binds the socket to it. No URLs, DNS resolution, shell texts or
+  freely selectable ports or packet data. No additional Python package needed.
+- Configuration and rights are checked again before sending. Removing or changing
+  the configuration makes open tasks invalid. Packets already sent cannot be
+  recalled.
+- UUID receipt, five minutes expiry time, at most one new attempt per target in
+  30 seconds and the existing limit of five open requests per sender. The local
+  receipt is stored before execution. A lost response or crash starts no
+  automatic retry; such an outcome stays unconfirmed.
+- “Wake signal sent” only means successful local sending. Only a renewed
+  authenticated connection of the target results in “Device connected again”.
+  An attempt started again manually is a new deliberate action.
 
-Migration 043 erweitert die vorhandenen Geräte-/Desktop-Auftragsdaten. Sie ist
-additiv; vor Rollback auf alte Clients `wake` entziehen/offene Weckaufträge auslaufen
-lassen, da alte Clients diesen neuen festen Auftrag nicht kennen. Einstellungen
-werden nicht automatisch aktiviert; keine persönlichen MAC-Adressen erfasst.
+Migration 043 extends the existing device and desktop task data. It is additive;
+before rolling back to old clients, withdraw `wake` and let open wake tasks
+expire, because old clients do not know this new fixed task. Settings are not
+activated automatically; no personal MAC addresses are collected.
 
-Prüfungen: API-Isolation/Rechte/Widerruf, Konfigurationswechsel, Offline-Sender,
-Quittungen, Paketbytes, Port/Quellbindung und Netzwerkgrenzen; kein zweites Paket
-bei verlorener Abschlussantwort. Browser: Einrichtung, Senden, Quittung, Entfernen,
-DE/EN und 390/768/1440 px. HTTPS-Livetest nutzt installierten Connector mit temporären
-Konten; ausschließlich Paketversand ist ersetzt. Tatsächliches Aufwecken eines
-physischen Geräts bleibt ein hardwareabhängiger Test nach persönlicher Einrichtung.
+Checks: API isolation, rights and revocation, configuration change, offline
+sender, receipts, packet bytes, port and source binding and network limits; no
+second packet on a lost completion response. Browser: setup, sending, receipt,
+removal, DE/EN and 390/768/1440 px. The HTTPS live test uses the installed
+connector with temporary accounts; only the packet sending is replaced. Actually
+waking a physical device remains a hardware-dependent test after personal setup.
 
-Referenzen: [NetworkManager Wake-on-LAN](https://networkmanager.dev/docs/api/latest/settings-802-3-ethernet.html),
-[Linux-Geräte und Aufweckfähigkeit](https://cdn.kernel.org/doc/html/latest/driver-api/pm/devices.html).
+References: [NetworkManager Wake-on-LAN](https://networkmanager.dev/docs/api/latest/settings-802-3-ethernet.html),
+[Linux devices and wake capability](https://cdn.kernel.org/doc/html/latest/driver-api/pm/devices.html).
 
-Installationsabnahme: 16 betroffene API-/Connector-Regressionsprüfungen und die
-Browserprüfung bestanden. Echter HTTPS-Auftrag mit installierter Connector-Datei,
-synthetischem Ziel und Sender, idempotenter Quittung, einmaligem abgefangenem
-Paketversand, Abschluss und entzogener Konfiguration bestanden. API- und Web-
-Quell-/Bundlehashes stimmen überein. Connector-Kopien vor Update verglichen und
-gesichert; keine persönliche Freigabe oder Weckkonfiguration automatisch angelegt.
+Installation acceptance: 16 affected API/connector regression checks and the
+browser check passed. A real HTTPS task with the installed connector file,
+synthetic target and sender, idempotent receipt, packet sending intercepted once,
+completion and withdrawn configuration passed. API and web source and bundle
+hashes match. Connector copies compared and backed up before the update; no
+personal share or wake configuration created automatically.

@@ -11,7 +11,10 @@ use uuid::Uuid;
 const INPUT_LIMIT: usize = 1024 * 1024;
 
 fn output_limit(name: &str) -> usize {
-    if name == "lumen_reader_marks" {
+    if crate::document_tool::reads(name) {
+        // A portion with its blocks, or a picture.
+        8 * 1024 * 1024
+    } else if name == "lumen_reader_marks" {
         52 * 1024 * 1024
     } else if name.starts_with("lumen_household_") {
         // 500 entries with 8,000-character notes and 20 linked files, JSON-escaped.
@@ -180,12 +183,14 @@ pub(crate) async fn unlocked<T>(
 ) -> Result<(crate::access::ToolCall, T), ApiError> {
     call.finish().await?;
     let value = wait.await?;
-    Ok((authorize(database, proof).await?.0, value))
+    // Only the proof is asked again where the database is short a moment, never what was waited for.
+    let (call, _) = crate::acts::again(|| authorize(database, proof)).await?;
+    Ok((call, value))
 }
 
-async fn execute(input: &[u8]) -> Result<(Value, usize), ApiError> {
+async fn execute(input: &[u8]) -> Result<(Value, usize), crate::document_source::Error> {
     if input.len() > INPUT_LIMIT {
-        return Err(invalid());
+        return Err(invalid().into());
     }
     let database = Database::connect(
         &std::env::var("LUMEN_DATABASE_URL").map_err(|_| invalid())?,
@@ -201,8 +206,27 @@ pub(crate) async fn execute_with(
     database: &Database,
     input: &[u8],
     proposals_only: bool,
+) -> Result<(Value, usize), crate::document_source::Error> {
+    let work = async {
+        let (call, operation) = authorize(database, input).await?;
+        // The file readers answer a refusal with the decoder's own code beside it.
+        if !proposals_only && crate::document_tool::reads(&call.name) {
+            let limit = output_limit(&call.name);
+            let value = crate::document_tool::execute(database, call, input).await?;
+            return Ok((value, limit));
+        }
+        Ok(run_one(database, call, operation, input, proposals_only).await?)
+    };
+    crate::mail_folders::IN_TOOL_RUN.scope((), work).await
+}
+
+async fn run_one(
+    database: &Database,
+    mut call: crate::access::ToolCall,
+    operation: Option<Uuid>,
+    input: &[u8],
+    proposals_only: bool,
 ) -> Result<(Value, usize), ApiError> {
-    let (mut call, operation) = authorize(database, input).await?;
     let limit = output_limit(&call.name);
     if proposals_only
         && !matches!(
@@ -450,6 +474,16 @@ pub(crate) async fn execute_with(
             .await
             .map(|value| (value, limit));
         }
+        "lumen_chat_read" => {
+            return crate::chat_tool::read_call(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
+        "lumen_inbox_recipients" => {
+            return crate::inbox_contact_tool::recipients(database, call, input)
+                .await
+                .map(|value| (value, limit));
+        }
         "lumen_inbox_rule_sources" => {
             return crate::code_events::tool(database, call, input)
                 .await
@@ -457,7 +491,13 @@ pub(crate) async fn execute_with(
         }
         _ => {}
     }
-    let result = in_transaction(database, &mut call, operation).await?;
+    // A copy waits for its place before the call's transaction, not inside it.
+    let mut place = None;
+    if call.name == "lumen_drive_copy" {
+        let free = async { Ok(database.copying_place(crate::waiting::RUN_WAIT).await?) };
+        (call, place) = unlocked(database, call, input, free).await?;
+    }
+    let result = in_transaction(database, &mut call, operation, place).await?;
     call.finish().await?;
     Ok((result, limit))
 }
@@ -467,7 +507,7 @@ pub(crate) async fn execute_with(
 /// and does what the plan says instead of asking again; what it refuses, her yes does not allow. Nothing is held again.
 pub(crate) async fn carry(database: &Database, call: &mut ToolCall) -> Result<Value, ApiError> {
     let receipt = call.yes().map(|yes| yes.receipt);
-    in_transaction(database, call, receipt).await
+    in_transaction(database, call, receipt, None).await
 }
 
 /// The tools that work in the transaction of their call and end with it (`execute_with`, `carry`).
@@ -475,6 +515,7 @@ async fn in_transaction(
     database: &Database,
     call: &mut ToolCall,
     operation: Option<Uuid>,
+    place: Option<crate::access::DocumentPlace>,
 ) -> Result<Value, ApiError> {
     Ok(match call.name.as_str() {
         "lumen_routine_preview"
@@ -498,9 +539,7 @@ async fn in_transaction(
             crate::notification_tool::execute(database, call, operation).await?
         }
         "lumen_about" => crate::about::execute(call).await?,
-        "lumen_chat_read" | "lumen_chat_write" => {
-            crate::chat_tool::execute(database, call, operation).await?
-        }
+        "lumen_chat_write" => crate::chat_tool::execute(database, call, operation).await?,
         "lumen_system_status"
         | "lumen_app_diagnose"
         | "lumen_devices_list"
@@ -537,10 +576,7 @@ async fn in_transaction(
             call.workflow(database).await?;
             crate::vault_use::tool(call, operation).await?
         }
-        "lumen_inbox_contacts"
-        | "lumen_inbox_contact_save"
-        | "lumen_inbox_contact_archive"
-        | "lumen_inbox_recipients" => {
+        "lumen_inbox_contacts" | "lumen_inbox_contact_save" | "lumen_inbox_contact_archive" => {
             call.workflow(database).await?;
             crate::inbox_contact_tool::execute(call, operation).await?
         }
@@ -729,7 +765,8 @@ async fn in_transaction(
             let (row, _) = call.file(args.id, database.origin()).await?;
             user_file(&row)?;
             let _slot = database.upload_slot_now()?;
-            let mut copy = crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id})).await?;
+            let place = place.ok_or(crate::file_copy::BUSY)?;
+            let mut copy = crate::file_copy::copy_file(database,&mut call.request,args.id,&json!({"operation_id":operation.ok_or_else(invalid)?,"revision":args.revision,"name":args.name,"folder_id":args.folder_id}),place).await?;
             // The way back puts the copy into the bin again, while nobody changed it since.
             crate::acts::way_back(
                 call.allowed(),
@@ -812,6 +849,7 @@ async fn proposal_run(
         )
     })?
     .map(|(value, _)| axum::Json(value))
+    .map_err(|error| error.told().0)
 }
 
 pub async fn run() -> std::io::Result<()> {
@@ -822,7 +860,14 @@ pub async fn run() -> std::io::Result<()> {
     let (reply, limit) =
         match tokio::time::timeout(std::time::Duration::from_secs(250), execute(&input)).await {
             Ok(Ok((result, limit))) => (json!({"result":result}), limit),
-            Ok(Err(error)) => (json!({"status":error.0.as_u16(),"detail":error.1}), 4096),
+            Ok(Err(error)) => {
+                let (error, code) = error.told();
+                let mut reply = json!({"status":error.0.as_u16(),"detail":error.1});
+                if let Some(code) = code {
+                    reply["document_error"] = json!(code);
+                }
+                (reply, 4096)
+            }
             Err(_) => (
                 json!({"status":503,"detail":"Das Dateiwerkzeug hat zu lange gedauert."}),
                 4096,

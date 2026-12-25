@@ -1,83 +1,84 @@
-# Mehrere persönliche Desktops prüfen
+# Checking several personal desktops
 
-Unter **Geräte → Mehrere Geräte → Desktops gemeinsam prüfen** ein oder mehrere
-freigegebene Geräte auswählen. Im Geräte-Arbeitsplatz zeigt ein Klick auf einen
-Desktop dessen Details und letzte Messwerte; bei veralteten Daten wird einmal
-pro Besuch eine neue Momentaufnahme angefragt. Der Button **Aktualisieren**
-fordert weitere Messwerte an.
+Under **Devices → Multiple devices → Check desktops together**, select one or
+more shared devices. In the device workspace, a click on a desktop shows its
+details and latest readings; if the data is stale, a new snapshot is requested
+once per visit. The **Refresh** button requests further readings.
 
-Connector 1.4 fragt CPU, RAM, Laufwerk und Netzwerkraten ohne zusätzlichen Dialog
-ab. Systemabfragen sind beim Pairing standardmäßig aktiv (Opt-out). Verbindungen
-aus der Zeit vor dieser Fähigkeit werden beim ersten Inventarabgleich automatisch
-umgestellt. Der native Schalter **Lumen Serververbindung → Automatische
-Systemabfragen** oder die Fähigkeit **Systemabfragen ohne weitere Rückfragen**
-im Web schalten die Abfragen aus. Die lokale Entscheidung ist an Server und
-Gerätekennung gebunden und wird ausdrücklich gespeichert; auch ein Offline-
-Ausschalten bleibt über Neustarts wirksam. Vorhandene Version-1-Freigaben bleiben
-gültig, erkennbare frühere Deaktivierungen werden nicht überschrieben. Die
-Umstellung wird mit dem lokalen Schalter serialisiert und erfolgt nur einmal,
-sodass spätere serverseitige Rechteentzüge nicht wieder aktiviert werden.
-Keine Shellbefehle, Dateiinhalte, Bildschirmaufnahmen oder zusätzlichen
-Administratorrechte werden dadurch freigegeben.
+Connector 1.4 queries CPU, RAM, disk and network rates without an additional
+dialog. System queries are active by default at pairing (opt-out). Connections
+from before this capability are switched over automatically at the first
+inventory sync. The native switch **Lumen · Server connection → Automatic system
+queries** or the capability **System queries without further prompts** on the web
+turns the queries off. The local decision is bound to server and device
+identifier and is stored explicitly; switching off while offline also stays in
+effect across restarts. Existing version 1 shares stay valid, recognizable
+earlier deactivations are not overwritten. The switch-over is serialized with the
+local switch and happens only once, so that later server-side revocations of
+rights are not reactivated. No shell commands, file contents, screen recordings
+or additional administrator rights are granted by this.
 
-Vor der Messung und unmittelbar vor der Übertragung prüft der Connector lokale
-und aktuelle Serverrechte. Auch die Ergebnisannahme prüft `system_read` erneut.
-Eine abgelehnte oder verlorene Anfrage öffnet keinen Ersatzdialog. Die bestehende
-native Snapshot-Vorschau bleibt ausschließlich für ausdrücklich manuelle Aufrufe
-verfügbar; der Verbindungsdienst verwendet sie nicht mehr.
+Before the measurement and immediately before the transfer, the connector checks
+local rights and current server rights. Accepting the result also checks
+`system_read` again. A rejected or lost request opens no substitute dialog. The
+existing native snapshot preview remains available exclusively for explicitly
+manual calls; the connection service no longer uses it.
 
-Die Übersicht zeigt jeden Zielstatus einzeln. Offline-Geräte können innerhalb von
-fünf Minuten antworten; danach ist die Anfrage abgelaufen. Fehlgeschlagene und
-abgelaufene Ziele lassen sich ausdrücklich erneut auswählen/anfragen. Bereits
-abgeschlossene Ziele werden durch den Wiederholen-Button nicht erneut ausgeführt;
-abgelehnte Ziele werden ebenfalls nicht automatisch wiederholt. Ergebnisse
-bleiben erhalten. Die letzte gemeinsame Diagnose wird beim erneuten Öffnen aus
-der bestehenden Anfragehistorie geladen (deren Grenze bleibt 50 Anfragen).
+The overview shows each target status individually. Offline devices can answer
+within five minutes; after that the request has expired. Failed and expired
+targets can be explicitly selected or requested again. Targets that have already
+completed are not run again by the retry button; rejected targets are not
+repeated automatically either. Results are kept. When reopened, the last common
+diagnosis is loaded from the existing request history (whose limit stays at 50
+requests).
 
-## Vertrag
+## Contract
 
-- `POST /api/device-diagnostics`: `request_id` (UUID) und 1–20 eindeutige Geräte-UUIDs.
-- `GET /api/device-diagnostics/{request_id}`: Ergebnisse ausschließlich des Besitzers.
-- Identische Anfrage-ID und Geräteauswahl liefern dieselben Aktionen; geänderte
-  Auswahl unter derselben ID ergibt 409. Bei Antwortverlust wiederholt die UI
-  dieselbe Quittung; bewusstes erneutes Anfragen erhält eine neue UUID.
-- Vor der Anlage werden alle Geräte in einer Transaktion geprüft. Ein fremdes,
-  widerrufenes oder überfülltes Ziel verwirft die gesamte neue Anfrage. Bereits
-  gespeicherte Ergebnisse bleiben auch nach Rechteentzug für den Besitzer sichtbar.
-- Ausführung, Ablaufzeit, Revisionen und Ergebnisprüfung verwenden die vorhandenen
-  `desktop_actions`. Der native Adapter prüft die Gerätefähigkeit weiterhin beim
-  Abholen und Bestätigen. Auch ein Serveradministrator kann keine fremden Geräte
-  mit diesem Endpunkt ansprechen.
-- Migration 042 ergänzt eine optionale Batch-ID samt Eindeutigkeits-/Typgrenze.
-  Alte Serverversionen tolerieren diese additive Spalte; ein Rollback muss keine
-  Diagnosehistorie löschen. Keine neue Abhängigkeit oder Desktopinstallation nötig.
+- `POST /api/device-diagnostics`: `request_id` (UUID) and 1–20 distinct device UUIDs.
+- `GET /api/device-diagnostics/{request_id}`: results exclusively of the owner.
+- The same request ID and device selection return the same actions; a changed
+  selection under the same ID results in 409. When a response is lost, the UI
+  repeats the same receipt; a deliberate new request gets a new UUID.
+- Before creation, all devices are checked in one transaction. A target that
+  belongs to someone else, is revoked or is overfull discards the whole new
+  request. Results already stored stay visible to the owner even after rights
+  are withdrawn.
+- Execution, expiry time, revisions and result checking use the existing
+  `desktop_actions`. The native adapter still checks the device capability when
+  fetching and confirming. Even a server administrator cannot address other
+  people's devices with this endpoint.
+- Migration 042 adds an optional batch ID including a uniqueness and type
+  constraint. Old server versions tolerate this additive column; a rollback does
+  not have to delete any diagnosis history. No new dependency or desktop
+  installation needed.
 
-Abnahme: API-Prüfung mit drei synthetischen Desktops (Erfolg/Fehler/offline),
-Wiederholung, veränderter Auswahl, Rechteentzug, fremdem Besitzer und atomarem
-Abbruch. Browserprüfung mit Antwortverlust, gezielter Wiederholung, Deutsch/Englisch
-und 390/768/1440 px. Native Statusvorschau bleibt Gegenstand des vorhandenen
-HTTPS-Livetests, der nun zusätzlich eine Diagnosegruppe erstellt.
+Acceptance: API check with three synthetic desktops (success/error/offline),
+repetition, changed selection, withdrawal of rights, another owner and atomic
+abort. Browser check with lost response, targeted repetition, German/English and
+390/768/1440 px. The native status preview remains the subject of the existing
+HTTPS live test, which now additionally creates a diagnosis group.
 
-Weitere vorhandene Gerätefunktionen (Versionen, Gruppen, delegierte Rechte,
-Update-/Dienstaktionen und Zeitpläne) beschreibt [Geräteverwaltung](device-management.md).
-Die Diagnosefreigabe allein erteilt keine solchen weitergehenden Befugnisse.
+Further existing device functions (versions, groups, delegated rights,
+update/service actions and schedules) are described in
+[device management](device-management.md). The diagnosis share alone grants no
+such further powers.
 
-Verifikation der installierten Fassung: 19 betroffene API-/Connector-/Provider-
-Regressionstests bestanden; Browserprüfung einschließlich verlorener Antwort und
-gezielter Wiederholung bestanden. Echter HTTPS-Gruppenauftrag mit nativer Qt-
-Statusvorschau: Ablehnen ohne Messwertübertragung und Zustimmen mit begrenzter
-Momentaufnahme, jeweils zweites Offline-Ziel erhalten. Testkonten entfernt.
-API-Quellhash und ausgeliefertes Web-Bundle gegen den Build geprüft. Migration 042
-lokal aktiv; keine persönlichen Geräteaktionen während der Entwicklung ausgelöst.
+Verification of the installed version: 19 affected API/connector/provider
+regression tests passed; browser check including lost response and targeted
+repetition passed. A real HTTPS group task with the native Qt status preview:
+rejecting without transferring readings and agreeing with a limited snapshot,
+the second offline target preserved in each case. Test accounts removed. API
+source hash and delivered web bundle checked against the build. Migration 042
+active locally; no personal device actions triggered during development.
 
-## Versionen und Gruppen
+## Versions and groups
 
-Die Geräteübersicht zeigt vom Connector gemeldete Betriebssystem-, Architektur-
-und Lumen-/Connector-Versionen mit Meldezeit. Unbekannte Lumen-Versionen bleiben
-als nicht gemeldet gekennzeichnet. Unterstützte Aktionen sind keine Freigabe;
-die Fähigkeitenprüfung gilt weiterhin bei jeder Ausführung.
+The device overview shows the operating system, architecture and Lumen/connector
+versions reported by the connector, with the time of the report. Unknown Lumen
+versions stay marked as not reported. Supported actions are not a share; the
+capability check still applies on every execution.
 
-Eine Diagnoseauswahl lässt sich als benannte Gerätegruppe speichern und später
-laden, ändern oder entfernen. Gruppen gehören zum Konto, umfassen höchstens 20
-Geräte und vergeben keine Rechte. Widerrufene Geräte werden nicht erneut ausgewählt.
-Bestehende Clients ohne Inventarmeldung bleiben kompatibel.
+A diagnosis selection can be saved as a named device group and later loaded,
+changed or removed. Groups belong to the account, contain at most 20 devices and
+grant no rights. Revoked devices are not selected again. Existing clients
+without an inventory report remain compatible.

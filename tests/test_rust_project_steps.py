@@ -112,8 +112,8 @@ def test_the_levels_of_the_area_decide_and_a_members_question_takes_no_step_in_t
     for kind, fields in (("project_task", dict(title="Fremd")), ("project_update", dict(revision=project_revision(project), title="Fremd"))):
         with pytest.raises(HTTPException) as bound:
             make(member, kind, project_id=project, **fields)
-        assert bound.value.status_code == 403 and "Mitglied" in str(bound.value.detail), kind
+        assert bound.value.status_code == 403 and "betreuten Bestand" in str(bound.value.detail), kind
     with pytest.raises(HTTPException) as linked:
         invoke(member, "lumen_project_link", dict(project_id=project, revision=project_revision(project), kind="url", resource_id=str(uuid4())))
-    assert linked.value.status_code == 403 and "Mitglied" in str(linked.value.detail)
+    assert linked.value.status_code == 403 and "betreuten Bestand" in str(linked.value.detail)
     assert [row["title"] for row in items(project)] == ["Sofort"] and stored(project)["title"] == "Haus"

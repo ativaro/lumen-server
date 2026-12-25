@@ -94,6 +94,7 @@ function Heading({
 
 export function Dashboard({
   attention,
+  act,
   openNote,
   connected,
   workerReady,
@@ -101,6 +102,8 @@ export function Dashboard({
   children,
 }: {
   attention: ReactNode;
+  /** The held step a notice points at: it opens „Lumen bleibt dran“ there. */
+  act?: { id: string };
   openNote: (id: string) => void;
   connected: boolean;
   workerReady: boolean;
@@ -112,7 +115,8 @@ export function Dashboard({
   const [metrics, setMetrics] = useState<Metrics | null>(null),
     [history, setHistory] = useState<{ time: number; value: number }[]>([]);
   const previous = useRef<Metrics | null>(null);
-  const [section,setSection]=useState('today');
+  const [section,setSection]=useState('today'),[asked,setAsked]=useState<{id:string}>();
+  useEffect(()=>{if(act){setSection('watch');setAsked(act);}},[act]);
   const views=[['today','Mein Tag'],['watch','Lumen bleibt dran']] as const;
   const [overviewOpen, setOverviewOpen] = useState(false);
   useEffect(() => {
@@ -190,14 +194,14 @@ export function Dashboard({
       <div className="today-layout">
       <nav className="today-views" aria-label={tr("Heute")}>
         <p className="eyebrow">{tr("HEUTE")}</p>
-        {views.map(([key,label])=><button key={key} type="button" aria-current={section===key?'page':undefined} onClick={()=>setSection(key)}>{tr(label)}</button>)}
+        {views.map(([key,label])=><button key={key} type="button" aria-current={section===key?'page':undefined} onClick={()=>{setAsked(undefined);setSection(key);}}>{tr(label)}</button>)}
       </nav>
       <div className="today-main">
       <header className="today-heading">
         <div><span className="crumb">{tr("Heute")} · {new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</span>
           <h1>{tr(views.find(([key])=>key===section)?.[1] ?? "Mein Tag")}</h1></div>
       </header>
-      {section==='watch'?<ActsSetup/>:<>
+      {section==='watch'?<ActsSetup focus={asked}/>:<>
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Mitteilungen")}</strong>
         <p>{tr("Ergebnisse aus deinen Routinen und Aufträgen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>

@@ -22,8 +22,20 @@ SDK listed by the lock, and a receipt. The complete dependency notices are
 packaged under `/app/licenses/opencode/`. The model metadata used for Lumen's
 address lookup is a separate build input. It is not the engine's embedded catalog.
 
+`engine-catalog.json.gz` is that embedded catalog, one provider at a time, in the
+format the engine reads through `OPENCODE_MODELS_PATH`: a run's engine builds its
+own provider only, which saves about 0.1 s per start. [catalog.py](catalog.py)
+reads it out of the pinned binary and keeps a provider only if an engine given
+its entry reports exactly what an engine with the embedded catalog reports.
+Every other provider keeps the embedded catalog. Make the file again after every
+engine change; a test fails while it belongs to another binary. Without network:
+
+```sh
+unshare -rn sh -c 'ip link set lo up && python3 deploy/engine/catalog.py --binary "$BUILD/engine-output/opencode"'
+```
+
 For a version change, review the new upstream assets and license sources, refresh
-the metadata and inventory, and update the shared client's version through its
+the metadata, `engine-catalog.json.gz` and inventory, and update the shared client's version through its
 source repository. Rebuild the [source inventory](../../docs/dependencies.md),
 then compare the executable and receipt inside both built images. Check the
 active local plugin, provider choice, tools, recovery and rollback before use.

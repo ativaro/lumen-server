@@ -1,12 +1,13 @@
-//! Teilaufträge (Zielbild, Punkt 6): ein Lauf gibt abgegrenzte Arbeiten an Teile weiter, auch mehrere zugleich.
+//! Subtasks (target picture, point 6): a run hands bounded pieces of work to subtasks, also several at once.
 //!
-//! Der Teil ist ein gewöhnlicher Auftrag auf dem einen Lauf-Weg: eine eigene Zeile in `tasks` mit eigenem
-//! Gespräch, eigener Engine-Sitzung und derselben Grenzregel (`taskexec_engine::LIMITS`). Es gibt keine Lauf-Art
-//! und kein Feld in `Run` oder `Tools`. Dass ein Auftrag ein Teil ist, steht nur an der Zeile
-//! (`tasks.delegated_by`) und wird dort gelesen, wo Eigenschaften eines Auftrags ohnehin gelesen werden.
-//! Ein Teil liest und denkt, der Hauptlauf handelt: Der Teil wird nie beobachtet, darum nimmt ihm der Server die
-//! ändernden Werkzeuge (`allowed`: `effect` ist `changes`), und was sonst noch etwas bewirkt, die Person erreicht oder
-//! Arbeit anstößt, ist eine Eigenschaft des Werkzeugs (`parent_only`), keine Liste je Lauf-Art.
+//! A subtask is an ordinary task on the one run path: its own row in `tasks` with its own conversation, its
+//! own engine session and the same limit rule (`taskexec_engine::LIMITS`). There is no kind of run and no
+//! field in `Run` or `Tools`. That a task is a subtask is only on the row (`tasks.delegated_by`) and is read
+//! where properties of a task are read anyway.
+//! A subtask reads, computes (commands on Lumen's computer) and thinks, the main run acts: the subtask is
+//! never watched, so the server takes the changing tools from it (`allowed`: `effect` is `changes`), and
+//! what else has an effect, reaches the person or sets off work is a property of the tool (`parent_only`),
+//! no list per kind of run.
 use crate::{
     access::{Database, RequestTransaction, ToolCall},
     api::{ApiError, invalid},
@@ -176,7 +177,7 @@ pub(crate) async fn adopt(
 /// including when the answer or execution settled before the task entered its wait.
 pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
     let mut tx = db.worker_transaction().await?;
-    let stopped: Vec<(Uuid, String)> = sqlx::query_as("UPDATE tasks p SET state='cancelled',revision=p.revision+1,updated=now() FROM tasks m WHERE m.id=p.delegated_by AND m.state IN ('completed','failed','cancelled','interrupted') AND p.state NOT IN ('completed','failed','cancelled','interrupted') RETURNING p.id,p.data_owner::text")
+    let stopped: Vec<(Uuid, String, Uuid)> = sqlx::query_as("UPDATE tasks p SET state='cancelled',revision=p.revision+1,updated=now() FROM tasks m WHERE m.id=p.delegated_by AND m.state IN ('completed','failed','cancelled','interrupted') AND p.state NOT IN ('completed','failed','cancelled','interrupted') RETURNING p.id,p.data_owner::text,p.actor_id")
         .fetch_all(&mut *tx)
         .await?;
     let ready: Vec<(Uuid, String, bool)> = sqlx::query_as(
@@ -214,10 +215,24 @@ pub(crate) async fn tick(db: &Database) -> Result<(usize, usize), ApiError> {
             .execute(&mut *tx)
             .await?;
     }
-    for (id, owner) in &stopped {
+    for (id, owner, _) in &stopped {
         crate::worker::clock::task_changed(&mut tx, owner, *id).await?;
     }
     tx.commit().await?;
+    // A stopped subtask leaves no command running on Lumen's computer.
+    futures_util::future::join_all(
+        stopped
+            .iter()
+            .map(|(task, _, actor)| crate::own_computer::cancelled(*actor, *task)),
+    )
+    .await;
+    // Every subtask of a run that goes on has ended, also one that had no run of its own to say so.
+    futures_util::future::join_all(
+        ready
+            .iter()
+            .map(|(run, ..)| crate::own_computer::over(*run)),
+    )
+    .await;
     Ok((stopped.len(), resumed))
 }
 

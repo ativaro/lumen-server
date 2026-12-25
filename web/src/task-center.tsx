@@ -12,7 +12,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale, order } from "./i18n";
-import { api, isWoken, states, stateLabel, waitsForPart, type Task } from "./api";
+import { api, isWoken, states, stateLabel, waitsForPart, waitsForProvider, type Task, mayRerun } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory, ProviderNote, WakeStatus } from "./conversations";
 import { TaskHandoff } from "./handoffs";
@@ -45,7 +45,7 @@ function origin(task: Task) {
 function statusDetail(task: Task) {
   switch (task.state) {
     case "queued":
-      return "Wartet auf einen freien Ausführungsplatz. Startet automatisch.";
+      return waitsForProvider(task) ? "Wartet auf den Anbieter" : "Wartet auf einen freien Ausführungsplatz. Startet automatisch.";
     case "running":
       return task.result
         ? "Lumen arbeitet. Das bisherige Ergebnis wird laufend aktualisiert."
@@ -82,7 +82,6 @@ export function TaskCenter({
   select,
   refresh,
   writable,
-  userId,
   newTask,
   openSource,
   openConversation,
@@ -94,7 +93,6 @@ export function TaskCenter({
   select: (task: Task | null) => void;
   refresh: () => Promise<void>;
   writable: boolean;
-  userId: string;
   newTask: () => void;
   openSource: (page: string) => void;
   openConversation: (task: Task) => void;
@@ -218,15 +216,7 @@ export function TaskCenter({
         .includes(query.toLocaleLowerCase()),
   );
   const activeCount = tasks.filter((t) => !terminal.has(t.state)).length;
-  const canRerun =
-    selected &&
-    selected.kind !== "compose_pdf" &&
-    writable &&
-    selected.can_control !== false &&
-    !selected.lumens_text &&
-    selected.actor_id === userId &&
-    (terminal.has(selected.state) ||
-      (selected.state === "paused" && !selected.routine_id));
+  const canRerun = selected && writable && mayRerun(selected);
   return (
     <>
       <PageTitle
@@ -398,14 +388,7 @@ export function TaskCenter({
                   onClick={() => control("rerun")}
                 >
                   <RotateCcw size={16} />
-                  {tr(
-                    selected.routine_id
-                      ? "Einmal erneut ausführen"
-                      : selected.state === "failed" ||
-                          selected.state === "interrupted"
-                        ? "Erneut versuchen"
-                        : "Neu ausführen",
-                  )}
+                  {tr("Erneut versuchen")}
                 </button>
               )}
             </div>
@@ -468,9 +451,11 @@ export function TaskCenter({
                 {selected.routine_enabled != null && (
                   <span className="muted">
                     {tr(
-                      selected.routine_enabled
-                        ? "Automation ist aktiv"
-                        : "Automation ist deaktiviert",
+                      selected.routine_ended
+                        ? "Automation ist beendet"
+                        : selected.routine_enabled
+                          ? "Automation ist aktiv"
+                          : "Automation ist deaktiviert",
                     )}
                   </span>
                 )}

@@ -76,10 +76,9 @@ pub(crate) async fn undo(db: &Database, who: Who, id: Uuid) -> Result<Value, Api
                 .to_owned(),
         ),
     };
-    let mut tx = crate::acts_house::begin(db, &who).await?;
     let value =
-        crate::acts::settle(&mut tx, id, state, &row["result"], undo.as_ref(), &error).await?;
-    tx.commit().await?;
+        crate::acts::settle_outside(db, &who, id, state, &row["result"], undo.as_ref(), &error)
+            .await?;
     if state == "done" {
         return Err(ApiError(StatusCode::CONFLICT, error_text(&error)));
     }

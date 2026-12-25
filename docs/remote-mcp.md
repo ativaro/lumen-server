@@ -1,169 +1,329 @@
-# Persönliche Remote-MCP-Verbindungen
+# Personal remote MCP connections
 
-Der gewöhnliche Lumen-Auftrag kann die vorhandenen OpenCode-MCP-Werkzeuge eines
-bewusst verbundenen Dienstes verwenden. Die Werkzeugnamen, Beschreibungen und
-Schemas stammen vom Dienst. Es gibt keinen Home-Assistant-Sonderweg.
+The ordinary Lumen task can use the existing OpenCode MCP tools of a
+deliberately connected service. Tool names, descriptions and
+schemas come from the service. There is no Home Assistant special path.
 
-Unter Einstellungen → Dienstzugänge → Remote-MCP-Verbindungen richtet der
-Benutzer Endpunkt und optionale Authentifizierungsheader ein. Die Verbindung
-ist persönlich; sie erlaubt dauerhaft alle veröffentlichten Werkzeuge für die
-eigenen Aufträge, einschließlich angeforderter Änderungen. Dies ist eine
-bewusste Dienstfreigabe, keine zusätzliche Einzelabfrage vor jedem Werkzeug.
-Widerrufen oder Deaktivieren verhindert neue Aufgaben und weitere
-Ergebnisannahme; bereits begonnene externe Aktionen werden nicht zurückgenommen.
+Under Settings → Service access → Remote MCP connections the
+user sets up the endpoint and optional authentication headers. The connection
+is personal. With the checkbox “I give Lumen ongoing permission to use all service tools
+…” (`allow_tools`), it permanently permits all
+published tools for one's own tasks, including
+requested changes. This is a deliberate service approval, not an
+additional single query before every tool. Without the checkbox, only the
+person's apps use the connection (Inbox, Calendar, Contacts): it can be
+saved and signed in, but a task does not get its tools, and it
+cannot be chosen as the house.
+A connection that carries a mailbox or a calendar of the person gives, even with
+the checkbox, no task its tools and is never the house: tasks use
+Lumen's mail and calendar tools for that.
+Revoking or deactivating prevents new tasks and further
+acceptance of results; external actions already started are not taken back.
 
-Endpunktpfade, Query und Header bleiben mit dem bestehenden Dienstschlüssel
-verschlüsselt. Die API gibt nur Ursprung, Namen, Revision und Status zurück;
-auch die Bearbeitung liest Secrets nicht zurück. Die Serververwaltung kann
-Dienstzugänge entschlüsseln. Ein eingeschränktes Dienstkonto ist angemessen.
+Endpoint paths, query and headers stay encrypted with the existing service key.
+The API returns only origin, name, revision and status;
+editing does not read secrets back either. The server administration can
+decrypt service access. A restricted service account is appropriate.
 
-Anlegen, Bearbeiten und Kontextfreigaben laufen nativ (`rust/src/code_targets_mcp.rs`);
-`rust/src/tool_remote.rs` prüft die Aufträge. Beide verwenden die vorhandene Dienstablage und RLS. Die echte
-laufende Aufgabe, Generation, persönliche Zuordnung, Geräteberechtigungen,
-Revision und Zielzulassung werden vor Start und während der Ausführung geprüft.
-Projektgespräche erhalten nur ausdrücklich unter **Projektfreigaben** ausgewählte
-Verbindungen. Die Freigabe gilt pro Verbindung und Projekt ausschließlich für
-die eigenen Gespräche; andere Projektmitglieder erben keinen Dienstzugang.
-Aktuelle Bearbeitungsrechte, ein aktives Projekt und bei Geräten zusätzlich
-`projects` werden vor und während der Ausführung geprüft. Eine Änderung der
-Projektfreigaben erhöht die Verbindungsrevision und beendet laufenden Zugriff.
-Bei Vault-Verbindungen ist danach eine neue Sitzungsfreigabe erforderlich;
-erneute Freigaben erhalten die ausgewählten Projekte. Die IDs stehen in der
-vorhandenen verschlüsselten Verbindungskonfiguration, ohne neue Datenmigration.
-Eigene Code-Projekte erhalten nur die unter **Codefreigaben** ausdrücklich
-ausgewählten Verbindungen. Die gespeicherte Code-Auftragsbindung und deren
-aktuelle Rechte entscheiden; Projektmitgliedschaft allein erteilt keine Freigabe.
-Im Modus **Planen** werden keine externen MCP-Dienste geladen. In **Bauen** erhält
-OpenCode nur einen kurzlebigen lokalen Auftragszugang. Auch dauerhaft hinterlegte
-Endpunkte und Header bleiben im Connector; die vorhandene Vault-MCP-Transportgrenze
-prüft jedes Ziel, begrenzt Anfragen/Streams und gibt keine echten Zugangswerte zurück.
-Die Code-Sandbox braucht dafür ausschließlich ihren bereits freigegebenen Brokerport.
+Creating, editing and context approvals run natively (`rust/src/code_targets_mcp.rs`);
+`rust/src/tool_remote.rs` chooses the connections of a task. Both use the existing service storage and RLS.
 
-**Hintergrundfreigaben** wählen eigene KI-Routinen ausdrücklich für Dienstaufrufe
-ohne offenen Chat aus. Sie erlauben das Lesen: In einem Lauf, dem niemand zuschaut, ruft eine
-Routine nur Werkzeuge auf, die der Dienst in einer Werkzeugliste als lesend ausgewiesen hat; eine
-Änderung lehnt die Leitplanke ab (nichts wird gesendet, der Beleg hält den Versuch fest) und
-geht als Schritt oder Vorschlag an die Person ([Lumen handelt](acts.md)). Hat der Lauf Privates der
-Person und Fremdes gelesen, ruft er gar keinen Dienst mehr auf. Der bestehende
-native OpenCode-Weg erhält dabei wie jeder Lauf die Lumen-Werkzeuge nach den Rechten der Person
-([Werkzeuge](assistant-tools.md)) und die delegierten MCP-Dienste; ausgewählte Notizquellen und
-das strukturierte Ergebnis-/Mitteilungssystem bleiben erhalten. Revision, Aktivierung beziehungsweise expliziter manueller Lauf, Konto
-und ursprüngliche Gerätefreigaben werden weiter geprüft. Routinen mit festen
-HTTP-Dienstquellen, Projektwächter und projektgebundene Ausführungen behalten ihren
-bisherigen Weg; diese Auswahl erweitert sie nicht stillschweigend. Vault verlangt
-auch hier eine gültige Sitzungsfreigabe: Ablauf stoppt den Dienstzugriff, erneuert
-oder entsperrt aber nichts automatisch. Gewählte Kontext-IDs bleiben beim Erneuern
-erhalten. Ein angenommener Code-/Routine-Auftrag ist weiterhin dauerhaft und wird
-durch Browser-Schließen oder Browser-Logout nicht allein abgebrochen. Ein Logout
-der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
+The running task, its generation, the personal assignment, device rights, revision and approved target are proven
+for every exchange with a service, where it is relayed (`mcp_tasks::authorize`). A change therefore locks only the
+connection it touches: removed, saved again, switched off, Vault release ended, project release withdrawn, or now
+carrying a mailbox or a calendar. Nothing more reaches that service, the model reads why, and the run goes on with
+its other tools. A call that was already out when its connection changed, or whose line broke, keeps an unclear
+receipt, and the model reads that nobody knows whether it was carried out. A run that resumes after a pause is not
+offered a connection that it had called before the change.
 
-## Programme auf deinem Rechner
+Project conversations get only connections that were explicitly selected under **Project access**.
+The approval applies per connection and project exclusively to
+one's own conversations; other project members inherit no service access.
+Current editing rights, an active project and, for devices, additionally
+`projects` are checked before and during execution. A change to the
+project access raises the connection revision and ends running access.
+With Vault connections, a new session approval is then required;
+renewed approvals keep the selected projects. The IDs are in the
+existing encrypted connection configuration, without a new data migration.
+Your own Code projects get only the connections explicitly selected under **Code access**.
+The stored code task binding and its
+current rights decide; project membership alone grants no approval.
+In **Plan** mode, no external MCP services are loaded. In **Build**,
+OpenCode gets only a short-lived local task access. Permanently stored
+endpoints and headers also stay in the connector; the existing Vault MCP transport boundary
+checks every target, limits requests/streams and returns no real access values.
+For this, the Code sandbox needs only its already approved broker port.
 
-Ein MCP-Programm, das über die Standardeingabe spricht, trägst du am Rechner in Lumen Desktop unter
-Serververbindung → „Programme für Lumen…“ ein. Unter Dienstzugänge wählst du dann „Programm auf deinem Rechner“. Die
-Verbindung ist ein gewöhnlicher Dienst: dieselben Rechte, Projekt-, Code- und Hintergrundfreigaben, Belege und Grenzen
-(120 Sekunden und 1 MiB je Antwort; die Engine wartet 130 Sekunden auf diese Antwort). Sie braucht keine
-Zielzulassung, denn der Server wählt nirgends hin. Eingetragene
-Programme laufen ohne Abschottung mit deinen Rechten; in einem Gespräch, dem du zuschaust, nutzt Lumen sie ohne
-„Einmal erlauben“.
+**Background access** chooses your own AI routines explicitly for service calls
+without an open chat. It permits reading: in a run that nobody watches, a
+routine calls only tools that the service has declared as reading in a tool list; the
+guard rail refuses a change (nothing is sent, the record keeps the attempt) and
+it goes to the person as a step or suggestion ([Lumen acts](acts.md)). If the run has read private things of the
+person and foreign things, it calls no service at all anymore. The existing
+native OpenCode path gets, like every run, the Lumen tools according to the person's rights
+([Tools](assistant-tools.md)) and the delegated MCP services; selected note sources and
+the structured result/notification system are kept. Revision, activation or explicit manual run, account
+and original device approvals are still checked. Routines with fixed
+HTTP service sources, project watchers and project-bound executions keep their
+previous path; this choice does not silently extend them. Vault requires
+a valid session approval here too: expiry stops service access, but neither renews
+nor unlocks anything automatically. Chosen context IDs are kept when
+renewing. An accepted code/routine task remains durable and is not
+cancelled merely by closing the browser or browser logout. A logout
+of the approving Vault session, by contrast, ends its secret connector access.
 
-Der gekoppelte Desktop fragt ausgehend nach Arbeit (`/bridge/programs/poll`, bis 25 Sekunden offen) und antwortet
-einmal (`/bridge/programs/reply`), beides nur mit seinem Gerätezugang; `GET /api/services/mcp/programs` nennt, was die
-eigenen Rechner anbieten. Das Postfach liegt im Arbeitsspeicher der einen API (`rust/src/mcp_desktop.rs`); nichts wird
-gespeichert oder wiederholt. Fragt der Rechner seit einer Minute nicht oder nennt er das Programm nicht mehr, erhält
-der Lauf einen Fehler, ohne dass etwas gesendet oder ein Beleg begonnen wird; der Lauf und seine anderen Verbindungen
-gehen weiter. Ein widerrufener Rechner wird keinem Lauf mehr angeboten. Derselbe Name, am Rechner neu eingetragen, ist
-ein neues Programm und wird neu gewählt. Ein Programm kann nicht das Haus von „Lumen handelt“ sein.
-`lumen_vault_mcp_status` nennt, ob der Rechner gerade verbunden ist.
+## Programs on your computer
 
-Gespeichert ist die Verbindung als eigene Art (`desktop_mcp`, Ursprung `desktop://<Gerät>`), ohne Migration: Ein Release
-ohne Programme bietet sie keinem Lauf an und zeigt sie unter den Dienstzugängen als gesperrten Zugang ohne Aktionen.
+You enter an MCP program that speaks over standard input on your computer in Lumen Desktop under
+Server connection → “Programs for Lumen…”. Under Service access you then choose “Program on your computer”. The
+connection is an ordinary service: the same rights, project, code and background approvals, records and limits
+(120 seconds and 1 MiB per response; the engine waits 130 seconds for this response). It needs no
+target admission, because the server does not dial anywhere. Entered
+programs run without isolation with your rights; in a conversation that you watch, Lumen uses them without
+“Allow once”.
+
+The paired desktop asks outbound for work (`/bridge/programs/poll`, open for up to 25 seconds) and answers
+once (`/bridge/programs/reply`), both only with its device access; `GET /api/services/mcp/programs` states what your
+own computers offer. The mailbox lives in the memory of the one API (`rust/src/mcp_desktop.rs`); nothing is
+stored or repeated. If the computer has not asked for a minute or no longer names the program,
+the run gets an error without anything being sent or a record being started; the run and its other connections
+continue. A revoked computer is no longer offered to any run. The same name, entered again on the computer, is
+a new program and is chosen anew. A program cannot be the house of “Lumen acts”.
+`lumen_vault_mcp_status` states whether the computer is currently connected.
+
+The connection is stored as its own kind (`desktop_mcp`, origin `desktop://<device>`), without migration: a release
+without programs offers it to no run and shows it under Service access as a blocked access without actions.
 
 ### Browser
 
-Für Brave oder Chrome eignet sich Googles `chrome-devtools-mcp` am laufenden Browser. Im Browser unter
-`brave://inspect/#remote-debugging` (Chrome: `chrome://inspect/#remote-debugging`) die Fernsteuerung einschalten und am
-Rechner eintragen, mit dem eigenen Datenordner (`brave://version`, Profilpfad ohne den letzten Teil):
+For Brave or Chrome, Google's `chrome-devtools-mcp` on the running browser is suitable. In the browser, switch on
+remote control under `brave://inspect/#remote-debugging` (Chrome: `chrome://inspect/#remote-debugging`) and enter it on the
+computer, with your own data folder (`brave://version`, profile path without the last part):
 
 ```json
-{"brave":{"command":"npx","args":["-y","chrome-devtools-mcp@1.15.0","--autoConnect","--userDataDir=/home/DU/.config/BraveSoftware/Brave-Browser","--no-usage-statistics","--no-performance-crux","--screenshotFormat=jpeg","--screenshotMaxWidth=1280"]}}
+{"brave":{"command":"npx","args":["-y","chrome-devtools-mcp@1.15.0","--autoConnect","--userDataDir=/home/YOU/.config/BraveSoftware/Brave-Browser","--no-usage-statistics","--no-performance-crux","--screenshotFormat=jpeg","--screenshotMaxWidth=1280"]}}
 ```
 
-`--screenshotFormat=jpeg --screenshotMaxWidth=1280` bleiben stehen: Ohne begrenzte Breite werden Fotos größer als 1 MiB
-und nicht übertragen, und ein Foto eines Tabs im Hintergrund blieb in der Probe ohne Antwort. Verlangt das Modell höchste
-Qualität, kann ein Foto trotzdem zu groß sein; der Rechner meldet das als Fehler. Als lesend weist das Programm nur
-wenige Werkzeuge aus, nicht das Lesen einer Seite: Eine Routine ohne Zuschauer kann damit keine Seite lesen. Geprüft ist
-der Weg mit Brave 1.100.59 ohne Fenster; die Rückfrage im sichtbaren Browser nicht.
+`--screenshotFormat=jpeg --screenshotMaxWidth=1280` stay in place: without a limited width, photos become larger than 1 MiB
+and are not transferred, and a photo of a tab in the background got no answer in the probe. If the model demands the highest
+quality, a photo can still be too large; the computer reports this as an error. The program declares only
+a few tools as reading, not reading a page: a routine without a viewer cannot read a page with it. The path
+was checked with Brave 1.100.59 without a window; the question in the visible browser was not.
 
-## Externes Ereignis als Start einer KI-Routine
+## Known services
 
-Eine eigene Routine kann den Auslöser **Externes Ereignis** haben (`trigger:"external"`).
-Damit startet ein Dienst außerhalb von Lumen, etwa eine Home-Assistant-Automation, einen
-Lauf. Zusammen mit einer Hintergrundfreigabe kann die Routine anschließend über die
-verbundenen Dienstwerkzeuge lesen; Schalten im Haus (`lumen_house_call`) wartet immer auf die Erlaubnis der Person, weil sich
-nichts im Haus zurücknehmen lässt. Es gibt auch hier keinen Home-Assistant-Sonderweg.
+“Add connection” first shows the known services with a search field, and below it “Enter another address” (the
+form above). Whoever chooses a service is guided step by step, without typing an address:
 
-`POST /api/routines/{id}/event-key` mit `{revision}` erzeugt für die gespeicherte Routine
-einen Schlüssel und gibt einmalig `{url,token,authorization:"Bearer"}` zurück. Gespeichert
-wird nur der SHA-256 des Schlüssels (`routine_event_inputs`, Migration
-`201_routine_event_inputs.sql`, rein additiv). Erneutes Erzeugen ersetzt den bisherigen
-Schlüssel; `DELETE` auf demselben Pfad entzieht ihn. Die Routinenliste meldet nur
+1. If its targets are not yet allowed, the server administration allows them there with one click; everyone else reads
+   what they have to ask the administration for.
+2. Lumen saves the connection with the address and rights of the entry, **without** the checkbox for all tools, and
+   starts the sign-in. An aborted attempt is continued later, not created twice.
+3. If the service requires its own identifier, its steps appear one by one, with a link and a copy field, at the end the
+   two fields. If an identifier is already stored for the same sign-in point, one click is enough.
+
+The apps have the same path as their own button: “Connect Google account” under Inbox → Accounts (mail, after
+entering a Google address, and “Connect a calendar”) and in the Inbox settings (contacts). After that the
+account is selected in the app. Existing connections can still be chosen there.
+
+The list is in [`server/service_directory.json`](../server/service_directory.json). An entry states the name, purpose,
+address, permissions (`scopes`), where applicable the app and a guide with steps and the targets that
+must be allowed. The list and the guided setup have no code for any single service: whatever is special
+is in the entry. `GET /api/services/directory` returns the entries with the targets still missing and the
+redirect URI.
+
+## Services where you create your own client ID
+
+Some services do not register Lumen as a program themselves. In that case, after “Sign in with the service”, Lumen shows the
+**redirect URI** to copy and two fields: **client ID** and **client secret**. You create
+an identifier at the service, enter the redirect URI there and both in Lumen. After that everything is as with any
+other service: sign in, tools, approvals, automatic renewal, revocation.
+
+The identifier and secret are stored encrypted with the access, like the sign-in itself. Lumen never shows the secret
+again, stores it only once the sign-in has succeeded, and deletes both with “Revoke”. You enter another identifier
+through “Enter another client ID”. The fields appear only if the service describes its sign-in and
+refuses automatic registration. With your own identifier, Lumen additionally asks the service for a permanent sign-in
+(`access_type=offline`, `prompt=consent`); a service that does not know this ignores it.
+
+### Google Drive, Docs and Calendar
+
+This path has been checked against a **simulated** provider, **not against Google**. Of Google itself, on
+24.12.2026 only what is visible without an account was observed (addresses, metadata, tool list); nobody
+signed in in the process. The English labels come from
+[Google's guide](https://developers.google.com/workspace/guides/configure-mcp-servers) of the same day.
+
+**Before**
+
+- Your Lumen Server is reachable with HTTPS under a public domain name. Google accepts neither an
+  IP address nor a name like `lumen.local` as a redirect URI.
+- The server administration allows these targets under Settings → Connections and devices → Service access → “Manage
+  allowed destinations”:
+  `https://accounts.google.com`, `https://oauth2.googleapis.com` and, per service, `https://drivemcp.googleapis.com`,
+  `https://docsmcp.googleapis.com`, `https://calendarmcp.googleapis.com`.
+
+For **mail, calendar and contacts in Lumen's apps**, “Connect Google account” is enough (see “Known services”):
+Lumen guides you through the same steps at Google. The following guide is for Drive, Docs and for using Google tools
+in tasks.
+
+**1. Create the connection in Lumen**
+
+Settings → Connections and devices → Service access → Remote MCP connections → “Add connection” →
+“Enter another address”:
+
+- Name: `Google Drive`
+- What to connect: “A service at an address”
+- Secret endpoint: `https://drivemcp.googleapis.com/mcp/v1`
+- Authentication method: “Sign in with the service (OAuth)”
+- tick both boxes, “Save connection”
+
+Then “Sign in with the service” and “Copy address”. Leave this page open.
+
+**2. Create the identifier at Google** (once)
+
+For a single person, Google's quick setup (“Quick setup for personal use”) is enough: project and identifier in
+one go, without Google reviewing the app. The identifier applies only to your own account.
+
+1. Open in a new tab
+   [Google's quick setup for your own account](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true)
+   and sign in with your Google account.
+2. Under “Select Project”, create a project with “Create a new project”, for example `Lumen`.
+3. Give the identifier a name. Under “Authorized redirect URIs”, click “+ Add URI” and paste the copied address.
+4. Check that **“Use this client for an AI-powered agent”** is ticked. Without this setting Google refuses every
+   request (“invalid token”).
+5. Agree to the “Google API Services: User Data Policy” and “Continue”. Google switches on the necessary services
+   and creates the identifier.
+6. Copy **Client ID** and **Client Secret**. Google shows the secret only now; keep it until you have connected
+   all services.
+
+**3. Sign in**
+
+Back in Lumen, paste identifier and secret, “Sign in with this client ID”, then “Open sign-in” and allow it at
+Google. When it then says “Signed in with the service”, the connection is done.
+
+You connect **Docs and Calendar** the same way (steps 1 and 3) with the same identifier:
+`https://docsmcp.googleapis.com/mcp/v1` and `https://calendarmcp.googleapis.com/mcp/v1`.
+
+**Your events in Lumen's calendar** need their own connection to `https://calendarmcp.googleapis.com/mcp/v1self`,
+which “Connect Google account” under Inbox → Accounts → “Connect a calendar” creates:
+[Calendar contract](calendar-contract.md#google-calendar-through-a-connection-of-your-own).
+
+**What Google permits here.** Lumen requests the permissions that the service itself names, and these are more than
+Google's guide lists: for Drive also full access (`drive`, `drive.readonly`, `drive.file`), for Docs in addition
+`documents` and `documents.readonly`, for Calendar all twelve `calendar…` permissions. If Google refuses one
+of them, enter it in the Google Cloud Console under “Google Auth Platform” → “Data Access” → “Add or Remove Scopes”.
+
+**Which address and why.** Google offers two addresses per service. Take `/mcp/v1`: there Google itself asks back before sensitive
+actions, and Lumen shows the question as a card (see “When a service asks back”). The choice on the
+card comes from Google, including an “always allow”; according to
+[Google](https://developers.google.com/workspace/guides/mcp-elicitation) there is no such option for the trash. `/mcp/v1self`
+is Google's address for programs without questions and shows only what is possible without a question under Google's default rules.
+**Lumen itself does not ask before every call for connected services:** in a conversation that you watch, Lumen can
+thus create and change files and events, as far as Google does not ask back. Routines without a viewer only read.
+
+**If it does not work**
+
+- The sign-in expires after seven days: the Google project is set to “External” in the status “Testing”. Publish it under
+  “Google Auth Platform” → “Audience” (Google then shows at sign-in that the app is unverified) or
+  choose “Internal” in a company.
+- `admin_policy_enforced`: the administration of your Google Workspace must allow the permissions.
+- Several people of one company: instead of the quick setup, the administration creates a project with the audience
+  “Internal” once (Google's “manual setup”: switch on services, enter permissions, “Web application”, the same
+  setting for AI programs, redirect URI).
+
+**From 01.02.2027**, Google requires that AI programs from outside fetch Workspace data through Google's MCP servers (or the
+Google Workspace command line); from then on, direct calls to the REST interfaces get only the smallest
+quota. Company-internal applications may be exempt. Details:
+[Overview](https://developers.google.com/workspace/tools-safety) and
+[Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/).
+
+## When a service asks back
+
+A service may ask you a question in the middle of a call (“elicitation”, protocols 2025-11-25 and 2026-07-28, only
+forms). Lumen shows the question as a card in the task: the words and the choice of the service, plus the call that it
+concerns. Nothing is preselected unless the service names a default. The task waits for up to seven days; after
+your answer it makes the same call again, and only then does the answer go to the service. “Not now” means
+no: the same call does not go out again in this run.
+
+- You answer cards with fields in Lumen in the browser; a question without fields also on the iPhone and on the computer.
+- No form asks for passwords, keys, tokens and payment data; Lumen refuses such a question. Lumen also does not answer
+  the request to open a page.
+- If the service has discarded its question in the meantime, it asks again on the new call, and the card says so.
+- A Code task cannot wait for an answer; the service learns there that Lumen cannot ask back.
+- If a service asks during a call from an app instead of from a task, the same card appears immediately over the app,
+  and your answer completes the click. If the work waits in the background, a notification leads to the card;
+  it also appears in the list immediately during the quiet time, only its push waits.
+- A service following 2025-11-25 asks anew on the repeated call; Lumen answers only if text and fields are exactly those
+  you have seen. Whatever the service does before its question, it does a second time.
+
+## External event as the start of an AI routine
+
+A routine of your own can have the trigger **External event** (`trigger:"external"`).
+With it, a service outside Lumen, for example a Home Assistant automation, starts a
+run. Together with a background approval, the routine can then read through the
+connected service tools; switching things in the house (`lumen_house_call`) always waits for the person's permission, because
+nothing in the house can be taken back. Here, too, there is no Home Assistant special path.
+
+`POST /api/routines/{id}/event-key` with `{revision}` creates a key for the stored routine
+and returns `{url,token,authorization:"Bearer"}` once. Only the
+SHA-256 of the key is stored (`routine_event_inputs`, migration
+`201_routine_event_inputs.sql`, purely additive). Creating it again replaces the previous
+key; `DELETE` on the same path withdraws it. The routine list reports only
 `event_key:true|false`.
 
-Der Dienst sendet `POST {url}` mit `Authorization: Bearer <Schlüssel>` und einem
-JSON-Objekt von höchstens 4.096 Bytes: `{"id":"…","event":"…","data":…}`. Alle Felder
-sind optional; andere Felder werden abgelehnt. `event` und `id` haben höchstens 160
-Zeichen. Eine wiederholte `id` startet keinen zweiten Lauf (Antwort `duplicate:true`).
-Die Route kennt weder Cookie noch Sitzung. `event` und `data` stehen als JSON unter der
-gespeicherten Anweisung und sind dort ausdrücklich als Daten gekennzeichnet, nicht als
-Anweisung oder Berechtigung. Quellen, Dienstfreigaben und Hintergrundfreigaben bleiben
-die der Routine.
+The service sends `POST {url}` with `Authorization: Bearer <key>` and a
+JSON object of at most 4.096 bytes: `{"id":"…","event":"…","data":…}`. All fields
+are optional; other fields are refused. `event` and `id` have at most 160
+characters. A repeated `id` does not start a second run (response `duplicate:true`).
+The route knows neither cookie nor session. `event` and `data` are placed as JSON under the
+stored instruction and are explicitly marked there as data, not as
+instruction or permission. Sources, service approvals and background approvals remain
+those of the routine.
 
-Antworten: `202 {"accepted":true,"duplicate":false}` für einen neuen Lauf. Ein falscher
-oder entzogener Schlüssel, eine unbekannte, pausierte oder auf einen anderen Auslöser
-umgestellte Routine und ein inaktives Konto erhalten dieselbe Antwort `401`; es startet
-nichts. `429` mit Grund, wenn die Routine noch läuft, nach sechs
-automatischen Starts in fünf Minuten (dieselbe Burst-Pause wie bei Änderungsauslösern)
-oder bei ausgeschöpftem KI-Budget. Abgelehnte Ereignisse werden nicht gespeichert und
-nicht nachgeholt. Der Lauf selbst ist ein gewöhnlicher Routinenauftrag in der
-Kontowarteschlange (`rust/src/routine_events.rs`, `routine_jobs::external`).
+Responses: `202 {"accepted":true,"duplicate":false}` for a new run. A wrong
+or withdrawn key, an unknown, paused or a routine switched to another trigger
+and an inactive account get the same response `401`; nothing
+starts. `429` with a reason if the routine is still running, after six
+automatic starts in five minutes (the same burst pause as for change triggers)
+or when the AI budget is used up. Refused events are not stored and
+not made up later. The run itself is an ordinary routine task in the
+account queue (`rust/src/routine_events.rs`, `routine_jobs::external`).
 
-Für den Besitzer hält Lumen jedes authentifizierte Ereignis mit Zeitpunkt, Namen, Daten und
-Wirkung fest (`routine_events`, Migration `203_routine_events.sql`, additiv): sieben Tage,
-höchstens 200 je Routine, ältere werden beim nächsten Ereignis entfernt. Wirkung ist eines
-von `started`, `duplicate`, `closed` (pausiert oder anderer Auslöser), `busy`, `quiet`,
-`burst`, `budget`, `invalid`, `too_large`; bei unlesbaren Meldungen werden keine Daten
-gespeichert. Versuche mit falschem Schlüssel werden nicht festgehalten, und der Absender
-erfährt von alledem nichts. `GET /api/routines/{id}/events` liefert dem Besitzer die
-neuesten 100 mit dem Zustand des gestarteten Laufs; die Routinenliste nennt das letzte als
-`event_last:{at,event,outcome}` (`routine_event_inputs.last_*`, Migration 202) und den
-letzten Lauf als `last_run:{state,created}`. `POST /api/routines/{id}/event-test` mit
-`{revision}` startet für den angemeldeten Besitzer einen echten Lauf mit dem Ereignis
-`testereignis` über denselben Startweg (gleiche Pausen und dasselbe Budget) und antwortet
-mit `{outcome}`.
+For the owner, Lumen records every authenticated event with time, name, data and
+effect (`routine_events`, migration `203_routine_events.sql`, additive): seven days,
+at most 200 per routine, older ones are removed at the next event. The effect is one
+of `started`, `duplicate`, `closed` (paused or other trigger), `busy`, `quiet`,
+`burst`, `budget`, `invalid`, `too_large`; for unreadable messages no data is
+stored. Attempts with a wrong key are not recorded, and the sender
+learns nothing of all this. `GET /api/routines/{id}/events` gives the owner the
+latest 100 with the state of the started run; the routine list names the last one as
+`event_last:{at,event,outcome}` (`routine_event_inputs.last_*`, migration 202) and the
+last run as `last_run:{state,created}`. `POST /api/routines/{id}/event-test` with
+`{revision}` starts, for the signed-in owner, a real run with the event
+`testereignis` over the same start path (same pauses and the same budget) and answers
+with `{outcome}`.
 
-In der Web-App gibt es für Routinen eine Übersicht mit den Ansichten Zeitpläne, Ereignisse
-und Pausiert (`web/src/routines.tsx`), einen einzigen Ablauf zum Anlegen und Bearbeiten
-(`routine-editor.tsx`: Vorlage wählen, dann eine Seite mit Start, Anweisung, Diensten mit der
-vorhandenen Hintergrundfreigabe und derselben Einwilligung, jeweils per Klick;
-nach dem Speichern Adresse und Schlüssel; Vorlagen sind vorausgefüllte Anweisungen für
-„Lumen fragen“, keine eigene Serverlogik) und
-je Routine eine Seite mit Ereignissen, Läufen und Verbindung (`routine-detail.tsx`).
-„In einem Satz beschreiben“ auf der Vorlagen-Seite übergibt den Satz an ein Gespräch mit Lumen;
-dort bereitet das Werkzeug `lumen_routine_prepare` die Routine pausiert vor. Es kennt dafür
-neben `schedule` auch `external`, `document.changed`, `file.created`, `mail.received` und `chat.message` (`trigger`; bei `mail.received`
-mit `senders` nur für Mail von diesen Absendern, bei `chat.message` mit `chat_id` für einen Chat der Person und optional `senders`
-und `words`, siehe `code-automation.md`). Eine so
-vorbereitete Ereignis-Routine hat noch keinen Schlüssel; der Besitzer erzeugt ihn auf der Seite
-der Routine.
+In the web app there is an overview for routines with the views Schedules, Events
+and Paused (`web/src/routines.tsx`), a single flow for creating and editing
+(`routine-editor.tsx`: choose a template, then one page with start, instruction, services with the
+existing background approval and the same consent, each by click;
+after saving, address and key; templates are pre-filled instructions for
+“Ask Lumen”, not their own server logic) and
+per routine a page with events, runs and connection (`routine-detail.tsx`).
+“Or describe it in one sentence” on the template page hands the sentence to a conversation with Lumen;
+there the tool `lumen_routine_prepare` prepares the routine paused. For this it knows,
+besides `schedule`, also `external`, `document.changed`, `file.created`, `mail.received` and `chat.message` (`trigger`; for `mail.received`
+with `senders` only for mail from these senders, for `chat.message` with `chat_id` for a chat of the person and optionally `senders`
+and `words`, see `code-automation.md`). An event routine
+prepared this way does not yet have a key; the owner creates it on the page
+of the routine.
 
-Grenzen: Ein Ereignis von außen trägt keine Lumen-Auslöserkette. Eine Rückkopplung über
-den Dienst (Lumen schaltet, der Dienst meldet das als neues Ereignis) wird deshalb nicht
-als Schleife erkannt, sondern nur durch Burst-Pause und KI-Budget begrenzt; der Dienst
-sollte eigene Aktionen von Lumen nicht zurückmelden. Häufige Ereignisse filtert der
-Dienst vor dem Senden. In der Ruhezeit von Lumen Notification wird ein Ereignis angenommen; nur die Meldung des Laufs wartet bis zu ihrem Ende.
+Limits: an event from outside carries no Lumen trigger chain. A feedback loop through
+the service (Lumen switches, the service reports that as a new event) is therefore not
+detected as a loop, but only limited by the burst pause and the AI budget; the service
+should not report Lumen's own actions back. The service filters frequent events
+before sending. During the quiet time of Lumen Notification, an event is accepted; only the run's notification waits until it ends.
 
-Beispiel Home Assistant (`configuration.yaml`, Schlüssel am besten über `secrets.yaml`):
+Home Assistant example (`configuration.yaml`, key preferably via `secrets.yaml`):
 
 ```yaml
 rest_command:
@@ -171,58 +331,60 @@ rest_command:
     url: "https://LUMEN/api/routine-events/ROUTINE-ID"
     method: POST
     headers:
-      authorization: !secret lumen_ereignis_bearer   # Inhalt: Bearer <Schlüssel>
+      authorization: !secret lumen_ereignis_bearer   # content: Bearer <key>
     content_type: "application/json"
     payload: '{"event":"haustuer_offen","data":{"zustand":"{{ states(''binary_sensor.haustuer'') }}"}}'
 ```
 
-Eine Verbindung, die in der App **Infrastruktur** als System eingetragen ist, ist die Ausnahme von
-„alle veröffentlichten Werkzeuge“: Über sie gehen in jedem Auftrag nur Werkzeuge, die der Dienst als
-lesend ausweist ([Infrastruktur](infrastructure.md)). Aufträge aus dieser App erreichen außerdem nur
-die dort eingetragenen Verbindungen. Für alle anderen Verbindungen gilt das Obige unverändert. Was
-ein Dienst antwortet, auch mit einer Fehlermeldung, zählt als fremder Inhalt: Danach gilt für die Web-Werkzeuge die
-Abfluss-Leitplanke ([assistant-tools.md](assistant-tools.md), „Outflow guard“). Ändernde Aufrufe
-eines Dienstes nach gelesenem Fremden schränkt sie nicht ein; das gehört zu den Stufen für
-Schreibwerkzeuge.
+A connection that is entered as a system in the app **Infrastructure** is the exception to
+“all published tools”: through it, in every task only tools that the service declares as
+reading go out ([Infrastructure](infrastructure.md)). Tasks from this app also reach only
+the connections entered there. For all other connections the above applies unchanged. What
+a service answers, including with an error message, counts as foreign content: afterwards the
+outflow guard rail applies to the web tools ([assistant-tools.md](assistant-tools.md), “Outflow guard”). It does not restrict changing calls
+of a service after foreign content has been read; that belongs to the stages for
+write tools.
 
-`rust/src/tool_remote.rs` bindet die geprüfte Konfiguration;
-`rust/src/engine_process.rs` übergibt sie an den normalen OpenCode-MCP-Client. Seine
-Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben
-gesperrt. `lumen-service-access` befähigt das Modell zu Ermittlung, Aktion und
-Ergebnisprüfung, statt einen Ablauf vorzugeben.
+`rust/src/tool_remote.rs` binds the checked configuration;
+`rust/src/engine_process.rs` passes it to the normal OpenCode MCP client. Its
+alias tools are deliberately allowed, built-in shell/file tools stay
+blocked. `lumen-service-access` enables the model to discover, act and
+check the result, instead of prescribing a flow.
 
-Die administrative Ursprungsliste ist eine Einrichtungs- und Vertrauensgrenze.
-Sie behauptet keinen IP-gepinnten HTTP-Proxy: Landlock begrenzt TCP-Ports,
-nicht Zieladressen. Der freigegebene MCP-Dienst selbst muss vertrauenswürdig
-sein. HTTP erfordert ausdrückliche Einwilligung; es verschlüsselt Inhalte nicht.
-SDK 1.32.0 verhindert die bekannte Weitergabe von Headern/Sitzungen/Inhalten
-an fremde Redirect-Ursprünge. OpenCode behält seinen üblichen Transport.
+The administrative origin list is a boundary for setup and trust.
+It does not claim an IP-pinned HTTP proxy: Landlock limits TCP ports,
+not target addresses. The approved MCP service itself must be trustworthy.
+HTTP requires explicit consent; it does not encrypt content.
+SDK 1.32.0 prevents the known forwarding of headers/sessions/content
+to foreign redirect origins. OpenCode keeps its usual transport.
 
-Remote-MCP unterstützt gespeicherte Header sowie eine normale interaktive OAuth-Anmeldung.
-Unter Dienstverbindungen „Beim Dienst anmelden (OAuth)“ wählen, speichern und
-den Anmeldelink öffnen. Das gepinnte Python-MCP-SDK übernimmt Discovery,
-Registrierung, PKCE, State-/Issuer-Prüfung und Tokenaustausch. Tokens und Clientdaten
-liegen verschlüsselt im bestehenden persönlichen Dienstzugang; Ablauf und
-Erneuerungsendpunkt bleiben über Prozessneustarts erhalten. Auch entdeckte
-OAuth-Ursprünge benötigen die administrative Zielzulassung.
+Remote MCP supports stored headers as well as a normal interactive OAuth sign-in.
+Under service connections, choose “Sign in with the service (OAuth)”, save and
+open the sign-in link. The pinned Python MCP SDK takes over discovery,
+registration, PKCE, state/issuer check and token exchange. Tokens and client data
+are stored encrypted in the existing personal service access; expiry and
+renewal endpoint survive process restarts. Discovered
+OAuth origins also need the administrative target admission.
 
-Die Anmeldeantwort gehört zur ursprünglichen, weiterhin gültigen Browsersitzung.
-Abmeldung, Ablauf, andere Sitzung, geänderte Verbindung oder Widerruf verhindern
-den Abschluss. Die Bearbeitungsansicht und das Modell erhalten keine Tokens.
-Eine erneute Anmeldung ist sichtbar; unklare Werkzeug-Schreibaufrufe werden nicht
-automatisch erneut gesendet. Diese Integration wurde mit einem repräsentativen
-OAuth-Dienst geprüft und behauptet nicht Unterstützung jedes Anbieterverfahrens.
+The sign-in response belongs to the original, still valid browser session.
+Sign-out, expiry, another session, a changed connection or revocation prevent
+completion. The editing view and the model receive no tokens.
+A renewed sign-in is visible; unclear tool write calls are not
+sent again automatically. This integration was checked with a representative
+OAuth service and does not claim support for every provider's procedure.
+If a service already answers the connection setup without a sign-in, it counts as requiring sign-in if it says so
+itself (metadata of the protected resource, RFC 9728).
 
-API und Worker starten keine lokalen Programme (die eigenen laufen auf dem Rechner, siehe oben). Für ausdrücklich
-ausgewählte SSH-stdio-Programme im Code-Projekt gilt [die Ausführungsanleitung](../deploy/code-execution.md).
-Maximal 16 aktive Verbindungen und 50
-Dienstzugänge; unveränderte Bearbeitung lässt geheime Werte durch Auslassen
-bestehen. Bestehende HTTP-Dienste und Vault-Freigaben bleiben eigene Routen.
-Es ist keine allgemeine Zusage, dass sämtliche Desktop-Systemwerkzeuge oder
-jede Routine nun auf dem Server verfügbar sind.
+API and worker start no local programs (your own ones run on the computer, see above). For explicitly
+selected SSH stdio programs in a Code project, [the execution guide](../deploy/code-execution.md) applies.
+At most 16 active connections and 50
+service accesses; unchanged editing keeps secret values by leaving them out.
+Existing HTTP services and Vault approvals remain their own routes.
+It is no general promise that all desktop system tools or
+every routine are now available on the server.
 
-Der Engine-Build ist unter `deploy/engine/build-engine.py` mit dem vollständigen
-Quellpatch und gepinnten Eingaben hinterlegt; `deploy/Dockerfile` baut ihn in
-einer eigenen Stufe. Die qualifizierte Zielplattform ist Linux x64. Für ein
-Release werden der gemessene Binärhash und die Sicherheits-/Kompatibilitäts-
-proben des konkreten Artefakts zusätzlich geprüft.
+The engine build is stored under `deploy/engine/build-engine.py` with the complete
+source patch and pinned inputs; `deploy/Dockerfile` builds it in
+its own stage. The qualified target platform is Linux x64. For a
+release, the measured binary hash and the security/compatibility
+probes of the concrete artifact are additionally checked.

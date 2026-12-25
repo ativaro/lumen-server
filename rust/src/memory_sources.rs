@@ -51,12 +51,12 @@ async fn device_area(
 }
 
 /// Whether this run may be given the person's memory: where the rights of the run refuse its memory tool, nothing
-/// is given along either (`tool_dispatch::Tools::permitted`: a member's question, a conversation others read, an
+/// is given along either (`tool_dispatch::Tools::permitted`: a member's run in a shared Bestand, a conversation others read, an
 /// automation step that reads local content only). The device's grant and the memory switch are judged where the
 /// memory is read.
 async fn allowed(tx: &mut RequestTransaction, task: &Value, id: Uuid) -> Result<bool, ApiError> {
     const TOOL: &str = "lumen_memory_list";
-    if crate::tool_dispatch::asked_by_member(task, tx.session.id)
+    if crate::tool_dispatch::bestand_only(tx, id).await?
         || !crate::tool_contract::shared(TOOL) && crate::project_chat::shared(tx, id).await?
     {
         return Ok(false);

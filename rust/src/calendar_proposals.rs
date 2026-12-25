@@ -41,6 +41,11 @@ fn public(row: Value) -> Value {
             .unwrap_or(&row["payload"]["after"]["source_id"])
             .clone(),
     );
+    if row["state"] == "conflict"
+        && let Some(reference) = row["payload"].get("compare_ref")
+    {
+        result.insert("compare_ref".into(), reference.clone());
+    }
     result.into()
 }
 async fn lock(tx: &mut RequestTransaction) -> Result<(), ApiError> {
@@ -208,6 +213,9 @@ pub(crate) async fn prepare_external(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
+    // Its failure counts only where the token is used: a proposal already stored is answered without one.
+    let store = crate::mail_oauth::Store::Calendar;
+    let renewed = crate::mail_oauth::renew(db, principal, store, body.account_id).await;
     let mut tx = principal.begin(db).await?;
     let (account, cfg, target) = crate::calendar_remote::state(&mut tx, body.account_id).await?;
     if let Some(source) = body.source_id {
@@ -238,7 +246,12 @@ pub(crate) async fn prepare_external(
             "Maximal 100 Terminvorschläge pro Tag.",
         ));
     }
-    let token = if target.is_null() {
+    let service = crate::calendar_google::service(&account);
+    if service.is_some() {
+        crate::calendar_google::writable(&mut tx, body.account_id, &body.calendar).await?;
+    }
+    let token = if target.is_null() && service.is_none() {
+        renewed?;
         Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
     } else {
         None
@@ -247,21 +260,23 @@ pub(crate) async fn prepare_external(
     tx.commit().await?;
     let _slot = crate::calendar_remote::slot().await?;
     let _guard = db
-        .source_read_guard("calendar", actor)
+        .source_read_guard("calendar", body.account_id)
         .await?
         .ok_or(ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "Eine Kalenderanfrage läuft bereits.",
         ))?;
     let mut payload = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        if let Some(token) = token {
-            crate::calendar_provider::Client::new(
-                account["provider"].as_str().ok_or_else(invalid)?,
-                token,
-            )
-            .await?
-            .prepare(&raw)
-            .await
+        if let Some(service) = service {
+            crate::calendar_google::Client::new(db, actor, service)
+                .await?
+                .prepare(&raw)
+                .await
+        } else if let Some(token) = token {
+            crate::calendar_provider::Client::new(token)
+                .await?
+                .prepare(&raw)
+                .await
         } else {
             crate::calendar_dav::Client::new(&target, &cfg)
                 .await?
@@ -290,6 +305,15 @@ pub(crate) async fn prepare_external(
     if let Some(source) = body.source_id {
         crate::inbox_messages::reference(&mut tx, source, false).await?;
         payload["source_id"] = json!(source);
+    }
+    // Share the opaque identity used by calendar_view. The live event still needs a fresh, authorized read.
+    if !target.is_null()
+        && !body.path.is_empty()
+        && let Some(path) = payload["path"].as_str()
+    {
+        let calendar_id = Uuid::new_v5(&body.account_id, body.calendar.as_bytes());
+        let event_id = Uuid::new_v5(&calendar_id, format!("{path}|").as_bytes());
+        payload["compare_ref"] = json!({"calendar_id":calendar_id,"event_id":event_id});
     }
     payload["account_revision"] = current["revision"].clone();
     lock(&mut tx).await?;
@@ -461,6 +485,20 @@ pub(crate) async fn approve(
         .map(Json)
 }
 async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Value, ApiError> {
+    // The account's token first: the transaction below stays open while the calendar is locked.
+    let mut first = shared::begin(&db, &headers, &Method::POST).await?;
+    let account: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT account_id FROM calendar_proposals WHERE id=$1 AND user_id=lumen_uid() AND state='pending'",
+    )
+    .bind(id)
+    .fetch_optional(first.connection())
+    .await?;
+    let actor = first.session.id;
+    first.commit().await?;
+    if let Some(Some(account)) = account {
+        let person = crate::mail_folders::Principal::Actor(actor);
+        crate::mail_oauth::renew(&db, person, crate::mail_oauth::Store::Calendar, account).await?;
+    }
     let mut tx = shared::begin(&db, &headers, &Method::POST).await?;
     // The calendar is written in her name: through her desktop only with her key (`task_approvals::needs_key`).
     crate::task_approvals::needs_key(&mut tx).await?;
@@ -489,14 +527,15 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
             crate::inbox_messages::reference(&mut tx, source, false).await?;
         }
         let actor = tx.session.id;
-        let token = if target.is_null() {
+        let service = crate::calendar_google::service(&account);
+        let token = if target.is_null() && service.is_none() {
             Some(crate::calendar_oauth::access_token(&mut tx, &account).await?)
         } else {
             None
         };
         let _slot = crate::calendar_remote::slot().await?;
         let _guard = db
-            .source_read_guard("calendar", actor)
+            .source_read_guard("calendar", account_id)
             .await?
             .ok_or(ApiError(
                 StatusCode::TOO_MANY_REQUESTS,
@@ -526,14 +565,20 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
             if let Some(source) = crate::drive_edit::id(&row["payload"], "source_id")? {
                 crate::inbox_messages::reference(&mut proof, source, false).await?;
             }
+            if let Some(service) = service {
+                // The connection reads itself anew in transactions of its own: none of ours stays open over them.
+                proof.commit().await?;
+                return match crate::calendar_google::Client::new(&db, actor, service).await {
+                    Ok(mut client) => client.apply(&row["payload"]).await,
+                    // Nothing was sent.
+                    Err(_) => Ok(409),
+                };
+            }
             let code = if let Some(token) = token {
-                crate::calendar_provider::Client::new(
-                    account["provider"].as_str().ok_or_else(invalid)?,
-                    token,
-                )
-                .await?
-                .apply(&row["payload"])
-                .await?
+                crate::calendar_provider::Client::new(token)
+                    .await?
+                    .apply(&row["payload"])
+                    .await?
             } else {
                 crate::calendar_dav::Client::new(&target, &cfg)
                     .await?
@@ -550,6 +595,12 @@ async fn approve_action(db: Database, id: Uuid, headers: HeaderMap) -> Result<Va
             _ => "uncertain",
         };
         db.calendar_outcome(id, actor, status).await?;
+        // The write and its outcome stand; a cache that stays for five minutes is no reason to say otherwise.
+        if service.is_some()
+            && let Err(error) = crate::calendar_google::stale(&db, actor, account_id).await
+        {
+            crate::worker::log("sync.calendar_failed", &error.0.as_u16().to_string());
+        }
         return Ok(json!({"id":id,"state":status}));
     }
     let calendar = crate::drive_edit::id(&row, "native_calendar_id")?.ok_or_else(invalid)?;

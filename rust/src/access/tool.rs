@@ -360,8 +360,9 @@ impl Database {
 
 impl Database {
     /// The call of a held step that she allowed (`acts_tool`): the same call as the run made, under the rights of the run it
-    /// belongs to as they stand now (`confirmation_authority`: the run may be over, its routine, device and
-    /// destination must still hold). Only a step in state `executing` opens it, so it is made once.
+    /// belongs to as they stand now (`confirmation_authority`: the run may be over or `queued` while it waits for the
+    /// model provider; its routine, device and destination must still hold). Only a step in state `executing` opens it,
+    /// so it is made once.
     pub(crate) async fn step_call(&self, act: Uuid) -> Result<ToolCall, ApiError> {
         let mut tx = self.transaction().await?;
         // Only identity is resolved before RLS, never what the step says it may do.
@@ -396,7 +397,9 @@ impl Database {
                 .fetch_optional(&mut *tx)
                 .await?
                 .ok_or(INACTIVE)?;
-        let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed') FOR SHARE OF t")
+        // Only the key lock, as every call of the run: her answer to another step of it takes the row (`acts::over`)
+        // and does not wait for as long as this tool works.
+        let row = sqlx::query("SELECT t.data_owner::text AS destination,t.tool_device_id,r.routine_id,r.manual_run,r.routine_revision,t.initiator_id IS NOT NULL AND t.initiator_id<>t.actor_id AS shared_member,coalesce(t.engine_trace->'automation_origin','[]'::jsonb) AS automation_origin FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1 AND t.actor_id=lumen_uid() AND t.generation=$2 AND t.state IN ('running','waiting_approval','completed','queued') FOR KEY SHARE OF t")
             .bind(task).bind(generation).fetch_optional(&mut *tx).await?.ok_or(INACTIVE)?;
         let mut session = Session {
             id: actor,

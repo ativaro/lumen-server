@@ -354,21 +354,14 @@ pub(crate) async fn mobile_lock(tx: &mut RequestTransaction, photos: bool) -> Re
     if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "photos") && !photos {
         return Err(crate::access::Error::FileScope.into());
     }
-    // The chat window of a desktop is the session of the chat app alone; what it takes back of her own changes (`acts`)
-    // reaches Drive and Photos only if its device holds the right, as her phone does.
-    if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "chat") {
-        let area = if photos { "photos" } else { "drive" };
-        if !tx
-            .project_resource_grants()
-            .await?
-            .is_some_and(|held| held.iter().any(|v| v == area))
-        {
-            return Err(crate::access::Error::Device.into());
-        }
+    // Her phone and the chat window of her desktop reach Drive and Photos only with the device's right.
+    let area = if photos { "photos" } else { "drive" };
+    let held = tx.session.capabilities.iter().any(|v| v == area);
+    if matches!(&tx.session.device, Device::Desktop { app, .. } if app == "chat") && !held {
+        return Err(crate::access::Error::Device.into());
     }
     if let Device::Mobile(id) = tx.session.device {
-        let area = if photos { "photos" } else { "drive" };
-        if !tx.session.capabilities.iter().any(|v| v == area) {
+        if !held {
             return Err(crate::access::Error::Device.into());
         }
         sqlx::query("SELECT lumen_lock_mobile($1,$2)")

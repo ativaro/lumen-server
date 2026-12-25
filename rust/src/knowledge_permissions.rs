@@ -37,7 +37,7 @@ pub(crate) async fn listing(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(crate::access::Error::Scope.into());
     }
     let owner = target(&mut tx, &uri).await?;

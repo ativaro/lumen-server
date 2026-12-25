@@ -1,6 +1,7 @@
 //! Permission transactions end before provider I/O; an advisory guard serializes reads.
 use crate::{
     access::{Database, RequestTransaction},
+    account_sign_in,
     api::{ApiError, invalid},
 };
 use axum::{
@@ -82,32 +83,71 @@ pub(crate) async fn read(
             Ok((w.calendar, start, end))
         })
         .transpose()?;
-    let tx = principal.begin(db).await?;
-    let actor = tx.session.id;
-    tx.commit().await?;
-    let _slot = slot().await?;
-    let mut current = principal.begin(db).await?;
-    let (row, cfg, target) = state(&mut current, id).await?;
-    let provider_token = if target.is_null() {
-        Some(crate::calendar_oauth::access_token(&mut current, &row).await?)
-    } else {
-        None
+    use crate::mail_folders::Principal;
+    // As for mail: one request per person and per account at a time, everybody waits their turn behind the background
+    // sync, and the sync holds the account's place itself and reads within its own bound.
+    let sync = matches!(principal, Principal::Sync(_));
+    let seconds = match principal {
+        _ if sync => 0,
+        crate::mail_folders::Principal::Held(_) => 5,
+        _ => 30,
     };
-    current.commit().await?;
-    let _guard = db
-        .source_read_guard("calendar", actor)
-        .await?
-        .ok_or(ApiError(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Eine Kalenderanfrage läuft bereits.",
-        ))?;
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let (_slot, _guard, row, cfg, target, provider_token) = loop {
+        // Only a caller that keeps a transaction open counts against the pool's places.
+        let slot = if matches!(principal, crate::mail_folders::Principal::Held(_)) {
+            Some(slot().await?)
+        } else {
+            None
+        };
+        let mut current = principal.begin(db).await?;
+        let (mut row, mut cfg, mut target) = state(&mut current, id).await?;
+        if account_sign_in::moved(&row) {
+            return Err(account_sign_in::MOVED);
+        }
+        // An account over a connection has no token of its own.
+        let token = target.is_null() && crate::calendar_google::service(&row).is_none();
+        if token {
+            // Renewed with no transaction open.
+            let owner = crate::mail_folders::Principal::Actor(current.session.id);
+            current.commit().await?;
+            crate::mail_oauth::renew(db, owner, crate::mail_oauth::Store::Calendar, id).await?;
+            current = principal.begin(db).await?;
+            (row, cfg, target) = state(&mut current, id).await?;
+        }
+        let provider_token = if token {
+            Some(crate::calendar_oauth::access_token(&mut current, &row).await?)
+        } else {
+            None
+        };
+        current.commit().await?;
+        if sync {
+            break (slot, None, row, cfg, target, provider_token);
+        }
+        if let Some(guard) = db.source_read_guard("calendar", id).await? {
+            break (slot, Some(guard), row, cfg, target, provider_token);
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Eine Kalenderanfrage läuft bereits.",
+            ));
+        }
+        drop(slot);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let service = crate::calendar_google::service(&row);
+    let owner = crate::drive_edit::id(&row, "user_id")?.ok_or_else(invalid)?;
     let value = tokio::time::timeout(std::time::Duration::from_secs(35), async {
-        let result = if let Some(token) = provider_token {
-            let client = crate::calendar_provider::Client::new(
-                row["provider"].as_str().ok_or_else(invalid)?,
-                token,
-            )
-            .await?;
+        let result = if let Some(service) = service {
+            let mut client = crate::calendar_google::Client::new(db, owner, service).await?;
+            if let Some((calendar, start, end)) = window {
+                client.events(&calendar, start, end).await?
+            } else {
+                client.collections().await?
+            }
+        } else if let Some(token) = provider_token {
+            let client = crate::calendar_provider::Client::new(token).await?;
             if let Some((calendar, start, end)) = window {
                 client.events(&calendar, start, end).await?
             } else {
@@ -130,7 +170,19 @@ pub(crate) async fn read(
             StatusCode::GATEWAY_TIMEOUT,
             "Der Kalender antwortet nicht rechtzeitig.",
         )
-    })??;
+    })?;
+    let value = match value {
+        Ok(value) => value,
+        // A password the calendar server turned down, or a connection whose sign-in the provider ended.
+        Err(error)
+            if account_sign_in::is_ended(&error) && (!target.is_null() || service.is_some()) =>
+        {
+            let tried = row["config_cipher"].as_str().ok_or_else(invalid)?;
+            account_sign_in::ended(db, owner, crate::mail_oauth::Store::Calendar, id, tried).await;
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     let mut tx = principal.begin(db).await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
     if current["revision"] != row["revision"]
@@ -142,6 +194,7 @@ pub(crate) async fn read(
             "Kalenderkonto inzwischen geändert. Erneut laden.",
         ));
     }
+    account_sign_in::clear(&mut tx, crate::mail_oauth::Store::Calendar, id).await?;
     tx.commit().await?;
     Ok(value)
 }

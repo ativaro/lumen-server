@@ -256,7 +256,7 @@ pub(crate) async fn event_snapshot(
             };
             let (_, mut mail) = crate::mail_folders::fetch(
                 db,
-                crate::mail_folders::Principal::Actor(tx.session.id),
+                crate::mail_folders::Principal::Held(tx.session.id),
                 account,
                 crate::mail_folders::Read::Message(crate::mail_transport::MessagePage {
                     folder,
@@ -288,7 +288,8 @@ pub(crate) async fn event_snapshot(
         Some("calendar") => {
             principal.area(tx, "inbox").await?;
             let mut sample = None;
-            for row in calendar_rows(db, tx.session.id, chosen).await? {
+            let held = crate::mail_folders::Principal::Held(tx.session.id);
+            for row in calendar_rows(db, held, chosen).await? {
                 if row["uid"] == chosen["sample"]["uid"]
                     && row["start"] == chosen["sample"]["start"]
                     && sample.replace(row).is_some()
@@ -310,14 +311,17 @@ pub(crate) async fn event_snapshot(
 /// The observed window of a selected calendar, spelled as the established event proofs.
 pub(crate) async fn calendar_rows(
     db: &Database,
-    actor: Uuid,
+    principal: crate::mail_folders::Principal<'_>,
     chosen: &Value,
 ) -> Result<Vec<Value>, ApiError> {
-    let principal = crate::mail_folders::Principal::Actor(actor);
     let id = chosen["calendar_id"]
         .as_str()
         .map(|_| identity(&chosen["calendar_id"]))
         .transpose()?;
+    let id = match id {
+        None => crate::calendar_google::collection(db, principal, chosen).await?,
+        id => id,
+    };
     let zone = jiff::tz::TimeZone::get(chosen["timezone"].as_str().unwrap_or("UTC"))
         .map_err(|_| invalid())?;
     let start = jiff::Timestamp::now()

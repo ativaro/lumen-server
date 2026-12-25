@@ -14,6 +14,7 @@ def routine():
         name="日本語 · Überprüfung",
         trigger="schedule",
         cron="30 2 * * *",
+        timezone="Europe/Zurich",
     )
     response = client.post("/api/routines", json=body)
     assert response.status_code == 200

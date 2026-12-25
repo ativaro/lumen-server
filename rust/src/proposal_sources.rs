@@ -474,6 +474,63 @@ async fn relied_on(
     Ok(ids.into_iter().filter(|id| !taken.contains(id)).collect())
 }
 
+/// A place a run read in a chat, asked anew for the running task: ended, it is a source gone.
+async fn still_lent(
+    tx: &mut RequestTransaction,
+    current: &Value,
+    place: &str,
+) -> Result<(), ApiError> {
+    crate::chat_tool::still_lent(tx, id(&current["id"])?, place)
+        .await
+        .map_err(|error| {
+            if error.0.is_client_error() {
+                denied()
+            } else {
+                error
+            }
+        })
+}
+
+/// The finished subtasks a turn handed work to, as its own receipts name them (`$turn` is its id in SQL). Their
+/// answers came back to it in their words, so what they read is a source of the turn too.
+macro_rules! handed_to {
+    ($turn:literal) => {
+        concat!(
+            "SELECT s.id FROM assistant_tool_calls o JOIN tasks s ON s.id=(o.result->>'id')::uuid WHERE o.task_id=",
+            $turn,
+            " AND o.name='lumen_subtask' AND o.state='completed' AND s.state='completed'"
+        )
+    };
+}
+pub(crate) use handed_to;
+
+/// What the subtasks of `turn` read has to stand there, released, and what was let be read still so. No version is
+/// held: the run above may have changed a note since, as it was allowed to.
+async fn handed(
+    tx: &mut RequestTransaction,
+    turn: Uuid,
+    destination: &Owner,
+    current: &Value,
+) -> Result<(), ApiError> {
+    let calls: Vec<(Json<Vec<Uuid>>, Json<Value>)> = sqlx::query_as(concat!(
+        "SELECT c.sources,c.source_revisions FROM assistant_tool_calls c WHERE c.task_id IN (",
+        handed_to!("$1"),
+        ") ORDER BY c.created,c.id"
+    ))
+    .bind(turn)
+    .fetch_all(tx.connection())
+    .await?;
+    for (Json(sources), Json(revisions)) in calls {
+        let ids = relied_on(tx, turn, sources).await?;
+        given_documents(tx, &ids, destination, Some(id(&current["id"])?)).await?;
+        let keys = revisions.as_object().ok_or_else(invalid)?.keys();
+        for place in keys.filter_map(|key| key.strip_prefix(crate::chat_tool::LENT_SOURCE)) {
+            still_lent(tx, current, place).await?;
+        }
+    }
+    Ok(())
+}
+
 async fn reads(
     db: &Database,
     tx: &mut RequestTransaction,
@@ -489,7 +546,12 @@ async fn reads(
     for Json(row) in rows {
         let revisions = row["source_revisions"].as_object().ok_or_else(invalid)?;
         if revisions.contains_key("_remote_mcp") {
-            crate::mcp_tasks::receipt(db, tx, current, &row).await?;
+            // A connected service answers only to a running task (`carries_on` asks before there is one).
+            if current["not_begun"] != true
+                && let Some(refused) = crate::mcp_tasks::receipt(db, tx, current, &row).await?
+            {
+                return Err(refused);
+            }
             continue;
         }
         let name = row["name"].as_str().ok_or_else(invalid)?;
@@ -569,6 +631,23 @@ async fn reads(
                     value.as_i64().ok_or_else(changed)?,
                 )
                 .await?;
+            } else if let Some(mark) =
+                key.strip_prefix(crate::infrastructure_shares::BESTAND_SOURCE)
+            {
+                // What was read in a Bestand another shares is judged as the reading itself, for the running task:
+                // still shared with its person, and what „verwalten“ showed stays with „verwalten“. Into another
+                // conversation it comes only while somebody watches; its own conversation holds it already, also
+                // in the turn nobody watches that follows an „erlauben“.
+                let (owner, role) = mark.split_once(':').ok_or_else(invalid)?;
+                let owner: Uuid = owner.parse().map_err(|_| invalid())?;
+                let now =
+                    crate::infrastructure_shares::may_visit(tx, owner, id(&current["id"])?).await?;
+                if now.is_none_or(|now| now != "manage" && now != role)
+                    || task["conversation_id"] != current["conversation_id"]
+                        && current["watched"] != true
+                {
+                    return Err(denied());
+                }
             } else if key == "_conversation" {
                 for reference in value.as_array().ok_or_else(invalid)? {
                     // A turn of the same conversation up to this one, or one of another conversation that the run
@@ -578,7 +657,7 @@ async fn reads(
                     // it was given or read deleted or locked (`gone`). Judging it whole at every later check
                     // would follow what it had read itself, and so on through the history, until runs failed
                     // waiting for their own checks.
-                    let source:Option<Json<Value>>=sqlx::query_scalar("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))").bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
+                    let source:Option<Json<Value>>=sqlx::query_scalar(concat!("SELECT jsonb_build_object('id',t.id,'data_owner',to_jsonb(t.data_owner),'actor_id',t.actor_id,'kind',t.kind,'conversation_id',t.conversation_id,'generation',t.generation,'context_revision',t.context_revision,'elsewhere',t.conversation_id<>origin.conversation_id,'gone',t.conversation_id<>origin.conversation_id AND EXISTS(SELECT 1 FROM (SELECT v->>'id' AS id FROM jsonb_array_elements(t.context_sources) v UNION SELECT v FROM jsonb_array_elements_text(t.context_ids) v UNION SELECT v->>'id' FROM jsonb_array_elements(t.attachments) v WHERE v->>'kind'='note' UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id=t.id UNION SELECT v FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_array_elements_text(c.sources) v WHERE c.task_id IN (", handed_to!("t.id"), ")) used WHERE NOT EXISTS(SELECT 1 FROM documents d WHERE d.id=used.id::uuid AND NOT d.deleted AND (d.kind<>'note' OR d.ai_allowed)))) FROM tasks t JOIN tasks origin ON origin.id=$2 WHERE t.id=$1 AND t.kind='assistant' AND NOT t.dismissed AND (t.conversation_id<>origin.conversation_id OR t.data_owner=origin.data_owner AND (t.created,t.id)<=(origin.created,origin.id))")).bind(id(&reference["id"])?).bind(task_id).fetch_optional(tx.connection()).await?;
                     let source = source.ok_or_else(denied)?.0;
                     if source["elsewhere"] == true {
                         if scope.readers.others() || source["gone"] == true {
@@ -619,6 +698,9 @@ async fn reads(
                 }
             } else if let Some(reference) = key.strip_prefix("project-source:") {
                 project_source(db, tx, current, task_id, reference, value).await?;
+            } else if let Some(place) = key.strip_prefix(crate::chat_tool::LENT_SOURCE) {
+                // Judged for the running task, not for the one that read it: its own run was asked where it read.
+                still_lent(tx, current, place).await?;
             } else if key.starts_with('_') {
                 return Err(denied());
             }
@@ -660,6 +742,16 @@ async fn context(
         project,
         readers,
     };
+    // An unfinished attempt that the running task, or a turn it follows, tries again hands it no words: what was done
+    // reaches it as receipts only (`taskexec_resume::earlier`), and reading those calls gives it no more
+    // (`conversation_read`). So a connected service that is asked otherwise since has nothing to close there, unless
+    // the turn itself is to be shown (`services` = "asked").
+    let tried: Vec<Uuid> = sqlx::query_scalar("WITH RECURSIVE line AS (SELECT id,parent_id,rerun_of FROM tasks WHERE id=$1 UNION SELECT t.id,t.parent_id,t.rerun_of FROM line l JOIN tasks t ON t.id=l.parent_id), tried AS (SELECT t.id,t.rerun_of,t.state FROM line l JOIN tasks t ON t.id=l.rerun_of UNION SELECT t.id,t.rerun_of,t.state FROM tried x JOIN tasks t ON t.id=x.rerun_of) SELECT id FROM tried WHERE state<>'completed' AND id NOT IN (SELECT id FROM line)")
+        .bind(id(&current["id"])?)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut unasked = current.clone();
+    unasked["services"] = json!("unasked");
     let mut pending = vec![task.clone()];
     let mut receipts = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -714,7 +806,13 @@ async fn context(
             }
             if receipts.insert(id(&row["id"])?) {
                 receipts_stage.store(true, Ordering::Relaxed);
-                pending.extend(reads(db, tx, &row, device, destination, current, &scope).await?);
+                let judging = if current["services"].is_null() && tried.contains(&id(&row["id"])?) {
+                    &unasked
+                } else {
+                    current
+                };
+                pending.extend(reads(db, tx, &row, device, destination, judging, &scope).await?);
+                handed(tx, id(&row["id"])?, destination, current).await?;
                 receipts_stage.store(false, Ordering::Relaxed);
             }
         }
@@ -822,6 +920,92 @@ async fn project_source(
     )
     .await?;
     Ok(())
+}
+
+/// The turns among `turns` whose words may hold what a connected service answered that is no longer asked the way it
+/// was: the turn that called it, or quoted or was handed the words of one that did, and every later one that was given
+/// the words of these (`engine_trace.withheld` names the turns whose words a run never got). Their words stay closed
+/// like the answer; the person's and Lumen's calls do not.
+pub(crate) async fn closed(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    current: &Value,
+    turns: &[Uuid],
+) -> Result<BTreeSet<Uuid>, ApiError> {
+    // Each turn with the calls its words can come from: its own, and those of the turns beside `turns` that it quoted
+    // (`_conversation`) or handed work to, and so on from these.
+    let calls: Vec<(Uuid, Json<Value>)> = sqlx::query_as("WITH RECURSIVE held(turn,source) AS (SELECT t,t FROM unnest($1::uuid[]) t UNION SELECT h.turn,n.id FROM held h JOIN assistant_tool_calls c ON c.task_id=h.source CROSS JOIN LATERAL (SELECT (r->>'id')::uuid FROM jsonb_array_elements(c.source_revisions->'_conversation') r UNION ALL SELECT (c.result->>'id')::uuid WHERE c.name='lumen_subtask' AND c.state='completed') n(id) WHERE n.id<>ALL($1)) SELECT DISTINCT ON(h.turn,c.source_revisions#>>'{_remote_mcp,id}',c.source_revisions#>>'{_remote_mcp,revision}') h.turn,jsonb_build_object('source_revisions',c.source_revisions,'actor_id',c.actor_id,'data_owner',to_jsonb(c.data_owner)) FROM held h JOIN assistant_tool_calls c ON c.task_id=h.source WHERE jsonb_exists(c.source_revisions,'_remote_mcp') AND c.actor_id=lumen_uid()")
+        .bind(turns)
+        .fetch_all(tx.connection())
+        .await?;
+    let mut called = BTreeSet::new();
+    for (turn, Json(call)) in calls {
+        if called.contains(&turn) {
+            continue;
+        }
+        // A run that may not ask about services at all gets these words no more than one refused by the service.
+        let refused = match crate::mcp_tasks::receipt(db, tx, current, &call).await {
+            Ok(refused) => refused.is_some(),
+            Err(error) if error.0.is_client_error() => true,
+            Err(error) => return Err(error),
+        };
+        if refused {
+            called.insert(turn);
+        }
+    }
+    let mut shut = BTreeSet::new();
+    if called.is_empty() {
+        return Ok(shut);
+    }
+    let order: Vec<(Uuid, Option<Json<Vec<Uuid>>>)> = sqlx::query_as(
+        "SELECT id,engine_trace->'withheld' FROM tasks WHERE id=ANY($1) ORDER BY created,id",
+    )
+    .bind(turns)
+    .fetch_all(tx.connection())
+    .await?;
+    let mut before = Vec::new();
+    for (turn, withheld) in order {
+        let withheld = withheld.map(|w| w.0).unwrap_or_default();
+        if called.contains(&turn) || before.iter().any(|source| !withheld.contains(source)) {
+            shut.insert(turn);
+        }
+        if called.contains(&turn) {
+            before.push(turn);
+        }
+    }
+    Ok(shut)
+}
+
+/// Whether her next question can go on from `turn`: what its run would be refused for (`staged`), asked before that
+/// run exists and on the device she asks from now. Its connected services are asked by the run itself.
+pub(crate) async fn carries_on(
+    db: &Database,
+    tx: &mut RequestTransaction,
+    turn: Uuid,
+) -> Result<bool, ApiError> {
+    let Json(mut turn): Json<Value> =
+        sqlx::query_scalar("SELECT to_jsonb(t) FROM tasks t WHERE id=$1")
+            .bind(turn)
+            .fetch_one(tx.connection())
+            .await?;
+    turn["tool_device_id"] = json!(crate::task_read::device(tx));
+    turn["not_begun"] = json!(true);
+    // A refusal can leave the transaction aborted and the session as the judged device.
+    sqlx::query("SAVEPOINT carries_on")
+        .execute(tx.connection())
+        .await?;
+    let capabilities = tx.session.capabilities.clone();
+    let device = std::mem::replace(&mut tx.session.device, Device::Worker);
+    let judged = judged(db, tx, &turn, &[&turn], &AtomicBool::new(false)).await;
+    tx.session.device = device;
+    tx.session.capabilities = capabilities;
+    let (end, carries) = match judged {
+        Ok(()) => ("RELEASE SAVEPOINT carries_on", true),
+        Err(error) if error.0.is_client_error() => ("ROLLBACK TO SAVEPOINT carries_on", false),
+        Err(error) => return Err(error),
+    };
+    sqlx::query(end).execute(tx.connection()).await?;
+    Ok(carries)
 }
 
 /// Recheck original source context for selected turns, retaining the current task's authority.

@@ -168,16 +168,20 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
         .map_err(crate::file_write::io_error)?;
     let output = temporary.try_clone().map_err(crate::file_write::io_error)?;
     let limit = crate::file_upload::quota()?.min(512 * 1024 * 1024);
+    let wait = crate::waiting::of_a_tool(call.task_id());
     let (value, _) = fetch(db, call, proof, args.message_id, args.part, output, limit).await?;
     let name = value["name"].as_str().ok_or_else(invalid)?.to_owned();
     let reading = crate::document_source::capability(&json!({"name":name,"mime":value["mime"]}));
     if !reading.supported {
         return Ok(json!({"name":name,"supported":false,"reason":reading.reason}));
     }
-    let _slot = db.pdf_read_slot().await?.ok_or(ApiError(
-        axum::http::StatusCode::SERVICE_UNAVAILABLE,
-        "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-    ))?;
+    let mut place = db
+        .reading_place(args.offset > 0, wait)
+        .await?
+        .ok_or(ApiError(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            crate::document_source::BUSY,
+        ))?;
     let root = tokio::task::spawn_blocking(|| {
         use std::os::unix::fs::DirBuilderExt;
         let root = std::env::var_os("LUMEN_DATA")
@@ -195,15 +199,17 @@ async fn attachment(db: &Database, call: ToolCall, proof: &[u8]) -> Result<Value
     use std::io::Seek;
     let mut file = temporary;
     file.rewind().map_err(crate::file_write::io_error)?;
-    let mut text =
-        crate::document_read::decode(file, reading.format, args.offset, None, None, &root)
-            .await
-            .map_err(|code| {
-                ApiError(
-                    axum::http::StatusCode::UNPROCESSABLE_ENTITY,
-                    crate::document_read::detail(code),
-                )
-            })?;
+    let mut text = crate::document_read::decode(
+        file,
+        reading.format,
+        args.offset,
+        None,
+        None,
+        &root,
+        &mut place,
+    )
+    .await
+    .map_err(|code| crate::document_source::Error::reading(code).told().0)?;
     // The mailbox may have changed while the reader worked.
     Principal::Tool(proof).begin(db).await?.commit().await?;
     text["name"] = json!(name);
@@ -249,6 +255,21 @@ pub(crate) async fn execute(
             tx.commit().await?;
             linked(&mut result["messages"], "reference_id", "mail");
             return Ok(result);
+        }
+        "lumen_inbox_thread" => {
+            let args: Message = parse(&call.arguments)?;
+            let carried =
+                crate::inbox_messages::carried(&mut call.request, args.message_id).await?;
+            if let Some((account, page)) = carried {
+                call.finish().await?;
+                return crate::inbox_messages::carried_thread(
+                    db,
+                    Principal::Tool(proof),
+                    account,
+                    page,
+                )
+                .await;
+            }
         }
         _ => {}
     }

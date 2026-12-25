@@ -1,49 +1,49 @@
-# Aufträge steuern
+# Controlling tasks
 
-Aufträge zeigt laufende und frühere Ausführungen aus Gesprächen, Projekten und
-Automationen. Status, Herkunft, Ziel, letzter Fortschritt, Ergebnis und Fehler
-gehören zur Ausführung. Starten erzeugt einen Auftrag; Stoppen beendet diesen
-Durchlauf. Erneutes Ausführen erzeugt eine neue ID und erhält den alten Verlauf.
-Ein laufender Auftrag wird vor einem Neustart gestoppt.
+Tasks shows running and earlier executions from conversations, projects and
+automations. Status, origin, target, last progress, result and error
+belong to the execution. Starting creates a task; stopping ends this
+run. Running again creates a new ID and keeps the old history.
+A running task is stopped before a restart.
 
-Gesprächsneustarts behalten den bisherigen Gesprächskontext als feste Kopie.
-Quellenverknüpfungen und Dienstfreigaben werden erneut geprüft; ausdrücklich
-angehängte Kopien bleiben erhalten. Projektneustarts verwenden die aktuelle
-Projektfassung einschließlich Abhängigkeiten. Automationen können einmalig erneut
-laufen, ohne ihren Zeitplan zu aktivieren oder zu verschieben. Deaktivieren einer
-Automation beendet ihre laufenden Aufträge und verhindert weitere automatische
-Starts. Bereits ausgeführte externe Schritte werden durch Stoppen nicht zurückgenommen.
+Conversation restarts keep the previous conversation context as a fixed copy.
+Source links and service permissions are checked again; explicitly
+attached copies are kept. Project restarts use the current
+project version including dependencies. Automations can run once
+again without activating or moving their schedule. Deactivating an
+automation ends its running tasks and prevents further automatic
+starts. External steps already executed are not taken back by stopping.
 
-Leser können beobachten. Erneute Ausführung persönlicher Aufträge verwendet nur
-das eigene Konto; Projektaufgaben benötigen Projekt- und Originalrechte; eine Projektmitgliedschaft
-erteilt keine pauschale Freigabe verknüpfter privater Inhalte.
-Doppelte Startanfragen mit derselben ID erzeugen genau einen neuen Durchlauf.
+Readers can watch. Running personal tasks again uses only
+your own account; project tasks need project and original rights; a project membership
+grants no blanket release of linked private content.
+Duplicate start requests with the same ID create exactly one new run.
 
-## Prüfung am 6. Oktober 2026
+## Check on 6 October 2026
 
-175 Backendprüfungen nach Integration der Persona- und Files-Änderungen bestanden, 9 umgebungsabhängige Prüfungen übersprungen.
-Web-Build mit TypeScript erfolgreich. Browser mit separater PostgreSQL-Datenbank:
-Neuer Auftrag, Stop während echter Worker-Ausführung, erhaltenes Teilergebnis,
-Neustart mit neuer ID und Rücksprung zum alten Ergebnis, Fehler erneut versuchen,
-einmalige deaktivierte Automation, Automation deaktivieren und laufenden Durchlauf
-stoppen, Leserechte, Such-/Status-/Herkunftsfilter und Deutsch/Englisch geprüft.
-Ansichten mit 320, 768, 1024 und 1440 Pixeln ohne horizontalen Überlauf.
-Der Modellaufruf war für den Stop-Test kontrolliert ersetzt; Ausführung und
-Abbruchschutz liefen durch den echten Worker.
+175 backend checks passed after integrating the Persona and Files changes, 9 environment-dependent checks skipped.
+Web build with TypeScript successful. Browser with a separate PostgreSQL database:
+new task, stop during real worker execution, preserved partial result,
+restart with a new ID and jump back to the old result, try again after an error,
+one-time deactivated automation, deactivate an automation and stop a running
+run, read rights, search, status and origin filters and German and English checked.
+Views at 320, 768, 1024 and 1440 pixels without horizontal overflow.
+The model call was replaced in a controlled way for the stop test; execution and
+abort protection ran through the real worker.
 
-## Historischer installierter Stand vom 06.10.2026
+## Historical installed state of 06.10.2026
 
-Am 6. Oktober 2026 lokal als `task-control-d79ffb7` für API, Worker und Web
-installiert; Quellstand in `main` integriert. PostgreSQL-Dump und vorherige
-Container-Images liegen unter `.runtime/task-control-before.*`. Die damalige Migration ergänzte Felder. Die damaligen Rückwegbelege liegen unter
-`.runtime/task-control-release-d79ffb7/rollback-images.json`; sie sind kein
-Rücksetzverfahren für heutige Datenbanken. Für einen aktuellen Rückweg gelten
-[Serversicherung und Wiederherstellung](server-recovery.md).
+On 6 October 2026 installed locally as `task-control-d79ffb7` for API, worker and web;
+source state integrated into `main`. PostgreSQL dump and earlier
+container images are under `.runtime/task-control-before.*`. The migration of that time added fields. The way-back receipts of that time are under
+`.runtime/task-control-release-d79ffb7/rollback-images.json`; they are not a
+rollback procedure for today's databases. For a current way back,
+[server backup and recovery](server-recovery.md) applies.
 
-Über HTTPS mit geprüftem Serverzertifikat: Auftrag über die echte Warteschlange
-abgeschlossen, neuer Durchlauf mit neuer ID und unverändertem Vorresultat,
-Ergebnisdatei HTTP 200, Ereignisverlauf und aktiver Worker geprüft. Im installierten
-Browser zusätzlich erneut ausgeführt, gestoppt und das frühere Ergebnis geöffnet;
-keine Browser-Ausnahme. Temporäres Konto, Arbeitsraum, Aufträge, Queue-Einträge
-und Ergebnisdateien danach entfernt. Installierte Python-Dateien sowie ausgelieferte
-JavaScript-/CSS-Dateien gegen das Release abgeglichen.
+Over HTTPS with a verified server certificate: a task completed through the real queue,
+a new run with a new ID and an unchanged previous result,
+result file HTTP 200, event history and active worker checked. In the installed
+browser additionally ran again, stopped and opened the earlier result;
+no browser exception. Temporary account, tasks, queue entries
+and result files removed afterwards. Installed Python files as well as delivered
+JavaScript and CSS files compared against the release.

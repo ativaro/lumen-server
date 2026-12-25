@@ -1,8 +1,8 @@
 //! Exact duplicate and capture-series pages keep the existing group keys and Photos scope.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
-    photo_catalog::{ELIGIBLE, SERIES, mimes},
+    photo_catalog::{LISTED, SERIES, mimes},
 };
 use axum::{
     Json,
@@ -21,7 +21,7 @@ pub(crate) async fn groups(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let series = uri.path() == "/api/photos/series";
@@ -39,11 +39,11 @@ pub(crate) async fn groups(
     // Only compiled grouping expressions are interpolated; request cursors are bound.
     let sql = if series {
         format!(
-            "WITH candidates AS (SELECT {SERIES} AS id,f.size,p.metadata->>'captured_local' AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {ELIGIBLE}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',min(captured_local)) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
+            "WITH candidates AS (SELECT {SERIES} AS id,f.size,p.metadata->>'captured_local' AS captured_local FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED}) SELECT jsonb_build_object('id',id,'count',count(*),'size',sum(size),'captured_local',min(captured_local)) FROM candidates WHERE id>$2 GROUP BY id HAVING count(*)>1 ORDER BY id LIMIT 41"
         )
     } else {
         format!(
-            "SELECT jsonb_build_object('sha256',f.sha256,'count',count(*),'size',min(f.size)) FROM files f WHERE {ELIGIBLE} AND f.sha256>$2 GROUP BY f.sha256 HAVING count(*)>1 ORDER BY f.sha256 LIMIT 41"
+            "SELECT jsonb_build_object('sha256',f.sha256,'count',count(*),'size',min(f.size)) FROM files f WHERE {LISTED} AND f.sha256>$2 GROUP BY f.sha256 HAVING count(*)>1 ORDER BY f.sha256 LIMIT 41"
         )
     };
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
@@ -73,7 +73,7 @@ pub(crate) async fn similar(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let identity = uri
@@ -112,7 +112,7 @@ pub(crate) async fn similar(
         "ORDER BY p.difference,p.created DESC,p.id DESC",
     );
     let sql = format!(
-        "WITH page AS MATERIALIZED ({projection} WHERE {ELIGIBLE} AND f.id!=$3 AND f.sha256!=$4 AND p.metadata->>'comparison_version'='1' AND p.width::double precision/nullif(p.height,0) BETWEEN $5 AND $6 AND {DISTANCE}<=10 ORDER BY difference,f.created DESC,f.id DESC LIMIT 31{details}"
+        "WITH page AS MATERIALIZED ({projection} WHERE {LISTED} AND f.id!=$3 AND f.sha256!=$4 AND p.metadata->>'comparison_version'='1' AND p.width::double precision/nullif(p.height,0) BETWEEN $5 AND $6 AND {DISTANCE}<=10 ORDER BY difference,f.created DESC,f.id DESC LIMIT 31{details}"
     );
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

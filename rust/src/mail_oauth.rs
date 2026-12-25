@@ -1,7 +1,9 @@
-//! Existing Google/Microsoft token envelopes; refresh is serialized by their current row lock.
+//! Microsoft token envelopes. A token about to run out is renewed with no transaction open (`renew`).
 use crate::{
-    access::RequestTransaction,
+    access::{Database, RequestTransaction},
+    account_sign_in,
     api::{ApiError, invalid},
+    mail_folders::Principal,
     service_config,
 };
 use axum::http::StatusCode;
@@ -17,27 +19,21 @@ fn denied() -> ApiError {
     )
 }
 pub(crate) fn registration(provider: &str) -> Result<(String, String, String), ApiError> {
-    let name = match provider {
-        "google" => "GOOGLE",
-        "microsoft" => "MICROSOFT",
-        _ => return Err(invalid()),
-    };
-    let client = std::env::var(format!("LUMEN_INBOX_{name}_CLIENT_ID"))
+    if provider != "microsoft" {
+        return Err(invalid());
+    }
+    let client = std::env::var("LUMEN_INBOX_MICROSOFT_CLIENT_ID")
         .unwrap_or_default()
         .trim()
         .to_owned();
-    let secret = std::env::var(format!("LUMEN_INBOX_{name}_CLIENT_SECRET")).unwrap_or_default();
+    let secret = std::env::var("LUMEN_INBOX_MICROSOFT_CLIENT_SECRET").unwrap_or_default();
     if client.is_empty() || secret.is_empty() {
         return Err(ApiError(
             StatusCode::SERVICE_UNAVAILABLE,
             "Die Serververwaltung muss zuerst die Anbieter-Anwendung registrieren.",
         ));
     }
-    let tenant = if provider == "microsoft" {
-        std::env::var("LUMEN_INBOX_MICROSOFT_TENANT").unwrap_or_else(|_| "common".into())
-    } else {
-        "common".into()
-    };
+    let tenant = std::env::var("LUMEN_INBOX_MICROSOFT_TENANT").unwrap_or_else(|_| "common".into());
     let tenant = if matches!(tenant.as_str(), "common" | "consumers" | "organizations") {
         tenant
     } else {
@@ -104,23 +100,6 @@ pub(crate) fn refreshed(
     Ok(json!({"access_token":access,"refresh_token":refresh,"expires_at":now+life as f64}))
 }
 
-async fn refresh(
-    provider: &str,
-    cfg: &Value,
-    client: &str,
-    secret: &str,
-    tenant: &str,
-) -> Result<Value, ApiError> {
-    let scope = match provider {
-        "google" => "openid email https://mail.google.com/",
-        "microsoft" => {
-            "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
-        }
-        _ => return Err(invalid()),
-    };
-    refresh_for(provider, cfg, client, secret, tenant, scope).await
-}
-
 pub(crate) async fn refresh_for(
     provider: &str,
     cfg: &Value,
@@ -143,24 +122,34 @@ pub(crate) async fn provider_json(
     form: Option<&Value>,
     tenant: &str,
 ) -> Result<Value, ApiError> {
-    let url = match (provider, form.is_some()) {
-        ("google", true) => "https://oauth2.googleapis.com/token".to_owned(),
-        ("microsoft", true) => {
-            format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token")
-        }
-        ("google", false) => "https://www.googleapis.com/oauth2/v3/certs".to_owned(),
-        ("microsoft", false) => {
-            "https://login.microsoftonline.com/common/discovery/v2.0/keys".to_owned()
-        }
-        _ => return Err(invalid()),
+    if provider != "microsoft" {
+        return Err(invalid());
+    }
+    let url = if form.is_some() {
+        format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token")
+    } else {
+        "https://login.microsoftonline.com/common/discovery/v2.0/keys".to_owned()
     };
     let url = crate::inbox_calendar::provider_url(url);
+    // A renewal that does not get through says nothing about the sign-in: it is tried again, and only the
+    // provider's own `invalid_grant` ends it. A new sign-in keeps the word it always had.
+    let renewing = form.is_some_and(|form| form["grant_type"] == "refresh_token");
+    let failed = || {
+        if renewing {
+            ApiError(
+                StatusCode::BAD_GATEWAY,
+                "Der Anbieter bestätigt die Anmeldung gerade nicht. Bitte später noch einmal versuchen.",
+            )
+        } else {
+            denied()
+        }
+    };
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()
-        .map_err(|_| denied())?;
+        .map_err(|_| failed())?;
     let request = if let Some(form) = form {
         let mut body = form_urlencoded::Serializer::new(String::new());
         for (key, value) in form.as_object().ok_or_else(invalid)? {
@@ -172,22 +161,28 @@ pub(crate) async fn provider_json(
     } else {
         http.get(url)
     };
-    let response = request.send().await.map_err(|_| denied())?;
-    if response.status() != reqwest::StatusCode::OK {
-        return Err(denied());
-    }
+    let response = request.send().await.map_err(|_| failed())?;
+    let status = response.status();
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| denied())?;
+        let chunk = chunk.map_err(|_| failed())?;
         if bytes.len() + chunk.len() > 128 * 1024 {
-            return Err(denied());
+            return Err(failed());
         }
         bytes.extend_from_slice(&chunk);
     }
-    let value = crate::mcp_frames::json(&bytes).map_err(|_| denied())?;
+    if status != reqwest::StatusCode::OK {
+        let refused = crate::mcp_frames::json(&bytes).is_ok_and(|v| v["error"] == "invalid_grant");
+        return Err(if renewing && refused {
+            account_sign_in::ENDED
+        } else {
+            failed()
+        });
+    }
+    let value = crate::mcp_frames::json(&bytes).map_err(|_| failed())?;
     if !value.is_object() {
-        return Err(denied());
+        return Err(failed());
     }
     Ok(value)
 }
@@ -198,8 +193,6 @@ pub(crate) fn destination(
     protocol: &str,
 ) -> Result<(&'static str, i32, &'static str), ApiError> {
     match (provider, protocol) {
-        ("google", "imap") => Ok(("imap.gmail.com", 993, "ssl")),
-        ("google", "smtp") => Ok(("smtp.gmail.com", 465, "ssl")),
         ("microsoft", "imap") => Ok(("outlook.office365.com", 993, "ssl")),
         ("microsoft", "smtp") if subject.starts_with("9188040d-6c67-4c5b-b112-36a304b66dad:") => {
             Ok(("smtp-mail.outlook.com", 587, "starttls"))
@@ -209,39 +202,160 @@ pub(crate) fn destination(
     }
 }
 
+/// Where a provider token is kept.
+#[derive(Clone, Copy)]
+pub(crate) enum Store {
+    Mail,
+    Calendar,
+    Contacts,
+}
+impl Store {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Mail => "mail",
+            Self::Calendar => "calendar",
+            Self::Contacts => "contacts",
+        }
+    }
+}
+
+/// The stored envelope of this account and what it says, if the person has one.
+async fn stored(
+    tx: &mut RequestTransaction,
+    store: Store,
+    account: Uuid,
+) -> Result<Option<(String, Value)>, ApiError> {
+    // A disconnected account's provider is not asked any more.
+    let query = match store {
+        Store::Mail => {
+            "SELECT t.config_cipher FROM inbox_oauth_tokens t JOIN mail_accounts a ON a.id=t.account_id WHERE t.account_id=$1 AND t.user_id=lumen_uid() AND NOT a.revoked"
+        }
+        Store::Calendar => {
+            "SELECT t.config_cipher FROM calendar_oauth_tokens t JOIN calendar_accounts a ON a.id=t.account_id WHERE t.account_id=$1 AND t.user_id=lumen_uid() AND NOT a.revoked AND a.provider='microsoft'"
+        }
+        // Contacts keep no token of their own: their connection's sign-in is all there is.
+        Store::Contacts => return Ok(None),
+    };
+    let cipher: Option<String> = sqlx::query_scalar(query)
+        .bind(account)
+        .fetch_optional(tx.connection())
+        .await?;
+    cipher
+        .map(|cipher| {
+            let cfg = service_config::decrypt(&cipher).map_err(|_| {
+                ApiError(
+                    StatusCode::LOCKED,
+                    "Gespeicherten Anbieterzugang mit dem Serverschlüssel wiederherstellen.",
+                )
+            })?;
+            Ok((cipher, cfg))
+        })
+        .transpose()
+}
+
+/// Longer than any reader's own margin, so that what it reads right after this is never renewed a second time.
+fn fresh(cfg: &Value) -> bool {
+    cfg["expires_at"]
+        .as_f64()
+        .is_some_and(|at| at > jiff::Timestamp::now().as_second() as f64 + 150.0)
+}
+
+/// A token about to run out is renewed before the caller opens the transaction it takes it from: no database
+/// connection is held while the provider answers. Two renewals of one account may overlap; the one that stores second
+/// finds the envelope changed and takes what is there, so it never replaces what a new connection of the account stored.
+pub(crate) async fn renew(
+    db: &Database,
+    principal: Principal<'_>,
+    store: Store,
+    account: Uuid,
+) -> Result<(), ApiError> {
+    let mut tx = principal.begin(db).await?;
+    let Some((cipher, mut cfg)) = stored(&mut tx, store, account).await? else {
+        return Ok(());
+    };
+    if fresh(&cfg) {
+        return Ok(tx.commit().await?);
+    }
+    // A sign-in that ended is not asked about again.
+    account_sign_in::check(&mut tx, store, account).await?;
+    let actor = tx.session.id;
+    tx.commit().await?;
+    let provider = cfg["provider"].as_str().unwrap_or_default().to_owned();
+    let (client, secret, tenant) = registration(&provider)?;
+    if cfg["client_id"] != client {
+        // The reader says that the account has to be connected again.
+        return Ok(());
+    }
+    let updated = match store {
+        Store::Mail => {
+            let scope = crate::inbox_oauth::scope(&provider, "mail")?;
+            refresh_for(&provider, &cfg, &client, &secret, &tenant, scope).await
+        }
+        Store::Calendar => {
+            let scope = crate::calendar_oauth::scope(&provider)?;
+            refresh_for(&provider, &cfg, &client, &secret, &tenant, scope).await
+        }
+        Store::Contacts => return Ok(()),
+    };
+    if updated.as_ref().is_err_and(account_sign_in::is_ended) {
+        account_sign_in::ended(db, actor, store, account, &cipher).await;
+    }
+    let mut tx = principal.begin(db).await?;
+    if let Ok(updated) = &updated {
+        cfg.as_object_mut()
+            .ok_or_else(denied)?
+            .extend(updated.as_object().ok_or_else(denied)?.clone());
+        let query = match store {
+            Store::Mail => {
+                "UPDATE inbox_oauth_tokens SET config_cipher=$1 WHERE account_id=$2 AND config_cipher=$3"
+            }
+            Store::Calendar => {
+                "UPDATE calendar_oauth_tokens SET config_cipher=$1 WHERE account_id=$2 AND config_cipher=$3"
+            }
+            Store::Contacts => return Ok(()),
+        };
+        let changed = sqlx::query(query)
+            .bind(service_config::encrypt(&cfg)?)
+            .bind(account)
+            .bind(&cipher)
+            .execute(tx.connection())
+            .await?
+            .rows_affected();
+        if changed == 1 {
+            tx.commit().await?;
+            return Ok(());
+        }
+    }
+    // Refused, or stored by somebody else in the meantime: what is there now counts.
+    match stored(&mut tx, store, account).await? {
+        Some((_, now)) if fresh(&now) => Ok(()),
+        _ => Err(updated.err().unwrap_or_else(denied)),
+    }
+}
+
+/// The stored token of this mail account for this mail server. `renew` runs before the caller opens `tx`: a token
+/// that has run out here is refused, no provider is waited for with a transaction open.
 pub(crate) async fn access_token(
     tx: &mut RequestTransaction,
     account: Uuid,
     provider: &str,
     target: &Value,
 ) -> Result<String, ApiError> {
-    token_with(tx, account, provider, target, refresh).await
-}
-
-async fn token_with<F>(
-    tx: &mut RequestTransaction,
-    account: Uuid,
-    provider: &str,
-    target: &Value,
-    exchange: F,
-) -> Result<String, ApiError>
-where
-    F: std::ops::AsyncFnOnce(&str, &Value, &str, &str, &str) -> Result<Value, ApiError>,
-{
-    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM inbox_oauth_tokens t JOIN mail_accounts a ON a.id=t.account_id WHERE t.account_id=$1 AND t.user_id=lumen_uid() AND a.auth_provider=$2 AND NOT a.revoked FOR UPDATE OF t").bind(account).bind(provider).fetch_optional(tx.connection()).await?;
+    let row:Option<SqlJson<Value>>=sqlx::query_scalar("SELECT to_jsonb(t) FROM inbox_oauth_tokens t JOIN mail_accounts a ON a.id=t.account_id WHERE t.account_id=$1 AND t.user_id=lumen_uid() AND a.auth_provider=$2 AND NOT a.revoked FOR SHARE OF t").bind(account).bind(provider).fetch_optional(tx.connection()).await?;
     let row = row
         .ok_or(ApiError(
             StatusCode::FORBIDDEN,
             "Anbieterzugang nicht mehr freigegeben.",
         ))?
         .0;
-    let mut cfg = service_config::decrypt(row["config_cipher"].as_str().ok_or_else(denied)?)
-        .map_err(|_| {
+    let cfg = service_config::decrypt(row["config_cipher"].as_str().ok_or_else(denied)?).map_err(
+        |_| {
             ApiError(
                 StatusCode::LOCKED,
                 "Gespeicherten Anbieterzugang mit dem Serverschlüssel wiederherstellen.",
             )
-        })?;
+        },
+    )?;
     let protocol = target["protocol"].as_str().ok_or_else(invalid)?;
     let (host, port, tls) = destination(
         provider,
@@ -267,7 +381,7 @@ where
             "Ungültige Zuordnung des Anbieterzugangs.",
         ));
     }
-    let (client, secret, tenant) = registration(provider)?;
+    let (client, _, _) = registration(provider)?;
     if cfg["client_id"] != client {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -277,15 +391,7 @@ where
     if cfg["expires_at"].as_f64().ok_or_else(denied)?
         < jiff::Timestamp::now().as_millisecond() as f64 / 1000.0 + 90.0
     {
-        let updated = exchange(provider, &cfg, &client, &secret, &tenant).await?;
-        cfg.as_object_mut()
-            .ok_or_else(denied)?
-            .extend(updated.as_object().ok_or_else(denied)?.clone());
-        sqlx::query("UPDATE inbox_oauth_tokens SET config_cipher=$1 WHERE account_id=$2")
-            .bind(service_config::encrypt(&cfg)?)
-            .bind(account)
-            .execute(tx.connection())
-            .await?;
+        return Err(denied());
     }
     let token = cfg["access_token"]
         .as_str()
@@ -301,8 +407,13 @@ mod tests {
     fn token_rotation_and_consent_are_checked() {
         let old = json!({"refresh_token":"old"});
         let good = json!({"access_token":"access","token_type":"Bearer","expires_in":3600});
-        let result = refreshed(&good, &old, "openid https://mail.google.com/", 1000.0)
-            .unwrap_or_else(|_| panic!("valid token"));
+        let result = refreshed(
+            &good,
+            &old,
+            "openid https://outlook.office.com/SMTP.Send",
+            1000.0,
+        )
+        .unwrap_or_else(|_| panic!("valid token"));
         assert_eq!(result["refresh_token"], "old");
         assert_eq!(result["expires_at"], 4600.0);
         for change in [
@@ -317,7 +428,9 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(change.as_object().unwrap().clone());
-            assert!(refreshed(&value, &old, "https://mail.google.com/", 1000.0).is_err());
+            assert!(
+                refreshed(&value, &old, "https://outlook.office.com/SMTP.Send", 1000.0).is_err()
+            );
         }
     }
 
@@ -326,6 +439,8 @@ mod tests {
     async fn existing_token_contract() {
         use crate::access::{Database, Scope};
         use axum::http::{HeaderMap, Method};
+        // The renewal below asks the test's provider over HTTP.
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let path = std::env::var("LUMEN_RUST_TEST_FIXTURE").expect("isolated fixture required");
         let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let url = fixture["url"].as_str().unwrap();
@@ -416,15 +531,9 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            token_with(
-                &mut tx,
-                id,
-                provider,
-                &fixture["target"],
-                async |_, _, _, _, _| Err(denied())
-            )
-            .await
-            .is_err()
+            access_token(&mut tx, id, provider, &fixture["target"])
+                .await
+                .is_err()
         );
         let untouched: String =
             sqlx::query_scalar("SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=$1")
@@ -434,17 +543,18 @@ mod tests {
                 .unwrap();
         assert!(untouched == expired);
         drop(tx);
+        renew(&db, Principal::Inbox(&headers), Store::Mail, id)
+            .await
+            .unwrap_or_else(|_| panic!("native token rotation failed"));
         let mut tx = db
             .begin(&headers, &Method::GET, Scope::Area("inbox"))
             .await
             .unwrap();
-        let fresh=token_with(&mut tx,id,provider,&fixture["target"],async |selected,old,client,secret,_| {
-            assert!(selected==provider);assert!(client=="synthetic-client" && secret=="synthetic-client-secret");
-            assert!(old["refresh_token"]=="synthetic-refresh");
-            refreshed(&json!({"access_token":"native-refreshed","refresh_token":"native-rotated","expires_in":3600,"token_type":"Bearer"}),old,"",jiff::Timestamp::now().as_millisecond() as f64/1000.0)
-        }).await.unwrap_or_else(|_|panic!("native token rotation failed"));
+        let fresh = access_token(&mut tx, id, provider, &fixture["target"])
+            .await
+            .unwrap_or_else(|_| panic!("renewed token rejected"));
         assert!(fresh == "native-refreshed");
-        tx.commit().await.unwrap();
+        drop(tx);
         headers.insert(
             "cookie",
             fixture["other_cookie"].as_str().unwrap().parse().unwrap(),

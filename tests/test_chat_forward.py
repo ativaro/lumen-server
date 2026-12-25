@@ -344,9 +344,9 @@ def test_selection_copies_files_and_keeps_reference_rights_and_rolls_back_on_fai
     private = note(anna, 'Geheime Notiz')
     ok(post(anna, source, ref('note', private)))
     hidden = last(ben, source)['id']
-    # A later failure rolls back the earlier Drive row and the newly created conversation too.
+    # Where nothing of the selection can go along, it is refused, and no new conversation stays behind.
     before = set(listed(ben))
-    assert selection(ben, source, [attachment, hidden], person=cleo.id).status_code == 409
+    assert selection(ben, source, [hidden], person=cleo.id).status_code == 409
     assert set(listed(ben)) == before and drive_names(ben) == []
     shared = drive(anna, 'reference.txt', b'Private reference')
     share(anna, shared, ben)
@@ -362,3 +362,40 @@ def test_selection_copies_files_and_keeps_reference_rights_and_rolls_back_on_fai
     assert cleo.client.get(f"/api/files/{shared['id']}/content").status_code in (403, 404)
     assert ok(selection(ben, source, [attachment, reference], to=target, key=key)) == result
     assert drive_names(ben) == sorted([*names_before, 'selection.txt']) and len(texts(cleo, target)) == 2
+
+
+def test_a_selection_leaves_out_what_cannot_go_along_and_fails_whole_for_a_right_or_a_copy(people):
+    anna, ben, cleo = people
+    source, target = group(anna, ben), group(ben, cleo)
+    ok(attach(anna, source, drive(anna, 'first.txt', b'First')['id'], text='Datei'))
+    first = last(ben, source)['id']
+    ok(post(anna, source, ref('note', note(anna, 'Geheime Notiz'))))
+    hidden = last(ben, source)['id']
+    ok(attach(anna, source, drive(anna, 'second.txt', b'Second')['id'], text='Noch eins'))
+    broken = last(ben, source)['id']
+    ok(selection(ben, source, [first, hidden], to=target))
+    assert texts(cleo, target) == ['Datei'] and links(cleo, target) == []
+    before = drive_names(ben)
+    # A message one may not read stops everything.
+    assert selection(ben, source, [first, str(uuid.uuid4())], to=target).status_code == 404
+    # So does a copy that fails, also after an earlier one was written.
+    with connection() as db:
+        db.execute("UPDATE files SET sha256=%s WHERE name='second.txt'", ('f' * 64,))
+    assert selection(ben, source, [first, hidden, broken], to=target).status_code == 409
+    assert drive_names(ben) == before and texts(cleo, target) == ['Datei']
+
+
+def test_what_is_ones_own_is_read_in_the_other_chat_too_only_where_the_page_showed_the_sentence(people):
+    anna, ben, cleo = people
+    planning, kitchen, garden = group(anna, ben, name="Planung"), group(anna, cleo, name="Küche"), group(anna, cleo, name="Garten")
+    plan = note(anna, "Dachplan")
+    ok(post(anna, planning, ref("note", plan), text="Dazu"))
+    message = last(anna, planning)["id"]
+    ok(forward(anna, planning, message, kitchen))
+    assert links(cleo, kitchen)[0]["locked"]
+    ok(anna.client.post(f"{CHATS}/{planning}/messages/{message}/forward",
+                        json=dict(to=kitchen, key=str(uuid.uuid4()), read=True)))
+    assert links(cleo, kitchen)[0]["read"] is True
+    ok(anna.client.post(f"{CHATS}/{planning}/forward",
+                        json=dict(messages=[message], to=garden, key=str(uuid.uuid4()), read=True)))
+    assert links(cleo, garden)[0]["read"] is True

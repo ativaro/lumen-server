@@ -1,86 +1,86 @@
-# Persönlicher Gedächtnisabgleich v2
+# Personal memory sync v2
 
-Separater Gerätevertrag mit Antwort `protocol=2`, Opt-in-Fähigkeit `memory_sync`.
-Die Fähigkeit `memory` erlaubt den aktuellen kontoweiten Lesezugriff; sie erteilt
-weder eine Schreib- noch eine Übernahmefreigabe.
-Das persönliche Konto wird aus dem Geräteschlüssel abgeleitet, nie aus
-Clientparametern. Es gibt keine Arbeitsraumauswahl; lokale Projektpfade sind ausgeschlossen.
+A separate device contract with the response `protocol=2` and the opt-in capability `memory_sync`.
+The capability `memory` allows current account-wide read access; it grants
+neither a write permission nor an adoption permission.
+The personal account is derived from the device key, never from
+client parameters. There is no workspace selection; local project paths are excluded.
 
-## Gemeinsamer Gesprächskontext
+## Shared conversation context
 
-`GET /bridge/memories/context?q=…` verwendet die normale Server-Gedächtnissuche,
-Bestätigung und Kontoeinstellungen. Es liefert maximal sechs begrenzte Auszüge mit
-Original-ID/-Revision und einen inhaltsfreien Versionshash. Private Inhalte anderer
-Konten bleiben durch RLS ausgeschlossen. `POST /bridge/memories/context/validate`
-prüft diesen Hash einschließlich aktueller Freigaben und Einstellungen erneut.
-Korrektur, Vergessen, Entzug oder Kontowechsel machen alte Ergebnisse ungültig.
+`GET /bridge/memories/context?q=…` uses the normal server memory search,
+confirmation and account settings. It returns at most six limited excerpts with
+the original ID and revision and a version hash without content. Private content of other
+accounts stays excluded by RLS. `POST /bridge/memories/context/validate`
+checks this hash again, including current permissions and settings.
+Correction, forgetting, revocation or an account change make old results invalid.
 
-Ein gekoppelter Desktop liest diesen Bestand vor jedem Gesprächsschritt statt
-des periodischen Lesespiegels. Er prüft ihn vor dem Absenden erneut und beginnt
-bei geändertem Bestand eine frische Engine-Sitzung, damit zurückgezogene Inhalte
-nicht aus alten Modellnachrichten wiederkehren. Nicht erreichbarer Server führt
-zu einer sichtbaren Meldung, keinem stillen lokalen Ersatz. Bestehende lokale
-Gedächtnis-Einträge bleiben unverändert und nach bewusstem Trennen lokal nutzbar.
-Explizit lokale Werkzeuge bleiben erreichbar und als solche beschrieben.
-„Server-Gedächtnis“ und Kontextquellen öffnen den gemeinsamen Servereditor.
+A paired desktop reads this set before each conversation step instead of
+the periodic read mirror. It checks it again before sending and, if the set has
+changed, starts a fresh engine session, so that withdrawn content
+does not come back from old model messages. An unreachable server leads
+to a visible message, not to a silent local substitute. Existing local
+memories stay unchanged and, after a deliberate disconnect, usable locally.
+Explicitly local tools stay reachable and described as such.
+“Server memory” and context sources open the shared server editor.
 
-Manuelle Speicher-/Korrekturaufträge nutzen die vorhandenen Serverwerkzeuge und
-deren exakte Freigabevorschau. Automatisches Lernen ist ein separates Arbeitspaket:
-der gekoppelte Leseweg startet keinen zweiten lokalen Lerner. Der freiwillige
-Replikationsvertrag unten bleibt für vorhandene Offlinekopien und offene
-Quittungen erhalten; er ist nicht der Gesprächskontext und wird nicht neu aktiviert.
+Manual save and correction tasks use the existing server tools and
+their exact approval preview. Automatic learning is a separate work package:
+the paired read path does not start a second local learner. The voluntary
+replication contract below remains for existing offline copies and open
+receipts; it is not the conversation context and is not activated anew.
 
-- `GET /bridge/memories?after=0`: maximal 100 geänderte Einträge, `cursor`, `more`,
-  `protocol=2`, `user_id` (kein `workspace_id`). Cursor ist die Server-Ereignisnummer;
-  ein Cursor jenseits des Serverstands liefert 409 statt Änderungen zu übergehen.
-- `GET /bridge/memories/{uuid}`: aktuelle Fassung einschließlich Löschmarker.
-- `POST /bridge/memories/{uuid}`: `operation_id` (einmal pro lokaler Änderung),
-  erwartete `revision`, `title`, `body`, `deleted`, begrenzte `metadata`.
-  Wiederholte identische Operation wird quittiert, andere Nutzlast bei gleicher ID
-  mit 409 abgelehnt. Antwort: `applied`, `replayed`, quittierte `revision`, `memory`.
-  Bei Versionskonflikt `applied=false` und aktuelle Fassung; keine stille Überschreibung.
+- `GET /bridge/memories?after=0`: at most 100 changed entries, `cursor`, `more`,
+  `protocol=2`, `user_id` (no `workspace_id`). The cursor is the server event number;
+  a cursor beyond the server state returns 409 instead of skipping changes.
+- `GET /bridge/memories/{uuid}`: current version including deletion markers.
+- `POST /bridge/memories/{uuid}`: `operation_id` (once per local change),
+  expected `revision`, `title`, `body`, `deleted`, limited `metadata`.
+  A repeated identical operation is acknowledged; a different payload with the same ID
+  is rejected with 409. Response: `applied`, `replayed`, acknowledged `revision`, `memory`.
+  On a version conflict, `applied=false` and the current version; no silent overwrite.
 
-Gespeicherte v1-Identitäten sind reine Übergangsdaten: Der Client verifiziert
-Server, Konto und Gerät und behält vorhandene Scope-Schlüssel, Cursor und offene
-Operationen. Die alte interne Speicher-ID wird weder auswählbar noch in neue
-öffentliche Requests übernommen. Ein Kontowechsel übernimmt keine fremde Queue.
+Stored v1 identities are purely transitional data: the client verifies
+server, account and device and keeps existing scope keys, cursors and open
+operations. The old internal storage ID does not become selectable and is not carried into new
+public requests. An account change takes over no one else’s queue.
 
-Neue synchronisierte Einträge sind am Server **nicht** automatisch KI-freigegeben.
-Auch Inhaltsänderungen entziehen die bisherige Bestätigung bis zur erneuten Prüfung.
-`confirmed` ist ein Ausgabefeld und kein akzeptierter Schreibparameter. Veraltete
-Clients erhalten keine neue Schreibfähigkeit. Gleiche Daten bedeuten keine neue
-Berechtigung. Gelöschte IDs bleiben gelöscht; bewusste Wiederaufnahme benötigt neue ID.
+New synchronized entries are **not** automatically approved for AI on the server.
+Content changes also withdraw the previous confirmation until reviewed again.
+`confirmed` is an output field and not an accepted write parameter. Outdated
+clients get no new write capability. Identical data means no new
+permission. Deleted IDs stay deleted; deliberately taking one up again needs a new ID.
 
-Ein bewusstes Vergessen gewinnt gegen zurückkehrende Kopien. Bei einer neueren
-Serverrevision liest der Client zuerst deren aktuelle Revision und sendet danach
-den Löschauftrag erneut; den vergessenen Text speichert er dabei nicht erneut.
-Konkurrierende Textänderungen bleiben erhalten und von der KI-Nutzung ausgeschlossen. Operationen speichern nur Hash/IDs/
-Revision/Ergebnis, keine Inhaltskopien. Grenzen: 5000 IDs und 100000 Operationen pro
-Konto; keine zeitbasierte Löschung von Quittungen. Kein Cloud-Embedding nötig.
+A deliberate forget wins against copies that come back. With a newer
+server revision, the client first reads its current revision and then sends
+the delete request again; it does not store the forgotten text again in the process.
+Competing text changes are kept and excluded from AI use. Operations store only hash/IDs/
+revision/result, no copies of content. Limits: 5000 IDs and 100000 operations per
+account; no time-based deletion of receipts. No cloud embedding needed.
 
-Desktop bietet den freiwilligen Abgleich im bestehenden Gedächtnisprofil,
-getrennte lokale KI-Freigabe und einen Vergleich beider Konfliktfassungen. Der
-Connector startet den begrenzten Abgleich im Hintergrund. Zwei echte Desktop-
-Speicher gegen die authentifizierte Server-API prüfen verlorene Bestätigungen,
-Offline-Änderungen, beide Konfliktentscheidungen, Vergessen und Kontowechsel.
-Dies bleibt ein Quell-/Teststand; Lernparität und installierter Gesamtpfad sind offen.
+Desktop offers the voluntary sync in the existing memory profile,
+a separate local AI approval and a comparison of both conflict versions. The
+connector starts the limited sync in the background. Two real desktop
+stores against the authenticated server API check lost confirmations,
+offline changes, both conflict decisions, forgetting and account changes.
+This remains a source and test state; learning parity and the installed end-to-end path are open.
 
-## Wiederherstellung eines älteren Serverstands
+## Restoring an older server state
 
-Ein zurückgesetzter Ereigniscursor stoppt den Abgleich sichtbar und sperrt die
-Serverkopien vorläufig für KI-Kontext. „Vollständig vergleichen“ in den nativen
-Abgleicheinstellungen liest alle IDs erneut. Fehlende lokale Kopien werden mit
-derselben ID erneut übertragen; unterschiedliche ältere Fassungen bleiben als
-Konflikt erhalten. Lokale Löschmarker gewinnen auch gegen ältere Serverrevisionen.
-Quittungen, unbestätigte Operationen und lokale Daten bleiben erhalten.
+A reset event cursor visibly stops the sync and temporarily locks the
+server copies for AI context. “Compare everything” in the native
+sync settings reads all IDs again. Missing local copies are
+transferred again with the same ID; differing older versions are kept as
+a conflict. Local deletion markers also win against older server revisions.
+Receipts, unconfirmed operations and local data are kept.
 
-Geprüft gegen echte PostgreSQL-/API-Instanzen mit zwei Desktop-Speichern: sowohl
-gezielter Zeilen-Rollback als auch vollständiges `pg_dump` / `pg_restore --clean`
-der separaten Wegwerf-Datenbank. Neuere lokale Fassungen bleiben als Konflikt
-erhalten, nach dem Backup angelegte Einträge werden erneut übertragen, vergessene
-Einträge erneut gelöscht. Produktionsdaten und produktive Sicherungen wurden nicht
-angerührt. Client-Werkzeuge werden für diesen optionalen Test benötigt. Ein
-physisches Volume-/WAL-Disaster-Recovery ist damit nicht geprüft.
+Checked against real PostgreSQL/API instances with two desktop stores: both
+a targeted row rollback and a complete `pg_dump` / `pg_restore --clean`
+of the separate throwaway database. Newer local versions are kept as a conflict,
+entries created after the backup are transferred again, forgotten
+entries are deleted again. Production data and production backups were not
+touched. Client tools are needed for this optional test. A
+physical volume or WAL disaster recovery is not checked by this.
 
 ### Historical connection choices and categories (2026-10-08)
 

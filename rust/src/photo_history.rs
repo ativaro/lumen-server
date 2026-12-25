@@ -1,6 +1,6 @@
 //! Import manifests and edit history expose bounded pages under the same source-file visibility.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     drive::public_row,
     file_read,
@@ -24,7 +24,7 @@ pub(crate) async fn imports(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let Some(identity) = uri.path().strip_prefix("/api/photos/imports/") else {
@@ -83,7 +83,7 @@ pub(crate) async fn variants(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let id = uri
@@ -115,7 +115,7 @@ pub(crate) async fn latest_text(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let id = uri
@@ -147,7 +147,7 @@ pub(crate) async fn text_capabilities(
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let ready = crate::photo_catalog::ocr_ready();

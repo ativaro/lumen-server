@@ -1,34 +1,34 @@
-# Haushalt im Web
+# Household on the web
 
-Geräte, Verträge und eigene Ereignisse des Kontos, ohne Projekt- oder Bereichsauswahl.
-Strukturierte Felder: Titel, Anbieter, Referenz/Seriennummer, Beginn, Frist,
-Erinnerungsvorlauf, Notizen und ausgewählte unveränderliche Files-Versionen.
-Kein automatisches Einlesen privater Dateien oder Nachrichten. Ein Eintrag ist
-keine Kündigung, Zahlung oder Kalenderfreigabe.
+Devices, contracts and your own events of the account, without project or area selection.
+Structured fields: title, provider, reference or serial number, start, deadline,
+reminder lead time, notes and selected immutable Files versions.
+No automatic reading in of private files or messages. An entry is
+no cancellation, payment or calendar share.
 
-Bestehende Ressourcenrechte/RLS, Revisionsprüfung beim Bearbeiten/Archivieren,
-ID-basierte wiederholbare Anlage. Neue Einträge entstehen persönlich; vorhandene
-IDs behalten ihre historische ACL-Zuordnung. Das bestehende Limit von 500 aktiven
-Einträgen je interner Speicherbindung bleibt erhalten.
-Archivieren behält Belege und Daten. MCP liest und schreibt nur
-mit einer ausdrücklich freigegebenen separaten Haushalt-Fähigkeit; für neue
-Dateiverknüpfungen ist zusätzlich Artefaktrecht nötig. Keine direkte
-Löschung über das Modell. Sichtbare Quellenlinks folgen denselben Dateirechten.
+Existing resource rights and RLS, revision check when editing and archiving,
+ID-based repeatable creation. New entries arise personally; existing
+IDs keep their historical ACL assignment. The existing limit of 500 active
+entries per internal storage binding remains.
+Archiving keeps receipts and data. MCP reads and writes only
+with an explicitly released separate household capability; for new
+file links the artifact right is additionally needed. No direct
+deletion through the model. Visible source links follow the same file rights.
 
-Fristen erscheinen in der App mit Datum und Vorlauf. Optional richtet der Nutzer
-über die vorhandenen Routinen einen täglichen Fristencheck ein: eigene Zeitzone,
-die Ruhezeit, Pause und Zustellung über den bestehenden Meldungsweg. Keine still
-aktivierten Erinnerungen, keine automatische Mail. Ein Prüflauf ist ein
-gewöhnlicher Routinenlauf: Er sieht, was die Läufe davor geantwortet haben
-(`lumen_routine_history`), und meldet eine Frist nur, wenn sie neu ist
-(`lumen_notification_send`); der Server vergleicht keine Antworten. Ausgewählte
-Fristen gelten als Daten und benötigen keine Sprach-/Schlüsselworterkennung.
+Deadlines appear in the app with date and lead time. Optionally the user sets up,
+through the existing routines, a daily deadline check: own time zone,
+quiet time, pause and delivery through the existing notification path. No silently
+activated reminders, no automatic mail. A check run is an
+ordinary routine run: it sees what the runs before answered
+(`lumen_routine_history`) and reports a deadline only if it is new
+(`lumen_notification_send`); the server compares no answers. Selected
+deadlines count as data and need no language or keyword recognition.
 
-Abnahme: UI/API/MCP durchgehend; Leser/Fremdnutzer, Gerätewiderruf, fremde Belege,
-konkurrierende Änderung, Datum und wiederholter Prüflauf, leeres Ergebnis, Archiv,
-DE/EN sowie 390/768/1440 px. Keine persönlichen Vertragsdaten für die Abnahme.
+Acceptance: UI, API and MCP end to end; readers and foreign users, device revocation, foreign receipts,
+competing change, date and repeated check run, empty result, archive,
+DE/EN as well as 390/768/1440 px. No personal contract data for acceptance.
 
-Bei geteilten Gesprächsergebnissen werden nicht passende private Einträge und
-Belegmetadaten vor Pagination ausgeschlossen; ein privater Treffer blockiert
-nicht die gesamte zulässige Liste. Die Web-App bleibt kontoweit. Siehe
-[Account-Vertrag und technische Übergänge](account-resources.md).
+With shared conversation results, non-matching private entries and
+receipt metadata are excluded before pagination; a private hit does not block
+the whole permitted list. The web app stays account-wide. See
+[Account contract and technical transitions](account-resources.md).

@@ -269,6 +269,8 @@ def test_the_guest_link_opens_no_other_route(people):
             asked += 1
     assert asked > 200
     for path in (f"{CHATS}/{chat}", f"{CHATS}/{chat}/messages/{message}/file",
+                 f"{CHATS}/{chat}/messages/{message}/things/file/{uuid.uuid4()}/content",
+                 f"{CHATS}/{chat}/shared",
                  f"{CHATS}/{chat}/guests/{guest['id']}/view", "/api/files", "/api/me"):
         assert bearer.get(path).status_code in (401, 403, 404), path
 

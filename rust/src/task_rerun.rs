@@ -330,6 +330,13 @@ pub(crate) async fn rerun(
         },
     )
     .await?;
+    // A run of a chat stays one: it stands where the first one did, and where the others read along it still reaches
+    // only what they may (`project_chat::readers`).
+    sqlx::query("INSERT INTO chat_runs(task_id,chat_id,user_id,message_id,about) SELECT $1,chat_id,user_id,message_id,about FROM chat_runs WHERE task_id=$2 AND user_id=lumen_uid() AND lumen_chat_since(chat_id) IS NOT NULL")
+        .bind(fresh)
+        .bind(id)
+        .execute(tx.connection())
+        .await?;
     if let Some(scope) = crate::project_chat::lookup(&mut tx, id).await? {
         let refs: Vec<crate::task_sources::Source> =
             serde_json::from_value(selected["attachments"].clone()).map_err(|_| invalid())?;

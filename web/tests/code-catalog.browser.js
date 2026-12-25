@@ -118,7 +118,7 @@ async page => {
  await page.locator('.ls-trigger-actions button').first().click();
  await dialog.getByRole('heading',{name:'Nächste Starts · Vorschau',exact:true}).waitFor();
  await dialog.getByRole('status').filter({has:page.locator('ol')}).waitFor();
- check(await dialog.getByRole('textbox',{name:'Zeitzone',exact:true}).inputValue()==='Europe/Zurich','Routine clock keeps the explicit timezone');
+ check(await dialog.getByRole('textbox',{name:'Zeitzone',exact:true}).inputValue()===await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),'A new routine takes the zone of the device');
  await page.keyboard.press('Escape');
  check(errors.length===0,'No browser errors');
  return {passed:true,syntheticApi:true,normalCreationPaths:4,directCategoryCreation:true,categoryHeaders:true,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,writes:writes.length,errors};

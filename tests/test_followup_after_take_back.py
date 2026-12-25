@@ -57,10 +57,12 @@ def asks(who, parent, monkeypatch):
     return state(identity), asked
 
 
-def held_note(anna):
-    """The first turn read the inbox and holds one step: a note that waits for her yes."""
+def held_note(anna, source=None):
+    """The first turn read the inbox (and `source`, a note of hers) and holds one step: a note that waits for her yes."""
     run = running_task(anna.account, tools_enabled=True)
     tool_dispatch.invoke(run, "lumen_inbox_tasks", {})
+    if source:
+        tool_dispatch.invoke(run, "lumen_notes_read", {"id": source["id"]})
     assert tool_dispatch.invoke(run, "lumen_notes_create", dict(title=TITLE, body="Testnotiz"))["done"] is False
     step, = steps(anna, run)
     ended(run)
@@ -157,3 +159,17 @@ def test_a_note_she_changed_by_hand_stays_the_guard_of_a_source_read_today_and_t
         assert TITLE not in after["error"] and str(source["id"]) not in after["error"], after
     else:
         assert not after["error"], after
+
+
+def test_the_turn_her_yes_wakes_says_so_too(isolated_database, rust_server, monkeypatch):
+    """The conversation read a note, she puts it in the bin and then allows the step: a wake runs that turn, but the conversation is hers,
+    so it says what happened in the same words instead of asking her to try again."""
+    anna = person("Anna")
+    source = note(anna.client, "Quelle", "Testnotiz", ai_allowed=True)
+    run, step = held_note(anna, source)
+    deleted(anna.client, source)
+    assert decide(anna, step)["state"] == "done"
+    woken, = [row for row in turns(run) if row["id"] != run["id"]]
+    native_worker.execute(str(woken["id"]))
+    after = state(woken["id"])
+    assert (after["state"], after["error"]) == ("failed", GONE), after

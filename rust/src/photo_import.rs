@@ -1,6 +1,6 @@
 //! A bounded, read-only descriptor walk becomes a durable import preview after reauthorization.
 use crate::{
-    access::{Database, Device, Error, RequestTransaction, Scope},
+    access::{Database, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
     drive_edit,
     file_upload::{self, Owner},
@@ -235,7 +235,7 @@ pub(crate) async fn scan(
     let initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
+    if initial.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     initial.commit().await?;

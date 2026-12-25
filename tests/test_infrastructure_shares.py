@@ -12,8 +12,9 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, guide,  # noqa: F401
-                                 order, propose_in_task, refusal, run, sectioned, settled, shown_plan, start, target as target, value)
+from test_infrastructure import (ORIGINS, SECRET, administrator, call, device as device, enter_api, enter_ssh, follow_up, guide,  # noqa: F401
+                                 connect, order, peer as peer, propose_in_task, refusal, run, sectioned, settled, shown_plan,
+                                 target as target, value)
 from test_native_tools import offered
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
@@ -175,7 +176,7 @@ def test_nobody_reads_a_credential_and_who_manages_replaces_it(monkeypatch, devi
             return "Gelesen."
 
         monkeypatch.setattr(native_worker, "respond", respond)
-        step, task = run(start(owner, "ask", prompt="Lies den Stand.").json()["id"])
+        step, task = run(follow_up(owner, "Lies den Stand.").json()["id"])
         assert task["state"] == "completed", task["error"]
         return seen["read"]["http_status"]
 
@@ -196,6 +197,16 @@ def test_nobody_reads_a_credential_and_who_manages_replaces_it(monkeypatch, devi
     assert fresh not in owner.get("/api/services").text and fresh not in manager.get("/api/infrastructure" + at).text
     # The device takes only its own key: the replaced one is now refused, so the replacement is the one in use.
     assert keyed_status() == 401
+    # Who owns the system learns who replaced its access, once per replacement; her own and a refused one tell nothing.
+    told = lambda: [row for row in notices(user) if row["source_key"].startswith("infrastructure-key:")]
+    (notice,) = told()
+    assert (notice["kind"], notice["body"]) == ("result", "Bo Bauer hat den Zugang von „mit-kopfzeile“ ersetzt.")
+    assert notice["origin"] == {"kind": "infrastructure", "id": system["id"]} and not notice["resolved"]
+    assert manager.post(f"/api/infrastructure/systems/{system['id']}/secret{at}", json={"token_secret": fresh}).status_code == 200
+    assert len(told()) == 2
+    for mine in ("", at):
+        assert owner.post(f"/api/infrastructure/systems/{system['id']}/secret{mine}", json={"token_secret": fresh}).status_code == 200
+    assert len(told()) == 2 and [row for row in notices(managing) if row["source_key"].startswith("infrastructure-key:")] == []
     # Over a web interface the key is the only credential here; an SSH system has no key to replace this way.
     assert manager.post(f"/api/infrastructure/systems/{uuid4()}/secret{at}", json={"token_secret": fresh}).status_code == 404
     # The manager's own Bestand has no such system either: without naming the Bestand nothing is found.
@@ -357,18 +368,15 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
         check()
         return "Der Code der Tür ist Zitronenfalter."
 
-    private = finished(start(owner, "ask", prompt="Merke dir Zitronenfalter."), record)
+    private = finished(order(owner, "system-pruefen", [system["id"]]), record)
     assert taught(private) == 0
     finding, = owner.get("/api/infrastructure").json()["findings"]
-
-    def asking(client, **fields):
-        return client.post("/api/infrastructure/tasks" + at, json=dict(kind="ask", idempotency_key=str(uuid4()), **fields))
 
     def pressed(client):
         return [order(client, "bestand-einlesen", [system["id"]], at), order(client, "alle-patchen", [system["id"]], at),
                 order(client, "befund-beheben", [system["id"]], at, finding=finding["id"])]
 
-    assert [answer.status_code for answer in (*pressed(reader), asking(reader, prompt="Wie steht es?"))] == [403] * 4
+    assert [answer.status_code for answer in pressed(reader)] == [403] * 3
 
     def quiet(task, context, check, progress):
         check()
@@ -395,20 +403,19 @@ def test_who_may_change_starts_the_buttons_and_asks_and_their_run_has_nothing_pr
         check()
         return "Alles läuft."
 
-    asked = finished(asking(changer, prompt="Wie steht es?"), look)
+    asked = finished(order(changer, "system-pruefen", [system["id"]], at), look)
     assert "durchsucht und öffnet keine anderen Gespräche" in seen["search"] and "durchsucht und öffnet keine anderen Gespräche" in seen["other"]
     assert {"lumen_infrastructure_read", "lumen_notes_create", "lumen_notes_read", "lumen_notes_propose_edit"} <= seen["names"]
     assert not seen["names"] & {"lumen_inbox_search", "lumen_notes_search", "lumen_memory_list"}
     assert "lumen_memory_propose" not in seen["names"]
     assert "save lasting facts, preferences and decisions" not in seen["system"]
-    assert asked["engine_trace"]["foreign"] is True and asked["engine_trace"]["words"] == ""
-    assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], True, 0)
+    assert asked["engine_trace"]["words"] == ""
+    assert (asked["initiator_id"], asked["watched"], taught(asked)) == (changing["id"], False, 0)
     followed = changer.get(f"/api/infrastructure/runs/{asked['id']}{at}")
     assert (followed.json()["state"], followed.json()["result"]) == ("completed", "Alles läuft."), followed.text
-    # A further question continues their own conversation, never one of the owner's.
-    again = finished(asking(changer, prompt="Und warum?", parent_id=str(asked["id"])), quiet)
-    assert (again["conversation_id"], taught(again)) == (asked["conversation_id"], 0)
-    assert asking(changer, prompt="Und dort?", parent_id=str(private["id"])).status_code == 404
+    # A question typed on that run is no turn of hers: the conversation is the owner's.
+    follow = changer.post("/api/tasks", json=dict(prompt="Und warum?", parent_id=str(asked["id"]), idempotency_key=str(uuid4())))
+    assert follow.status_code == 404, follow.text
 
 
 def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but_a_person_releases_it(monkeypatch, target, rust_server):
@@ -432,7 +439,7 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
     steckbrief = owner.get("/api/documents/" + profile["id"]).json()
 
     def asking(client, name, systems=None):
-        return client.post("/api/infrastructure/tasks" + at, json=dict(kind="draft", prompt=name, systems=systems or [system["id"]], idempotency_key=str(uuid4())))
+        return order(client, "aufgabe-entwerfen", systems or [system["id"]], at, prompt=name)
 
     def drafting(name, seen, edit):
         def respond(task, context, check, progress):
@@ -464,6 +471,13 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
 
     # Without a role there is no Bestand, with „lesen“ no run of any kind.
     assert asking(stranger, "Fremd").status_code == 404 and asking(reader, "Lesen").status_code == 403
+    # Her typed name stays outside content for the owner; a ready-made task has nothing of hers in it.
+    typed, ready = asking(changer, "Sicherung"), order(changer, "entwerfen-morning", [system["id"]], at)
+    assert typed.status_code == ready.status_code == 200, (typed.text, ready.text)
+    with connection() as db:
+        said = [db.execute("SELECT engine_trace FROM tasks WHERE id=%s", (answer.json()["id"],)).fetchone()["engine_trace"] for answer in (typed, ready)]
+    assert (said[0]["foreign"], said[0]["words"]) == (True, "")
+    assert ("foreign" not in said[1], said[1]["words"]) == (True, "")
 
     # „mit Erlaubnis ändern“: the draft is made, in the owner's account and her collection, and the run reaches nothing else of hers.
     seen, task = drafted("Wartung", edit=True)
@@ -501,7 +515,442 @@ def test_who_may_change_has_a_task_drafted_in_the_owners_account_and_nothing_but
         return "Gelesen."
 
     monkeypatch.setattr(native_worker, "respond", own)
-    started = owner.post("/api/infrastructure/tasks", json=dict(kind="ask", prompt="Lies.", idempotency_key=str(uuid4())))
+    started = follow_up(owner, "Lies.")
     assert started.status_code == 200, started.text
     _, task = run(started.json()["id"])
     assert task["state"] == "completed" and mine["read"]["body"] == "Zitronenfalter", task["error"]
+
+
+def test_the_owner_learns_who_replaced_the_ssh_access_of_her_system(target):
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    _, saved = enter_ssh(owner, target)
+    assert saved.status_code == 200, saved.text
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    manager, managing = named("Bo Bauer")
+    assert owner.post(SHARES, json=dict(email=managing["email"], role="manage")).status_code == 200
+    access = f"/api/infrastructure/systems/{system['id']}/access"
+    address = dict(step="address", hostname=target.host, port=target.port, user=target.user)
+
+    def replace(client, at):
+        made = client.post(access + at, json=address).json()
+        return client.post(access + at, json=dict(step="confirm", access=made["pending"], fingerprint=made["fingerprint"]))
+
+    told = lambda who: [row["body"] for row in notices(who) if row["source_key"].startswith("infrastructure-key:")]
+    taken = replace(manager, f"?owner={user['id']}")
+    assert taken.status_code == 200, taken.text
+    assert told(user) == [f"Bo Bauer hat den Zugang von „{system['name']}“ ersetzt."]
+    # Her own new access tells nothing, and nobody else is told.
+    assert replace(owner, "").status_code == 200
+    assert len(told(user)) == 1 and told(managing) == []
+
+
+def test_a_question_about_a_shared_bestand_reads_it_with_bestand_and_only_reads(monkeypatch, target, rust_server):
+    """A question is the person's own ordinary task. `lumen_infrastructure_read` with `bestand` reads the Bestand someone
+    shares with her, as their page shows it to her role; every other tool stays in her own, and after the reading, also a
+    failed one, the run is in her own again."""
+    from test_content_origin import foreign_after
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]
+    manager, managing = named("Bo Bauer")
+    changer, changing = named("Cem Can")
+    reader, reading = named("Ali Demir")
+    stranger, _ = named("Fremd")
+    for person, role in ((managing, "manage"), (changing, "change"), (reading, "read")):
+        assert owner.post(SHARES, json=dict(email=person["email"], role=role)).status_code == 200
+    at = f"?owner={user['id']}"
+
+    def finding(client, title, at=""):
+        """A check of the app's button that records one finding of this title."""
+        def respond(task, context, check, progress):
+            value(call(task["_native"], "lumen_infrastructure_record", dict(kind="finding", area="compute", aspect="stability", severity="notice",
+                                                                              title=title, text="Synthetic.", system_id=system["id"]), 20))
+            check()
+            return "Notiert."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        answer = order(client, "system-pruefen", [system["id"]], at)
+        assert answer.status_code == 200, answer.text
+        assert run(answer.json()["id"])[1]["state"] == "completed"
+
+    finding(owner, "Vom Eigentümer")
+    finding(changer, "Von Cem", at)
+
+    def asked(client, calls, watched=True):
+        """A question typed outside any app conversation, the tool calls Lumen makes for it, and how it ended."""
+        made = client.post("/api/tasks", json=dict(prompt="Wie steht es?", idempotency_key=str(uuid4())))
+        assert made.status_code == 200, made.text
+        identity = made.json()["id"]
+        if not watched:
+            # As a routine or a subtask runs: nobody watches.
+            with connection() as db:
+                db.execute("UPDATE tasks SET watched=false WHERE id=%s", (identity,))
+        seen = {}
+
+        def respond(task, context, check, progress):
+            native = task["_native"]
+            seen["names"] = offered(native)
+            seen["results"] = [call(native, name, arguments, 30 + number) for number, (name, arguments) in enumerate(calls)]
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        task = run(identity)[1]
+        assert task["state"] == "completed", task["error"]
+        return seen, task
+
+    def state_of_owner():
+        page = owner.get("/api/infrastructure").json()
+        return [(key, page[key]) for key in ("systems", "findings", "proposals", "plans", "desired", "metrics", "thresholds", "objects", "incidents")]
+
+    # An open Störfall of the owner's, so that a refusal below is about hers and not about one that does not exist.
+    with connection() as db:
+        incident = db.execute("INSERT INTO infrastructure_incidents(id,user_id,title,systems,urgency) VALUES(%s,%s,'Platte voll',%s,'important') RETURNING id",
+                              (uuid4(), user["id"], [system["id"]])).fetchone()["id"]
+    before = state_of_owner()
+    shared = {"bestand": str(user["id"])}
+    touch = dict(system_id=system["id"], command="uname -s")
+    note = next(row for row in system["notes"] if row["kind"] == "profile")
+    # „verwalten“: everything the page shows, though she has no system of her own. Every other tool stays in her own
+    # account, also between and after the readings, and also after a reading that failed.
+    calls = [("lumen_infrastructure_read", dict(shared, system=system["id"])), ("lumen_infrastructure_read", {}),
+             ("lumen_infrastructure_read", dict(shared, metrics=str(uuid4()))), ("lumen_infrastructure_read", {}),
+             ("lumen_notes_read", {"id": note["id"]}), ("lumen_infrastructure_run", touch),
+             ("lumen_infrastructure_record", dict(kind="fact", area="compute", title="Fremd", text="x", system_id=system["id"])),
+             ("lumen_infrastructure_propose", dict(system_id=system["id"], command="uname -s", reason="x")),
+             ("lumen_notes_create", dict(title="Eigene", body="x")),
+             ("lumen_infrastructure_inventory", dict(system_id=system["id"], items=[dict(name="Fremd", kind="VM", area="compute")])),
+             ("lumen_infrastructure_measure", dict(metrics=[dict(systems=[system["id"]], name="Fremd", unit="%", command="uname -s")])),
+             ("lumen_infrastructure_plan", dict(system_id=system["id"], area="compute", title="Fremd", summary="x", duration="1 Minute", risk="low",
+                                                rollback="x", steps=[dict(kind="reads", title="x")])),
+             ("lumen_notes_propose_edit", dict(id=note["id"], revision=1, title=note["title"], body="Fremd")),
+             ("lumen_infrastructure_desired", dict(kind="server", name="Fremd", points=["x"])),
+             ("lumen_infrastructure_incident", dict(incident=str(incident), entries=[dict(kind="reads", text="x")]))]
+    seen, task = asked(manager, calls)
+    # Her own tools are hers to use in her own question, and the web.
+    assert {"lumen_infrastructure_read", "lumen_notes_search", "lumen_notes_create", "lumen_web_read"} <= seen["names"]
+    # Nothing of hers is missing from the offer: what the owner is offered without a system of hers being asked about,
+    # she is offered too.
+    owners, _ = asked(owner, [])
+    assert {name for name in owners["names"] - seen["names"] if not name.startswith("lumen_infrastructure_")} == set()
+    # Every change aimed at the owner's systems is refused, her Störfall is not even found. A Soll lands in her own
+    # Bestand (the owner's is compared below).
+    for result in seen["results"][9:13]:
+        refusal(result)
+    assert "nicht gefunden" in refusal(seen["results"][14])
+    theirs = value(seen["results"][0])
+    page = manager.get("/api/infrastructure" + at).json()
+    assert [row["name"] for row in theirs["systems"]] == [system["name"]] == [row["name"] for row in page["systems"]]
+    assert theirs["systems"][0]["notes"] == page["systems"][0]["notes"]
+    assert sorted(row["title"] for row in theirs["findings"]) == ["Vom Eigentümer", "Von Cem"]
+    assert value(seen["results"][1])["systems"] == value(seen["results"][3])["systems"] == []
+    for result in seen["results"][2], *seen["results"][4:8]:
+        refusal(result)
+    # What she read is outside content: her own note waits for „erlauben“, a step of her own account.
+    held = value(seen["results"][8])
+    assert held["done"] is False
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM documents WHERE title='Eigene'").fetchone()["n"] == 0
+        assert db.execute("SELECT user_id,state FROM acts WHERE id=%s", (held["act"],)).fetchone() == dict(user_id=managing["id"], state="proposed")
+        assert str(task["actor_id"]) == str(task["initiator_id"]) == str(managing["id"])
+        receipts = db.execute("SELECT DISTINCT actor_id FROM assistant_tool_calls WHERE task_id=%s", (task["id"],)).fetchall()
+    assert [row["actor_id"] for row in receipts] == [managing["id"]] and foreign_after(task)
+    assert state_of_owner() == before
+
+    # „mit Erlaubnis ändern“: only what her own runs recorded, and nothing to do there either.
+    seen, _ = asked(changer, calls)
+    assert [row["title"] for row in value(seen["results"][0])["findings"]] == ["Von Cem"]
+    assert value(seen["results"][1])["systems"] == value(seen["results"][3])["systems"] == []
+    for result in seen["results"][2], *seen["results"][4:8], *seen["results"][9:13], seen["results"][14]:
+        refusal(result)
+    assert value(seen["results"][8])["done"] is False and state_of_owner() == before
+
+    # „lesen“: nothing of theirs, in no tool.
+    seen, _ = asked(reader, calls)
+    for result in seen["results"][0], seen["results"][2], *seen["results"][4:8], *seen["results"][9:13], seen["results"][14]:
+        refusal(result)
+    assert state_of_owner() == before
+
+    # Nobody else and no other run: „lesen“, no share, unwatched, the owner naming herself.
+    for client, watched in ((reader, True), (stranger, True), (manager, False), (owner, True)):
+        seen, _ = asked(client, [("lumen_infrastructure_read", shared), ("lumen_infrastructure_read", {})], watched)
+        assert system["name"] not in refusal(seen["results"][0])
+    # Nor a paired computer, which has no task.
+    import paired_mcp as mcp
+    from fastapi import HTTPException
+
+    device = manager.post("/api/devices", json={"name": "Agent", "capabilities": ["tasks", "services"]}).json()
+    token = mcp.caller.set(mcp.token_user(device["token"]))
+    try:
+        assert mcp.lumen_server_read("lumen_infrastructure_read")["result"]["systems"] == []
+        with pytest.raises(HTTPException):
+            mcp.lumen_server_read("lumen_infrastructure_read", shared)
+    finally:
+        mcp.caller.reset(token)
+    # A share taken back: from the next call on.
+    assert owner.delete(f"{SHARES}/{managing['id']}").status_code == 200
+    seen, _ = asked(manager, [("lumen_infrastructure_read", shared)])
+    refusal(seen["results"][0])
+
+
+def test_the_verlauf_of_a_bestand_holds_its_calls_from_any_conversation_of_its_owner(monkeypatch, target, rust_server):
+    """A command the owner's question ran stands in her Verlauf although the conversation is no conversation of the app.
+    Nobody she shares with sees her other conversations there, and a reading of a shared Bestand is no entry of the reader's."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    page = owner.get("/api/infrastructure").json()
+    system = page["systems"][0]
+    command = next(row["command"] for row in page["intro"]["commands"] if row["kind"] == "reads" and "<" not in row["command"])
+    manager, managing = named("Bo Bauer")
+    assert owner.post(SHARES, json=dict(email=managing["email"], role="manage")).status_code == 200
+
+    def asked(client, name, arguments):
+        made = client.post("/api/tasks", json=dict(prompt="Lies nach.", idempotency_key=str(uuid4())))
+        assert made.status_code == 200, made.text
+
+        def respond(task, context, check, progress):
+            value(call(task["_native"], name, arguments, 40))
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        task = run(made.json()["id"])[1]
+        assert task["state"] == "completed", task["error"]
+
+    asked(owner, "lumen_infrastructure_run", dict(system_id=system["id"], command=command))
+    log = lambda client, at="": client.get("/api/infrastructure" + at).json()["log"]
+    assert [(row["name"], row["command"]) for row in log(owner)] == [("lumen_infrastructure_run", command)]
+    assert log(manager, f"?owner={user['id']}") == []
+    asked(manager, "lumen_infrastructure_read", {"bestand": str(user["id"])})
+    assert log(manager) == []
+    # Her own question keeps what it records and shows her plans, as a run of the app does.
+    asked(owner, "lumen_infrastructure_record", dict(kind="fact", area="compute", title="Aus dem Gespräch", text="x", system_id=system["id"]))
+    asked(owner, "lumen_infrastructure_plan", dict(system_id=system["id"], area="compute", title="Plan aus dem Gespräch", summary="x",
+                                                   duration="1 Minute", risk="low", rollback="x", steps=[dict(kind="reads", title="x")]))
+    shown = owner.get("/api/infrastructure").json()
+    assert [row["title"] for row in shown["findings"]] == ["Aus dem Gespräch"] and [row["title"] for row in shown["plans"]] == ["Plan aus dem Gespräch"]
+
+
+def test_the_stored_reading_of_a_shared_bestand_opens_only_while_it_may_be_read(monkeypatch, target, rust_server):
+    """What a question read with `bestand` is judged again, as the reading itself, every time it is opened later, also at
+    one remove. The turn after her „erlauben“ goes on as before, and what Lumen answered stays."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    manager, managing = named("Bo Bauer")
+    shared = {"bestand": str(user["id"])}
+
+    def role(name):
+        assert owner.post(SHARES, json=dict(email=managing["email"], role=name)).status_code == 200
+
+    def question(prompt, parent=None):
+        made = manager.post("/api/tasks", json=dict(prompt=prompt, idempotency_key=str(uuid4()), **({"parent_id": parent} if parent else {})))
+        assert made.status_code == 200, made.text
+        return made.json()["id"]
+
+    def ran(identity, act=lambda native: None):
+        """The queued run `identity` to its end; `act` makes its tool calls."""
+        def respond(task, context, check, progress):
+            act(task["_native"])
+            check()
+            return "Im Bestand steht ein System."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        return run(identity)[1]
+
+    def receipt(task, name):
+        with connection() as db:
+            return str(db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s AND name=%s", (task["id"], name)).fetchone()["id"])
+
+    def open_(native, task, call_id):
+        return call(native, "lumen_conversation_read", dict(view="call", conversation=str(task["conversation_id"]), id=call_id), 7)
+
+    def opens(task, call_id, watched=True):
+        """Whether another question of hers gets that receipt of `task`'s conversation; with it the question's run."""
+        identity, got = question("Was stand da?"), {}
+        if not watched:
+            with connection() as db:
+                db.execute("UPDATE tasks SET watched=false WHERE id=%s", (identity,))
+        later = ran(identity, lambda native: got.update(result=open_(native, task, call_id)))
+        assert later["state"] == "completed", later["error"]
+        return not got["result"].get("isError"), later
+
+    def read_bestand(native):
+        value(call(native, "lumen_infrastructure_read", shared, 1))
+
+    role("manage")
+    held, woke = {}, {}
+
+    def read_and_note(native):
+        read_bestand(native)
+        held.update(value(call(native, "lumen_notes_create", dict(title="Merkzettel", body="x"), 2)))
+
+    first = ran(question("Wie steht es?"), read_and_note)
+    assert first["state"] == "completed", first["error"]
+    reading = receipt(first, "lumen_infrastructure_read")
+
+    # Her „erlauben“ wakes the conversation with a turn nobody watches: it goes on and opens what it read.
+    allowed = manager.post(f"/api/acts/{held['act']}/decision", json={"allow": True})
+    assert allowed.status_code == 200 and allowed.json()["state"] == "done", allowed.text
+    with connection() as db:
+        woken = db.execute("SELECT id,watched FROM tasks WHERE parent_id=%s", (first["id"],)).fetchone()
+    assert woken["watched"] is False
+    last = ran(woken["id"], lambda native: woke.update(result=open_(native, first, reading)))
+    assert last["state"] == "completed", last["error"]
+    value(woke["result"])
+
+    # Another run of hers: only one she watches, as for the reading itself. What it opened is judged the same when
+    # its own receipt is opened.
+    assert not opens(first, reading, watched=False)[0]
+    got, second = opens(first, reading)
+    assert got
+    chained = receipt(second, "lumen_conversation_read")
+    assert opens(second, chained)[0]
+
+    # „verwalten“ showed more than „ändern“ does: what was read as manager stays closed to the lower role.
+    role("change")
+    assert not opens(first, reading)[0] and not opens(second, chained)[0]
+    lesser = ran(question("Und jetzt?"), read_bestand)
+    assert lesser["state"] == "completed", lesser["error"]
+    read_as_changer = receipt(lesser, "lumen_infrastructure_read")
+    assert opens(lesser, read_as_changer)[0]
+    role("manage")
+    assert opens(lesser, read_as_changer)[0] and opens(first, reading)[0]
+    # A follow-up that reads nothing itself.
+    plain = ran(question("Und die Uhrzeit?", parent=str(last["id"])))
+
+    for end in (lambda: role("read"), lambda: owner.delete(f"{SHARES}/{managing['id']}").raise_for_status()):
+        end()
+        assert not opens(first, reading)[0]
+        assert not opens(second, chained)[0]
+        assert not opens(lesser, read_as_changer)[0]
+
+    # What Lumen answered stays hers to see; the conversation that read the Bestand does not go on.
+    assert manager.get(f"/api/tasks/{first['id']}").json()["result"] == "Im Bestand steht ein System."
+    after = ran(question("Und heute?", parent=str(plain["id"])))
+    assert after["state"] == "failed" and after["error"].startswith("Eine Quelle, die Lumen in diesem Gespräch gelesen hat"), after["error"]
+
+    # A later turn of that conversation rests on the reading and closes with it; a run that meets it goes on.
+    def read_and_find(native):
+        talk = str(plain["conversation_id"])
+        assert call(native, "lumen_conversation_read", dict(view="turn", conversation=talk, id=str(plain["id"])), 8).get("isError")
+        found = value(call(native, "lumen_conversation_read", dict(view="search", query="Uhrzeit"), 9))["items"]
+        assert str(plain["id"]) not in [item.get("id") for item in found], found
+
+    later = ran(question("Was habe ich gefragt?"), read_and_find)
+    assert later["state"] == "completed", later["error"]
+
+
+def test_her_runs_reach_her_other_connections_and_a_co_managers_only_the_bestand(monkeypatch, target, peer, rust_server):
+    """A run of the app is offered what every run of its person is: the owner's her connections, a co-manager's none but
+    the entered systems."""
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    changer, changing = named("Bo Bauer")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    assert enter_ssh(owner, target)[1].status_code == 200
+    system = owner.get("/api/infrastructure").json()["systems"][0]["id"]
+    outside = "m_" + connect(owner, peer["origin"], "Not a system")["id"].replace("-", "")[:12]
+    assert owner.post(SHARES, json=dict(email=changing["email"], role="change")).status_code == 200
+
+    def reached(identity):
+        seen = {}
+
+        def respond(task, context, check, progress):
+            seen["connections"] = set(task["_native"]["remote_mcp"])
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        task = run(identity)[1]
+        assert task["state"] == "completed", task["error"]
+        return seen["connections"]
+
+    assert reached(order(owner, "system-pruefen", [system]).json()["id"]) == {outside}
+    assert reached(order(changer, "system-pruefen", [system], f"?owner={user['id']}").json()["id"]) == set()
+
+
+def test_a_run_the_app_begins_in_a_looked_after_bestand_gets_nothing_personal(monkeypatch, target, peer, rust_server, tmp_path):
+    """A Dauerfreigabe's run starts by itself. While nobody looks after the Bestand it has what is the owner's; as soon as
+    someone may manage it, and so reads these runs, it has nothing personal of hers, whoever wrote or gave what. It still plans and runs under its
+    Dauerfreigabe. What she presses or asks herself stays hers."""
+    from test_infrastructure_standing import STANDING, begin, content, maintenance, now_window, systems, task_for
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    admin, _ = administrator()
+    owner, user = named("Ada Owner")
+    member, who = named("Ali Demir")
+    admin.post(ORIGINS, json={"origin": target.origin}).raise_for_status()
+    settings = owner.get("/api/memory/preferences").json()
+    owner.put("/api/memory/preferences", json=dict(settings, enabled=True)).raise_for_status()
+    (eins,) = systems(owner, target, "eins")
+    work = maintenance(tmp_path)
+    task_for(owner, "Wartung", work["text"], [eins])
+    outside = "m_" + connect(owner, peer["origin"], "Not a system")["id"].replace("-", "")[:12]
+    body = dict(guide="Wartung", content=content(owner, "Wartung", [eins]), read=True, valid_days=90, most=1, **now_window())
+    mine = owner.post(STANDING, json=body)
+    assert mine.status_code == 200, mine.text
+    personal = {"lumen_memory_list", "lumen_inbox_search", "lumen_notes_search", "lumen_drive_search", "lumen_tasks_list", "lumen_subtask"}
+
+    def reached(identity, plan=False, part=False):
+        seen = {}
+
+        def respond(task, context, check, progress):
+            native = task["_native"]
+            if part:
+                from test_rust_subtask import names, part_of
+                seen["part"] = names(part_of(user, task)) & personal
+            seen["tools"] = offered(native) & personal
+            seen["connections"] = set(native["remote_mcp"])
+            if not part and not seen["tools"]:
+                seen["refused"] = [call(native, "lumen_tool_call", dict(name=name, arguments=args), number) for number, (name, args) in
+                                   enumerate((("lumen_memory_list", {}), ("lumen_project_read", {"project_id": str(uuid4())})), 2)]
+            if plan:
+                seen["plan"] = value(call(native, "lumen_infrastructure_propose",
+                                          dict(system_id=eins["id"], reason="Wartung im Fenster.", steps=work["plan"]), 1))
+            check()
+            return "Gelesen."
+
+        monkeypatch.setattr(native_worker, "respond", respond)
+        task = run(identity)[1]
+        assert task["state"] == "completed", task["error"]
+        # Nobody need have started it: the refusal says where the run works, not who began it.
+        for answer in seen.get("refused", []):
+            text = refusal(answer)
+            assert "gemeinsam betreuten Bestand" in text and "Mitglied" not in text, text
+        if plan:
+            assert seen["plan"]["status"] == "running_under_standing", seen["plan"]
+            native_worker.routine_tick()
+            assert settled(owner, seen["plan"]["id"])["state"] == "completed"
+        return seen["part"] if part else (seen["tools"], seen["connections"])
+
+    hers = (personal, {outside})
+    assert reached(begin(mine.json()["id"])) == hers
+    # Who may only read or allow sees none of these runs: nothing of hers is taken from them.
+    for role in ("read", "change"):
+        assert owner.post(SHARES, json=dict(email=who["email"], role=role)).status_code == 200
+        assert reached(begin(mine.json()["id"])) == hers, role
+    assert owner.post(SHARES, json=dict(email=who["email"], role="manage")).status_code == 200
+    started = begin(mine.json()["id"])
+    assert reached(started, plan=True) == (set(), set())
+    with connection() as db:
+        revision = db.execute("SELECT revision FROM tasks WHERE id=%s", (started,)).fetchone()["revision"]
+    again = owner.post(f"/api/tasks/{started}/rerun", json=dict(revision=revision, request_id=str(uuid4())))
+    assert again.status_code == 200, again.text
+    assert reached(again.json()["id"]) == (set(), set())
+    # A part of such a run is judged by its run; a part of her own run has what is hers.
+    assert reached(begin(mine.json()["id"]), part=True) == set()
+    assert reached(order(owner, "system-pruefen", [eins["id"]]).json()["id"], part=True)
+    assert reached(order(owner, "system-pruefen", [eins["id"]]).json()["id"]) == hers
+    assert reached(follow_up(owner, "Und jetzt?", parent_id=started).json()["id"]) == hers

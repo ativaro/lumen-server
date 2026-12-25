@@ -1,59 +1,61 @@
-# Lumen Projektjournal
+# Lumen project journal
 
-Das Journal verbindet Projektstand, Verlauf, Aufgaben, Quellen und Gespräche.
-Die Desktop-Projekt-App öffnet heute dieselbe Serveroberfläche; es gibt keinen
-zweiten nativen Projekteditor und keine automatische lokale Projektreplik.
+The journal connects project status, history, tasks, sources and conversations.
+The desktop project app today opens the same server interface; there is no second
+native project editor and no automatic local project replica.
 
-Projekte verknüpfen Originale, verschieben sie nicht und erteilen keine zusätzlichen
-Leserechte. Drive, Notes, Photos und Gespräche behalten ihre Eigentümer und
-Freigaben. Es gibt keine globale Projektwahl, siehe [Ressourcenvertrag](account-resources.md).
+Projects link originals, do not move them and grant no additional read rights.
+Drive, Notes, Photos and conversations keep their owners and shares. There is no
+global project selection, see [resource contract](account-resources.md).
 
-## Fragen im Projekt
+## Asking questions in a project
 
-Der aktuelle Journal-Composer beginnt ein gebundenes [Projektgespräch](project-conversations.md).
-Seine Quellen werden im Projekt verwaltet; der Chat verlangt nicht vor jedem
-Beitrag erneut die alte manuelle Quellenauswahl. Zulässige Werkzeuge lesen nur
-dieses Projekt und dessen freigegebene gespeicherte Quellen. PDF-, Office- und
-Textinhalte verwenden den [begrenzten Dokumentleser](large-sources.md); ein
-Bild-/Videoverweis ist keine Zusage vollständiger inhaltlicher Interpretation.
-Ressourcenrechte, KI-Einwilligung, Gerätefreigaben und aktuelle Fassungen gelten
-vor jedem Zugriff und vor der Wiederverwendung früherer Quellantworten.
+The current journal composer starts a bound [project conversation](project-conversations.md).
+Its sources are managed in the project; the chat does not demand the old manual
+source selection again before every message. Permitted tools read only this
+project and its shared stored sources. PDF, Office and text contents use the
+[limited document reader](large-sources.md); an image or video reference is no
+promise of complete interpretation of the content. Resource rights, AI consent,
+device shares and current versions apply before every access and before earlier
+source answers are reused.
 
-Antworten bleiben persönliche Gesprächsinhalte. Ein berechtigter Schreibzugriff
-kann den Verweis dem Projekt hinzufügen, ohne private Gesprächsinhalte für alle
-Mitglieder freizugeben. Aufgaben und Code-Aktionen folgen ihrem eigenen
-[aktuellen Vertrag](projects.md); ein Quellenlink startet keine Ausführung.
+Answers stay personal conversation content. An authorized write access can add
+the reference to the project without sharing private conversation content with
+all members. Tasks and code actions follow their own
+[current contract](projects.md); a source link starts no execution.
 
-## Historische Journal-/Kartenabnahmen vom 13.–15.10.2026
+## Historical journal/card acceptances of 2026-10-13 to 15
 
-Die folgenden nativen Migrations- und Bildbelege beschreiben den damaligen Stand;
-sie belegen keine heutige automatische Übernahme lokaler Projektdaten.
+The following native migration and image evidence describes the state of that
+time; it is no evidence of a present-day automatic takeover of local project
+data.
 
-## Bestände und Prüfung
+## Existing data and checks
 
-Die native Migration erhält bereits vorhandene Projekt-IDs aus `project_rooms`.
-Ungebundene gespeicherte Räume werden einmalig zu Journal-Sammlungen. Originale,
-Entwürfe, Quellen, Pins und getrennte Ablagen bleiben erhalten. Die alten Daten
-bleiben lesbar für Migration/Beleg; keine Raum-Capture/Restore-Funktion wird aktiviert.
+The native migration keeps already existing project IDs from `project_rooms`.
+Unbound stored rooms become journal collections once. Originals, drafts, sources,
+pins and separate filing locations are kept. The old data stays readable for
+migration and evidence; no room capture/restore function is activated.
 
-Prüfnachweise liegen im Release `20261013-projectjournal`: Datenbankmigration auf
-wiederhergestelltem Klon, Rücklesen verschlüsselter Sicherung, Browser-Interaktionen,
-native Referenz-/Konflikt-/Migrationsfälle und echte Quellenfrage im installierten
-Staging-Worker mit synthetischem Konto und anschließender DB-/Engine-Bereinigung.
-Die Produktionsfreigabe setzt zusätzlich den finalen Drive-Bestandsübergang voraus.
+Test evidence is in the release `20261013-projectjournal`: database migration on
+a restored clone, reading back an encrypted backup, browser interactions, native
+reference/conflict/migration cases and a real source question in the installed
+staging worker with a synthetic account and subsequent DB/engine cleanup.
+The production release additionally requires the final transition of the existing
+Drive data.
 
-## Kartenübersicht (15.10.2026)
+## Card overview (2026-10-15)
 
-Server und Desktop verwenden Entwurf 1: eine breite Übersicht mit Projektkarten,
-Suche, getrenntem Aktiv-/Archivfilter und den drei zuletzt bearbeiteten Projekten.
-Eine Karte öffnet das bestehende Projektjournal; „Alle Projekte“ führt zurück.
-Die Karten zeigen tatsächliche Titel, Beschreibungen und Änderungsdaten. Es gibt
-keine erfundenen Inhaltszähler. DM Sans, Farben, Abstände und die 3/2/1-Spalten-
-Geometrie sind gemeinsam; die vorhandene App-Navigation bleibt plattformspezifisch.
+Server and desktop use mockup 1: a wide overview with project cards, search, a
+separate active/archive filter and the three most recently edited projects.
+A card opens the existing project journal; “All projects” leads back.
+The cards show actual titles, descriptions and modification dates. There are no
+invented content counters. DM Sans, colors, spacing and the 3/2/1 column
+geometry are shared; the existing app navigation stays platform-specific.
 
-Die Änderung betrifft nur Darstellung und Navigation. Projekt-IDs, Referenzen,
-Berechtigungen, Originale und bestehende Speicher-/Konfliktprüfungen bleiben erhalten.
-Prüfungen: Browser mit synthetischen API-Antworten für Navigation, Suche, Archiv,
-Entwürfe, Konflikte und 390/768/1440 px; native isolierte DE/EN-Tests sowie
-gerenderte Qt-Ansichten mit 1400/900 px. Releasebelege: `20261015-projectcards`
-(Server) und `project-cards-20261015` (Desktop).
+The change concerns only presentation and navigation. Project IDs, references,
+permissions, originals and existing storage/conflict checks are kept.
+Checks: browser with synthetic API responses for navigation, search, archive,
+drafts, conflicts and 390/768/1440 px; native isolated DE/EN tests as well as
+rendered Qt views at 1400/900 px. Release records: `20261015-projectcards`
+(server) and `project-cards-20261015` (desktop).

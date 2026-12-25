@@ -1,50 +1,50 @@
-# Lumen Server · aktueller Funktionsumfang
+# Lumen Server · current feature set
 
-Stand der Dokumentation: 24.10.2026. Diese Übersicht beschreibt den veröffentlichten
-Quellstand und seine Grenzen. Sie ist keine Behauptung, dass jede Installation
-bereits dieselbe Version verwendet.
+Documentation as of 2026-10-24. This overview describes the published
+source state and its limits. It does not claim that every installation
+already uses the same version.
 
-Lumen Server ist die gemeinsame Grundlage für persönliche Inhalte, Gespräche und
-Aufgaben. Er funktioniert im Browser auch ohne Desktop. Lumen Mobile und Desktop
-können mit ausdrücklich vergebenen Rechten hinzukommen. Lumen Mobile ist eine eigene
-App und nicht Teil dieses Repositorys; ein öffentlicher Dienst wird hieraus nicht abgeleitet.
-Lumen Server steht unter [AGPL-3.0-only](LICENSE).
+Lumen Server is the shared foundation for personal content, conversations and
+tasks. It works in the browser, also without the desktop. Lumen Mobile and Desktop
+can be added with explicitly granted rights. Lumen Mobile is its own
+app and not part of this repository; no public service follows from it.
+Lumen Server is licensed under [AGPL-3.0-only](LICENSE).
 
-| Bereich | Heute verfügbar | Grenze / maßgebliche Anleitung |
+| Area | Available today | Limit / authoritative guide |
 | --- | --- | --- |
-| Installation | Selbst bauen mit `./lumen install --build`; ein Befehl installiert Docker aus Ubuntu und ein geprüftes Paket mit festen Container-Images und schaltet den Update-Dienst ein; geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Ubuntu Server 26.04 LTS (x86_64, AVX2, ab zwei Kernen) für den einen Befehl; kein DNS-Installer. [Installation](README.md#installation) |
-| Konten | Persönliche Konten, Einladungen, Passphrase, optional TOTP und Recovery-Codes | Kein allgemeiner Passkey-Login oder SSO. [Sicherheit](SECURITY.md) |
-| Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. |
-| Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung; im Browser weiterschreiben, während Lumen arbeitet (gelesen vor dem nächsten Schritt) | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |
-| Projekte | Materialien, Gespräche und Aufgaben mit eigenen Freigaben und Entwürfen | Kein globaler Arbeitsraum. Originalressourcen behalten ihre Rechte. [Projekte](docs/projects.md) |
-| Notes | Richtext, Sammlungen, Tags, revisionsgeschützte Änderungen und KI-Freigaben | Aktueller Desktop öffnet die Server-App; älterer Notizabgleich hat einen eigenen Vertrag. [Notes](docs/wissen.md), [älterer Abgleich](docs/note-sync.md) |
-| Gedächtnis | Bestätigte Gedächtnis-Einträge, Lernoptionen, Text- und lokale Bedeutungssuche | Suchmodell erteilt keine zusätzlichen Datenrechte. [Gedächtnis](docs/memory/README.md) |
-| Drive | Versionierte Dateien, Ordner, Vorschau, Suche, Freigaben und ausgewählte Desktop-Ordner | Synchronisation ist kein Backup. [Drive](docs/drive-sync.md) |
-| Photos | Fotobibliothek aus Drive, Alben, Metadaten, Vorschauen, Analyse und gesperrter Ordner | Formate, Analysemodelle und Browser-Codecs haben eigene Grenzen. [Bibliothek](docs/pictus-integration/bibliothek.md) |
-| Reader / Compose | PDFs lesen und Stellen speichern; Texte übersetzen, umformulieren und korrigieren | Ein separater PDF-Verarbeitungsweg ist im Quellcode umgesetzt; reale Provider-/Container- und Auslieferungsprüfungen bleiben eigene Freigabeschritte. [Apps](docs/apps.md) |
-| Inbox / Kalender | IMAP/SMTP, Anhänge, Entwürfe, CalDAV und erlaubte Terminänderungen | Senden und Änderungen benötigen die jeweilige Erlaubnis. [Inbox](docs/inbox.md), [Kalender](docs/calendar-contract.md) |
-| Code & Automation | Werkzeuge, abgeschirmte Apps, Bausteinabläufe, manuelle und freigegebene automatische Starts | Kein beliebiger Zugriff auf Host-Shell oder Zugangsdaten. [Abläufe](docs/code-automation-v3.md) |
-| Aufträge / Routinen | Dauerhafte Queue, Abbruch, Fortschritt, Zeitpläne und Ereignisse | Rechte, die Ruhezeit, Limits und nötige Erlaubnisse bleiben wirksam. [Auftragskontrolle](docs/task-control.md) |
-| Audio | Aufnahme/Upload, Transkription, Zusammenfassung, Diktat und Sprachdialog | Passende Modelle und Ressourcen erforderlich. [Audio](docs/media-contract.md) |
-| Haushalt | Verträge, Geräte, Belege, Ereignisse und Fristen | Verknüpfte Dateien behalten ihre eigenen Zugriffsrechte. [Vertrag](docs/household-contract.md) |
-| Meldungen | Gemeinsamer Lesestatus, Archivieren, Zurückstellen und Erinnerungen | Desktop-Popupregeln und mobile Zustellung sind getrennte Transportwege. [Meldungen](docs/notifications.md) |
-| Vault | Verschlüsselte persönliche/gemeinsame Tresore, Web-/Geräteentsperrung und gesonderte Secret-Freigaben | Tresorentsperrung ersetzt keine Erlaubnis für eine Aktion und keinen Serverlogin. [Vault](docs/vault-web.md) |
-| Sicherungen | Eigener Menüpunkt, verschlüsselte Gerätebackups, Katalog und begrenzte Wiederherstellungsfreigaben | Gerätesicherung und vollständige Serverwiederherstellung sind verschieden. [Sicherungen](docs/backups.md) |
-| Geräte | Desktop und Mobile, Rechteverwaltung, Trennen/verwaiste Bestände und gezielte Datenfreigaben | Verbinden kopiert nicht automatisch alle Daten. [Geräte](docs/device-disconnection.md) |
-| Diagnose / Wake-on-LAN | Freigegebene feste Diagnose- und Verwaltungsaktionen, Versand durch ein eigenes Gerät | Kein heimlicher Vollzugriff auf lokale Programme oder beliebige Befehle. [Verwaltung](docs/device-management.md) |
-| MCP / Dienste | Gerätegebundene MCP-Werkzeuge und geprüfte delegierte Dienstaktionen | Kein allgemeiner OAuth-MCP-Verzeichnisdienst. [MCP](docs/remote-mcp.md), [Dienste](docs/service-access.md) |
-| Infrastruktur | Fremde IT-Systeme über SSH, die Web-Schnittstelle eines Dienstzugangs oder vorhandene Remote-MCP-Verbindungen: Zustandsprüfung, Befunde, eingelesene Fakten, Upgrade-Pläne; Bestand der Umgebung in neun Bereichen (Compute, Storage, Netzwerk, Sicherheit, Dienste, Sicherung, Arbeitsplätze, Umgebung, Cloud), nach Aufgabe der Bausteine, getrennt in Systeme und die Dienste, die sie bereitstellen (Freigaben, Mounts), eingelesen über die Systeme; Quellen (Cluster, Virtualisierung, Cloud-Konto); eine Notes-Sammlung „Infrastruktur“ mit einer Notiz je System (Steckbrief, Änderungsprotokoll) und einer je Aufgabe (ein Abschnitt je System, Freigabe je System); Aufgaben (vom Besitzer freigegebene Befehle je System), frei beschrieben oder aus einer von 19 Vorlagen entworfen, auf einem oder mehreren Systemen wiederholt ausführen, von Hand oder nach Zeitplan (täglich, wöchentlich, monatlich um 7 Uhr); ändernde Befehle und Aufrufe freigegebener Aufgaben nur, wenn der Besitzer jede Ausführung erlaubt; Aktionen am Baustein im Bestand (Starten, Stoppen, Neu starten, auch für mehrere Bausteine nacheinander; Sicherungspunkt anlegen, Auf Sicherungspunkt zurücksetzen mit Rückweg, Löschen mit eingetipptem Namen, je einzeln; als Zeilen der freigegebenen Aufgabe „Steuern“, mit dem Klick auf „Ausführen“ erlaubt der Besitzer genau diese Zeilen, danach Nachprüfung), Bereitstellen eines neuen Bausteins auf einem System (Zeile der freigegebenen Aufgabe „Bereitstellen“, mit dem Klick auf „Anlegen“ erlaubt der Besitzer genau diese Zeilen) und der Betrieb je Baustein; Not-Aus | Bauschritt 4: Lesen ohne Rückfrage, Ändern nur an freigeschalteten Systemen und nur mit Erlaubnis im Browser; kein Probelauf, kein Wartungsfenster, kein Ändern ohne Erlaubnis (auch nicht nach Zeitplan), keine regelmäßige Zustandsprüfung; MCP-Systeme bleiben lesend. [Infrastruktur](docs/infrastructure.md) |
+| Installation | Build it yourself with `./lumen install --build`; one command installs Docker from Ubuntu and a verified package with fixed container images and switches on the update service; guided account, AI, storage and device setup | Ubuntu Server 26.04 LTS (x86_64, AVX2, two cores or more) for the one command; no DNS installer. [Installation](README.md#installation) |
+| Accounts | Personal accounts, invitations, passphrase, optionally TOTP and recovery codes | No general passkey sign-in or SSO. [Security](SECURITY.md) |
+| Interface | German/English, themes and narrow views | Panorama is the binding design standard; no blanket promise that every old view has been fully converted. |
+| Lumen / Conversations | Conversations that can be continued, files as context, native domain tools, weather with place lookup; keep writing in the browser while Lumen works (read before the next step) | A model and specific permissions are required. [Tools](docs/assistant-tools.md) |
+| Projects | Materials, conversations and tasks with their own shares and drafts | No global workspace. Original resources keep their rights. [Projects](docs/projects.md) |
+| Notes | Rich text, collections, tags, revision-protected changes and AI permissions | The current desktop opens the server app; the older note sync has its own contract. [Notes](docs/notes.md), [older sync](docs/note-sync.md) |
+| Memory | Confirmed memory entries, learning options, text search and local search by meaning | A search model grants no additional data rights. [Memory](docs/memory/README.md) |
+| Drive | Versioned files, folders, preview, search, shares and selected desktop folders | Synchronisation is not a backup. [Drive](docs/drive-sync.md) |
+| Photos | Photo library from Drive, albums, metadata, previews, analysis and locked folder | Formats, analysis models and browser codecs have their own limits. [Library](docs/pictus-integration/library.md) |
+| Reader / Compose | Read PDFs and save passages; translate, rephrase and correct texts | A separate PDF processing path is implemented in the source code; checks with real providers and containers and the delivery checks remain separate approval steps. [Apps](docs/apps.md) |
+| Inbox / Calendar | IMAP/SMTP, attachments, drafts, CalDAV and permitted changes to appointments | Sending and changes need the respective permission. [Inbox](docs/inbox.md), [Calendar](docs/calendar-contract.md) |
+| Code & Automation | Tools, sandboxed apps, block workflows, manual starts and approved automatic starts | No arbitrary access to the host shell or credentials. [Workflows](docs/code-automation-v3.md) |
+| Tasks / Routines | Durable queue, cancellation, progress, schedules and events | Rights, quiet time, limits and the necessary permissions stay in force. [Task control](docs/task-control.md) |
+| Audio | Recording/upload, transcription, summary, dictation and voice dialogue | Suitable models and resources are required. [Audio](docs/media-contract.md) |
+| Household | Contracts, devices, receipts, events and deadlines | Linked files keep their own access rights. [Contract](docs/household-contract.md) |
+| Notifications | Shared read status, archiving, snoozing and reminders | Desktop popup rules and mobile delivery are separate transport paths. [Notifications](docs/notifications.md) |
+| Vault | Encrypted personal/shared Vaults, web/device unlock and separate shares of secrets | Unlocking the Vault does not replace the permission for an action, nor a server sign-in. [Vault](docs/vault-web.md) |
+| Backups | Its own menu item, encrypted device backups, catalogue and limited restore grants | A device backup and a full server restore are different things. [Backups](docs/backups.md) |
+| Devices | Desktop and mobile, rights management, disconnecting/orphaned data sets and targeted data shares | Connecting does not copy all data automatically. [Devices](docs/device-disconnection.md) |
+| Diagnostics / Wake-on-LAN | Approved fixed diagnostic and management actions, sent by one of your own devices | No hidden full access to local programs or arbitrary commands. [Management](docs/device-management.md) |
+| MCP / Services | Device-bound MCP tools and checked delegated service actions | No general OAuth MCP directory service. [MCP](docs/remote-mcp.md), [Services](docs/service-access.md) |
+| Infrastructure | Other IT systems over SSH, the web interface of a service connection or existing remote MCP connections: state check, findings, facts read in, upgrade plans; inventory of the environment in nine areas (Compute, Storage, Network, Security, Services, Backup, Workplaces, Environment, Cloud), by what the components do, separated into systems and the services they provide (shares, mounts), read in through the systems; sources (cluster, virtualisation, cloud account); a Notes collection “Infrastructure” with one note per system (profile, change log) and one per task (one section per system, approval per system); run tasks (commands per system that the owner has approved), described freely or drafted from one of 19 templates, repeatedly on one or more systems, by hand or on a schedule (daily, weekly, monthly at 7:00); changing commands and calls of approved tasks only if the owner permits each execution; actions on a component in the inventory (Start, Stop, Restart, also for several components one after another; Create restore point, Revert to restore point with a way back, Delete with the name typed in, each one singly; as lines of the approved task “Control”, with the click on “Run” the owner permits exactly these lines, followed by a check), deploying a new component on a system (a line of the approved task “Deploy”, with the click on “Create” the owner permits exactly these lines) and operation per component; emergency stop | Build step 4: reading without asking, changes only on systems that have been enabled and only with permission in the browser; no dry run, no maintenance window, no change without permission (not on a schedule either), no regular state check; MCP systems stay read-only. [Infrastructure](docs/infrastructure.md) |
 
-## Daten- und Ausführungsmodell
+## Data and execution model
 
-Konten, Ressourcenrechte, Projekte, Gerätefähigkeiten und ausdrückliche
-KI-Freigaben sind eigenständige Grenzen.
-[Kontobezogene Ressourcen](docs/account-resources.md).
+Accounts, resource rights, projects, device capabilities and explicit
+AI permissions are independent boundaries.
+[Account-related resources](docs/account-resources.md).
 
-Ein nativer Rust-Dienst und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
-führt ein getrennter nativer Worker aus. OpenCode ist eine gepinnte,
-abgeschirmte Engine. Optionale Speicherziele dürfen Chat und Einstellungen nicht
-blockieren. [Sicherheit](SECURITY.md).
+A native Rust service and PostgreSQL manage data and rights. Durable tasks
+are carried out by a separate native worker. OpenCode is a pinned,
+sandboxed engine. Optional storage targets must not block chat and
+settings. [Security](SECURITY.md).
 
-Für Installation, Alltag, Entwicklung und historische Nachweise gibt es einen
-[gemeinsamen Dokumentationseinstieg](docs/README.md).
+For installation, everyday use, development and historical evidence there is a
+[shared documentation entry point](docs/README.md).

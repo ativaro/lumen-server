@@ -1537,6 +1537,10 @@ pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .recursive(true)
         .mode(0o700)
         .create(&root)?;
+    // What a command shut before the service stopped: the root, the lock in it and the computer's folders.
+    for used in [".controller.lock", ".computer"] {
+        super::projects::unlock(&root, &root.join(used));
+    }
     // One controller per project root.
     let lock = open(
         root.join(".controller.lock"),

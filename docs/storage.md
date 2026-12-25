@@ -1,47 +1,47 @@
-# Lumen Server: Speicherklassen
+# Lumen Server: storage classes
 
-Unter **Einstellungen → Verwaltung → Speicherziele** verwaltet die Serveradministration Speicherziele und fünf Klassen:
+Under **Settings → Administration → Storage locations**, the server administration manages storage targets and five classes:
 
-- **Nutzerdateien** (`data`): neue Files-Uploads, neue Dateiversionen und bewusst gespeicherte Kopien.
-- **Photos** (`photos`): neue Fotooriginale und Vorschauen; eigener ausdrücklich
-  zugewiesener Speicher, unabhängig vom logischen Drive-Bibliotheksordner.
-- **Anwendungsdaten** (`app_data`): neue Gesprächskontextdateien, Notizanhänge und erzeugte Berichte/Audiodateien. Gedächtnis und Notiztexte bleiben in PostgreSQL.
-- **Tresore** (`vault`): verschlüsselte KDBX-Fassungen; erst nach Einrichtung eines separaten geprüften Ziels aktiv.
-- **Backups**: Restic-Repositories neu verbundener Geräte. Bereits verbundene Geräte behalten ihr Ziel, auch bei Wiederherstellung auf einem anderen Gerät.
+- **User files** (`data`): new Drive uploads, new file versions and deliberately saved copies.
+- **Photos** (`photos`): new photo originals and previews; its own explicitly
+  assigned storage, independent of the logical Drive library folder.
+- **App data** (`app_data`): new conversation context files, note attachments and generated reports/audio files. Memory and note texts stay in PostgreSQL.
+- **Vaults** (`vault`): encrypted KDBX versions; active only after a separate checked target has been set up.
+- **Backups**: restic repositories of newly connected devices. Already connected devices keep their target, also when restored onto another device.
 
-Die PostgreSQL-Datenbank, Notiztexte und temporäre Verarbeitung bleiben lokal. Das ist kein Verschieben des gesamten Server-Datenverzeichnisses. Nutzer-/App-Dateien dürfen lokal bleiben. Neue Photos-Ziele, Tresore und Sicherungen benötigen ausdrücklich zusätzlichen Speicher; der bisherige lokale Restic-Dienst bleibt für Wiederherstellungen lesbar. Vorhandene Dateien werden mit `local-data`, vorhandene Geräte mit `local-backup` verknüpft. Ein neuer Standard verschiebt keine Daten. Auch ältere Versionen bleiben an ihrem ursprünglichen Ziel lesbar.
+The PostgreSQL database, note texts and temporary processing stay local. This is not a moving of the whole server data directory. User/app files may stay local. New Photos targets, vaults and backups explicitly need additional storage; the previous local restic service stays readable for restores. Existing files are linked with `local-data`, existing devices with `local-backup`. A new default moves no data. Older versions also stay readable at their original target.
 
-## Große Gerätesicherungen
+## Large device backups
 
-Der native Client lädt Restic-Datenblöcke nacheinander hoch; Prüfungen und
-Wiederherstellungen lesen weiterhin parallel. Der Server hält zusätzlich einen
-separaten Uploadplatz für maximal 4 KiB große Restic-Sperrdateien frei, damit
-lange Sicherungen ihre Sperre erneuern können. Beide Plätze sind begrenzt;
-Authentifizierung, Speicherbudgets und Schutz vor Überschreiben gelten weiter.
-Dieses Verhalten ist unabhängig vom gewählten S3-, Dateisystem- oder REST-Ziel.
+The native client uploads restic data blocks one after another; checks and
+restores continue to read in parallel. The server additionally keeps a
+separate upload place free for restic lock files of at most 4 KiB, so that
+long backups can renew their lock. Both places are limited;
+authentication, storage budgets and overwrite protection continue to apply.
+This behavior is independent of the chosen S3, file system or REST target.
 
-## Festplatte, SMB oder NFS
+## Disk, SMB or NFS
 
-Der Server startet unabhängig von externen Datenträgern. Datenbank, Anmeldung,
-Einstellungen, Gesprächstexte und Engine-Arbeitsverzeichnis bleiben auf lokalem
-Systemspeicher. Nur Zugriffe auf das fehlende Ziel werden abgewiesen.
+The server starts independently of external volumes. Database, sign-in,
+settings, conversation texts and engine working directory stay on local
+system storage. Only accesses to the missing target are refused.
 
-1. Auf dem **lokalen Systemlaufwerk** einen dauerhaften, ausschließlich für Lumen
-   verwendeten Stamm anlegen, zum Beispiel `/srv/lumen/storage` (root, Modus 0755).
-   Diesen Stamm niemals selbst durch ein externes Laufwerk ersetzen.
-2. Datenträger oder NAS als **Unter-Mounts** darunter einbinden, beispielsweise
-   `/srv/lumen/storage/nas`. Auf dem Host optional konfigurieren: `nofail`, bei
-   Netzwerkfreigaben zusätzlich `_netdev` und passende Timeouts. Keine
-   `RequiresMountsFor`-/`WantsMountsFor`-Abhängigkeit von Docker auf diese Ziele.
-   Keine Automounts verwenden, die schon beim Statuslesen einen Mount erzwingen.
-3. Nur den stabilen lokalen Stamm in api und worker binden. `rslave` reicht
-   spätere Mounts und Unmounts vom Host in laufende Container weiter. Voraussetzung:
-   Linux-Docker-Host mit shared Mount-Propagation des Stamm-Dateisystems
-   (`findmnt -T /srv/lumen/storage -o TARGET,PROPAGATION`). Docker Desktop unterstützt
-   diese Propagation nicht; dort einen entsprechend eingerichteten Linux-Host nutzen.
-   Beispiel für `compose.override.yaml` im Datenordner der Installation (bestehende
-   Image-/Volume-Einträge erhalten). `./lumen` und der Update-Dienst laden sie;
-   [Grenzen dabei](server-updates.md#eigene-composeoverrideyaml):
+1. On the **local system drive**, create a permanent root used exclusively for Lumen,
+   for example `/srv/lumen/storage` (root, mode 0755).
+   Never replace this root itself with an external drive.
+2. Mount volumes or NAS as **sub-mounts** underneath it, for example
+   `/srv/lumen/storage/nas`. Optionally configure on the host: `nofail`, for
+   network shares additionally `_netdev` and suitable timeouts. No
+   `RequiresMountsFor`/`WantsMountsFor` dependency of Docker on these targets.
+   Do not use automounts that already force a mount when reading status.
+3. Bind only the stable local root into api and worker. `rslave` passes
+   later mounts and unmounts from the host on into running containers. Prerequisite:
+   a Linux Docker host with shared mount propagation of the root file system
+   (`findmnt -T /srv/lumen/storage -o TARGET,PROPAGATION`). Docker Desktop does not support
+   this propagation; use an appropriately set up Linux host there.
+   Example for `compose.override.yaml` in the installation's data folder (keep existing
+   image/volume entries). `./lumen` and the update service load it;
+   [limits of this](server-updates.md#your-own-composeoverrideyaml):
 
 ```yaml
 services:
@@ -63,236 +63,242 @@ services:
           propagation: rslave
 ```
 
-4. **Auf dem tatsächlich eingebundenen Datenträger** einen dedizierten leeren
-   Lumen-Ordner einrichten, z. B. `nas/lumen`. UID/GID 10001 benötigt Zugriff.
-   Dort eine reguläre Datei `.lumen-storage` mit einer eindeutigen Kennung anlegen,
-   etwa `example-nas-lumen-01`. Niemals im leeren lokalen Mountpunkt anlegen!
-5. Das Ziel in `.env` freigeben (Dateiinhalt, kein Shell-Befehl):
+4. **On the volume actually mounted**, set up a dedicated empty
+   Lumen folder, e.g. `nas/lumen`. UID/GID 10001 needs access.
+   There, create a regular file `.lumen-storage` with a unique identifier,
+   such as `example-nas-lumen-01`. Never create it in the empty local mount point!
+5. Approve the target in `.env` (file content, not a shell command):
 
 ```dotenv
 LUMEN_STORAGE_ROOTS='{"nas":{"title":"Example NAS","path":"/storage/nas/lumen","marker":"example-nas-lumen-01"}}'
 ```
 
-Eigene Zeilen in `.env` sind erlaubt. Die Zeilen, die Lumen erzeugt hat, weder
-ändern noch ein zweites Mal setzen; `LUMEN_*_IMAGE` gehört nicht in `.env`.
+Your own lines in `.env` are allowed. Neither change the lines that Lumen generated
+nor set them a second time; `LUMEN_*_IMAGE` does not belong in `.env`.
 
-Nach einmaligem Neuerstellen von api/worker steht das Verzeichnis zur Auswahl.
-„Prüfen und hinzufügen“ überprüft Schreiben, Lesen, Überschreibschutz und Löschen
-einer kleinen Testdatei. Es verwendet einen eigenen Unterordner pro Ziel. Die
-Freigabe muss atomare Hardlinks und fsync unterstützen; andernfalls wird sie nicht
-aktiviert. Symlinks als Speicherordner, Kennungsdatei oder Objekt sind gesperrt.
+After recreating api/worker once, the directory is available for selection.
+“Check and add” checks writing, reading, overwrite protection and deleting
+of a small test file. It uses its own subfolder per target. The
+share must support atomic hard links and fsync; otherwise it is not
+activated. Symlinks as storage folder, identifier file or object are blocked.
 
-**Vorhandene direkte Mounts umstellen:** Bindings wie
-`/mnt/nas/lumen:/storage/nas` verhindern den Containerstart, wenn das Quellverzeichnis
-fehlt. Durch den stabilen Stamm ersetzen, statt Docker auf das externe Laufwerk
-warten zu lassen. Bestehende Daten nicht verschieben: Ein optionaler Host-Bind-Mount
-kann den bisherigen Lumen-Ordner unter dem neuen Stamm bereitstellen. Den bisherigen
-Containerpfad, die Ziel-ID und den Marker beibehalten; dann ändern sich keine
-Dateireferenzen. Bei anderen Containerpfaden nur die betreffende Freigabe in
-`LUMEN_STORAGE_ROOTS` anpassen. Neue Konfiguration mit `docker compose config --quiet`
-prüfen und nur api/worker neu erstellen; Images und Datenvolumes beibehalten.
+**Converting existing direct mounts:** bindings such as
+`/mnt/nas/lumen:/storage/nas` prevent the container from starting if the source directory
+is missing. Replace them with the stable root, instead of having Docker wait for the external drive.
+Do not move existing data: an optional host bind mount
+can provide the previous Lumen folder under the new root. Keep the previous
+container path, the target ID and the marker; then no
+file references change. With different container paths, adjust only the affected approval in
+`LUMEN_STORAGE_ROOTS`. Check the new configuration with `docker compose config --quiet`
+and recreate only api/worker; keep images and data volumes.
 
-Fehlt ein Unter-Mount oder dessen Kennungsdatei, zeigt die Speicherverwaltung
-„Speicher nicht erreichbar“. Einstellungen bleiben bearbeitbar und Textgespräche
-funktionieren. Kann die zusätzliche Berichtsdatei eines Gesprächs wegen eines
-nicht erreichbaren oder vollen Ziels nicht gespeichert werden, bleibt die Antwort
-in PostgreSQL erhalten; es wird keine Ersatzdatei lokal angelegt. Das Ereignis
-`task.artifact_unavailable` hält dies fest. Datei-, Audio- und Routineaufträge
-werden nicht als erfolgreich ausgegeben, wenn erforderliche Inhalte fehlen.
+If a sub-mount or its identifier file is missing, the storage administration shows
+“Storage unavailable”. Settings stay editable and text conversations
+work. If the additional report file of a conversation cannot be saved because of an
+unreachable or full target, the answer is kept
+in PostgreSQL; no replacement file is created locally. The event
+`task.artifact_unavailable` records this. File, audio and routine tasks
+are not reported as successful if required content is missing.
 
-Sobald der Host das Ziel wieder einbindet, erkennt Lumen es beim nächsten Zugriff;
-kein Neustart des Servers erforderlich. Netzwerk-Mounts können kernelbedingt hängen:
-`nofail` schützt den Boot, ersetzt aber keine passenden I/O-Timeouts des NAS-Mounts.
-Eine ausgefallene lokale Datenbank/Systemplatte fällt nicht unter diesen Schutz.
+As soon as the host mounts the target again, Lumen detects it at the next access;
+no restart of the server is necessary. Network mounts can hang for kernel reasons:
+`nofail` protects the boot, but does not replace suitable I/O timeouts of the NAS mount.
+A failed local database/system disk does not fall under this protection.
 
-Technische Grundlage: [Docker Bind-Propagation](https://docs.docker.com/engine/storage/bind-mounts/).
+Technical basis: [Docker bind propagation](https://docs.docker.com/engine/storage/bind-mounts/).
 
-## S3-kompatibel
+## S3 compatible
 
-Ein bestehender privater Bucket und ein auf diesen Bucket begrenzter Dienstzugang sind erforderlich. Es werden keine Buckets oder Cloud-Verträge angelegt.
+An existing private bucket and a service access restricted to this bucket are necessary. No buckets or cloud contracts are created.
 
-Die erlaubten Dienstadressen werden auf dem Server in `.env` freigegeben:
+The permitted service addresses are approved on the server in `.env`:
 
 ```dotenv
 LUMEN_STORAGE_S3_ORIGINS=https://s3.example.org,https://objectstore.example.org
 ```
 
-Danach api/worker mit der neuen Containerkonfiguration erneut erstellen; ein
-reiner Prozessneustart übernimmt keine geänderten Umgebungsvariablen. In Lumen **Speicherziel hinzufügen → S3-kompatibel** wählen, Name, Adresse, Bucket, optionales Präfix, Region und beide Schlüssel eingeben. HTTPS bleibt geprüft; ein ausdrücklich freigegebener HTTP-Endpunkt ist für ein vertrauenswürdiges internes Netz möglich. Pfadbasierte S3-Adressierung wird verwendet. Rechte: GetObject, PutObject und DeleteObject unter `<Präfix>/lumen/*`; ListBucket ist für den Lumen-Betrieb nicht erforderlich. Das Ziel muss bedingtes PutObject mit `If-None-Match: *` unterstützen. Der Verbindungstest lehnt einen Dienst ab, der vorhandene Inhalte überschreibt.
+Then recreate api/worker with the new container configuration; a
+mere process restart does not take over changed environment variables. In Lumen, choose **Add storage target → S3 compatible**, and enter name, address, bucket, optional prefix, region and both keys. HTTPS stays verified; an explicitly approved HTTP endpoint is possible for a trustworthy internal network. Path-based S3 addressing is used. Rights: GetObject, PutObject and DeleteObject under `<prefix>/lumen/*`; ListBucket is not required for Lumen operation. The target must support conditional PutObject with `If-None-Match: *`. The connection test refuses a service that overwrites existing content.
 
-Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und nie über die Einstellungen zurückgeliefert. Sie lassen sich am Ziel über **Zugangsschlüssel erneuern** nach einer erneuten Prüfung ersetzen. Bucket, Präfix und Zielidentität bleiben unveränderlich, damit bestehende Dateien erreichbar bleiben. Für einen anderen Speicherort ein neues Ziel anlegen.
+Access keys are encrypted with the existing server secret and never returned through the settings. They can be replaced on the target through **Rotate access keys** after a renewed check. Bucket, prefix and target identity stay immutable so that existing files remain reachable. For another storage location, create a new target.
 
-## Sicherungen, Kapazität und Wiederherstellung
+## Backups, capacity and recovery
 
-Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Die Benutzer-Dateiquote `LUMEN_USER_QUOTA_BYTES` beträgt standardmäßig 10 GiB und zeigt keine physische Kapazität an. Ein größeres Ziel erhöht es nicht automatisch.
+The external backup connection provides the [restic REST protocol](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend). The desktop keeps its previous device credentials; S3 keys do not leave the server. Deleting stays limited to restic locks, existing backup blocks cannot be overwritten. `LUMEN_BACKUP_QUOTA_BYTES` applies per device repository, by default 100 GiB. The user file quota `LUMEN_USER_QUOTA_BYTES` is by default 10 GiB and does not show any physical capacity. A larger target does not raise it automatically.
 
-Direkte Datei-Uploads bleiben auf 64 MiB und Backup-Blöcke auf 128 MiB begrenzt. Größere Drive-Dateien verwenden den fortsetzbaren Upload in Abschnitten bis 4 MiB; dabei gelten weiterhin das logische Dateilimit sowie das gemeinsame Zwischen- und Zielspeicherbudget. S3-Lesevorgänge lesen bereichsweise: anfangs und nach einem Positionssprung 1 MiB, beim fortlaufenden Lesen 2 und dann 4 MiB. Der gehaltene Bereichscache ist auf 4 MiB pro Stream begrenzt; Transport- und Aufruferpuffer kommen hinzu. Das Objekt wird dafür nicht vollständig in temporären Speicher geladen. Die Speicherzuordnung selbst aktiviert keinen Hintergrund-Sync und keine
-automatische Bestandsmigration. Der separat eingerichtete Drive-Abgleich
-bleibt ein eigener [Vertrag](drive-sync.md).
+Direct file uploads stay limited to 64 MiB and backup blocks to 128 MiB. Larger Drive files use the resumable upload in chunks of up to 4 MiB; the logical file limit and the shared intermediate and target storage budget continue to apply. S3 reads are done by ranges: at first and after a position jump 1 MiB, during continuous reading 2 and then 4 MiB. The retained range cache is limited to 4 MiB per stream; transport and caller buffers come on top. The object is not fully loaded into temporary storage for this. The storage assignment itself activates no background sync and no
+automatic migration of existing data. The separately set up Drive synchronization
+remains its own [contract](drive-sync.md).
 
-**Für Disaster Recovery gehören PostgreSQL einschließlich Objektkatalog, LUMEN_SECRET_KEY und alle verwendeten Speicherziele zusammen.** Externe NAS-Ordner/Buckets müssen separat gesichert werden. Das bestehende `deploy/recovery.py` kopiert die lokalen Docker-Volumes, nicht automatisch externe Speicherziele. Bei einem Restore müssen dieselben Ziele, Marker und Freigaben wieder verfügbar sein. Externe Objektdateien sind kein eigenständig lesbarer Restic-Dateisystemordner; der Server stellt sie anhand des Datenbankkatalogs bereit.
+**For disaster recovery, PostgreSQL including the object catalog, LUMEN_SECRET_KEY and all used storage targets belong together.** External NAS folders/buckets must be backed up separately. The existing `deploy/recovery.py` copies the local Docker volumes, not automatically external storage targets. On a restore, the same targets, markers and approvals must be available again. External object files are not a restic file system folder that can be read on its own; the server provides them based on the database catalog.
 
-## Prüfung
+## Check
 
-`tests/test_storage.py` prüft Klassenwechsel, Altbestände, native Importe, generierte Artefakte, Rechte, fehlende Freigaben, Quoten, Restic-Listen/Byte-Bereiche und Append-only. Mit `.runtime/restic` wird zusätzlich ein echter Init/Backup/Check/Restore-Durchlauf ausgeführt. Für einen disponiblen S3-Dienst:
+`tests/test_storage.py` checks class changes, existing data, native imports, generated artifacts, rights, missing approvals, quotas, restic lists/byte ranges and append-only. With `.runtime/restic`, a real init/backup/check/restore run is additionally executed. For a disposable S3 service:
 
 ```sh
 env LUMEN_TEST_S3_URL=http://127.0.0.1:PORT .venv/bin/pytest -q tests/test_storage.py
 ```
 
-Optional `LUMEN_TEST_S3_KEY` und `LUMEN_TEST_S3_SECRET` setzen. Der Test erstellt ausschließlich neue `lumen-test-…`-Buckets; deshalb niemals gegen einen produktiven Bucket betreiben. Ohne S3-Testadresse werden diese beiden Fälle ausdrücklich übersprungen. Lokal wurden sie mit Moto 5.2.3 als S3-Emulator geprüft; das ersetzt keine Prüfung eines konkreten NAS-/S3-Anbieters.
+Optionally set `LUMEN_TEST_S3_KEY` and `LUMEN_TEST_S3_SECRET`. The test creates exclusively new `lumen-test-…` buckets; therefore never run it against a productive bucket. Without an S3 test address, these two cases are explicitly skipped. Locally they were checked with Moto 5.2.3 as an S3 emulator; this does not replace a check of a concrete NAS/S3 provider.
 
-## Sichtbarkeit und Belegung
+## Visibility and usage
 
-Speicherzweck und physisches Ziel sind unabhängig. `files.purpose` unterscheidet `user`, `context`, `note_asset` und `task_result`. Nur `user` wird in Files, dessen Papierkorb/Ordnerzähler und als Datei in der globalen Suche aufgeführt. Reader, bestehende Kontextverknüpfungen und appbezogene Downloads bleiben über ihre berechtigten Verweise erreichbar. Die Einstufung gewährt niemals zusätzliche Zugriffsrechte auf fremde Daten oder Projekte. Persönliche Anwendungsdaten werden kein gemeinsamer Systembestand.
+Storage purpose and physical target are independent. `files.purpose` distinguishes `user`, `context`, `note_asset` and `task_result`. Only `user` is listed in Drive, its trash/folder counter and as a file in global search. Reader, existing context links and app-related downloads stay reachable through their authorized references. The classification never grants additional access rights to other people's data or projects. Personal app data does not become a shared system pool.
 
-`POST /api/files/{id}/save` erzeugt eine eigenständige Nutzerkopie im Datenziel und hält ihre Herkunft mit `saved_from` fest. Wiederholte Klicks liefern dieselbe Kopie, auch wenn sie bereits umbenannt oder in den Papierkorb verschoben wurde. App-Dateien können nicht über Files umbenannt, favorisiert, verschoben oder wiederhergestellt werden. Der Export einer Erinnerung erfolgt in Lumen Wissen unter **Mehr → Als Markdown exportieren**, ohne eine interne Datei in Files anzulegen.
+`POST /api/files/{id}/save` creates an independent user copy in the data target and records its origin with `saved_from`. Repeated clicks give the same copy, even if it has already been renamed or moved to the trash. App files cannot be renamed, favorited, moved or restored through Drive. A memory is exported in Lumen Knowledge under **More → Export as Markdown**, without creating an internal file in Drive.
 
-Migration 057 ordnet unveränderte, unorganisierte Dateien mit tatsächlichem `tasks.artifact_id`-Verweis als Auftragsergebnisse ein. Notizanhänge werden nur anhand ihrer belegten Notizreferenz, Prüfsumme und deterministischen UUID erkannt. Bereits organisierte/umbenannte/favorisierte Dateien und unklare Altbestände bleiben Nutzerdateien. Insbesondere werden alte Kontextdateien nicht anhand ihres Namens geraten. Es werden weder Inhalte verschoben noch gelöscht.
+Migration 057 classifies unchanged, unorganized files with an actual `tasks.artifact_id` reference as task results. Note attachments are recognized only by their proven note reference, checksum and deterministic UUID. Files already organized/renamed/favorited and unclear existing data remain user files. In particular, old context files are not guessed by their name. No content is moved or deleted.
 
-Unter Einstellungen wird die für das angemeldete Konto sichtbare Belegung getrennt angezeigt: Nutzerdateien mit allen Versionen/Papierkorb; App-Dateien plus gespeicherte Wissenstexte (ohne Datenbank-Metadaten); eigene externe Backup-Blöcke. Freigaben auf einzelne Daten bleiben maßgeblich. Der Engine-Cache wird in dieser kontoweiten Ansicht nicht ermittelt (`cache=null`); die kontoweite Belegungsantwort liefert `limit=0`, während die getrennten Schreibquoten wirksam bleiben. Lokale Restic-Volumes sind im API-Container nicht messbar und werden ausdrücklich als unvollständig erfasst ausgewiesen. Anonyme Upload-/S3-Lesepuffer werden beim Schließen automatisch entfernt; bestehende Engine-Caches werden nicht während laufender Engines gelöscht. Die Benutzer-Dateiquote gilt gemeinsam für Nutzer- und App-Dateiblobs einschließlich aller Versionen und Papierkorbeinträge, nicht zusätzlich für PostgreSQL-Texte. Die Prüfung bleibt an den jeweiligen internen Zielbestand gebunden; vorhandene Altbestände werden nicht zusammengeführt. Bei freigegebenen Ordnern zählt die vollständige Belegung des Zielbestands.
+In Settings, the usage visible for the signed-in account is shown separately: user files with all versions/trash; app files plus stored knowledge texts (without database metadata); your own external backup blocks. Approvals on individual data remain authoritative. The engine cache is not determined in this account-wide view (`cache=null`); the account-wide usage response returns `limit=0`, while the separate write quotas stay in effect. Local restic volumes cannot be measured in the API container and are explicitly shown as incompletely recorded. Anonymous upload/S3 read buffers are removed automatically on closing; existing engine caches are not deleted while engines are running. The user file quota applies jointly to user and app file blobs including all versions and trash entries, not additionally to PostgreSQL texts. The check stays bound to the respective internal target pool; existing data is not merged. For shared folders, the full usage of the target pool counts.
 
-Rollback: Erst api/worker stoppen und zur letzten Version mit Storage-Unterstützung zurückkehren. Migration 057 ist additiv; ein alter Server kann die weiterhin vorhandenen Inhalte lesen, würde App-Dateien aber wieder in Files anzeigen. Die ursprüngliche Herkunft und die neuen Nutzerkopien sollten nicht durch Löschen der Spalten verloren gehen.
+Rollback: first stop api/worker and return to the last version with storage support. Migration 057 is additive; an old server can read the content that still exists, but would show app files in Drive again. The original origin and the new user copies should not be lost by deleting the columns.
 
-### Historischer installierter Nachweis: Datentrennung (2026-10-06)
+### Historical installed evidence: data separation (2026-10-06)
 
-Version `6b9f60a`: 169 Tests bestanden, 6 optionale Tests übersprungen; NAS-/S3- und Restic-Roundtrips ausgeführt. API-/Worker-Dateihashes stimmen mit dem isoliert gebauten Kandidaten überein. Die vier vorhandenen Ergebnisdateien behielten ID, Prüfsumme, Größe und Speicherziel. Im authentifizierten Browser waren sie aus Files entfernt und bei ihren Aufträgen weiter lesbar; „In Files speichern“ erzeugte eine eigene, lesbare Nutzerkopie. Speicherbelegung und die drei Speicherklassen wurden in der installierten Oberfläche geprüft. Datenbank und bisherige Images wurden vor dem Update gesichert.
+Version `6b9f60a`: 169 tests passed, 6 optional tests skipped; NAS/S3 and restic round trips executed. API/worker file hashes match the candidate built in isolation. The four existing result files kept ID, checksum, size and storage target. In the authenticated browser they were removed from Files and still readable in their tasks; “Save to Files” produced a separate, readable user copy. Storage usage and the three storage classes were checked in the installed interface. Database and previous images were backed up before the update.
 
 
-## Speicherpflicht und Verschlüsselung (Migration 061)
+## Storage requirement and encryption (migration 061)
 
-**Vault → Speicher einrichten** führt durch Auswahl, Prüfung und Aktivierung eines
-zusätzlichen Volumes, NAS oder S3-Ziels. Ein zweiter Ordner auf derselben
-Dateisystempartition wie `LUMEN_DATA` wird für Tresore und Sicherungen abgelehnt.
-Nicht initialisierte Geräterepositories können beim nächsten Restic-Init auf das
-neue Standardziel wechseln, nachdem das bisherige Ziel sicher mit 404 bestätigt
-wurde. Bereits vorhandene lokale Repositories bleiben lesbar; ihr Umzug ist nicht
-automatisch implementiert.
+**Vault → Set up storage** guides you through selecting, checking and activating an
+additional volume, NAS or S3 target. A second folder on the same
+file system partition as `LUMEN_DATA` is refused for vaults and backups.
+Device repositories that have not been initialized can switch to the
+new default target at the next restic init, after the previous target has safely confirmed
+with 404. Local repositories that already exist stay readable; moving them is not
+implemented automatically.
 
-Zusätzliche Dateiverschlüsselung ist pro Speicherziel **Opt-in und standardmäßig aus**.
-Unter **Einstellungen → Verwaltung → Speicherziele → Zusätzliche Dateiverschlüsselung** aktivieren.
-Danach werden neue Dateiblobs serverseitig mit AES-256-GCM verschlüsselt. Pro Objekt wird
-ein HKDF-Schlüssel aus `LUMEN_SECRET_KEY` und zufälligem Salt abgeleitet. 64-KiB-
-Datensätze binden Objektidentität, Reihenfolge und Gesamtlänge authentifiziert ein.
-S3 verwendet den oben beschriebenen Bereichscache bis 4 MiB pro Stream. Tresore bleiben zusätzlich KDBX-
-verschlüsselt; Restic behält seine eigene Verschlüsselung. Die äußere Verschlüsselung
-ist keine Ende-zu-Ende-Verschlüsselung normaler Files-Inhalte. PostgreSQL-Notiztexte,
-Metadaten und aktive Engine-Caches sind nicht durch diese Objektschicht verschlüsselt.
-Dafür ist verschlüsselter Host-/VM-Speicher erforderlich.
+Additional file encryption is **opt-in and off by default** per storage target.
+Activate it under **Settings → Administration → Storage locations → Additional file encryption**.
+After that, new file blobs are encrypted server-side with AES-256-GCM. For each object,
+an HKDF key is derived from `LUMEN_SECRET_KEY` and a random salt. 64-KiB
+records bind object identity, order and total length in an authenticated way.
+S3 uses the range cache described above of up to 4 MiB per stream. Vaults remain additionally KDBX-
+encrypted; restic keeps its own encryption. The outer encryption
+is not end-to-end encryption of normal Drive content. PostgreSQL note texts,
+metadata and active engine caches are not encrypted by this object layer.
+Encrypted host/VM storage is required for that.
 
-Ausschalten gilt nur für neue Dateien; bereits verschlüsselte Objekte bleiben
-verschlüsselt und lesbar. Die gespeicherte Objektkennung bestimmt auch bei
-unterbrochenen Uploads das ursprüngliche Format, unabhängig vom aktuellen Schalter.
+Switching it off applies only to new files; objects already encrypted stay
+encrypted and readable. The stored object identifier determines the original format even for
+interrupted uploads, independent of the current switch.
 
-**Einstellungen → Verwaltung → Speicherziele → Bestehende Dateien verschlüsseln** übernimmt bewusst alte
-Dateien. **Vault → Vorhandene Tresore übertragen** verschiebt bisherige Datenbank-
-KDBX-Fassungen. Jede Übernahme kopiert, liest zurück und vergleicht SHA-256, bevor
-die Datenbankreferenz atomar wechselt. Unterbrochene Übernahmen sind wiederholbar.
-Alte Files-Objekte werden erst nach erfolgreichem Wechsel zur Löschung vorgemerkt;
-Datenbank-Vaultbytes werden in derselben Transaktion entfernt. Alte Datenbankseiten
-können bis zur PostgreSQL-Bereinigung weiterhin Platz belegen.
+**Settings → Administration → Storage locations → Encrypt existing files** deliberately takes over old
+files. **Vault → Transfer existing vaults** moves previous database
+KDBX versions. Every takeover copies, reads back and compares SHA-256 before
+the database reference switches atomically. Interrupted takeovers can be repeated.
+Old Drive objects are marked for deletion only after a successful switch;
+database vault bytes are removed in the same transaction. Old database pages
+can continue to take up space until PostgreSQL cleanup.
 
-Pro Ziel: 100 GiB Budget und max(10 GiB, 10 %) freie Reserve als Vorgabe, im UI
-anpassbar. Warnung ab 80 % Budget; bei Erreichen der Grenzen Schreibpause. Bereits
-lesbare Daten bleiben erreichbar. S3 bietet nur Budgetkontrolle, keine zugesicherte
-physische Freiplatzmessung. Ausfallende Ziele erhalten niemals einen lokalen Ersatz.
-Persistierte Uploadreservierungen zählen zum Budget, auch nach einem Absturz; eine
-Wiederholung desselben Objekts ist sicher. Unbekannte Restobjekte werden nicht
-auf Verdacht gelöscht.
+Per target: 100 GiB budget and max(10 GiB, 10 %) free reserve as the default, adjustable in
+the UI. Warning from 80 % of budget; when the limits are reached, writing pauses. Data already
+readable stays reachable. S3 offers only budget control, no assured
+physical free space measurement. Failing targets never get a local replacement.
+Persisted upload reservations count toward the budget, even after a crash; a
+repetition of the same object is safe. Unknown leftover objects are not
+deleted on suspicion.
 
-Neue gewöhnliche Datei-Uploads erhalten vor dem Objektschreiben einen dauerhaften
-Bereinigungsmarker. Der schreibende Vorgang hält dessen Zeilensperre bis zur
-Veröffentlichung; Metadaten und Entfernen des Markers werden gemeinsam bestätigt.
-Ein Schreib-/Metadatenfehler lässt den Marker zurück, auch wenn noch kein Blob
-existiert. Die Bereinigung entfernt dann Objekt und Budgetreservierung, niemals
-eine bereits veröffentlichte Datei. Hash-/Verschlüsselungsreservierungen bleiben
-bis zur tatsächlichen Bereinigung erhalten. Ältere unzugeordnete Reservierungen
-werden weiterhin nicht anhand ihres Alters oder Dateinamens gelöscht.
+New ordinary file uploads receive a durable
+cleanup marker before the object is written. The writing process holds its row lock until
+publication; metadata and removal of the marker are committed together.
+A write/metadata error leaves the marker behind, even if no blob
+exists yet. The cleanup then removes object and budget reservation, never
+an already published file. Hash/encryption reservations are kept
+until the actual cleanup. Older unassigned reservations are
+still not deleted on the basis of their age or file name.
 
-### Fortsetzbare Drive-Übertragungen: gemeinsamer Zwischenspeicher
+### Resumable Drive transfers: shared staging storage
 
-Noch nicht abgeschlossene Uploads liegen dauerhaft unter
-`LUMEN_DATA/drive-uploads`. Das ist ein expliziter Übertragungszwischenspeicher,
-auch wenn das endgültige Dateiziel extern liegt; es gibt keinen lokalen Ersatz
-für ein ausgefallenes Ziel. Die Aufnahme reserviert die gesamte Dateigröße über
-alle Konten/Geräte hinweg. Vor jedem Abschnitt werden Budget und verbleibende
-Reservierungen erneut gegen den freien Platz auf **diesem tatsächlichen
-Dateisystem** geprüft. Die Aufnahme und Schreibvorgänge sind pro Server/Dateisystem
-serialisiert. Unabhängige Fremdprogramme können weiterhin freien Platz verbrauchen.
+Uploads that are not yet finished are kept permanently under
+`LUMEN_DATA/drive-uploads`. This is an explicit transfer staging storage,
+even if the final file target is external; there is no local replacement
+for a failed target. Admission reserves the whole file size across
+all accounts/devices. Before every chunk, budget and remaining
+reservations are checked again against the free space on **this actual
+file system**. Admission and write operations are serialized per server/file system.
+Independent third-party programs can still consume free space.
 
-- `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: gemeinsam höchstens 10 GiB aktive Übertragungen.
-- `LUMEN_DRIVE_STAGE_RESERVE_BYTES`: mindestens 10 GiB frei lassen.
-- `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: mindestens 10 Prozent der tatsächlichen
-  Dateisystemkapazität frei lassen; es gilt die größere der beiden Reserven.
+- `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: at most 10 GiB of active transfers in total.
+- `LUMEN_DRIVE_STAGE_RESERVE_BYTES`: leave at least 10 GiB free.
+- `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: leave at least 10 percent of the actual
+  file system capacity free; the larger of the two reserves applies.
 
-Diese Deploymentwerte sind ausdrücklich an die Größe des Datenvolumes anzupassen;
-auf kleinen dedizierten PVCs blockiert die Vorgabe sonst neue Übertragungen.
-Die Reserve schützt auch Datenbank/Engine/Logs, sofern sie dasselbe Dateisystem
-nutzen. Sie ist unabhängig vom freien Platz des externen Ziels und von dessen
-Budget. Bei zu wenig Platz bleibt der bestätigte Offset unverändert (507);
-Status, Abbrechen und bereits lesbare Dateien bleiben erreichbar. Fortsetzen ist
-nach Freigabe von Platz möglich, Abbrechen/Abschluss geben die Reservierung frei.
-Bestehende angefangene Uploads werden wegen neuer Grenzen nicht gelöscht. Ein
-Absturz nach Dateischreiben vor der Offsetbestätigung kann kurzfristig konservativ
-mehr Platz reservieren; keine Daten werden dafür verworfen.
+These deployment values must explicitly be adapted to the size of the data volume;
+on small dedicated PVCs the default otherwise blocks new transfers.
+The reserve also protects database/engine/logs, provided they use the same file system.
+It is independent of the free space of the external target and of its
+budget. If there is too little space, the confirmed offset stays unchanged (507);
+status, cancel and already readable files stay reachable. Resuming is
+possible after space has been freed, cancel/completion release the reservation.
+Existing unfinished uploads are not deleted because of new limits. A
+crash after writing the file and before confirming the offset can conservatively reserve
+more space for a short time; no data is discarded for this.
 
-Ein gepufferter HTTP-Upload gleichzeitig (weitere erhalten 503), max. 180 Sekunden.
-Docker-Logs: 3 × 10 MB pro Dienst. Speicherobergrenzen API 1 GiB und Worker 4 GiB sind
-über `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY` anpassbar; dies sind Limits, kein
-reservierter RAM und keine Zusage, dass lokale Sprachmodelle in eine kleine VM passen.
+One buffered HTTP upload at a time (further ones receive 503), max. 180 seconds.
+Docker logs: 3 × 10 MB per service. Memory ceilings API 1 GiB and worker 4 GiB can be
+adjusted through `LUMEN_API_MEMORY`/`LUMEN_WORKER_MEMORY`; these are limits, not
+reserved RAM and no promise that local language models fit into a small VM.
 
-**Aufträge zugleich:** Compose und das Helm-Chart führen drei Aufträge zugleich aus
-(`LUMEN_JOB_CONCURRENCY`, im Chart `jobConcurrency`; 1–16, ohne jede Vorgabe einen).
-Sind alle Plätze belegt, kommt zuerst, was eine Person selbst begonnen oder von Hand
-gestartet hat, samt seinen Teilaufträgen, danach, was Lumen von sich aus beginnt
-(Routinen, Wecken, Lernen), je nach Eingang. Solange Personen ständig fragen, wartet
-Lumens eigene Arbeit. Aufträge
-desselben Gesprächs laufen weiter nacheinander, Spracherkennung und Sprachausgabe je
-einzeln. Freistellen, Hochskalieren und Wiederherstellen laufen auf dem ganzen Server einzeln:
-Ein Freistellen belegt rund 2 GiB, zwei zugleich passen nicht in die 4 GiB des Workers. Der
-nächste Auftrag wartet in der Warteschlange und belegt dabei keinen Platz. Maske, Drehen,
-Ausschnitt und Farbe laden kein Modell und warten nicht darauf. Ein Diktat läuft in der API und
-kann neben der Spracherkennung eines Auftrags rechnen. Eine Projektausgabe mit Ton (Audio, Podcast, Wortwechsel, Video) zählt von Anfang
-an als Sprachausgabe: Sie wartet in der Warteschlange und belegt dabei keinen Platz.
-Das Lernen nach einer Antwort ist ein eigener Auftrag: Er kommt nach den vor ihm
-eingereihten an die Reihe, sobald ein Platz frei ist, gibt den Platz vor dem Lernen zurück,
-und die Lernläufe einer Person folgen nacheinander. Er bindet aber einen Abholer: Unter vier
-Plätzen gibt es dafür einen zusätzlichen, sodass eine Frage erst bei Lernläufen mehrerer
-Personen zugleich warten muss; ab vier gibt es keinen zusätzlichen. Neue Aufträge nimmt
-der Worker auf die Datenbankmeldung hin sofort auf; bleibt sie aus, greift der Takt von
-zwei Sekunden. Gemessen mit drei Aufträgen zugleich und einem Modell-Ersatz: Spitze
-2,1 GiB im Worker (mit vier 2,5 GiB), rund 0,5 GiB je laufender Engine; Engines laufen
-höchstens so viele wie Plätze, mindestens vier sind möglich. Acht Plätze brauchen etwa
-4,5 GiB (gerechnet, nicht gemessen), also ein höheres `LUMEN_WORKER_MEMORY` als die
-voreingestellten 4 GiB. Jeder Platz hält außerdem zwei der 100 Datenbankverbindungen
-offen. Mit 2 GiB beendet der Kernel Engines und Aufträge scheitern; wer das Limit klein hält, setzt
-`LUMEN_JOB_CONCURRENCY=1`. Bildanalyse, Bildbearbeitung, Spracherkennung und Sprachausgabe brauchen
-ihren Speicher zusätzlich.
+Lumen's computer (service `code-runtime`) has in Compose 2 GiB of memory and one CPU for all commands together,
+adjustable through `LUMEN_CODE_MEMORY` and `LUMEN_CODE_CPUS`. Measured with a simple local page: about
+60 MiB per open browser, plus once up to about 300 MiB for the program itself; four at once fit into the
+2 GiB. Real web pages can need considerably more. If memory runs short, the kernel ends programs in this
+service, including those of other tasks.
 
-**Wiederherstellung:** Datenbankkatalog, unverändertes `LUMEN_SECRET_KEY` und alle
-Objektziele zusammen erhalten. Das vorhandene Server-Recoverypaket enthält lokale
-Volumes und Schlüssel, aber keine Kopie externer Buckets/NAS. Externe Ziele separat
-sichern und vor Wiederinbetriebnahme identisch einbinden. Schlüsselwechsel ohne
-Neuverschlüsselung ist nicht unterstützt. Nach Migration/verschlüsselten Writes
-kein Rollback auf Server vor 061: entweder eine storage-kompatible Fassung verwenden
-oder einen vollständigen konsistenten Stand vor der Umstellung wiederherstellen.
+**Tasks at the same time:** how many tasks the worker runs at once follows from its memory:
+2,5 GiB stand beside the runs (worker at rest about 420 MiB, plus 2 GiB for the one image or
+speech model), each place needs 256 MiB, at most 32 places. With 4 GiB (Compose default) that is
+6, with 6 GiB 14, with 10 GiB 30. A worker without its own memory limit calculates with half the computer.
+`LUMEN_JOB_CONCURRENCY` (in the chart `jobConcurrency`) names a fixed number instead; the worker
+reports the applicable one at start (`places=`). Measured with a model substitute without tools:
+130 to 150 MiB per run; long conversations and tools need more. The worker holds one
+connection to the database open per place (at most 40), each costs it about 13 MiB; with 30 places,
+therefore give a limited database 3 GiB. The supplied database accepts 450 connections: API,
+worker, queues and helper processes each have a fixed maximum, together 435. A database of your own
+likewise needs `max_connections=450`. Engines start at most two
+per CPU at once (a start costs a good CPU second), others wait a few seconds.
+If all places are taken, what a person has started themselves or by hand
+comes first, together with its subtasks, then what Lumen starts on its own initiative
+(routines, wakes). In doing so everyone takes turns: the second task of one person comes after the
+first of every other, and one person takes at most three quarters of the places (below four places
+all). As long as people keep asking, Lumen's own work waits. Tasks
+of the same conversation still run one after another, speech recognition and speech output
+one at a time each. Background removal, upscaling and restoring run one at a time across the whole server:
+a background removal takes about 2 GiB. The
+next task waits in the queue and takes no place while doing so. Mask, rotate,
+crop and color load no model and do not wait for it. A dictation runs in the API and
+can compute alongside the speech recognition of a task. A project output with sound (audio, podcast, dialogue, video) counts from the start
+as speech output: it waits in the queue and takes no place while doing so.
+The worker takes up new tasks
+immediately on the database notification; if it does not arrive, the two-second cycle
+takes effect.
 
-## Übersicht und Lumen-Einrichtung (12.10.2026)
+**Recovery:** keep database catalog, unchanged `LUMEN_SECRET_KEY` and all
+object targets together. The existing server recovery package contains local
+volumes and keys, but no copy of external buckets/NAS. Back up external targets
+separately and mount them identically before putting them back into operation. Key rotation without
+re-encryption is not supported. After migration/encrypted writes,
+no rollback to servers before 061: either use a storage-compatible version
+or restore a complete consistent state from before the switch.
 
-Einstellungen → Verwaltung → Speicherziele zeigt Zielkarten mit Zustand, Lumen-Belegung,
-Budget und Verwendung. Physischer freier Speicher, Limits, Verschlüsselung,
-Schlüsselwechsel und Verbindungsprüfung liegen unter „Details und Einstellungen“.
-Zuordnung und bestehende Migration bleiben separat zugänglich; Änderungen an
-Standards verschieben keine Daten und ändern keine gepinnten Gerätebackups.
+## Overview and Lumen setup (12.10.2026)
 
-„Speicher hinzufügen“ führt durch Speicherart, Verbindung, Verwendung und Prüfung.
-Ein Fehler nach erfolgreicher Zielanlage lässt deren ID erhalten; Wiederholung
-setzt Limits/Zuordnungen fort, ohne erneut ein Ziel anzulegen. Bei fehlender
-Serverantwort nach Anlage erst die Übersicht neu laden, um einen unklaren Ausgang
-nicht durch blindes Wiederholen zu duplizieren.
+Settings → Administration → Storage locations shows target cards with state, Lumen usage,
+budget and purpose. Physical free storage, limits, encryption,
+key rotation and connection check are under “Details and settings”.
+Assignment and existing migration remain separately accessible; changes to
+defaults move no data and change no pinned device backups.
 
-Bei der Einrichtung wählt der Administrator einen freigegebenen Ordner oder einen
-freigegebenen S3-Endpunkt und trägt die Verbindungsdaten selbst ein. Erst
-„Prüfen und hinzufügen“ legt das Ziel an.
+“Add storage” guides you through storage type, connection, purpose and check.
+An error after the target has been created successfully keeps its ID; repetition
+continues limits/assignments without creating a target again. If there is no
+server response after creation, first reload the overview so as not to
+duplicate an unclear outcome by blind repetition.
 
-Abnahme: `tests/test_rust_storage_admin.py` und `scripts/check_storage_browser.cjs`.
+During setup, the administrator chooses an approved folder or an
+approved S3 endpoint and enters the connection data themselves. Only
+“Check and add” creates the target.
+
+Acceptance: `tests/test_rust_storage_admin.py` and `scripts/check_storage_browser.cjs`.

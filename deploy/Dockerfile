@@ -7,12 +7,12 @@ ADD --checksum=sha256:7cb2a09467de032332c743bc967007f016598c66c9c9ebc54a5b66d3d9
 COPY LICENSE ./LICENSE
 COPY rust ./rust
 COPY server/media_models.json server/tool_contract.json server/native_skills.json \
-    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json ./server/
+    server/inbox_templates.json server/code_capabilities.json server/lumen_about.json server/infrastructure_orders.json server/audio_orders.json server/service_directory.json ./server/
 COPY server/skills ./server/skills
 COPY server/migrations ./server/migrations
 COPY web/src/en.json ./web/src/en.json
-# The engine's model list, compiled into the server too (rust/src/engine_process.rs).
-COPY deploy/engine/models.dev-api.json.gz ./deploy/engine/
+# The model lists, compiled into the server too (rust/src/engine_process.rs).
+COPY deploy/engine/models.dev-api.json.gz deploy/engine/engine-catalog.json.gz ./deploy/engine/
 RUN cargo build --release --locked --manifest-path rust/Cargo.toml && \
     cargo build --release --locked --manifest-path rust/shared/document-core/Cargo.toml --bin lumen-document && \
     tar -xzf /tmp/dlib-20.0.1.tar.gz -C /tmp && \

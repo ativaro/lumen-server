@@ -161,40 +161,50 @@ pub(crate) fn recheck(user: Uuid) {
 }
 
 /// Ask the existing desktop pollers to read their local switches again, concurrently.
-pub(crate) async fn confirm(user: Uuid, devices: &[Uuid]) -> bool {
+/// `Some(false)`: a computer says that its person does not let Lumen use it. `None`: no answer (not
+/// connected, too late, the server stops), so nothing may be passed on now, but nothing was refused.
+pub(crate) async fn confirm(user: Uuid, devices: &[Uuid]) -> Option<bool> {
     if devices.is_empty() || CLOSING.load(Ordering::SeqCst) {
-        return false;
+        return None;
     }
     let replies = {
         let mut all = desks();
         let mut replies = Vec::new();
+        let mut absent = false;
         for device in devices {
-            let Some(desk) = all
-                .get_mut(&(user, *device))
-                .filter(|d| d.asking() && d.computer)
-            else {
-                return false;
-            };
-            replies.push(desk.refresh());
+            match all.get_mut(&(user, *device)).filter(|d| d.asking()) {
+                Some(desk) if desk.computer => replies.push(desk.refresh()),
+                Some(_) => return Some(false),
+                None => absent = true,
+            }
+        }
+        if absent {
+            return None;
         }
         replies
     };
     tokio::time::timeout(HOLD, async {
         for reply in replies {
-            if !matches!(reply.await, Ok(true)) {
-                return false;
+            match reply.await {
+                Ok(true) => {}
+                Ok(false) => return Some(false),
+                Err(_) => return None,
             }
         }
         let current = desks();
-        !CLOSING.load(Ordering::SeqCst)
-            && devices.iter().all(|id| {
-                current
-                    .get(&(user, *id))
-                    .is_some_and(|desk| desk.computer && desk.asking())
-            })
+        let now = |id: &Uuid| current.get(&(user, *id));
+        if devices
+            .iter()
+            .any(|id| now(id).is_some_and(|desk| !desk.computer))
+        {
+            return Some(false);
+        }
+        (!CLOSING.load(Ordering::SeqCst)
+            && devices.iter().all(|id| now(id).is_some_and(Desk::asking)))
+        .then_some(true)
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(None)
 }
 
 /// Why an exchange with the person's computer brought no answer.
@@ -619,6 +629,11 @@ mod delivery_tests {
         desk.received(stale, false);
         assert!(!next.try_recv().unwrap());
         assert!(desk.confirmations.is_empty());
-        assert!(!confirm(Uuid::new_v4(), &[Uuid::new_v4()]).await);
+        // A computer that is not there has said nothing; one that asks with the switch off says no.
+        let (user, off) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(confirm(user, &[off]).await, None);
+        desks().entry((user, off)).or_default().asked = Some(Instant::now());
+        assert_eq!(confirm(user, &[off]).await, Some(false));
+        assert_eq!(confirm(user, &[Uuid::new_v4(), off]).await, Some(false));
     }
 }

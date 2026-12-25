@@ -67,6 +67,88 @@ are told by their first bytes and normalised by ImageMagick and `djxl`, up to 12
 as `<scratch>/view.jpg`, at most 1600 pixels long and 90000 bytes large, and prints
 `{"width": ..., "height": ...}`. ImageMagick encodes the JPEG.
 
+`lumen-document replace <file>... --search <text> --replace <text> [--count-only] [--whole-paragraph]`
+changes text in `.docx` and `.odt` files (`src/replace.rs`; the files are named one by one, there is no
+recursion, no network and no patterns). The search runs over the text of a paragraph as it reads, not over
+the XML: a search that the text program split over several runs or spans is found, a tab or a run of spaces
+counts as one character each, a line break is never crossed, and a text box, a footnote or a table cell is
+a paragraph of its own. The parts read are the body, headers, footers, footnotes and endnotes of a `.docx`,
+and `content.xml` with `styles.xml` (where an `.odt` keeps its headers and footers); comments, tracked
+deletions, field codes, attributes, metadata and every other entry are left alone. A hit takes the
+formatting of its first run; the other runs lose only the hit's characters, and a run that becomes empty
+stays in place. `--whole-paragraph` finds only a paragraph that is the search, apart from the spaces
+around it, so that "Lindenweg 12" is not found in "Lindenweg 120". Text must be given exactly (case counts).
+A hit that starts with a tab or a `text:s` element is refused.
+
+Per file one line is printed, `<file>: vorher=<hits> ersetzt=<hits changed> danach=<hits found again in the
+written file>`, then `Summe: ...`; `--count-only` prints `vorher` only and changes nothing. A file without
+a hit is not written at all. Otherwise the new package is written beside the file, entries that did not
+change are copied byte for byte in the same order and compression (`mimetype` stays first and stored), the
+copy is read back (every entry, the reader of `office`, a second count) and only then renamed over the
+file, with the permissions it had. A file that cannot be changed (another suffix, damaged, a link, signed,
+with macros, encrypted, a part too large, an unsafe path in the archive) is reported with its reason,
+stays as it was, and the exit code is 1 when the others are done. So it is when `danach` is not 0,
+unless the replacement contains the search, where more hits are expected. `--search` does not change
+spreadsheets; `--cell` does.
+
+`lumen-document replace <file>... --cell <Blatt!Zelle> (--text|--number|--formula) <value> [--cell ...] [--count-only]`
+changes cells of `.xlsx` and `.ods` files (`src/cells.rs`). A cell is named as `blocks` shows it (`Blatt!B2`
+in `.xlsx`, `Blatt!R2C4` in `.ods`; both forms work for both kinds, a sheet name may stand in `'quotes'`).
+The type is said, not guessed: `--text` (an empty text empties the cell, a line break gives a second line),
+`--number` (a dot, no thousands separator) or `--formula`, in `.xlsx` as in Excel without translation
+(`SUM(B2:B4)`, commas; newer Excel functions need their `_xlfn.` prefix), in `.ods` as `blocks` shows it
+(`of:=SUM([.B2:.B4])`). There is no date type: give a formula (`DATE(2026;1;31)` in `.ods`, `DATE(2026,1,31)`
+in `.xlsx`) or the serial number into a cell that has a date format.
+
+The cell keeps its style (a number also keeps being a percentage or an amount of money in `.ods`), its comment
+and its merged range; a cell that did not exist takes the style of its row or column, and repeated rows and
+cells of an `.ods` are split only as far as needed. Parts of the package that the change does not touch stay
+byte for byte. Because a changed value makes saved formula results wrong, **every** saved formula result of
+the file is removed, the workbook of an `.xlsx` asks for a full calculation, and a calculation chain that
+would name a cell without formula is dropped. A spreadsheet program computes the results when it opens the
+file; until it is saved there, `blocks`, previews and other readers of saved results have no value for these
+cells (`blocks` shows the formula).
+The result line says how many were removed.
+
+Per cell one line is printed, `<file>: <cell>: vorher=<held> ersetzt=1 danach=<held in the written file>`;
+`--count-only` prints `vorher` only and changes nothing. The line reads a cell as `blocks` does: in `.ods`
+`vorher` can show a number with its format (`120.00 EUR`, `09.12.2025`) and `danach` the bare number that was
+written; the format stays, so the unit or the date is not to be added as text. There a line break also reads
+as a space and a run of spaces as one. All cells of a file are changed or none, and writing
+is the same as for text (copy, read back, rename). Refused with the reason, the file unchanged: a sheet that
+does not exist, a cell covered by a merge (the message names its first cell), a cell inside a matrix formula
+or data table, the header or totals row of an Excel table, a cell that carries the shared formula of other
+cells (also when the same call names those
+cells later), a formula in the notation of the other kind or with open quotes or brackets (nothing else of a formula
+is checked), and `.xlsx` rows or cells without an address. Not done: adding sheets or tables to an existing
+file, formats, inserting or deleting rows, growing an Excel table over a row written below it, and
+recalculating pivot tables, chart caches or preview pictures.
+
+`lumen-document create <file.xlsx|.ods>` makes a new spreadsheet from one JSON object on standard input
+(`src/create.rs`; `create --help` shows the format with an example that the tests run):
+`{"sheets": [{"name", "header", "columns", "rows"}]}`. `rows` are the sheet's rows from row 1; a cell is a
+string (always text, also `"=A1"` or `"12"`), a number, `true`/`false`, `null`, `{"date": "JJJJ-MM-TT"}` or
+`{"formula": "...", "result": ...}`, the formula in the notation `--cell --formula` takes for that kind of
+file. Functions newer than the file format get the prefix they are stored with, else a program shows
+`#NAME?` (`cells.rs`, for `create` and `replace --formula` alike; `LET` and `LAMBDA` are refused in
+`.xlsx`; the lists are what LibreOffice needs, tried name by name). Formulas are stored as ordinary ones,
+not as array formulas: array arithmetic such as `SUM((A1:A3>1)*B1:B3)` gives an error and `UNIQUE`, `SORT`
+or `FILTER` show only their first result; `SUMPRODUCT` and `SUMIFS` work. There is only the
+form a table needs: `"header": true` makes row 1 bold on grey, columns are as wide
+as their content, and `columns` names one number format per column (`integer`, `decimal`, `percent`, `date`,
+a currency code such as `EUR`), which cells added later take over. No charts, merges or templates.
+
+A formula without `result` has no saved value until a spreadsheet program opens the file. A given `result`
+is stored as the saved value and **not checked**: LibreOffice shows it as it is, without recalculating
+(an `.xlsx` asks for a full calculation, which Excel does; LibreOffice does not), so does `blocks`. An
+existing file, also a dangling link, is never overwritten. The package is written beside the target, `blocks`'
+reader must find every cell in it, and only then does it get the name; a file that has the name already is never
+replaced. The receipt names per sheet the range and the cells written and read, with their
+types, up to 20 formula cells, the number of results taken over, and texts with digits in a column that has a
+number or date format. An unknown JSON key, a wrong date or sheet name (Excel's rules, for both kinds),
+`.xlsx` dates before 1 March 1900 and requests over 16 MiB are refused with the place, and nothing is created.
+`blocks` shows dates of an `.xlsx` as serial numbers and booleans as 1 and 0, as for any such file.
+
 Encrypted files open with the standard security handler, revisions 2 to 6 (`src/security.rs`); a
 password reaches the program on standard input when `LUMEN_PDF_PASSWORD_STDIN` is set, and
 revision 6 prepares it with SASLprep.
@@ -83,6 +165,8 @@ cargo clippy --locked --release --all-targets -- -D warnings
 cargo test --locked --release
 ```
 
+`tests/replace.rs` starts the program on small packages built there and reads them back (text and cells),
+and creates tables, reads them with `blocks` and changes them with `replace`.
 The apps' behaviour is checked end to end through this program by `files/test_lumen_pdf*.py`,
 `files/test_workshop.py`, `files/test_translate.py`, `files/test_reader.py` and
 `files/test_lumen_office.py`.

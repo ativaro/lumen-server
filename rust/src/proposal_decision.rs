@@ -190,7 +190,7 @@ pub(crate) async fn authorize(
             sqlx::query("SELECT lumen_lock_desktop_device($1,$2)").bind(device).bind(area).execute(tx.connection()).await.map_err(|e|crate::task_read::policy(e,"Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben."))?;
         }
     }
-    if matches!(tx.session.device, crate::access::Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         let mut areas = vec![if visible["before"]["kind"] == "note" {
             "notes"
         } else {

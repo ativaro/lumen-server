@@ -85,7 +85,7 @@ pub(crate) async fn switch(
     Path(meeting): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body, _slot) = chat::input::<Switching>(&db, request).await?;
+    let (headers, body, _) = chat::input::<Switching>(&db, request).await?;
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     let live = livekit::load().ok_or(OFF)?;
     let (chat, _, _) = seen(&mut tx, meeting).await?;

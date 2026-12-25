@@ -713,6 +713,7 @@ async fn reader(
         Box::pin(crate::tool::execute_with(db, &raw, false))
             .await
             .map(|(value, _)| value)
+            .map_err(|error| error.told().0)
     })
     .await
 }
@@ -1237,6 +1238,11 @@ async fn dispatch(db: &Database, caller: &Caller, name: &str, a: Args) -> Result
         "lumen_inbox_thread" => {
             let id = a.uuid("message_id")?;
             let mut tx = device_tx(db, caller, "inbox").await?;
+            if let Some((account, page)) = crate::inbox_messages::carried(&mut tx, id).await? {
+                tx.commit().await?;
+                let principal = crate::mail_folders::Principal::Paired(caller.identity);
+                return crate::inbox_messages::carried_thread(db, principal, account, page).await;
+            }
             let value = crate::inbox_messages::thread_in(&mut tx, id).await?;
             tx.commit().await?;
             Ok(value)

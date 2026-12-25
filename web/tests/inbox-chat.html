@@ -68,10 +68,16 @@ if(params.get('scenario')==='draft-attachments'){
  const file=driveFiles[0];
  drafts.set(id,{id,account_id:account,recipients:['lea@example.test'],cc:[],bcc:[],subject:'Vertrag für Lea',body:'Anbei der Vertrag.',revision:1,state:'pending',expires:'2099-01-01T00:00:00Z',attachments:[{id:file.id,name:'Vertrag.pdf',size:24000}]});
 }
+// draft-rejected: the mail server refused the draft; draft-rejected-send: it does so once she sends it.
+const refusal='Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet.';
+if(params.get('scenario')?.startsWith('draft-rejected')){
+ drafts.set(id,{id,account_id:account,recipients:['lea@example.test'],cc:[],bcc:[],subject:'Offerte für Lea',body:'Anbei die Offerte.',revision:1,state:'pending',expires:'2099-01-01T00:00:00Z',detail:params.get('scenario')==='draft-rejected'?refusal:''});
+}
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
-let contactSource={connected:params.has('contacts-connected'),revision:1,pending:false,scanned:0,synced:null,error:''};
-let preferences={revision:1,calendar:{view:'week',visible:null,colors:{}},saved_searches:params.has('saved-searches')?[{name:'Offene Angebote',account_id:account,filters:{query:'Angebot'}}]:[],recipient_groups:params.has('groups')?[{name:'Projektteam',emails:['lea@nordlicht.example','bob@example.test']}]:[],templates:params.has('templates')?[{name:'Rückfrage',body:'Bitte sende mir die Unterlagen.'}]:[],default_account:account,poll_minutes:0,load_images:true,week_start:'monday',notify_mail:false,notify_calendar:false,notify_followup:false,auto_analyze:false};
+// ?google-contacts=1: a service connection is chosen for contacts; ?google-ended=1: its sign-in has ended.
+const contactsService='8f0c2a1d-4b3e-4d0f-9a55-1c2d3e4f5a6b';
+let preferences={revision:1,contact_service_id:params.has('google-contacts')||params.has('google-ended')?contactsService:null,calendar:{view:'week',visible:null,colors:{}},saved_searches:params.has('saved-searches')?[{name:'Offene Angebote',account_id:account,filters:{query:'Angebot'}}]:[],recipient_groups:params.has('groups')?[{name:'Projektteam',emails:['lea@nordlicht.example','bob@example.test']}]:[],templates:params.has('templates')?[{name:'Rückfrage',body:'Bitte sende mir die Unterlagen.'}]:[],default_account:account,poll_minutes:0,load_images:true,week_start:'monday',notify_mail:false,notify_calendar:false,notify_followup:false,auto_analyze:false};
 window.fetch=async(url,options={})=>{
  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
  const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):null;
@@ -91,9 +97,9 @@ window.fetch=async(url,options={})=>{
  if(path.match(/\/images\/\d+$/))return new Response(Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0)),{headers:{'Content-Type':'image/png'}});
  if(path==='/api/inbox/recipients'){const query=(new URL(url,location.origin).searchParams.get('query')||'').toLowerCase();return response([...preferences.recipient_groups.filter(group=>group.name.toLowerCase().includes(query)).map(group=>({...group,email:'',source:'group'})),...[{name:'Lea Muster',email:'lea@nordlicht.example',source:'contact'},{name:'Lea Vertrieb',email:'sales@nordlicht.example',source:'mail'}].filter(row=>(row.name+' '+row.email).toLowerCase().includes(query))]);}
  if(path.match(/^\/api\/inbox\/drive\/[^/]+\/link$/)){const file=driveFiles.find(row=>path.includes(row.id));return response({url:location.origin+'/?app=reader&file='+file.id,name:file.name,id:file.id,revision:file.revision});}
- if(path===`/api/inbox/accounts/${account}/contacts`){if(method==='DELETE')contactSource={...contactSource,connected:false,revision:contactSource.revision+1,synced:null};return response(contactSource);}
- if(path===`/api/inbox/accounts/${account}/contacts/sync`){contactSource={...contactSource,revision:contactSource.revision+1,scanned:2,synced:new Date().toISOString()};return response(contactSource);}
- if(path==='/api/inbox/contacts/discovered'){const query=(new URL(url,location.origin).searchParams.get('query')||'').toLowerCase(),people=params.has('google')?[{id:'67041eae-a659-44e6-a7f4-8ff972ff5319',name:'Kai Muster',email:'kai@example.test',source:'mail',reference_id:id},...(contactSource.connected&&contactSource.synced?[{id:'77041eae-a659-44e6-a7f4-8ff972ff5319',name:'Nina Google',email:'nina@example.test',source:'google'}]:[])]:[];return response({items:people.filter(person=>(person.name+' '+person.email).toLowerCase().includes(query)),limited:false});}
+ if(path==='/api/inbox/recipients/connected'){if(params.has('google-ended'))return response({items:[],sign_in:contactsService});const query=(new URL(url,location.origin).searchParams.get('query')||'').toLowerCase();return response({items:params.has('google-contacts')?[{name:'Lea Muster',email:'lea@nordlicht.example',source:'google'},{name:'Lea Frei',email:'lea.frei@example.test',source:'google'}].filter(row=>(row.name+' '+row.email).toLowerCase().includes(query)):[]});}
+ if(path==='/api/services/mcp')return response([{id:contactsService,title:'Google Kontakte',enabled:true,credential_source:'own'}]);
+ if(path==='/api/inbox/contacts/discovered'){const query=(new URL(url,location.origin).searchParams.get('query')||'').toLowerCase(),people=params.has('google')?[{id:'67041eae-a659-44e6-a7f4-8ff972ff5319',name:'Kai Muster',email:'kai@example.test',source:'mail',reference_id:id}]:[];return response({items:people.filter(person=>(person.name+' '+person.email).toLowerCase().includes(query)),limited:false});}
  if(path==='/api/inbox/drive'){const q=new URL(url,location.origin).searchParams,query=q.get('query')||'';return response({items:driveFiles.filter(file=>query?file.name.toLowerCase().includes(query.toLowerCase()):file.folder_id===(q.get('folder')||null)),folders:[{id:driveFolder,name:'Küche',parent_id:null,revision:1,trashed:false,can_write:true,count:1}],next:null});}
  if(params.has('deny-sync')&&!sessionRecovered&&path.endsWith('/sync')&&method==='GET'&&++syncCalls>1)return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
  if(path.endsWith('/sync'))return response({revision:liveRevision,folders_total:2,folders_done:2,complete:true,limited:false,error:'',messages:params.has('live')?messages.filter(m=>m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).map(({body,body_html,...row})=>row):[],gone:[],validity:'1'});
@@ -124,13 +130,15 @@ window.fetch=async(url,options={})=>{
  if(path==='/api/inbox/chat/tools')return response([{id,revision:2,title:'Fristen prüfen',description:'Offene Fristen im Inhalt finden.'}]);
  if(path==='/api/inbox/chat'&&method==='GET'){const q=new URL(url,location.origin).searchParams;return response(tasks.filter(t=>t.scope===q.get('area')+':'+q.get('resource')).at(-1)||null);}
  if(path==='/api/inbox/chat'&&method==='POST'){
-  reads=0;const task={id:crypto.randomUUID(),conversation_id:tasks[0]?.id||null,parent_id:body.parent_id,kind:'assistant',state:'running',revision:1,prompt:body.prompt,result:null,created:'2026-10-29T09:01:00Z',can_write:true,attachments:[],scope:body.area+':'+body.resource};task.conversation_id ||= task.id;tasks.push(task);return response(task);
+  reads=0;const task={id:crypto.randomUUID(),conversation_id:tasks[0]?.id||null,parent_id:body.parent_id,kind:'assistant',actor_id:'',state:'running',revision:1,prompt:body.prompt,result:null,created:'2026-10-29T09:01:00Z',can_write:true,attachments:[],scope:body.area+':'+body.resource};task.conversation_id ||= task.id;tasks.push(task);return response(task);
  }
  if(path.startsWith('/api/tasks/')){
   if(path.endsWith('/history'))return response(tasks.slice(0,-1));
   if(path.endsWith('/tools'))return response([{id,name:'lumen_inbox_read',label:'Mail lesen',state:'completed',error:null}]);
   if(path.endsWith('/proposals'))return response([]);
-  const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';task.revision=2;}return response(task);}
+  // `?fails`: the first answer breaks off; „Erneut versuchen“ begins a new task.
+  if(path.endsWith('/rerun')){const old=tasks.find(t=>path.includes(t.id));const next={...old,id:crypto.randomUUID(),rerun_of:old.id,state:'running',revision:1,result:null,error:null};tasks.push(next);reads=0;return response(next);}
+  const task=tasks.find(t=>path.includes(t.id));if(task){if(++reads>=2){if(params.has('fails')&&!task.rerun_of){task.state='failed';task.error='Der Auftrag ist gescheitert.';}else{task.state='completed';task.result='Lea braucht bis Freitag Deine Rückmeldung zur Offerte. Prüfe Variante A; für Rückfragen bietet sie morgen 14 Uhr an.';}task.revision=2;}return response(task);}
  }
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/save$/))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+id,project_id:body.project_id,revision:1});
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/undo$/))return response({ok:true});
@@ -141,14 +149,17 @@ window.fetch=async(url,options={})=>{
   const value=drafts.get(body.id)||{...canonical(body),forwarded:body.forward?{...message}:null,revision:1,state:'pending',expires:params.has('expired')?'2000-01-01T00:00:00Z':'2099-01-01T00:00:00Z'};drafts.set(body.id,value);return response(value);
  }
  if(path.startsWith('/api/inbox/drafts/')){
-  const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET'&&path.includes('/attachments/')){const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'),c=>c.charCodeAt(0));return new Response(bytes,{headers:{'Content-Type':'image/png'}});}if(method==='GET')return response(draft);
+  const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET'&&path.includes('/attachments/')){const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'),c=>c.charCodeAt(0));return new Response(bytes,{headers:{'Content-Type':'image/png'}});}if(method==='GET'){
+   if(params.get('scenario')!=='draft-rejected-send'||draft.state!=='queued')return response(draft);
+   const value={...draft,state:'pending',detail:refusal,revision:draft.revision+1};drafts.set(key,value);return response(value);
+  }
   if(path.includes('/drive-attachments/')){const file=driveFiles.find(row=>row.id===path.split('/').at(-1));const previous=(draft.attachments||[]).find(row=>row.source?.id===file.id);if(previous)return response(draft);const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:crypto.randomUUID(),name:file.name,size:file.size,source:{id:file.id,revision:file.revision,version:file.version}}]};drafts.set(key,value);return response(value);}
   if(path.includes('/attachments/')&&method==='DELETE'){const value={...draft,revision:draft.revision+1,attachments:(draft.attachments||[]).filter(file=>file.id!==path.split('/').at(-1))};drafts.set(key,value);return response(value);}
   if(path.includes('/attachments/')&&method==='POST'){const q=new URL(url,location.origin).searchParams;const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:path.split('/').at(-1),name:q.get('name'),size:Number(q.get('size')),inline:q.get('inline')==='true',content_type:q.get('inline')==='true'?'image/png':null}]};drafts.set(key,value);return response(value);}
-  if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1};drafts.set(key,value);return response(value);}
+  if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1,detail:''};drafts.set(key,value);return response(value);}
   if(path.endsWith('/decline')||path.endsWith('/restore')||path.endsWith('/cancel')){const value={...draft,state:path.endsWith('/decline')?'declined':'pending',revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}
-  const value={...draft,...canonical(body),forwarded:body.forward?draft.forwarded:null,revision:draft.revision+1,state:'pending',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
+  const value={...draft,...canonical(body),forwarded:body.forward?draft.forwarded:null,revision:draft.revision+1,state:'pending',detail:'',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
  }
  if(path==='/api/inbox/contacts'){
   if(method==='POST'){const row={...body,revision:1,trashed:false};contacts.push(row);return response(row);}

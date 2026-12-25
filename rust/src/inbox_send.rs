@@ -14,6 +14,34 @@ use serde_json::Value;
 use sqlx::types::Json as SqlJson;
 use uuid::Uuid;
 
+/// The released mails to try now, of `mail_drafts d`. One that could not reach its provider (`started`, at or after her
+/// time) is tried again after a pause as long as it is already late, a minute at least; the last time five minutes before
+/// the hour ends. One whose connection asked her first waits while that question is open.
+macro_rules! due {
+    () => {
+        "d.state IN ('scheduled','queued') AND d.scheduled_at<=now() AND (d.started IS NULL OR d.started<d.scheduled_at OR now()>=least(d.started+greatest(d.started-d.scheduled_at,interval '1 minute'),d.scheduled_at+interval '55 minutes')) AND NOT EXISTS(SELECT 1 FROM service_questions q WHERE q.work='draft:'||d.id||':'||d.revision AND q.state='open' AND q.expires>now()) AND NOT EXISTS(SELECT 1 FROM mail_accounts m WHERE m.id=d.account_id AND m.auth_provider='google')"
+    };
+}
+pub(crate) use due;
+const LAST_TRY: i64 = 55 * 60;
+const LATEST: i64 = 60 * 60;
+const GIVEN_UP: &str = "Die Mail ließ sich nicht innerhalb einer Stunde nach dem Versandzeitpunkt übergeben, darum versucht Lumen es nicht mehr von selbst. Es wurde nichts versendet.";
+const UNCLEAR: &str = "Versand unklar. Im Postfach prüfen; kein automatischer erneuter Versand.";
+const ASKS: &str = "Google fragt nach, bevor es diese Mail sendet. Antworte in der Mitteilung; danach geht sie hinaus.";
+
+fn later(reason: &str) -> String {
+    format!(
+        "{reason} Es wurde noch nichts versendet. Lumen versucht es später noch einmal, höchstens bis eine Stunde nach dem Versandzeitpunkt."
+    )
+}
+
+fn time(value: &Value) -> Option<jiff::Timestamp> {
+    value.as_str()?.replace(' ', "T").parse().ok()
+}
+fn late(when: jiff::Timestamp) -> i64 {
+    jiff::Timestamp::now().duration_since(when).as_secs()
+}
+
 pub(crate) fn complete(row: &Value) -> Result<(), ApiError> {
     if row["details"]["recipients_valid"] == false
         || row["recipients"].as_array().is_none_or(Vec::is_empty)
@@ -137,6 +165,10 @@ pub(crate) async fn approve(
     calendar(&mut tx, &row).await?;
     let account = crate::drive_edit::id(&row, "account_id")?.ok_or_else(invalid)?;
     let (account, _) = crate::mail_folders::account(&mut tx, account, false).await?;
+    if crate::account_sign_in::moved(&account) {
+        return Err(crate::account_sign_in::MOVED);
+    }
+    crate::inbox_bridge::sender(&account, row["details"]["from_address"].as_str())?;
     let revision =
         i32::try_from(account["revision"].as_i64().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let device = crate::task_read::device(&tx);
@@ -150,7 +182,7 @@ pub(crate) async fn approve(
     } else {
         None
     };
-    let result:SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,scheduled_at=$3::text::timestamptz,revision=revision+1,approved_revision=revision+1,account_revision=$4,approved_device=$5,approved_device_revision=$6 WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+    let result:SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,scheduled_at=$3::text::timestamptz,revision=revision+1,approved_revision=revision+1,account_revision=$4,approved_device=$5,approved_device_revision=$6,detail='',started=NULL WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
         .bind(id).bind(if body.send_at.is_some(){"scheduled"}else{"queued"}).bind(when.to_string()).bind(revision).bind(device).bind(device_revision).fetch_one(tx.connection()).await?;
     let value = inbox_drafts::public(result.0, true)?;
     tx.commit().await?;
@@ -229,12 +261,7 @@ pub(crate) async fn dispatch(
             "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.",
         ));
     }
-    let when = row["scheduled_at"]
-        .as_str()
-        .ok_or_else(invalid)?
-        .replace(' ', "T")
-        .parse::<jiff::Timestamp>()
-        .map_err(|_| invalid())?;
+    let when = time(&row["scheduled_at"]).ok_or_else(invalid)?;
     if when > jiff::Timestamp::now() {
         return Err(ApiError(
             StatusCode::CONFLICT,
@@ -272,16 +299,54 @@ pub(crate) async fn dispatch(
         tx.commit().await?;
         return Ok(result);
     }
+    // One that had to wait never goes out later than an hour after her time, however long the worker was away.
+    if time(&row["started"]).is_some_and(|tried| tried >= when) && late(when) > LATEST {
+        let result = finish(&mut tx, id, "pending", GIVEN_UP, expected).await?;
+        tx.commit().await?;
+        return Ok(result);
+    }
     crate::inbox_attachments::selected(&mut tx, &row).await?;
-    let destination = target(&mut tx, &account).await?;
+    // A mailbox over one of her connections has no mail server: Google takes the mail itself.
+    let service = crate::mail_google::connection(&account);
+    let destination = match service {
+        Some(_) => Value::Null,
+        None => target(&mut tx, &account).await?,
+    };
     sqlx::query(
-        "UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1 WHERE id=$1",
+        "UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1,detail='' WHERE id=$1",
     )
     .bind(id)
     .execute(tx.connection())
     .await?;
     tx.commit().await?;
+    if let Some(service) = service {
+        return through_google(db, actor, service, &row, &account, expected, when).await;
+    }
     let delivery = async {
+        // The token first, in a transaction of its own: the long one below neither waits for its renewal nor keeps
+        // its row until the mail is through.
+        let provider = account["auth_provider"].as_str().unwrap_or("");
+        let token = if provider.is_empty() {
+            None
+        } else {
+            let person = crate::mail_folders::Principal::Actor(actor);
+            let store = crate::mail_oauth::Store::Mail;
+            crate::mail_oauth::renew(db, person, store, account_id)
+                .await
+                .map_err(|error| match error.0 {
+                    // No answer, or none that says yes or no. An ended or refused sign-in answers otherwise.
+                    StatusCode::BAD_GATEWAY => crate::mail_smtp::DeliveryError::Unreached(
+                        "Der Anbieter bestätigt die Anmeldung gerade nicht.",
+                    ),
+                    _ => error.into(),
+                })?;
+            let mut own = db.mcp_actor(actor).await.map_err(ApiError::from)?;
+            let token =
+                crate::mail_oauth::access_token(&mut own, account_id, provider, &destination)
+                    .await?;
+            own.commit().await.map_err(ApiError::from)?;
+            Some(token)
+        };
         let mut tx = db.mcp_actor(actor).await.map_err(ApiError::from)?;
         crate::inbox_metadata::lock(&mut tx).await?;
         let (current, cfg) = crate::mail_folders::account(&mut tx, account_id, false).await?;
@@ -302,13 +367,17 @@ pub(crate) async fn dispatch(
             ));
         }
         let files = crate::inbox_attachments::files(&mut tx, &row).await?;
-        let address = current["address"].as_str().ok_or_else(invalid)?;
+        let address =
+            crate::inbox_bridge::sender(&current, row["details"]["from_address"].as_str())
+                .map_err(|_| {
+                    crate::mail_smtp::DeliveryError::Refused(
+                        "Absender nicht mehr bestätigt. Entwurf erneut prüfen.",
+                    )
+                })?;
         let message = crate::mail_outbound::prepare(&row, address, files)?;
-        let provider = cfg["auth_provider"].as_str().unwrap_or("");
-        let password = if provider.is_empty() {
-            cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
-        } else {
-            crate::mail_oauth::access_token(&mut tx, account_id, provider, &destination).await?
+        let password = match token {
+            Some(token) => token,
+            None => cfg["password"].as_str().ok_or_else(invalid)?.to_owned(),
         };
         let username = cfg["username"].as_str().ok_or_else(invalid)?;
         let mut recipients = std::collections::BTreeSet::new();
@@ -321,7 +390,7 @@ pub(crate) async fn dispatch(
                 recipients.insert(value.as_str().ok_or_else(invalid)?.to_owned());
             }
         }
-        sqlx::query("SET LOCAL idle_in_transaction_session_timeout='610s'")
+        sqlx::query("SET LOCAL idle_in_transaction_session_timeout='670s'")
             .execute(tx.connection())
             .await
             .map_err(ApiError::from)?;
@@ -354,8 +423,14 @@ pub(crate) async fn dispatch(
             progress,
         )
         .await?;
-        let result = finish(&mut tx, id, "accepted", "", expected + 1).await?;
-        tx.commit().await.map_err(ApiError::from)?;
+        // The provider has the mail: whatever fails from here on leaves only that unclear.
+        let unclear = |_| crate::mail_smtp::DeliveryError::Uncertain;
+        let result = finish(&mut tx, id, "accepted", "", expected + 1)
+            .await
+            .map_err(unclear)?;
+        tx.commit()
+            .await
+            .map_err(|_| crate::mail_smtp::DeliveryError::Uncertain)?;
         Ok::<_, crate::mail_smtp::DeliveryError>(result)
     }
     .await;
@@ -363,16 +438,121 @@ pub(crate) async fn dispatch(
         Ok(value) => Ok(value),
         Err(error) => {
             let (state, detail) = match error {
-                crate::mail_smtp::DeliveryError::Refused(detail) => ("pending", detail),
-                crate::mail_smtp::DeliveryError::Uncertain => (
-                    "uncertain",
-                    "Versand unklar. Im Postfach prüfen; kein automatischer erneuter Versand.",
-                ),
+                crate::mail_smtp::DeliveryError::Unreached(reason) if late(when) < LAST_TRY => {
+                    return wait(db, actor, &row, expected, &later(reason), false).await;
+                }
+                crate::mail_smtp::DeliveryError::Unreached(reason) => {
+                    ("pending", format!("{reason} {GIVEN_UP}"))
+                }
+                crate::mail_smtp::DeliveryError::Refused(reason) => {
+                    ("pending", format!("{reason} Es wurde nichts versendet."))
+                }
+                crate::mail_smtp::DeliveryError::Uncertain => ("uncertain", UNCLEAR.to_owned()),
             };
             let mut tx = db.mcp_actor(actor).await?;
-            let result = finish(&mut tx, id, state, detail, expected + 1).await?;
+            let result = finish(&mut tx, id, state, &detail, expected + 1).await?;
             tx.commit().await?;
             Ok(result)
         }
     }
+}
+
+/// Still released as she left it, revision included, so what she does meanwhile holds for this mail. `asked` forgets
+/// the try: a mail that waited for her answer is not one that could not be handed over.
+async fn wait(
+    db: &Database,
+    actor: Uuid,
+    row: &Value,
+    expected: i32,
+    detail: &str,
+    asked: bool,
+) -> Result<Value, ApiError> {
+    let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
+    let mut tx = db.mcp_actor(actor).await?;
+    let waiting: Option<SqlJson<Value>> = sqlx::query_scalar("UPDATE mail_drafts SET state=$2,detail=$3,revision=$4,started=CASE WHEN $5 THEN NULL ELSE started END WHERE id=$1 AND revision=$4+1 AND state='sending' RETURNING to_jsonb(mail_drafts)")
+        .bind(id).bind(row["state"].as_str()).bind(detail).bind(expected).bind(asked).fetch_optional(tx.connection()).await?;
+    let waiting = match waiting {
+        Some(waiting) => waiting.0,
+        None => inbox_drafts::record(&mut tx, id, false).await?,
+    };
+    tx.commit().await?;
+    inbox_drafts::public(waiting, true)
+}
+
+/// The same release over a connection (`mail_google::send`): after the same reservation Google gets the mail in one
+/// call, which is never made a second time unless it is certain that nothing went out. Google may ask her first: the
+/// mail then stays released and goes once, after her answer.
+async fn through_google(
+    db: &Database,
+    actor: Uuid,
+    service: Uuid,
+    row: &Value,
+    account: &Value,
+    expected: i32,
+    when: jiff::Timestamp,
+) -> Result<Value, ApiError> {
+    use crate::mail_google::NotSent;
+    let id = crate::drive_edit::id(row, "id")?.ok_or_else(invalid)?;
+    let account_id = crate::drive_edit::id(row, "account_id")?.ok_or_else(invalid)?;
+    let delivery = async {
+        let mut tx = db.mcp_actor(actor).await.map_err(ApiError::from)?;
+        crate::inbox_metadata::lock(&mut tx).await?;
+        let (current, _) = crate::mail_folders::account(&mut tx, account_id, false).await?;
+        let live = inbox_drafts::record(&mut tx, id, false).await?;
+        if current["revision"] != account["revision"]
+            || live["revision"] != expected + 1
+            || live["state"] != "sending"
+            || !device(&mut tx, row).await?
+        {
+            return Err(NotSent::Unsent(
+                "Mailkonto oder Gerätefreigabe geändert. Versand bitte erneut prüfen.",
+            ));
+        }
+        if calendar(&mut tx, row).await.is_err() {
+            return Err(NotSent::Unsent(
+                "Termin oder Freigabe geändert. Einladung im Kalender neu vorbereiten.",
+            ));
+        }
+        let files = crate::inbox_attachments::files(&mut tx, row).await?;
+        let source = crate::mail_google::source(&mut tx, account_id, row).await?;
+        tx.commit().await.map_err(ApiError::from)?;
+        let work = format!("draft:{id}:{expected}");
+        crate::mail_google::send(db, actor, service, &work, row, source, files).await
+    };
+    tokio::pin!(delivery);
+    let sent = loop {
+        tokio::select! {
+            sent = &mut delivery => break sent,
+            // `inbox_drafts::list` calls a send unclear that nobody works on: this one says it still does.
+            () = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+                if let Ok(mut beat) = db.mcp_actor(actor).await {
+                    let done = sqlx::query("UPDATE mail_drafts SET started=now() WHERE id=$1 AND state='sending'")
+                        .bind(id)
+                        .execute(beat.connection())
+                        .await;
+                    if done.is_ok() {
+                        let _ = beat.commit().await;
+                    }
+                }
+            }
+        }
+    };
+    let (state, detail) = match sent {
+        Ok(()) => ("accepted", String::new()),
+        Err(NotSent::Asked) => return wait(db, actor, row, expected, ASKS, true).await,
+        Err(NotSent::Unreached(reason)) if late(when) < LAST_TRY => {
+            return wait(db, actor, row, expected, &later(reason), false).await;
+        }
+        Err(NotSent::Unreached(reason)) => ("pending", format!("{reason} {GIVEN_UP}")),
+        Err(NotSent::Unsent(reason)) => ("pending", format!("{reason} Es wurde nichts versendet.")),
+        Err(NotSent::Refused(reason)) => (
+            "pending",
+            format!("{reason} Prüfe in Gmail unter „Gesendet“, bevor du erneut sendest."),
+        ),
+        Err(NotSent::Unclear) => ("uncertain", UNCLEAR.to_owned()),
+    };
+    let mut tx = db.mcp_actor(actor).await?;
+    let result = finish(&mut tx, id, state, &detail, expected + 1).await?;
+    tx.commit().await?;
+    Ok(result)
 }

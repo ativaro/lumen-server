@@ -10,6 +10,8 @@
 .mobile-app input, .mobile-app textarea, .mobile-app select { font-size: 16px; }
 .mobile-app button, .mobile-app summary { min-height: 44px; }
 .mobile-app .photos { min-width: 0; }
+.mobile-app .chat-way-back { margin-bottom: 12px; }
+.mobile-app .settings-content > .chat-way-back { margin: 12px 16px; }
 @media (max-width: 600px) {
   .mobile-app .modal, .mobile-app dialog { max-width: calc(100vw - 24px); }
   .mobile-app .inline-actions { flex-wrap: wrap; }

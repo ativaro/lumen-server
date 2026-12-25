@@ -25,10 +25,10 @@ const SCRIPTS: [(&str, &str); 2] = [
 ];
 const DOCKER_SOCKET: &str = "/var/run/docker.sock:/var/run/docker.sock";
 
-const RENEWING: &str = "Lumen wurde aktualisiert. Der Update-Dienst wird erneuert.";
-const RENEWED: &str = "Lumen wurde aktualisiert und ist bereit.";
-const SERVICE_KEPT: &str = "Lumen wurde aktualisiert und ist bereit. Der Update-Dienst ließ sich nicht erneuern und läuft in der bisherigen Version weiter.";
-const SCRIPTS_KEPT: &str = "Lumen wurde aktualisiert und ist bereit. Die Programme lumen und updates am Server ließen sich nicht erneuern.";
+const RENEWING: &str = "Das Update ist installiert. Der Update-Dienst wird erneuert.";
+const RENEWED: &str = "Das Update ist installiert und Lumen ist bereit.";
+const SERVICE_KEPT: &str = "Das Update ist installiert und Lumen ist bereit. Der Update-Dienst ließ sich nicht erneuern und läuft in der bisherigen Version weiter.";
+const SCRIPTS_KEPT: &str = "Das Update ist installiert und Lumen ist bereit. Die Programme lumen und updates am Server ließen sich nicht erneuern.";
 
 /// This service's own container, as Docker knows it.
 #[derive(Clone)]

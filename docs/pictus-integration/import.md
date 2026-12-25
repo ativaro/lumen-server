@@ -1,36 +1,36 @@
-# Fotoimport aus freigegebenen Quellen
+# Photo import from approved sources
 
-Aktueller Quellvertrag: bewusster Import aus einer bereits freigegebenen
-Serverquelle. Die nachfolgenden Testzahlen beziehen sich auf den ersten
-Importstand vom 09.10.2026; sie behaupten keinen heutigen Installationsstand.
+Current source contract: a deliberate import from an already approved
+server source. The test figures below refer to the first
+import state of 2026-10-09; they claim no installation state of today.
 
-Unter **Lumen Fotos → Importieren** wird eine freigegebene Lumen-Quelle gewählt. Ein relativer Unterordner, rekursive Suche, ein vorhandener Drive-Zielordner und ein vorhandenes Album sind möglich. Die Vorschau persistiert alle gefundenen Dateien mit Größe, Format und Ausschlussgrund. Unterstützte Bilder und Videos folgen derselben [Formatdefinition](formate.md) wie
-Upload und Photos-Katalog. Große Originale verwenden den [begrenzten Kopier- und
-Vorschauweg](../large-sources.md). Nicht unterstützte Formate und Symlinks werden
-mit Ausschlussgrund aufgeführt. Maximal 10.000 Einträge, 32 Ordnerebenen oder 20 Sekunden pro Vorschau; größere Scans werden vollständig abgelehnt, nicht still abgeschnitten.
+Under **Lumen Photos → Import** you choose an approved Lumen source. A relative subfolder, recursive search, an existing Drive target folder and an existing album are possible. The preview persists all found files with size, format and reason for exclusion. Supported images and videos follow the same [format definition](formats.md) as
+upload and the Photos catalog. Large originals use the [limited copy and
+preview path](../large-sources.md). Unsupported formats and symlinks are
+listed with the reason for exclusion. At most 10,000 entries, 32 folder levels or 20 seconds per preview; larger scans are rejected completely, not silently cut off.
 
-Ein gewöhnlicher Lumen-Auftrag kopiert die Dateien. Jeder erfolgreiche Datei-/Albumabschluss wird zusammen mit SHA-256 und Dateiverweis gespeichert. Stoppen erhält bereits übernommene Dateien. Fortsetzen verarbeitet nur offene/fehlgeschlagene Einträge. Dateiname, Größe, Inode und Änderungszeit werden geprüft; veränderte Dateien verlangen eine neue Vorschau. Quelle, aktuelle Ressourcenrechte und Ziel werden erneut geprüft. Der Taskzustand und seine Generation begrenzen die Veröffentlichung. Gleiche Bildbytes werden nur innerhalb derselben berechtigten Speicherzuordnung und nur unter geeigneten aktuellen Fotooriginalen wiederverwendet. Namenskonflikte überschreiben nichts.
+An ordinary Lumen task copies the files. Each successful file or album completion is stored together with SHA-256 and a file reference. Stopping keeps files already taken over. Resuming only processes open or failed entries. File name, size, inode and modification time are checked; changed files require a new preview. Source, current resource rights and target are checked again. The task state and its generation bound the publication. Identical image bytes are only reused within the same authorized storage assignment and only among suitable current photo originals. Name conflicts overwrite nothing.
 
-Wiederverwendet werden Lumen-Quellenzugriff mit `O_NOFOLLOW`, Speicher-/Quota-Mechanismus, RLS, Alben und Auftragssteuerung. Pictus `folderimport/service.go` liefert Ablauf und Scan-/Run-Trennung als Referenz; dessen Hostpfad-/DB-Implementierung wird nicht unverändert übernommen. Die Originalquelle wird nicht verändert.
+Lumen source access with `O_NOFOLLOW`, the storage and quota mechanism, RLS, albums and task control are reused. Pictus `folderimport/service.go` provides the flow and the scan/run separation as a reference; its host path and DB implementation is not taken over unchanged. The original source is not changed.
 
-## Prüfung
+## Verification
 
-- `tests/test_photo_import.py`: 5 erfolgreiche Fälle für Vorschau, echte Byteübernahme und Prüfsummen, Albumzuordnung, wiederholten Scan, Quote/Duplikate, falschen MIME-Typ, Symlinks/Traversal, fremdes Konto, Quellenentzug, geänderte Datei, Abbruch/Wiederaufnahme, veraltete Worker und Albumlöschung.
-- Bestehende Foto-/Bibliotheks-/Quellen-/Projektfoto-/Task-Control-Regressionen zusammen mit den ersten drei Importfällen: 23 bestanden.
-- TypeScript/Web-Build und Ruff bestanden; bestehende Vite-Bundle-/kdbxweb-Warnungen bleiben.
-- Browser `127.0.0.1:18790`, eigenes synthetisches Testkonto: 6 Bilddateien und 3 ausgeschlossene Dateien in Vorschau; 4 vorhandene Bilder erkannt, 2 neue Dateien übernommen; Bericht zeigt Abschluss und Prüfsummen. Beleg: Screenshot der Abnahme, nicht im Repository.
-- Unabhängiges statisches Review: Album-FK, pessimistische Quota-Prüfung und ungeeignete MIME-Deduplikate korrigiert und mit Regressionen belegt. Bericht-Pagination nutzt feste Seiten, sodass Polling keine nachgeladenen Zeilen entfernt.
+- `tests/test_photo_import.py`: 5 successful cases for preview, real byte takeover and checksums, album assignment, repeated scan, quota/duplicates, wrong MIME type, symlinks/traversal, another account, source revocation, changed file, abort/resume, stale worker and album deletion.
+- Existing photo, library, source, project photo and task control regressions together with the first three import cases: 23 passed.
+- TypeScript/web build and Ruff passed; existing Vite bundle and kdbxweb warnings remain.
+- Browser `127.0.0.1:18790`, own synthetic test account: 6 image files and 3 excluded files in the preview; 4 existing images recognized, 2 new files taken over; the report shows completion and checksums. Evidence: acceptance screenshot, not in the repository.
+- Independent static review: album FK, pessimistic quota check and unsuitable MIME deduplicates corrected and proven with regressions. Report pagination uses fixed pages, so that polling does not remove rows loaded later.
 
-## Historischer Restumfang vom 09.10.2026
+## Historical remaining scope of 2026-10-09
 
-Der damalige Plan führte große/wiederaufnehmbare Browseruploads, Video-/Sonderformate,
-vollständige Pictus-Metadatenmigration, Ordnerhierarchie als Albumstruktur und
-große NAS-/Recovery-Abnahme getrennt. Video-/Sonderformate und große Originale
-sind inzwischen im oben verlinkten Format-/Quellvertrag beschrieben. Daraus
-folgt keine Abnahme einer vollständigen Pictus-Migration oder jedes NAS. Aktuell werden Dateien in einen gewählten vorhandenen Drive-Ordner kopiert; Quell-Unterpfade bleiben im Bericht. Es wurde keine private Quellfreigabe eingerichtet oder ein privater Bestand importiert.
+The plan of the time listed large/resumable browser uploads, video and special formats,
+complete Pictus metadata migration, folder hierarchy as album structure and a
+large NAS and recovery acceptance separately. Video and special formats and large originals
+have since been described in the format and source contract linked above. From this
+follows no acceptance of a complete Pictus migration or of any NAS. Currently, files are copied into a chosen existing Drive folder; source subpaths stay in the report. No private source release was set up and no private collection was imported.
 
-## Automatische Vorschauen und Wiederaufnahme
+## Automatic previews and resumption
 
-Nach der Byteübernahme erstellt derselbe stoppbare Importauftrag die fehlenden Vorschauen mit dem bestehenden begrenzten Bildprozessor. Originale und Vorschauen werden pro Datei veröffentlicht, generationsgebunden. Bereits übernommene Originale bleiben bei Abbruch erhalten. Die reine Vorschau-Wiederaufnahme benötigt die ehemalige NAS-Quelle nicht mehr. Bericht und Fortsetzen berücksichtigen fehlende Vorschauen. Nicht veröffentlichte Storage-Objects haben task-/generationsspezifische Keys und werden nach Fehler/Abbruch/Recovery zur sicheren Bereinigung vorgemerkt.
+After the bytes are taken over, the same stoppable import task creates the missing previews with the existing limited image processor. Originals and previews are published per file, bound to the generation. Originals already taken over are kept on abort. Resuming previews only no longer needs the former NAS source. Report and resume take missing previews into account. Storage objects that were not published have task- and generation-specific keys and are marked for safe cleanup after error, abort or recovery.
 
-Zusatztest: Abbruch während der Vorschau, Originale erhalten, Quelle anschließend getrennt, Fortsetzen repariert beide Vorschauen. Import- und Foto-Suite zuvor 15 bestanden; abschließender Importlauf nach Reviewfix siehe Runtime-Nachweis. Gemeinsame Foto-/Quellen-/Auftrags-/Wissensfreigaben-Regression protokolliert in `.runtime/photos-expansion-tests.log`.
+Additional test: abort during the preview, originals kept, source then disconnected, resuming repairs both previews. Import and photo suite previously 15 passed; for the final import run after the review fix see the runtime evidence. The shared regression of photos, sources, tasks and knowledge approvals is logged in `.runtime/photos-expansion-tests.log`.

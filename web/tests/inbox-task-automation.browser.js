@@ -16,7 +16,7 @@ async tab=>{
  await page.getByRole('combobox',{name:'Wiederholung',exact:true}).selectOption('daily');
  await button('Übernehmen').click();
  await button('Aktion ergänzen').click();
- await button('Mich informieren Ergebnis in den Lumen-Benachrichtigungen zeigen.').click();
+ await button('Mich informieren Ergebnis unter „Mitteilungen“ zeigen.').click();
  await button('Übernehmen').click();
  await button('Weiter zur Prüfung').click();
  assert((await page.getByRole('list').innerText()).includes('Mich informieren'),'Review includes selected action');

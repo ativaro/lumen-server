@@ -116,7 +116,7 @@ pub(crate) async fn handoff(
     Path(source): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 8192, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Handoff = serde_json::from_value(value).map_err(|_| invalid())?;
     if !matches!(
@@ -129,12 +129,9 @@ pub(crate) async fn handoff(
     {
         return Err(invalid());
     }
-    crate::telemetry::owned_request(async move {
-        let _slot = slot;
-        copy(&db, &headers, source, body).await
-    })
-    .await
-    .map(Json)
+    crate::telemetry::owned_request(async move { copy(&db, &headers, source, body).await })
+        .await
+        .map(Json)
 }
 async fn copy(
     db: &Database,

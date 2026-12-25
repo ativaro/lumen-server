@@ -66,10 +66,10 @@ def test_button_uses_current_member_role_and_keeps_the_owners_private_task_close
         assert retry.status_code == 200 and retry.json()["id"] == task["id"], retry.text
         assert count() == before + 1
         with connection() as db:
-            row = db.execute("SELECT t.actor_id,t.initiator_id,t.watched,t.asked,i.kind,i.systems FROM tasks t "
+            row = db.execute("SELECT t.actor_id,t.initiator_id,t.watched,t.asked,i.systems FROM tasks t "
                              "JOIN infrastructure_tasks i ON i.task_id=t.id WHERE t.id=%s", (task["id"],)).fetchone()
         assert row == dict(actor_id=user["id"], initiator_id=who["id"], watched=False, asked=False,
-                           kind="ask", systems=[system])
+                           systems=[system])
         shown = member.get(f"/api/infrastructure/runs/{task['id']}?owner={user['id']}")
         assert shown.status_code == 200 and shown.json() == task, shown.text
         assert member.get(f"/api/tasks/{task['id']}").status_code == 404

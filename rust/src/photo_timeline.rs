@@ -1,8 +1,8 @@
 //! Capture dates and preparation counters read the visible metadata once per request.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
-    photo_catalog::{CAPTURE_DAY, ELIGIBLE, mimes},
+    photo_catalog::{CAPTURE_DAY, LISTED, mimes},
 };
 use axum::{
     Json,
@@ -21,7 +21,7 @@ pub(crate) async fn timeline(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let Query(params) =
@@ -50,7 +50,7 @@ pub(crate) async fn timeline(
     }
     // Grouping fragments are compiled constants; timezone and cursor are parameters.
     let sql = format!(
-        "WITH dated AS MATERIALIZED (SELECT f.id,{CAPTURE_DAY} AS day FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {ELIGIBLE}), clock AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE $2::text)::date AS today), years AS MATERIALIZED (SELECT extract(year FROM day)::int AS year,count(*) AS count,(array_agg(id ORDER BY day DESC,id))[1] AS cover_id FROM dated WHERE day IS NOT NULL AND extract(year FROM day)<$3 GROUP BY year ORDER BY year DESC LIMIT 41), memory AS (SELECT count(*) AS count,(array_agg(id ORDER BY day DESC,id))[1] AS cover_id FROM dated CROSS JOIN clock WHERE to_char(day,'MM-DD')=to_char(today,'MM-DD') AND extract(year FROM day)<extract(year FROM today)) SELECT jsonb_build_object('today',c.today,'timezone',$2::text,'years',coalesce((SELECT jsonb_agg(to_jsonb(y) ORDER BY year DESC) FROM (SELECT * FROM years ORDER BY year DESC LIMIT 40)y),'[]'),'next_cursor',CASE WHEN (SELECT count(*) FROM years)>40 THEN (SELECT year FROM years ORDER BY year DESC OFFSET 39 LIMIT 1) END,'undated',(SELECT count(*) FROM dated WHERE day IS NULL),'memory',(SELECT to_jsonb(m) FROM memory m)) FROM clock c"
+        "WITH dated AS MATERIALIZED (SELECT f.id,{CAPTURE_DAY} AS day FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED}), clock AS MATERIALIZED (SELECT (clock_timestamp() AT TIME ZONE $2::text)::date AS today), years AS MATERIALIZED (SELECT extract(year FROM day)::int AS year,count(*) AS count,(array_agg(id ORDER BY day DESC,id))[1] AS cover_id FROM dated WHERE day IS NOT NULL AND extract(year FROM day)<$3 GROUP BY year ORDER BY year DESC LIMIT 41), memory AS (SELECT count(*) AS count,(array_agg(id ORDER BY day DESC,id))[1] AS cover_id FROM dated CROSS JOIN clock WHERE to_char(day,'MM-DD')=to_char(today,'MM-DD') AND extract(year FROM day)<extract(year FROM today)) SELECT jsonb_build_object('today',c.today,'timezone',$2::text,'years',coalesce((SELECT jsonb_agg(to_jsonb(y) ORDER BY year DESC) FROM (SELECT * FROM years ORDER BY year DESC LIMIT 40)y),'[]'),'next_cursor',CASE WHEN (SELECT count(*) FROM years)>40 THEN (SELECT year FROM years ORDER BY year DESC OFFSET 39 LIMIT 1) END,'undated',(SELECT count(*) FROM dated WHERE day IS NULL),'memory',(SELECT to_jsonb(m) FROM memory m)) FROM clock c"
     );
     let value: SqlJson<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -68,11 +68,11 @@ pub(crate) async fn comparisons(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let sql = format!(
-        "WITH eligible AS MATERIALIZED (SELECT f.id,coalesce(p.metadata->>'comparison_version','')!='1' AS missing FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {ELIGIBLE}), attempts AS MATERIALIZED (SELECT DISTINCT media_file FROM tasks WHERE media_file=ANY((SELECT array_agg(id) FROM eligible)::uuid[]) AND starts_with(idempotency_key,'photo-compare-v1:')) SELECT jsonb_build_object('total',count(*),'missing',count(*) FILTER(WHERE e.missing),'attempted',count(*) FILTER(WHERE e.missing AND a.media_file IS NOT NULL)) FROM eligible e LEFT JOIN attempts a ON a.media_file=e.id"
+        "WITH eligible AS MATERIALIZED (SELECT f.id,coalesce(p.metadata->>'comparison_version','')!='1' AS missing FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE {LISTED}), attempts AS MATERIALIZED (SELECT DISTINCT media_file FROM tasks WHERE media_file=ANY((SELECT array_agg(id) FROM eligible)::uuid[]) AND starts_with(idempotency_key,'photo-compare-v1:')) SELECT jsonb_build_object('total',count(*),'missing',count(*) FILTER(WHERE e.missing),'attempted',count(*) FILTER(WHERE e.missing AND a.media_file IS NOT NULL)) FROM eligible e LEFT JOIN attempts a ON a.media_file=e.id"
     );
     let value: SqlJson<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

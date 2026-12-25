@@ -50,7 +50,7 @@ pub(crate) async fn result(
             .await?
             .ok_or(MISSING)?,
     };
-    if matches!(tx.session.device, Device::Mobile(_))
+    if tx.session.device.phone_like()
         && matches!(
             source.0["kind"].as_str(),
             Some(
@@ -231,7 +231,7 @@ async fn plain_rows(
     origin: &str,
     columns: task_read::Columns,
 ) -> Result<HashMap<Uuid, Value>, ApiError> {
-    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    let mobile = tx.session.device.phone_like();
     // The row lock of `result`; a project reader's rows stay unlocked there as well.
     sqlx::query("SELECT id FROM tasks WHERE id=ANY($1) FOR SHARE")
         .bind(ids)
@@ -349,6 +349,7 @@ pub(crate) async fn details(
     let id = id.parse().map_err(|_| invalid())?;
     let mut row = result(&mut tx, id, db.origin(), task_read::Columns::Full).await?;
     crate::task_sources::report::attach(&mut tx, &mut row, db.origin()).await?;
+    crate::notifications::shown(&mut tx, &[id], crate::notifications::visible(&headers)).await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -372,7 +373,7 @@ pub(crate) async fn list(
         "include",
         None,
     )?;
-    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    let mobile = tx.session.device.phone_like();
     let compose = matches!(&tx.session.device,Device::Desktop{app,..} if app=="compose");
     let mut hidden = vec!["memory_learning"];
     if mobile && !tx.session.capabilities.iter().any(|a| a == "media") {
@@ -437,7 +438,11 @@ pub(crate) async fn conversations(
             if let Some(row) = row
                 && row["kind"] == "assistant"
             {
-                items.push(json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"waits_for_part":row["waits_for_part"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"],"can_delete":row["can_delete"] == true && matches!(tx.session.device, Device::Browser | Device::Mobile(_))}));
+                let mut item = json!({"id":row["id"],"title":row["conversation_title"],"state":row["state"],"waits_for_part":row["waits_for_part"],"created":row["created"],"conversation_id":row["conversation_id"],"can_write":row["can_write"],"can_delete":row["can_delete"] == true && matches!(tx.session.device, Device::Browser | Device::Mobile(_))});
+                if !row["engine_trace"].is_null() {
+                    item["engine_trace"] = row["engine_trace"].clone();
+                }
+                items.push(item);
             }
             if items.len() == 6 {
                 break;
@@ -475,6 +480,8 @@ pub(crate) async fn latest(
             "Gespräch inzwischen geändert. Bitte neu laden.",
         ));
     }
+    crate::notifications::shown(&mut tx, &[latest], crate::notifications::visible(&headers))
+        .await?;
     tx.commit().await?;
     Ok(Json(row))
 }
@@ -547,7 +554,7 @@ pub(crate) async fn history_values(
             "Gesprächsverlauf inzwischen geändert. Bitte neu laden.",
         ));
     }
-    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,CASE WHEN jsonb_exists(engine_trace,'woken') THEN jsonb_build_object('woken',true) END AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN jsonb_build_object('woken',true) END,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
+    let mut rows:Vec<SqlJson<Value>>=sqlx::query_scalar("WITH RECURSIVE chain AS (SELECT id,parent_id,prompt,result,state,history_snapshot,said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(engine_trace,'woken') THEN true END,'fallback',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'fallback' END,'stood_in',CASE WHEN actor_id=lumen_uid() THEN engine_trace->'stood_in' END)),'{}') AS engine_trace,1 AS depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,t.said,nullif(jsonb_strip_nulls(jsonb_build_object('woken',CASE WHEN jsonb_exists(t.engine_trace,'woken') THEN true END,'fallback',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'fallback' END,'stood_in',CASE WHEN t.actor_id=lumen_uid() THEN t.engine_trace->'stood_in' END)),'{}'),c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10) SELECT to_jsonb(chain)-'depth' FROM chain ORDER BY depth DESC")
         .bind(id).fetch_all(tx.connection()).await?;
     let mut values = rows
         .first()

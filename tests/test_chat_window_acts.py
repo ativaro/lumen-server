@@ -1,7 +1,6 @@
-"""The chat window of a desktop and the held changes of Lumen (`rust/src/acts.rs`, `Scope::Held`). The window is the
-session of the chat app alone (`/api/me` says `chat`, as the installed desktop checks); what Lumen holds for her yes in her
-chats it shows and answers with the right its device holds, as her phone does with its own: `tasks`, and her key for a yes
-or a way back. Nothing else of the device opens for it."""
+"""The chat window of a desktop and the held changes of Lumen (`rust/src/acts.rs`). The window holds the rights its device
+holds, as her phone does with its own: what Lumen holds for her yes it shows and answers with `tasks`, and a yes or a way
+back over a desktop takes her key. The window of another app holds that app's area alone."""
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -15,7 +14,7 @@ from database import connection
 from native_worker import running_task
 from test_auth import account
 from test_chat import group, ok, person, send
-from test_chat_devices import desktop_of, phone_of, rights
+from test_chat_devices import EVERY, desktop_of, phone_of, rights
 from test_desktop_app_scopes import app_client
 from test_desktop_confirmation import OVER, lapse
 from test_desktop_seat import DECISION, seat
@@ -47,9 +46,9 @@ def test_a_chat_window_of_a_device_with_tasks_lists_the_changes_lumen_holds_for_
     listed = window.get('/api/acts')
     assert listed.status_code == 200, listed.text
     assert step(window, waiting)['can_decide'] is True
-    # What the installed desktop checks of its window: the session is of the chat alone.
+    # The window holds what its device holds and stays a window of the chat.
     profile = window.get('/api/me').json()['user']
-    assert profile['capabilities'] == ['chat'] and profile['desktop_app'] == 'chat'
+    assert sorted(profile['capabilities']) == ['chat', 'tasks'] and profile['desktop_app'] == 'chat'
 
 
 def test_her_yes_and_her_way_back_over_the_window_count_only_with_her_key_and_her_confirmation():
@@ -100,10 +99,6 @@ def test_a_window_whose_device_holds_no_tasks_and_every_other_window_sees_and_de
     for response in (other.get('/api/acts'), other.post(f'/api/acts/{waiting}/decision', json=dict(allow=True))):
         assert response.status_code == 403, response.text
     assert notes(user, 'Nie') == 0
-    # The levels of what Lumen may do alone stay hers in the browser and on the phone, and so do the other routes of the area.
-    for response in (window.get('/api/acts/levels'), window.put('/api/acts/levels', json=dict(revision=0, autonomous=True)),
-                     window.get('/api/routines')):
-        assert response.status_code == 403, response.text
 
 
 def test_the_right_is_the_one_the_device_holds_now_and_the_window_ends_with_the_device():
@@ -238,39 +233,44 @@ def test_her_yes_and_her_no_in_the_window_wake_the_conversation_once_as_in_the_b
     assert (answer['id'], answer['result']) == (str(woken['id']), 'Der Ordner liegt bereit.')
 
 
-EVERY = ['chat', 'tasks', 'notes', 'memory', 'drive', 'projects', 'code', 'inbox', 'notifications', 'services', 'photos', 'media']
-# One read of each area the window must not reach (notes, mail, settings, code runs, projects, files, memory, photos, audio),
-# and the other routes of `tasks` that are not the steps themselves.
 READS = ['/api/documents', '/api/inbox/accounts', '/api/inbox/drafts', '/api/inbox/preferences', '/api/sync-preferences',
          '/api/notifications/preferences', '/api/notifications/delivery', '/api/memory/preferences', '/api/code-library',
          '/api/project-collections', '/api/drive/browse', '/api/photos/albums', '/api/media/library', '/api/tasks',
          '/api/routines', '/api/acts/levels', '/api/automation-budget']
+# What the pages of another app read and write stays with that app's window, although her phone reaches it.
+CLOSED = {'/api/documents', '/api/media/library', '/api/tasks'}
 
 
-def test_a_window_of_a_device_that_holds_every_area_still_reaches_only_the_chat_and_the_steps_of_lumen():
-    owner, user, device, native, window = window_of(EVERY)
-    seat(device['id'])
-    # What the installed desktop checks of its window stays true: the session is of the chat alone, whatever the device holds.
-    profile = window.get('/api/me').json()['user']
-    assert profile['capabilities'] == ['chat'] and profile['desktop_app'] == 'chat'
+def test_a_window_of_a_device_that_holds_every_area_reaches_no_more_than_her_phone():
+    phone, anna, identity = phone_of('Anna')
+    rights(anna.client, identity, EVERY)
+    _, _, _, _, window = window_of(EVERY)
     for path in READS:
-        # The route exists and the browser of the same person reads it, so the 403 of the window is the window's.
-        assert owner.get(path).status_code in (200, 204), (path, owner.get(path).status_code)
-        assert window.get(path).status_code == 403, (path, window.get(path).status_code, window.get(path).text)
-    # No note, no mail, no change of a setting, no run of the code app, however the device is.
-    writes = (('post', '/api/documents', dict(kind='note', title='Nie', body='x')),
-              ('post', '/api/inbox/drafts', dict(account_id=str(uuid4()), to=['a@test.invalid'], subject='Nie', body='x')),
-              ('put', '/api/sync-preferences', dict(profile=dict(language='en'), revision=0)),
-              ('post', '/api/tasks', dict(prompt='Nie', idempotency_key=str(uuid4()))),
-              ('post', '/api/routines', dict(name='Nie', prompt='x')))
+        on_phone, in_window = phone.client.get(path).status_code, window.get(path).status_code
+        assert in_window == (403 if path in CLOSED else on_phone), (path, on_phone, in_window)
+    writes = (('put', '/api/sync-preferences', dict(profile=dict(language='en'), revision=0)),
+              ('post', '/api/tasks', dict(prompt='Nie', idempotency_key=str(uuid4()))))
     for method, path, body in writes:
         answer = getattr(window, method)(path, json=body)
         assert answer.status_code == 403, (path, answer.status_code, answer.text)
-    assert notes(user, 'Nie') == 0
-    with connection() as db:
-        assert db.execute("SELECT count(*) AS n FROM tasks WHERE prompt='Nie'").fetchone()['n'] == 0
-    # The one thing the device's `tasks` opens is the steps of Lumen (listing them reads, nothing else of the right does).
-    assert window.get('/api/acts').status_code == 200
+
+
+def test_a_yes_over_the_window_takes_her_key_whatever_its_device_holds():
+    # The device token alone issues this window, so whoever holds the token may not say yes with it.
+    _, _, device, _, window = window_of(EVERY)
+    calls = (('put', '/api/acts/levels', dict(revision=0, autonomous=True)),
+             ('post', f'/api/services/calls/{uuid4()}/approve', None))
+
+    def answer(method, path, body):
+        return window.request(method.upper(), path, **({} if body is None else dict(json=body)))
+
+    for call in calls:
+        refused = answer(*call)
+        assert refused.status_code == 403 and DECISION in refused.json()['detail'], (call[1], refused.text)
+    seat(device['id'])
+    for call in calls:
+        passed = answer(*call)
+        assert DECISION not in passed.text, (call[1], passed.text)
 
 
 def ways(client, user, owner, title):

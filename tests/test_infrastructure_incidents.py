@@ -99,7 +99,7 @@ def test_a_breach_opens_one_stoerfall_whose_zeitleiste_ends_in_a_report(monkeypa
     measured(owner, "Platte belegt", lambda row: row["last"]["value"] == 95)
     assert len(incidents(user)) == 1 and len([n for n in notices(user) if n["source_key"].startswith("infrastructure-")]) == 1
     with connection() as db:
-        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s AND kind='ask'", (system["id"],)).fetchone()["count"] == 1
+        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s", (system["id"],)).fetchone()["count"] == 1
 
     # Changing stays with the yes; the server writes the yes, each step and the check after it.
     proposal = seen["proposed"]["id"]

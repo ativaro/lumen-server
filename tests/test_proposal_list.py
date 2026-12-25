@@ -1,8 +1,8 @@
-"""Zielbild, Punkt 4 und 7: Die offenen Merkvorschläge der Person stehen an einer Stelle (`GET /api/memory/review`, der
-Dialog „Gedächtnis-Einträge prüfen“), gleich aus welchem Lauf sie kommen, und jeder Vorschlag wartet sieben Tage auf ihr Ja
-(Entscheidung 8; `server/migrations/276_proposals_wait_a_week.sql`).
+"""Target picture, points 4 and 7: the person's open memory proposals stand in one place (`GET /api/memory/review`, the
+dialog „Gedächtnis-Einträge prüfen“), whatever run they come from, and every proposal waits seven days for her yes
+(decision 8; `server/migrations/276_proposals_wait_a_week.sql`).
 
-Das Modell ist über die Debug-Naht der Engine geskriptet; Routine-Uhr, Rechte, Belege und Fristen sind die echten."""
+The model is scripted through the engine's debug seam; routine clock, rights, receipts and deadlines are the real ones."""
 from datetime import timedelta
 
 import pytest

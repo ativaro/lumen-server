@@ -1,8 +1,8 @@
-"""Herkunft je Inhalt, Stufe 1 (Migration 318, `rust/src/outflow.rs`): Das Merkmal `holds_foreign` hängt am Inhalt.
+"""Origin per content, stage 1 (migration 318, `rust/src/outflow.rs`): the mark `holds_foreign` hangs on the content.
 
-Fremd ist, was ein Lauf schrieb, der Fremdes gelesen hatte, und was ohne erklärte Herkunft geschrieben wurde. Eigen ist, was eine
-Sitzung der Person oder ein Lauf ohne Fremdes neu schreibt. Einmal fremd bleibt fremd: durch Bearbeiten, Wiederherstellen und ein Ja
-wird nichts eigen. Die Schreiber erklären sich mit `set_config('lumen.origin', …)`; nicht erklärt gilt als fremd.
+Foreign is what a run wrote that had read foreign content, and what was written without a declared origin. Own is what a
+session of the person or a run without foreign content writes anew. Once foreign stays foreign: editing, restoring and a
+yes make nothing own. The writers declare themselves with `set_config('lumen.origin', …)`; not declared counts as foreign.
 """
 import json
 from pathlib import Path
@@ -54,7 +54,7 @@ def edit(db, identity, value, **fields):
 
 
 def test_the_migration_only_adds_and_rewrites_no_row():
-    """Spalten mit festem Standard, eine Funktion, Trigger: kein UPDATE, kein DELETE, kein Anlegen von Zeilen auf oberster Ebene."""
+    """Columns with a fixed default, a function, triggers: no UPDATE, no DELETE, no creating of rows at the top level."""
     text = (ROOT / "server/migrations/318_herkunft_je_inhalt.sql").read_text()
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("--"))
     statements = re.findall(r"^(?:ALTER TABLE|CREATE OR REPLACE FUNCTION|CREATE FUNCTION|CREATE TRIGGER|REVOKE|GRANT|UPDATE|DELETE|INSERT|DROP|TRUNCATE)\b[^\n]*", code, re.M)
@@ -162,7 +162,7 @@ def test_a_run_that_read_nothing_foreign_is_clean_and_each_source_of_foreign_con
     # An old run of the Infrastructure app without a record of its initial context.
     system = native_worker.running_task(user)
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (system["id"], user["id"]))
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id) VALUES(%s,%s)", (system["id"], user["id"]))
     assert run_foreign(system) is True
 
 
@@ -268,8 +268,8 @@ def test_a_phone_session_writes_her_own_too():
 
 
 def test_a_program_with_the_device_token_writes_foreign_the_desktop_sync_of_notes_and_memories_too():
-    """Gefunden bei der Prüfung des Plans: `/bridge/notes` und `/bridge/memories` nehmen nur das Gerätetoken (`begin_device`), auch für
-    das, was die Person im Programm schreibt. Sie erklärt sich dort nicht als `person`, also ist es fremd. Dieser Test hält den Befund fest."""
+    """Found when the plan was reviewed: `/bridge/notes` and `/bridge/memories` take only the device token (`begin_device`), also for
+    what the person writes in the program. She does not declare herself as `person` there, so it is foreign. This test pins the finding."""
     owner, user = account()
     device, _ = paired(owner, ["notes", "memory_sync"])
     note, memory = str(uuid4()), str(uuid4())
@@ -777,24 +777,24 @@ def test_what_the_desktop_learned_from_a_conversation_counts_as_foreign():
 
 
 def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_read_in_one():
-    """Herkunft je Inhalt (Stufe 1): Wer Notizen oder Gedächtnis schreibt, erklärt sich mit `lumen.origin` (`person` oder `foreign`); wer nichts
-    sagt, gilt als fremd. Das ist eine Leitplanke im Werkzeug- und Lauf-Weg, für jeden Lauf gleich, und keine Art von Lauf. Sie wird an wenigen
-    benannten Stellen erklärt und nur von Triggern gelesen: dem der Notizen (Migration 318) und den zwei der Projekte (354). Wer eine Stelle hinzufügen müsste, hält an und fragt den Nutzer."""
+    """Origin per content (stage 1): whoever writes notes or memory declares themselves with `lumen.origin` (`person` or `foreign`); whoever says
+    nothing counts as foreign. This is a guardrail in the tool and run path, the same for every run, and no kind of run. It is declared in a few
+    named places and read only by triggers: that of the notes (migration 318) and the two of the projects (354). Whoever would have to add a place stops and asks the user."""
     from test_one_run_path import HINT, RUST, production
     sources = {str(path.relative_to(RUST)): production(str(path.relative_to(RUST))) for path in sorted(RUST.rglob("*.rs"))}
     declared = {name: len(re.findall(r"set_config\('lumen\.origin'", text)) for name, text in sources.items()}
-    # Die Sitzung der Person (Browser, und Handy oder Desktop-App) sagt `person`; `outflow` sagt es aus dem Lauf (`stamp`) oder `foreign`.
+    # The person's session (browser, and phone or desktop app) says `person`; `outflow` says it from the run (`stamp`) or `foreign`.
     assert {name: count for name, count in declared.items() if count} == {"access.rs": 2, "outflow.rs": 2}, HINT
-    # Wer für einen Lauf schreibt oder eine Kopie fremden Inhalts ist: das Werkzeug des Laufs, ihr Ja zu dem, was ein Lauf vorschlug (Vorschlag, Schritt),
-    # das Speichern der Antwort eines Inbox-Gesprächs, die Übernahme einer Mail, die Notiz aus einer Aufnahme
-    # (der Server kopiert Transkript oder Zusammenfassung) und der Schritt „Notiz speichern“ eines Code-Ablaufs (Text aus gelesenen Quellen).
-    # Diese beiden Stellen kamen nach der Prüfung vom 02.12.2026 dazu, vor der Auslieferung: Die Leitplanke wurde strenger, keine Liste der Sonderwege länger.
-    # Ebenso die Übernahme von Material in ein Projekt und die Aufgabe aus einem Code- oder App-Ergebnis (kopierter Text in ein Projekt, 354).
+    # Who writes for a run or is a copy of foreign content: the run's tool, her yes to what a run proposed (proposal, step),
+    # the saving of the answer of an Inbox conversation, the taking over of a mail, the note from a recording
+    # (the server copies transcript or summary) and the step "save note" of a Code flow (text from read sources).
+    # These two places came after the review of 02.12.2026, before shipping: the guardrail got stricter, no list of special ways longer.
+    # Likewise the taking over of material into a project and the task from a Code or app result (copied text into a project, 354).
     callers = {name: len(re.findall(r"outflow::stamp(?:_foreign)?\(", text)) for name, text in sources.items()}
     assert {name: count for name, count in callers.items() if count} == {
         "access/tool.rs": 1, "acts.rs": 2, "audio_note.rs": 1, "code_flow.rs": 1, "code_preview_results.rs": 1, "inbox_chat.rs": 1,
         "inbox_handoffs.rs": 1, "project_capture.rs": 1, "proposal_decision.rs": 1}, HINT
-    # Gelesen wird die Erklärung nur vom Trigger; kein Rust-Code fragt sie und entscheidet nach ihr.
+    # The declaration is read only by the trigger; no Rust code asks for it and decides by it.
     assert not [name for name, text in sources.items() if "current_setting('lumen.origin'" in text], HINT
     trigger = (ROOT / "server/migrations/318_herkunft_je_inhalt.sql").read_text()
     assert trigger.count("current_setting('lumen.origin',true)") == 1, HINT
@@ -803,28 +803,34 @@ def test_the_origin_of_what_is_written_is_declared_in_a_few_named_places_and_rea
 
 
 def test_infrastructure_start_names_only_the_content_carried_into_the_question():
-    from test_infrastructure import start
+    from test_infrastructure import a_system, order
     from test_run_origins import task
 
-    client, _ = account()
-    for way, software in (("ssh", "SSH-2.0-Example"), ("api", "Status 200, Example")):
-        for supplied in ("", "  ", software):
-            about = dict(kind="server", way=way, user="reader", software=supplied)
-            original = task(start(client, "key", prompt="Mein Produkt", about=about).json()["id"])
-            trace = original["engine_trace"]
-            assert trace["words"] == "Mein Produkt" and "web" not in trace
-            assert ("foreign" in trace) == foreign_after(original) == bool(supplied.strip())
-            assert original["watched"] is False and original["title"] == original["prompt"][:100]
+    client, user = account()
+    original = task(order(client, "aufgabe-entwerfen", [a_system(user)], prompt="Mein Produkt").json()["id"])
+    trace = original["engine_trace"]
+    assert trace["words"] == "Mein Produkt" and "web" not in trace
+    assert "foreign" not in trace and not foreign_after(original)
+    assert original["watched"] is True and original["title"] == original["prompt"][:100]
 
 
 @pytest.mark.parametrize("case", ["clean", "banner", "old", "old worker", "old resume"])
 def test_start_replay_and_repeat_without_history_keep_the_origin(case, monkeypatch):
-    from test_infrastructure import run
+    from test_infrastructure import a_system, guide, run, sectioned
     from test_run_origins import task
 
-    client, _ = account()
-    request = dict(kind="key", idempotency_key=str(uuid4()), prompt="Gerät",
-                   about=dict(kind="server", user="reader", software="SSH-2.0" if case == "banner" else ""))
+    client, user = account()
+    request = dict(order="aufgabe-entwerfen", idempotency_key=str(uuid4()), prompt="Gerät", systems=[a_system(user)])
+    if case == "banner":
+        # Foreign from the start: an approved guide whose note holds foreign content.
+        system = client.get("/api/infrastructure").json()["systems"][0]
+        note = client.post("/api/documents", json=dict(kind="note", title="Gerät", collection=system["collection"], ai_allowed=True,
+                                                       body=sectioned("Zweck: Stand lesen.\n\n- liest: `uptime`\n", system["name"]))).json()["id"]
+        shown = guide(client.get("/api/infrastructure").json(), "Gerät")
+        client.post("/api/infrastructure/guides", json=dict(system_id=request["systems"][0], note_id=note, hash=shown["hash"])).raise_for_status()
+        with connection() as db:
+            db.execute("UPDATE documents SET holds_foreign=true WHERE id=%s", (note,))
+        request = dict(order="aufgabe-ausfuehren", idempotency_key=request["idempotency_key"], systems=request["systems"], note=note)
     identity = client.post("/api/infrastructure/tasks", json=request).json()["id"]
     if case == "old":
         with connection() as db:
@@ -852,13 +858,13 @@ def test_start_replay_and_repeat_without_history_keep_the_origin(case, monkeypat
     assert again.status_code == 200, again.text
     fresh = task(again.json()["id"])
     assert not fresh["history_snapshot"] and not fresh["checkpoint"]
-    assert fresh["prompt"] == original["prompt"] and not fresh["watched"]
+    assert fresh["prompt"] == original["prompt"] and fresh["watched"] is True
     assert foreign_after(fresh) == (case != "clean")
     assert foreign_after(run(fresh["id"])[1]) == (case != "clean")
 
 
 def test_infrastructure_turns_share_the_actual_read_and_stamp_the_note(monkeypatch, rust_server, peer):
-    from test_infrastructure import call, connect, enter, run, start, value
+    from test_infrastructure import call, connect, enter, follow_up, order, run, value
     from test_taskexec import submit
 
     owner, _ = account()
@@ -866,14 +872,14 @@ def test_infrastructure_turns_share_the_actual_read_and_stamp_the_note(monkeypat
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     system = owner.get("/api/infrastructure").json()["systems"][0]
     question = "Was ist ein Lastenausgleich?"
-    first = start(owner, "ask", prompt=question).json()
+    first = order(owner, "system-pruefen", [system["id"]]).json()
     ordinary = {"id": submit(owner, question, tools=True)}
     assert foreign_after(ordinary) is False
     assert foreign_after(first) is False
     seen = []
 
     def respond(task, context, check, progress):
-        assert system["id"] not in context and system["name"] not in context
+        assert system["id"] not in context
         native = task["_native"]
         for n in (1, 2):
             if n == 2:
@@ -887,7 +893,7 @@ def test_infrastructure_turns_share_the_actual_read_and_stamp_the_note(monkeypat
     monkeypatch.setattr(native_worker, "respond", respond)
     assert run(first["id"])[1]["state"] == "completed"
     assert seen == [(False, False), (True, True)]
-    follow = start(owner, "ask", parent_id=first["id"], prompt="Und weiter?").json()
+    follow = follow_up(owner, "Und weiter?", first["id"]).json()
     assert foreign_after(follow) and not foreign_after(ordinary)
     monkeypatch.setattr(native_worker, "respond", lambda *args: "Fertig.")
     _, last = run(follow["id"])
@@ -900,12 +906,12 @@ def test_infrastructure_turns_share_the_actual_read_and_stamp_the_note(monkeypat
 
 
 def test_origin_upgrade_and_return_change_only_the_function():
-    from test_infrastructure import start
+    from test_infrastructure import a_system, order
     from test_tool_rights import infrastructure_task
 
     client, user = account()
     old = infrastructure_task(user)
-    clean = start(client, "key", about=dict(kind="server", user="reader")).json()
+    clean = order(client, "aufgabe-entwerfen", [a_system(user)], prompt="Gerät").json()
     previous = (ROOT / "server/migrations/318_herkunft_je_inhalt.sql").read_text()
     restore = "CREATE OR REPLACE FUNCTION lumen_run_foreign" + previous.split("CREATE FUNCTION lumen_run_foreign")[1].split("$$;")[0] + "$$;"
     upgrade = (ROOT / "server/migrations/324_infrastructure_origin.sql").read_text()
@@ -924,13 +930,13 @@ def test_origin_upgrade_and_return_change_only_the_function():
 
 @pytest.mark.parametrize("read", [False, True])
 def test_infrastructure_family_counts_the_subtasks_read_after_resume(monkeypatch, tmp_path, rust_server, read):
-    from test_infrastructure import call, start, value
+    from test_infrastructure import a_system, call, order, value
     from test_run_continuity import folder, keep, settle
     from test_rust_subtask import ORDER, next_part, proceed
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    main = start(client, "key", about=dict(kind="server", user="reader")).json()["id"]
+    main = order(client, "aufgabe-entwerfen", [a_system(user)], prompt="Gerät").json()["id"]
     keep(folder(tmp_path, user, main))
     seen = []
 
@@ -956,7 +962,7 @@ def test_infrastructure_family_counts_the_subtasks_read_after_resume(monkeypatch
 
 
 def test_an_infrastructure_question_counts_the_remote_reply_and_the_note_it_read(monkeypatch, peer, rust_server):
-    from test_infrastructure import call, connect, enter, open_session, remote, run, start, value
+    from test_infrastructure import call, connect, enter, follow_up, open_session, remote, run, value
 
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
     owner, _ = account()
@@ -983,4 +989,4 @@ def test_an_infrastructure_question_counts_the_remote_reply_and_the_note_it_read
 
     monkeypatch.setattr(native_worker, "run", script)
     for question in ("Notiz", "System"):
-        assert run(start(owner, "ask", prompt=question).json()["id"])[1]["state"] == "completed"
+        assert run(follow_up(owner, question).json()["id"])[1]["state"] == "completed"

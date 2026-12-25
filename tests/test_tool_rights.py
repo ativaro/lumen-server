@@ -125,11 +125,11 @@ def test_a_run_without_spectator_changes_with_its_own_tool_as_the_level_of_its_a
     assert step["why"] == ["Für diesen Bereich ändert Lumen nur mit deiner Erlaubnis."]
     client.post(f"/api/acts/{told['act']}/decision", json=dict(allow=True)).raise_for_status()
     assert notes(user, "Zählertausch") == 1
-    # nur lesen: refused with an answer the model can read.
+    # Read only: refused with an answer the model can read.
     levels(client, notes="read")
     status, text = refused(run, "lumen_notes_create", dict(title="Nie", body="x"))
     assert status == 403 and "nur lesen" in text and notes(user, "Nie") == 0
-    # ohne Rückfrage, but the general switch was never set: still waits.
+    # Without asking, but the general switch was never set: still waits.
     levels(client, notes="unasked")
     assert client.get("/api/acts/levels").json()["autonomous"] is False
     held = make(run, "Erst fragen")
@@ -264,7 +264,7 @@ def test_her_yes_to_a_change_of_a_finished_run_goes_through_while_its_routine_st
 def infrastructure_task(user, **fields):
     run = native_worker.running_task(user, **fields)
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (run["id"], user["id"]))
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id) VALUES(%s,%s)", (run["id"], user["id"]))
     return run
 
 
@@ -469,8 +469,8 @@ def test_every_tool_says_whether_it_shows_anything_of_the_person():
                       "lumen_infrastructure_inventory", "lumen_notes_create",
                       # It only starts a task of the same person; what that task reads counts for its run (`lumen_family`).
                       "lumen_subtask",
-                      # Lumen's own computer: its folder holds what the runs of the conversation put there, nothing of the
-                      # person's own store; what a command prints counts as foreign (`reads_foreign`).
+                      # Lumen's own computer: its folders hold what the person's runs put there, not her own store; what a
+                      # command prints counts as foreign (`reads_foreign`).
                       "lumen_computer_run", "lumen_computer_status", "lumen_computer_stop",
                       # What a service of the task answers is the subject of its run, foreign (`reads_foreign`) but not the person's own store.
                       "lumen_service_read"}
@@ -600,7 +600,7 @@ def test_output_submission_requires_a_contract_and_a_parent_run(isolated_databas
 
 
 def test_unwatched_infrastructure_step_waits_only_after_a_read(monkeypatch, isolated_database, rust_server, peer):
-    from test_infrastructure import call, connect, enter, refusal, run, start, value
+    from test_infrastructure import call, connect, enter, examine, refusal, run, value
 
     monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
 
@@ -624,7 +624,11 @@ def test_unwatched_infrastructure_step_waits_only_after_a_read(monkeypatch, isol
         return "Fertig."
 
     monkeypatch.setattr(native_worker, "respond", respond)
-    _, row = run(start(client, "check").json()["id"])
+    identity = examine(client).json()["id"]
+    # A run nobody watches, as a clock or an event of the app begins one; her own click is watched.
+    with connection() as db:
+        db.execute("UPDATE tasks SET watched=false,asked=false,initiator_id=NULL WHERE id=%s", (identity,))
+    _, row = run(identity)
     assert not row["watched"] and seen["Vorher"]["state"] == "done", row["error"]
     assert "lumen_vault_request" in seen["before"] and "lumen_vault_request" not in seen["after"]
     assert seen["Nachher"]["done"] is False and "read what others wrote" in seen["Nachher"]["status"]

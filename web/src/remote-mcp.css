@@ -20,4 +20,5 @@
   .remote-mcp .list-row button { font-size: 14px; min-height: 36px; }
 }
 
-.remote-mcp-login{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-block:12px}.remote-mcp-login p{width:100%;margin:0}
+.remote-mcp-login{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-block:12px}.remote-mcp-login p{width:100%;margin:0}.remote-mcp-login form{width:100%}.remote-mcp-login form>button{justify-self:start}
+.remote-mcp .remote-mcp-login fieldset{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin:0;padding:0;border:0;min-width:0}.remote-mcp-login legend{padding:0;font-weight:500;margin-bottom:8px}.remote-mcp-login fieldset small{display:block;color:var(--muted);overflow-wrap:anywhere}

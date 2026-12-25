@@ -21,13 +21,22 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Two request bodies are held in memory at a time; the others wait in the order they came.
 static BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+/// The wait outlasts a whole server writing at the same moment (70 people into one chat are done within a few seconds)
+/// and stays below the web client's 30 s and the database's 15 s for an idle transaction.
 pub(crate) async fn work_slot() -> Result<tokio::sync::SemaphorePermit<'static>, ApiError> {
-    tokio::time::timeout(Duration::from_secs(2), BODIES.acquire())
+    let busy = || {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Der Dienst ist vorübergehend nicht verfügbar.",
+        )
+    };
+    tokio::time::timeout(Duration::from_secs(10), BODIES.acquire())
         .await
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))?
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, crate::task_read::BUSY))
+        .map_err(|_| busy())?
+        .map_err(|_| busy())
 }
 
 pub(crate) async fn history(
@@ -303,13 +312,19 @@ pub(crate) async fn seat_input(
     body(request, limit).await
 }
 
-/// A bounded JSON object body of an already authenticated request.
+/// A bounded JSON object body of an already authenticated request, with one of the two places for bodies.
 pub(crate) async fn body(
     request: Request,
     limit: usize,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    let headers = request.headers().clone();
     let slot = work_slot().await?;
+    let (headers, value) = object(request, limit).await?;
+    Ok((headers, value, slot))
+}
+
+/// A bounded JSON object body of an already authenticated request.
+pub(crate) async fn object(request: Request, limit: usize) -> Result<(HeaderMap, Value), ApiError> {
+    let headers = request.headers().clone();
     let bytes = tokio::time::timeout(
         Duration::from_secs(60),
         axum::body::to_bytes(request.into_body(), limit),
@@ -325,7 +340,7 @@ pub(crate) async fn body(
     {
         return Err(invalid());
     }
-    Ok((headers, value, slot))
+    Ok((headers, value))
 }
 
 pub(crate) fn valid_path(value: &str) -> bool {

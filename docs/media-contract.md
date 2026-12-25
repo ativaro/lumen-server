@@ -1,85 +1,86 @@
-# Meeting & Radio im Web
+# Meeting & Radio on the web
 
-Ein gemeinsamer App-Einstieg mit zwei Tabs. Die Medienbibliothek zeigt die
-berechtigten Inhalte des Kontos und verwendet bestehende Dateiversionen, Quoten
-und RLS-Grenzen. Neue Aufnahmen sind persönlich; vorhandene Medien behalten ihre
-Identität und Rechte. Es gibt keine globale Projektwahl.
-Keine heimliche Mikrofonaufnahme oder automatische Übertragung an Anbieter.
+One common app entry with two tabs. The media library shows the account's
+authorized content and uses existing file versions, quotas and RLS limits. New
+recordings are personal; existing media keep their identity and rights. There is
+no global project selection. No secret microphone recording or automatic transfer
+to providers.
 
-1. Meeting: ausdrücklich gewählte Aufnahme hochladen/abspielen, vorhandenes
-   Transkript bearbeiten und mit ausgewählten Quellen einen dauerhaften
-   Zusammenfassungsauftrag erstellen. Original und Transkript getrennt referenzieren.
-2. Radio: ausschließlich ausgewählte Notizen/Textdateien in ein Hörskript umsetzen,
-   Quellen sichtbar halten, Ergebnis prüfen und Browser-Wiedergabe anbieten.
-3. Transkription und Vertonung: eigener optionaler Server-Sprachdienst; die
-   Medienbibliothek darf unkonfigurierte Dienste nicht als verfügbar ausgeben.
-   Begrenzte Dateien, Abbruch/Queue, Besitzerrechte nach Wartezeiten und echte
-   Sprachabnahme. Browseraufnahme und Sprachdialog bauen auf demselben Dienst auf.
-4. MCP: mit den vorhandenen Aufgaben-/Artefaktfreigaben; Bibliothek unter Artefaktrecht lesen, Verarbeitung unter Aufgabenrecht starten. Keine frei wählbaren URLs, lokalen Pfade oder
-   unbestätigte Aufnahme. Quellenfreigaben werden bei Ausführung erneut geprüft.
+1. Meeting: upload/play an explicitly chosen recording, edit an existing
+   transcript and create a durable summary task with selected sources. Reference
+   original and transcript separately.
+2. Radio: turn exclusively selected notes/text files into an audio script, keep
+   the sources visible, check the result and offer playback in the browser.
+3. Transcription and speech synthesis: a separate optional server speech
+   service; the media library must not report unconfigured services as
+   available. Limited files, cancel/queue, owner rights after waiting times and a
+   real speech acceptance. Browser recording and speech dialog build on the same
+   service.
+4. MCP: with the existing task/artifact shares; read the library under the
+   artifact right, start processing under the task right. No freely selectable
+   URLs, local paths or unconfirmed recording. Source shares are checked again at
+   execution.
 
-Im Gespräch startet `lumen_media_transcribe` einen dauerhaften Auftrag und liefert
-dessen ID. `lumen_media_result` liest später Status und fertiges Transkript
-mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
-Aufträge liefern keinen fertigen Text; lange Ergebnisse haben `next_offset`.
-Zusammenfassung und Hörskript schreibt Lumen im Gespräch selbst; die Knöpfe im
-Audio Studio legen dafür gewöhnliche Aufträge an (`docs/audio-desktop-boundary.md`).
-Das LLM kann so das Ergebnis selbst verwenden, ohne erneute Transkription oder
-manuelles Kopieren. Es wartet dafür nicht innerhalb derselben Modellrunde auf
-einen nachgelagerten Auftrag. Private Ergebnisse bleiben privat.
+In the conversation, `lumen_media_transcribe` starts a durable task and returns
+its ID. `lumen_media_result` later reads status and finished transcript with the
+media share and the source rights that are still valid. Running tasks return no
+finished text; long results have `next_offset`. Lumen writes summary and audio
+script itself in the conversation; the buttons in Audio Studio create ordinary
+tasks for this (`docs/audio-desktop-boundary.md`). The LLM can thus use the result
+itself, without renewed transcription or manual copying. It does not wait for a
+downstream task within the same model round. Private results stay private.
 
-Abnahme pro vollständigem Weg: synthetische Datei, Browser-Wiedergabe, überprüfbares
-Transkript/Ergebnisartefakt, Wiederholung/Abbruch, Entzug und zweiter Nutzer,
-DE/EN, Tastatur und Mobilansicht. Ein Upload ohne echte Transkription schließt
-weder dieses App-Epic noch den Sprach-Punkt ab.
+Acceptance per complete path: synthetic file, browser playback, verifiable
+transcript/result artifact, repetition/cancel, withdrawal and a second user,
+DE/EN, keyboard and mobile view. An upload without real transcription completes
+neither this app epic nor the speech item.
 
-## Browseraufnahme
+## Browser recording
 
-Mikrofon ausschließlich nach Klick und Browserberechtigung. Mono-PCM mit 16 kHz,
-maximal 15 Minuten; AudioWorklet schreibt keinen Ton auf die Ausgabe. Pegel,
-Aufnahmedauer, Stoppen und Verwerfen bleiben sichtbar. Wahlweise Ende nach drei
-Sekunden Stille (Umgebungspegel einstellbar), nach zwölf Sekunden ohne Sprache.
-Ohne Audiodaten beendet ein Watchdog die Aufnahme; schon erfasste Daten bleiben
-bei einer Unterbrechung erhalten. Stoppen, Navigation und verspätete Berechtigung
-geben Tracks frei. Die Aufnahme bleibt als Blob im Browser und wird erst durch
-„Nur speichern“ oder „Speichern und zu Text machen“ in das persönliche Konto
-übertragen. Navigation warnt vor Verlust; Radio-Wechsel während ungespeicherter
-Aufnahme bleibt gesperrt.
+Microphone exclusively after a click and browser permission. Mono PCM at 16 kHz,
+at most 15 minutes; the AudioWorklet writes no sound to the output. Level,
+recording time, stop and discard stay visible. Optionally end after three seconds
+of silence (ambient level adjustable), after twelve seconds without speech.
+Without audio data a watchdog ends the recording; data already captured is kept
+on an interruption. Stopping, navigation and a late permission release tracks. The
+recording stays in the browser as a blob and is only transferred to the personal
+account through “Save only” or “Save and turn into text”. Navigation warns of
+loss; switching to Radio while a recording is unsaved stays blocked.
 
-Erkennung folgt als bewusster separater Auftrag: über „Speichern und zu Text machen“
-oder später über „Zu Text machen“ an der Aufnahme. Der fertige Text wird mit der
-Aufnahme gespeichert. Noch kein automatisches Senden
-an das LLM, kein dauernd lauschender Dialog. `Permissions-Policy` erlaubt nur dem
-eigenen Origin Mikrofonzugriff. Native Browserkontrollen dienen der Wiedergabe.
+Recognition follows as a deliberate separate task: through “Save and turn into
+text” or later through “Turn into text” on the recording. The finished text is
+saved with the recording. No automatic sending to the LLM yet, no permanently
+listening dialog. `Permissions-Policy` allows microphone access only to the own
+origin. Native browser controls serve playback.
 
-Referenzen: [AudioWorklet-Vertrag](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process),
-[Browserberechtigung](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia),
-[AudioContext-Ausgabe](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/AudioContext).
+References: [AudioWorklet contract](https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process),
+[browser permission](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia),
+[AudioContext output](https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/AudioContext).
 
-## Diktat im gemeinsamen Suchfeld
+## Dictation in the common search field
 
-Der Mikrofonknopf öffnet eine kleine Aufnahmeansicht. „Diktat starten“ erlaubt
-Übertragung an den eigenen Server nach Sprechende (3 Sekunden Stille; 12 Sekunden
-ohne Stimme; höchstens 90 Sekunden). Umgebungspegel bleibt einstellbar. Das Ergebnis
-wird an den vorhandenen Entwurf angehängt, niemals automatisch an das LLM gesendet.
+The microphone button opens a small recording view. “Start dictation” allows
+transfer to your own server after the end of speech (3 seconds of silence; 12
+seconds without a voice; at most 90 seconds). The ambient level stays
+adjustable. The result is appended to the existing draft, never sent
+automatically to the LLM.
 
-`POST /api/speech/dictate` akzeptiert begrenztes Mono-PCM/WAV mit 16 kHz.
-Es verwendet dieselbe Offline-Erkennung wie das Audio Studio. Diktate laufen je API
-nacheinander in der Reihenfolge ihres Eingangs; ein Diktat wartet nicht auf eine
-Aufnahme des Workers und wird nicht abgewiesen, weil eine andere Erkennung läuft.
-Der Erkenner nutzt so viele Fäden, wie der Prozess Prozessoren nutzen darf
-(Zuordnung und CPU-Quote des Behälters), höchstens vier.
-Sitzung und Kontostatus werden während und nach der Erkennung erneut
-geprüft. Das Audio liegt nur in einem privaten temporären Verzeichnis (Compose:
-API-tmpfs); kein Dateien-, Aufgaben-, Gedächtnis- oder Ereigniseintrag entsteht.
-Abbruch, Verbindungsverlust und Zeitlimit stoppen den Kindprozess und räumen auf.
-Ein Container-Neustart entfernt auch nach hartem Prozessausfall verbliebene tmpfs-Daten.
-Der inzwischen vorhandene [Sprachdialog mit Antwort-Wiedergabe](voice-contract.md#gespräch-im-suchfeld)
-ist ein ausdrücklich gestarteter eigener Modus. Diktieren allein sendet weiterhin
-keinen Auftrag an das LLM.
+`POST /api/speech/dictate` accepts limited mono PCM/WAV at 16 kHz. It uses the
+same offline recognition as Audio Studio. Dictations run per API one after the
+other in the order they arrive; a dictation does not wait for a recording of the
+worker and is not turned away because another recognition is running. The
+recognizer uses as many threads as the process may use processors (assignment and
+CPU quota of the container), at most four. Session and account status are checked
+again during and after recognition. The audio is only in a private temporary
+directory (Compose: API tmpfs); no file, task, memory or event entry is created.
+Cancel, loss of connection and time limit stop the child process and clean up. A
+container restart also removes tmpfs data left over after a hard process failure.
+The meanwhile existing [speech dialog with spoken replies](voice-contract.md#conversation-in-the-search-field)
+is a separate mode that is started explicitly. Dictating alone still sends no
+task to the LLM.
 
-Lokale Radio-Vertonung: [Vertrag und Ressourcen](voice-contract.md).
+Local radio speech synthesis: [contract and resources](voice-contract.md).
 
-Implizite Medienlisten in geteilten Gesprächen filtern private Kandidaten vor
-dem Ergebnislimit. Die persönliche Bibliothek selbst bleibt kontoweit. Siehe
-[Account-Vertrag und technische Übergänge](account-resources.md).
+Implicit media lists in shared conversations filter private candidates before the
+result limit. The personal library itself stays account-wide. See
+[account contract and technical transitions](account-resources.md).

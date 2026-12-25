@@ -85,7 +85,12 @@ pub async fn put(
         .map_err(|_| UNAVAILABLE)?
         .disable_statement_logging()
         .application_name("lumen-rust-storage-writer");
-    // A session advisory lock spans the committed reservation. This connection must never be pooled.
+    // A session advisory lock spans the committed reservation. This connection must never be pooled, so as many of
+    // them are open at once as there are places (`database_budget`).
+    let _writer = crate::database_budget::WRITER_PLACES
+        .acquire()
+        .await
+        .map_err(|_| UNAVAILABLE)?;
     let mut db = tokio::time::timeout(Duration::from_secs(3), PgConnection::connect_with(&options))
         .await
         .map_err(|_| UNAVAILABLE)?
@@ -481,4 +486,31 @@ mod key_tests {
             assert!(!valid_key(key), "{key}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_writer_waits_for_its_place_before_it_takes_a_connection() {
+    let places = &crate::database_budget::WRITER_PLACES;
+    let held = places
+        .acquire_many(places.available_permits() as u32)
+        .await
+        .unwrap();
+    let file = std::fs::File::open("/dev/null").unwrap();
+    // Nobody listens there: a writer that went on would be refused at once.
+    let key = uuid::Uuid::nil().to_string();
+    let writing = put(
+        "postgresql://lumen@127.0.0.1:1/lumen",
+        "target",
+        &key,
+        file,
+        false,
+        false,
+    );
+    let waited = tokio::time::timeout(Duration::from_millis(500), writing).await;
+    assert!(
+        waited.is_err(),
+        "it went for a connection: {:?}",
+        waited.ok().map(|r| r.err().map(|e| e.0))
+    );
+    drop(held);
 }

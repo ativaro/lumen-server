@@ -1,139 +1,139 @@
-# Abhängigkeiten, Prüfsummen und Inventar
+# Dependencies, checksums and inventory
 
-Die Server-Images enthalten kein Python: Ihre letzte Stufe beginnt mit
-`debian:bookworm-slim`, und es gibt keine Python-Laufzeitsperre mehr
-(`requirements.lock` und `requirements-hashed.txt` sind entfallen). Die Fotomodelle (Analyse und Bearbeitung) laufen im Rust-Programm
-`lumen-photo-ai` mit eigenem `rust/photo-ai/Cargo.lock`; ebenso das Programm für
-SSH-Buildrechner `lumen-code-agent` (`rust/code-agent/Cargo.lock`) und das Programm eines
-Außenpostens `lumen-outpost` (`rust/outpost/Cargo.lock`). Die Hinweistexte
-ihrer Crates prüft und erneuert `scripts/program_notices.py`. Nur der Image-Bau
-verwendet noch eine gehashte Python-Umgebung
-(`deploy/photo-export-requirements-hashed.txt`, Versionen in
-`deploy/photo-export-requirements.lock`), um die Modelle in einer Baustufe nach
-ONNX zu überführen; sie gelangt nicht ins Image.
-Docker installiert in den Baustufen ausschließlich Wheels mit `--require-hashes`; ein
-unbemerkter Austausch eines Pakets lässt den Build scheitern. Nach einer bewussten
-Versionsänderung:
+The server images contain no Python: their last stage starts with
+`debian:bookworm-slim`, and there is no Python runtime lock any more
+(`requirements.lock` and `requirements-hashed.txt` are gone). The photo models (analysis and editing) run in the Rust program
+`lumen-photo-ai` with its own `rust/photo-ai/Cargo.lock`; so do the program for
+SSH build machines `lumen-code-agent` (`rust/code-agent/Cargo.lock`) and the program of an
+outpost `lumen-outpost` (`rust/outpost/Cargo.lock`). The notice texts
+of their crates are checked and renewed by `scripts/program_notices.py`. Only the image build
+still uses a hashed Python environment
+(`deploy/photo-export-requirements-hashed.txt`, versions in
+`deploy/photo-export-requirements.lock`) to convert the models to
+ONNX in a build stage; it does not get into the image.
+In the build stages, Docker installs only wheels with `--require-hashes`; an
+unnoticed exchange of a package makes the build fail. After a deliberate
+version change:
 
 ```sh
 .venv/bin/python scripts/notices.py
 .venv/bin/python scripts/sbom.py
 ```
 
-Node verwendet das versions-/integritätsgebundene
-`package-lock.json` mit `npm ci`. Basisimages sind per Digest fixiert. Beide
-Serverabbilder verwenden dasselbe unveränderte OpenCode-Archiv. Der
-[Paketschritt](../deploy/engine/README.md) prüft die Hashes des Archivs und der
-ausführbaren Datei sowie die genaue Version und erstellt einen Beleg.
+Node uses the version- and integrity-bound
+`package-lock.json` with `npm ci`. Base images are pinned by digest. Both
+server images use the same unchanged OpenCode archive. The
+[packaging step](../deploy/engine/README.md) checks the hashes of the archive and of the
+executable file as well as the exact version, and creates a receipt.
 
-`sbom/source.cdx.json` ist ein gegen das CycloneDX-1.5-Schema validiertes
-**Quell-/Build-Inventar** mit Web-/Python-Paketen, Engine und Basisimages. Es enthält
-keine Konten, Providerkonfiguration oder persönlichen Daten. Optionale native
-Canvas-Pakete sind PDF.js-Buildabhängigkeiten und kein Bestandteil des Browser-
-JavaScript. Vollständige Betriebssystem-/Binärinventare gehören bei der späteren
-Veröffentlichung fertiger Container zusätzlich zu jedem konkreten Image-Digest.
-Dieses Quellinventar ersetzt sie nicht.
+`sbom/source.cdx.json` is a **source/build inventory**, validated against the CycloneDX 1.5 schema,
+with web/Python packages, engine and base images. It contains
+no accounts, provider configuration or personal data. Optional native
+canvas packages are PDF.js build dependencies and not part of the browser
+JavaScript. Complete operating system and binary inventories belong, when
+ready-made containers are published later, additionally to every concrete image digest.
+This source inventory does not replace them.
 
-## Rust-Updater und mitgelieferte Werkzeuge
+## Rust updater and bundled tools
 
-`updater/Cargo.lock` bindet die Rust-Abhängigkeiten. Der Updater läuft statisch
-gebaut in einem Scratch-Image. Docker CLI, Compose und restic werden aus per
-SHA-256 gebundenen Quellen mit den geprüften Modulständen in
-`deploy/updater-tools/` neu gebaut; Build-Informationen, Quellenarchive und
-Lizenztexte sind im Image enthalten. Die geänderten Werkzeugversionen tragen
-den Zusatz `lumen.1` (Docker) bzw. `lumen.2` (Compose und restic). Details und bekannte Scanbefunde stehen in
+`updater/Cargo.lock` binds the Rust dependencies. The updater runs statically
+built in a scratch image. Docker CLI, Compose and restic are rebuilt from
+sources bound by SHA-256, with the verified module states in
+`deploy/updater-tools/`; build information, source archives and
+licence texts are included in the image. The changed tool versions carry
+the suffix `lumen.1` (Docker) or `lumen.2` (Compose and restic). Details and known scan findings are in
 [deploy/updater-tools/README.md](../deploy/updater-tools/README.md).
 
-`scripts/notices.py` ergänzt die Rust-Lizenztexte unter `licenses/updater/`.
-`scripts/collect_go_notices.py --build-info` liest die tatsächlichen Go-Build-
-Informationen; deren Notices liegen unter `licenses/updater-tools/`.
-`scripts/sbom.py` nimmt diese Komponenten in das Quellinventar auf. Für jedes
-fertige Updater-Image bleiben zusätzlich ein Image-Scan und `cargo audit` nötig.
-Ein sauberer Rust-Audit ersetzt den Scan der mitgelieferten Go-Werkzeuge nicht.
+`scripts/notices.py` adds the Rust licence texts under `licenses/updater/`.
+`scripts/collect_go_notices.py --build-info` reads the actual Go build
+information; their notices are under `licenses/updater-tools/`.
+`scripts/sbom.py` includes these components in the source inventory. For every
+finished updater image, an image scan and `cargo audit` are still needed as well.
+A clean Rust audit does not replace the scan of the bundled Go tools.
 
-Historische Prüfung vom 06.10.2026: alle damals 54 Python-Pakete mit festgelegten Hashes tatsächlich
-heruntergeladen; Docker-API-Image mit erzwungenen Hashes gebaut. `pip-audit` und
-`npm audit --omit=dev` melden zum Prüfzeitpunkt keine bekannten Schwachstellen.
-Audits müssen für jeden Release wiederholt werden. Lizenztexte bleiben separat
-unter `licenses/`; Lumens eigene Lizenz ersetzt keine Bedingungen von Abhängigkeiten.
+Historical check of 2026-10-06: all 54 Python packages of that time were actually
+downloaded with fixed hashes; the Docker API image was built with enforced hashes. `pip-audit` and
+`npm audit --omit=dev` report no known vulnerabilities at the time of the check.
+Audits must be repeated for every release. Licence texts stay separately
+under `licenses/`; Lumen's own licence does not replace any terms of dependencies.
 
-Quellen: [PyPI-Release-Metadaten](https://docs.pypi.org/api/json/),
-[pip: sichere Installation](https://pip.pypa.io/en/stable/topics/secure-installs/),
+Sources: [PyPI release metadata](https://docs.pypi.org/api/json/),
+[pip: secure installs](https://pip.pypa.io/en/stable/topics/secure-installs/),
 [npm SBOM](https://docs.npmjs.com/cli/v11/commands/npm-sbom/).
 
-## Konkrete Container-Images und historische Inventare
+## Concrete container images and historical inventories
 
-`scripts/sbom_images.py --syft /pfad/zu/syft` scannt die tatsächlich laufenden
-Compose-Images anhand ihrer unveränderlichen Image-ID. Es liest weder Volumes
-noch Laufzeitkonfigurationen. API/Worker teilen ein Inventar; Web, PostgreSQL und
-Rest-Server erhalten eigene CycloneDX-/Syft-Dateien. `manifest.json` bindet alle
-Dateien per SHA-256 an die Image-IDs. Ergebnisse unter `.runtime/image-sbom/` sind
-Release-Artefakte und müssen mit dem jeweiligen privaten Release ausgeliefert
-werden, sobald dessen Ziel festgelegt ist.
+`scripts/sbom_images.py --syft /path/to/syft` scans the Compose images that are
+actually running, by their immutable image ID. It reads neither volumes
+nor runtime configurations. API and worker share one inventory; web, PostgreSQL and
+rest server get their own CycloneDX/Syft files. `manifest.json` binds all
+files to the image IDs by SHA-256. Results under `.runtime/image-sbom/` are
+release artefacts and must be delivered with the respective private release
+as soon as its target is fixed.
 
-Geprüft mit [Syft 1.54.0](https://github.com/anchore/syft/releases/tag/v1.54.0),
-Linux-amd64-Archiv SHA-256
+Checked with [Syft 1.54.0](https://github.com/anchore/syft/releases/tag/v1.54.0),
+Linux amd64 archive SHA-256
 `54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860`.
-Das Prüfwerkzeug gehört nicht zur Lumen-Laufzeitinstallation. Die damalige Analyse
-fand 159 API-, 179 Web-, 151 DB- und 41 Rest-Pakete; CycloneDX führt zusätzlich
-Dateikomponenten. Zählungen gelten nur für die geprüften Images.
+The checking tool is not part of the Lumen runtime installation. The analysis at that time
+found 159 API, 179 web, 151 DB and 41 rest packages; CycloneDX additionally lists
+file components. The counts apply only to the checked images.
 
-**Offene Grenze:** im OpenCode/Bun-Binary eingebettete JavaScript-Abhängigkeiten
-sind nicht vollständig durch Syft identifiziert. Das Quellinventar nennt die
-gepinnte Engine, ersetzt aber keine vollständige upstream Bundle-Stückliste.
-Einige Go-Pakete liefern keine Lizenzmetadaten. Diese Lücken bleiben vor einem
-Container-Release zu klären; ein erzeugtes Inventar ist keine Lizenzfreigabe.
+**Open limit:** JavaScript dependencies embedded in the OpenCode/Bun binary
+are not completely identified by Syft. The source inventory names the
+pinned engine but does not replace a complete upstream bundle bill of materials.
+Some Go packages provide no licence metadata. These gaps remain to be clarified before a
+container release; a generated inventory is not a licence clearance.
 
-## Quellinventar für den Umstieg auf OpenCode 2
+## Source inventory for the switch to OpenCode 2
 
-Die [festgelegten Quelldateien](../deploy/engine/upstream.json) gehören zum
-[Quellstand von OpenCode 2.4.6](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116).
-Sie beschreiben den Kandidaten für den gemeinsamen Client. Welche Engine im
-Serverabbild liegt, ergibt sich aus dessen Baubeleg.
+The [fixed source files](../deploy/engine/upstream.json) belong to the
+[source state of OpenCode 2.4.6](https://github.com/anomalyco/opencode/tree/9f37636147b5426080bb14cac524cca7ca71f116).
+They describe the candidate for the shared client. Which engine is in the
+server image follows from its build receipt.
 
-Für eine vorhandene Kopie der Paketdaten und einen geprüften Syft-Scanner:
+For an existing copy of the package data and a verified Syft scanner:
 
 ```sh
 python3 scripts/sbom_upstream.py --source "$METADATEN" --syft "$SYFT"
 ```
 
-Die Pfade unter `$METADATEN` entsprechen dem Quellbaum. Mit `--source` gibt
-es keinen Download fehlender Dateien. Ohne diese Option ruft das Skript die
-festgelegten Dateien von GitHub ab. Es prüft die Version gegen den Rust-Client
-und die SHA-256-Werte vor dem Scan und führt keine gelesenen Bauskripte aus.
-Syft erhält nur die geprüften Dateien in einem leeren Verzeichnis. Bei Erfolg
-liegen beide Inventare unter `.runtime/image-sbom/` und der Herkunftsnachweis
-unter `.runtime/opencode-source-inventory/provenance.json`. Ein fehlgeschlagener
-Lauf bestätigt keine früheren Ergebnisse. Die Drittanbieterhinweise und das
-tatsächlich ausgelieferte Programm sind getrennt zu prüfen.
+The paths under `$METADATEN` correspond to the source tree. With `--source` there
+is no download of missing files. Without this option, the script fetches the
+fixed files from GitHub. It checks the version against the Rust client
+and the SHA-256 values before the scan, and runs no build scripts it has read.
+Syft gets only the verified files in an empty directory. On success,
+both inventories are under `.runtime/image-sbom/` and the provenance record
+under `.runtime/opencode-source-inventory/provenance.json`. A failed
+run does not confirm any earlier results. The third-party notices and the
+program actually delivered must be checked separately.
 
-## Erweiterte Nachweise · 06.10.2026
+## Extended evidence · 2026-10-06
 
-Die vier damaligen Compose-Images wurden erneut nach Image-ID inventarisiert.
-Zusätzlich wurden `bun.lock`, Paketmanifeste und Buildskript von OpenCode v1.18.34
-(Commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`) gelesen und per SHA-256
-dokumentiert. Syft erfasste daraus 2.214 npm-Pakete. Das ist ein konservatives
-**Upstream-Quellinventar** einschließlich Build-/Workspace-Abhängigkeiten, weiterhin
-keine bytegenaue Stückliste des fertigen Bun-Bundles. Es liegt unter
-`.runtime/image-sbom/opencode-upstream.*`; Herkunft unter
+The four Compose images of that time were inventoried again by image ID.
+In addition, `bun.lock`, package manifests and the build script of OpenCode v1.18.34
+(commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`) were read and documented
+by SHA-256. From these, Syft recorded 2,214 npm packages. This is a conservative
+**upstream source inventory** including build and workspace dependencies, still
+not a byte-exact bill of materials of the finished Bun bundle. It is under
+`.runtime/image-sbom/opencode-upstream.*`; provenance under
 `.runtime/opencode-source-inventory/provenance.json`.
 
-`scripts/collect_go_notices.py` sammelt versionsgebundene Lizenz-/Notice-Texte aus
-dem Go-Modulproxy ohne Quellcode auszuführen. Aktueller Lauf: 166 Komponenten,
-164 mit Textnachweisen; Rest-Server `v0.14.0+dirty` hat nur einen gekennzeichneten
-Upstream-Referenztext. Der generierte Caddy-Hauptmoduldatensatz ist weiterhin nicht
-aufgelöst. Belege und Hashes liegen unter `.runtime/go-notices/manifest.json`.
-Die Texte müssen zusammen mit konkreten privaten Image-Releases verpackt werden;
-eine bloße Lizenzkennung aus dem Scanner reicht dafür nicht.
+`scripts/collect_go_notices.py` collects version-bound licence and notice texts from
+the Go module proxy without executing source code. Current run: 166 components,
+164 with text evidence; rest server `v0.14.0+dirty` has only a marked
+upstream reference text. The generated Caddy main module record is still not
+resolved. Evidence and hashes are under `.runtime/go-notices/manifest.json`.
+The texts have to be packaged together with concrete private image releases;
+a mere licence identifier from the scanner is not enough for this.
 
-Offen vor einer Container-Veröffentlichung bleiben die genaue Bündelzuordnung
-und Notices für OpenCode/Bun sowie die beiden genannten Herkunftsgrenzen. Diese
-Punkte werden nicht als erledigt oder pauschal lizenzkonform markiert.
+Still open before a container publication are the exact bundle mapping
+and notices for OpenCode/Bun and the two provenance limits named above. These
+points are not marked as done or as licence-compliant across the board.
 
-Quellen: [OpenCode-Buildskript](https://github.com/anomalyco/opencode/blob/aec0b9a6d8898f68f923aaf08b7306d931fd9d76/packages/opencode/script/build.ts),
-[Go-Lizenz](https://github.com/golang/go/blob/go1.26.0/LICENSE),
+Sources: [OpenCode build script](https://github.com/anomalyco/opencode/blob/aec0b9a6d8898f68f923aaf08b7306d931fd9d76/packages/opencode/script/build.ts),
+[Go licence](https://github.com/golang/go/blob/go1.26.0/LICENSE),
 [Gosu 1.19](https://github.com/tianon/gosu/blob/1.19/LICENSE),
-[Rest-Server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE)
-(eigener Build aus `deploy/rest-server/Dockerfile`, Upstream-Commit ad130de0). Die Moduldatei
-verwendet Go 1.26, golang.org/x/crypto v0.61.0 und golang.org/x/sys v0.51.0. Der
-Go-Quelltext bleibt unverändert. Das Hauptmodul meldet `(devel)`.
+[Rest server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE)
+(own build from `deploy/rest-server/Dockerfile`, upstream commit ad130de0). The module file
+uses Go 1.26, golang.org/x/crypto v0.61.0 and golang.org/x/sys v0.51.0. The
+Go source code stays unchanged. The main module reports `(devel)`.

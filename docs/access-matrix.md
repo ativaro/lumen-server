@@ -18,14 +18,14 @@ All API tests use generated accounts and synthetic content. `test_access_matrix.
 
 New resource types must join this matrix. Ordinary limits: 20 pending tasks per person, 100 per historical internal ACL/storage binding and 100 submissions per person/hour. Matching idempotency retries consume no additional slot. The dispatcher admits at most one queued/running delivery per person, so one user's long task cannot take both worker slots. Automated routines additionally have their own 24/day budget.
 
-## Haushalt
+## Household
 
-Leseberechtigte sehen zugängliche Einträge/Belegreferenzen; Bearbeiter und Verwalter dürfen
-revisionsgeprüft speichern/archivieren. Kein Löschrecht für die Runtime-Rolle.
-MCP benötigt separat `household`, auch für das Erstellen/Aktivieren einer
-Fristenroutine; zusätzliche Dateiverknüpfungen benötigen `artifacts`.
-Die Fähigkeit ist standardmäßig aus und wird im Web sowie nativen Pairing gezeigt.
-Nach Annahme sind Aufträge/Routinen wie bestehende Serveraufträge benutzergebunden;
-Gerätewiderruf sperrt neue Werkzeugaufrufe, pausiert nicht automatisch bereits
-vom Benutzer eingerichtete Serverroutinen. Konto-/Ressourcenwiderruf blockiert die
-Ausführung. Dateiinhalt folgt weiterhin den separaten Artefakt-/Dateirechten.
+People with read access see accessible entries and record references; editors and managers may
+save and archive with a revision check. The runtime role has no right to delete.
+MCP needs `household` separately, also for creating or activating a
+deadline routine; additional file links need `artifacts`.
+The capability is off by default and is shown on the web and in native pairing.
+After acceptance, tasks and routines are bound to the user like existing server tasks;
+revoking a device blocks new tool calls and does not automatically pause server routines
+the user has already set up. Revoking an account or a resource blocks
+execution. File content still follows the separate artifact and file rights.

@@ -1,415 +1,510 @@
-# Weitere Web-Apps
+# Further web apps
 
-## Projekte
+## Projects
 
-Ein Projekt fasst ausdrücklich ausgewählte Materialien, Gespräche und Aufgaben
-zusammen. Es ist keine globale Arbeitsraumauswahl. Inhalte behalten ihr Eigentum
-und ihre ursprünglichen Zugriffsrechte; eine Projektmitgliedschaft gibt private
-Quellen nicht automatisch frei. Die aktuelle Projektoberfläche verwendet
-`/api/project-collections`; bestehende `/api/projects`-Routen bleiben als
-Kompatibilität erhalten. Gekoppelte Geräte benötigen zusätzlich die passenden
-Projekt- und Quellenfreigaben. [Konto- und Projektmodell](account-resources.md).
+A project brings together deliberately chosen materials, conversations and tasks.
+It is not a global workspace selection. Content keeps its ownership
+and its original access rights; a project membership does not automatically release
+private sources. The current project interface uses
+`/api/project-collections`; existing `/api/projects` routes remain for
+compatibility. Paired devices additionally need the matching
+project and source permissions. [Account and project model](account-resources.md).
 
-Die Oberfläche folgt Lumen Desktop mit Projekten → Vorhaben → Aufgaben und
-den Detailansichten Notizen, Material, Aufgabe und Ergebnisse. Revisionen,
-Abhängigkeiten, Archiv und dauerhafte Aufträge sind unter [Projekte](projects.md)
-beschrieben. Neue Projektentwürfe werden nicht implizit über MCP geteilt.
+The interface follows Lumen Desktop with projects → initiatives → tasks and
+the detail views notes, material, task and results. Revisions,
+dependencies, archive and durable tasks are described under [Projects](projects.md).
+New project drafts are not shared implicitly over MCP.
 
 ## Translate
 
-Text übersetzen, umformulieren oder ausschließlich korrigieren. Zielsprache und
-Stil sind frei formulierbar; keine sprachabhängigen Wortfilter. `POST /api/translate`
-und `lumen_server_translate` legen denselben dauerhaften Auftrag an. Text bis
-18.000 Zeichen, idempotente Übermittlung, Status, Vorschau, Kopieren und
-Ergebnisdatei im Web. Korrektur behält Originalsprache und Stil. Diese Aufträge
-lesen kein zusätzliches persönliches Gedächtnis ein. Qualität und Sprachen hängen
-vom gewählten Modell ab; echte Modellinferenz wurde separat qualifiziert.
+Translate text, rephrase it or only correct it. Target language and
+style can be worded freely; no language-dependent word filters. `POST /api/translate`
+and `lumen_server_translate` create the same durable task. Text up to
+18,000 characters, idempotent submission, status, preview, copying and
+result file on the web. Correction keeps the original language and style. These tasks
+read no additional personal memory. Quality and languages depend
+on the chosen model; real model inference was qualified separately.
 
-Zusätzlich ist ein typisierter PDF-Verarbeitungsweg im Quellcode vorhanden:
-`POST /api/translate/pdf` lädt eine PDF bewusst hoch, die Queue erzeugt nach
-strukturierter Modellübersetzung eine neue PDF samt Layoutbericht.
-Original-/Ergebnisvorschau und Download sind in `web/src/compose-pdf.tsx` umgesetzt.
-Das ist keine allgemeine Freigabe einer layoutgetreuen PDF-Übersetzung: echte
-Provider-Mehrfachbatches, Installation, Desktop-Grenzen und Staging-Abnahme sind
-eigene offene Releaseprüfungen. Der vorhandene Textweg bleibt davon unabhängig.
-Der PDF-Weg benötigt den separaten freigegebenen Verarbeitungsspeicher
-`LUMEN_COMPOSE_SCRATCH` und App-Speicher; kein lokaler Ersatz wird angelegt.
-Der PDF-Weg läuft im Dokumentkern: [`lumen-document`](../rust/shared/document-core/README.md).
-Der Reader verwendet PDF.js und verändert durch das Lesen kein PDF-Layout.
+In addition a typed PDF processing path is present in the source code:
+`POST /api/translate/pdf` deliberately uploads a PDF, after a structured
+model translation the queue produces a new PDF with a layout report.
+Original and result preview and download are implemented in `web/src/compose-pdf.tsx`.
+This is not a general release of layout-faithful PDF translation: real
+provider multi-batches, installation, desktop limits and staging acceptance are
+separate open release checks. The existing text path stays independent of this.
+The PDF path needs the separately released processing storage
+`LUMEN_COMPOSE_SCRATCH` and app storage; no local substitute is created.
+The PDF path runs in the document core: [`lumen-document`](../rust/shared/document-core/README.md).
+The Reader uses PDF.js and changes no PDF layout through reading.
 
 ## Reader
 
-Moderne Word-, Excel-, PowerPoint- und OpenDocument-Dateien (DOCX/DOCM, XLSX/XLSM,
-PPTX/PPTM, ODT/ODS/ODP) erhalten eine lesbare Inhaltsansicht. Tabellenblätter und
-Folien bleiben erkennbar; „Weiterlesen“ öffnet den folgenden Abschnitt. Dieselbe
-Serververarbeitung dient Web, Desktop und Mobile. Originaldateien bleiben erhalten;
-die Inhaltsansicht ist kein Office-Editor und keine originalgetreue Seitenvorschau.
+Modern Word, Excel, PowerPoint and OpenDocument files (DOCX/DOCM, XLSX/XLSM,
+PPTX/PPTM, ODT/ODS/ODP) get a readable content view. Sheets and
+slides stay recognisable; “Read more” opens the following section. The same
+server processing serves web, desktop and mobile. Original files are kept;
+the content view is not an Office editor and not a faithful page preview.
 
-PDF-Auswahl aus Files, Seitenwechsel, Zoom, auslesbarer Seitentext und gespeicherte
-Seiten-/Textmarkierungen. Markierungen liegen getrennt und bleiben an der
-unveränderlichen Datei-ID/Version; das Original wird nicht verändert. Leser dürfen
-sie ansehen, Bearbeiter/Verwalter anlegen oder entfernen. MCP kann freigegebene
-Markierungen im privaten Gerätebereich lesen (`lumen_reader_marks`).
+PDF selection from Files, page change, zoom, extractable page text and saved
+page and text highlights. Highlights are stored separately and stay with the
+immutable file ID and version; the original is not changed. Readers may
+view them, editors and managers may create or remove them. MCP can read released
+highlights in the private device area (`lumen_reader_marks`).
 
-PDF.js 6.5.438 läuft bei Bedarf im Browser-Worker. Keine PDF-Skripting-/XFA-Schicht,
-keine automatisch geöffneten Links/Anhänge, keine externen Ressourcenquellen.
-CMaps, Standardfonts, Farbprofile, WASM-Decoder und deren Lizenztexte werden lokal
-mitgeliefert. Browser-Canvas ist auf 8 Millionen Pixel/4096 Pixel Kantenlänge
-begrenzt; PDFs bis 64 MB/2.000 Seiten. Passwortdateien müssen vorerst lokal entsperrt
-werden; Bildscans enthalten ohne OCR keinen auslesbaren Text. Die Markierung ist
-ein gespeicherter Textauszug bzw. Seitenverweis, keine Veränderung im PDF.
+PDF.js 6.5.438 runs on demand in the browser worker. No PDF scripting or XFA layer,
+no automatically opened links or attachments, no external resource sources.
+CMaps, standard fonts, colour profiles, WASM decoders and their licence texts are
+delivered locally. Browser canvas is limited to 8 million pixels and 4096 pixels edge length;
+PDFs up to 64 MB and 2,000 pages. Password files must for now be unlocked locally;
+image scans contain no extractable text without OCR. The highlight is
+a saved text excerpt or page reference, not a change in the PDF.
 
-Quellen: [PDF.js-Beispiel/API](https://mozilla.github.io/pdf.js/examples/),
-[gepinntes Release](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438),
-[Lizenz](https://github.com/mozilla/pdf.js/blob/master/LICENSE).
-Eigener Code steht unter AGPL-3.0-only, PDF.js und mitgelieferte Komponenten behalten
-ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.
+Sources: [PDF.js example and API](https://mozilla.github.io/pdf.js/examples/),
+[pinned release](https://github.com/mozilla/pdf.js/releases/tag/v6.5.438),
+[licence](https://github.com/mozilla/pdf.js/blob/master/LICENSE).
+Our own code is under AGPL-3.0-only, PDF.js and bundled components keep
+their original terms in `licenses/web/pdfjs-dist/`.
 
 ## Lumen System
 
-App-Katalog → Gerät auswählen → Startanfrage → lokal erlauben. Als App kann
-nur `system` gestartet werden; keine Dateipfade, Argumente oder Shellbefehle im
-Protokoll. Kein Screenshot wird dadurch an den Server gesendet.
-Lumen Companion bleibt eine Desktop-App und wird auf dem Server nicht angeboten.
-Bestehende Aktionsbelege bleiben lesbar.
+App catalogue → choose device → start request → allow locally. As an app
+only `system` can be started; no file paths, arguments or shell commands in the
+protocol. No screenshot is sent to the server this way.
+Lumen Companion remains a desktop app and is not offered on the server.
+Existing action receipts stay readable.
 
-Lumen System kann zusätzlich Statusmessungen des ausgewählten Desktops anfragen:
-CPU, RAM, Root-Laufwerk und Netzwerkraten. Hat der Nutzer `system_read` und die
-lokale Systemfreigabe zuvor erteilt, misst und übermittelt der Connector diese
-Werte im Hintergrund ohne zusätzlichen Dialog. Die Freigabe lässt sich lokal
-und am Server widerrufen; sie erlaubt weder Prozess-/Dateiinhalte noch Fensterbilder.
-Eine ausdrücklich manuell geöffnete Statusvorschau besitzt den getrennten
-„Status teilen“-Weg. Einen Appstart erlaubst du weiter jedes Mal einzeln.
-Die Webansicht zeigt den Messzeitpunkt. Details: [Gerätediagnose](device-diagnostics.md).
-Gerätebindung, fünf Minuten Ablaufzeit, Ablehnen, atomare Übernahme und Widerruf
-verwenden denselben Vertrag. Ergebnisse bleiben auf das anfragende Gerät
-begrenzt. Statusabfrage und erlaubter Appstart sind getrennte Operationen.
-Weitere Diagnose- und
-Verwaltungsfunktionen mit eigenen Rechten stehen in
-[Gerätediagnose](device-diagnostics.md) und [Geräteverwaltung](device-management.md).
+Lumen System can also request status measurements of the selected desktop:
+CPU, RAM, root drive and network rates. If the user has granted `system_read` and the
+local system permission beforehand, the connector measures and transmits these
+values in the background without an additional dialog. The permission can be revoked locally
+and on the server; it allows neither process or file contents nor window images.
+A status preview opened explicitly by hand has the separate
+“Share snapshot” path. You still allow each app start individually.
+The web view shows the time of measurement. Details: [Device diagnostics](device-diagnostics.md).
+Device binding, five-minute expiry, denying, atomic takeover and revocation
+use the same contract. Results stay limited to the requesting device.
+Status query and permitted app start are separate operations.
+Further diagnostic and
+management functions with their own rights are described in
+[Device diagnostics](device-diagnostics.md) and [Device management](device-management.md).
 
 ## Inbox
 
-Private IMAP-/SMTP-Konten, Posteingang mit 30 Nachrichten je Seite und Entwürfe
-mit unveränderlicher Versandvorschau. Nur bewusste Browserfreigabe sendet; MCP
-kann mit eigener Inbox-Gerätefähigkeit lesen und Entwürfe vorschlagen. Keine
-automatischen Mails, keine IMAP-Löschung/Seen-Änderung, keine externen Bilder.
-Nachrichten bis 2 MiB, explizite Anhang-Downloads und auswählbare IMAP-Ordner
-mit Unicode-Namen. CalDAV findet Kalender und zeigt bis zu 90 Tage/500 Vorkommen.
-Neue Termine und Änderungen einzelner Termine werden vor dem bedingten Speichern
-geprüft; Serien/Einladungen bleiben im ursprünglichen Kalender bearbeitbar.
-Siehe [Kalendervertrag](calendar-contract.md).
-Details und Proton-Bridge-Grenze: [Inbox-Vertrag](inbox.md).
+Private IMAP/SMTP accounts, an inbox with 30 messages per page and drafts
+with an immutable send preview. Only a deliberate browser release sends; MCP
+can, with its own Inbox device capability, read and propose drafts. No
+automatic mails, no IMAP deletion or Seen change, no external images.
+Messages up to 2 MiB, explicit attachment downloads and selectable IMAP folders
+with Unicode names. CalDAV finds calendars and shows up to 90 days and 500 occurrences.
+New appointments and changes to single appointments are checked before the conditional save;
+series and invitations remain editable in the original calendar.
+See [Calendar contract](calendar-contract.md).
+Details and the Proton Bridge limit: [Inbox contract](inbox.md).
 
 ## Meeting & Radio
 
-Gemeinsamer Einstieg mit zwei Tabs: Aufnahmen hochladen und bewusst abspielen,
-auf dem Server transkribieren, ausgewählte Texte/Notizen zusammenfassen oder in
-ein Hörskript umsetzen. Die lokale CPU-Erkennung verwendet whisper.cpp 1.9.4 und
-das separat installierbare, hashgeprüfte Whisper-small-Modell (190 MB).
-Maximal 15 Minuten/64 MB je Erkennung. Der Server liest die Aufnahme selbst und wandelt
-WAV, MP3, OGG, FLAC, WebM und MP4 bei Bedarf mit FFmpeg in Mono 16 kHz um, im selben begrenzten
-Offline-Prozess ohne Netzwerkzugriff; im Drive entsteht keine Kopie. Mit dem optionalen Stimmen-Modell
-(WeSpeaker ResNet34-LM, CC BY 4.0, 27 MB, über dieselbe Einrichtung) steht bei mehreren Sprechern vor jeder Stelle,
-wer spricht; Namen gelten nur in der Aufnahme, Stimm-Vektoren werden nicht gespeichert. Die normalen Aufträge bieten Abbruch,
-Ergebnisdateien, Quoten und die Zugriffsrechte der verwendeten Quellen.
-MCP benötigt die passenden Aufgaben- und Artefaktrechte.
+A shared entry with two tabs: upload recordings and play them deliberately,
+transcribe on the server, summarise chosen texts or notes or turn them
+into a listening script. Local CPU recognition uses whisper.cpp 1.9.4 and
+the separately installable, hash-checked Whisper small model (190 MB).
+At most 15 minutes and 64 MB per recognition. The server reads the recording itself and converts
+WAV, MP3, OGG, FLAC, WebM and MP4 with FFmpeg to mono 16 kHz if needed, in the same limited
+offline process without network access; no copy is created in Drive. With the optional voices model
+(WeSpeaker ResNet34-LM, CC BY 4.0, 27 MB, through the same setup) each passage with several speakers
+states who is speaking; names apply only within the recording, voice vectors are not stored. The normal tasks offer cancellation,
+result files, quotas and the access rights of the sources used.
+MCP needs the matching task and artifact rights.
 
-Echte Erkennung und tatsächliche Modellantworten für Zusammenfassung/Hörskript
-wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich erlaubtem Upload
-ist vorhanden. Optionale lokale WAV-Vertonung und der Sprachdialog im gemeinsamen Suchfeld sind vorhanden; dafür müssen Erkennungs- und Stimmenmodelle eingerichtet sein.
-Siehe [Medienvertrag](media-contract.md).
+Real recognition and actual model answers for summary and listening script
+were checked. Browser recording with level meter, stop and discard and explicitly permitted upload
+exists. Optional local WAV voice-over and the voice dialogue in the shared search field exist; for that, recognition and voice models must be set up.
+See [Media contract](media-contract.md).
 
-## Lesezeichen
+## Bookmarks
 
-Die eigene Startseite: Lesezeichen mit Adresse (HTTP oder HTTPS, ohne Benutzername und Kennwort), Name, Gruppe und
-höchstens einem Satz mit seinem Zeitpunkt. Suche auf der Seite (Taste `/`, Eingabetaste öffnet den ersten
-Treffer), Papierkorb mit Zurückholen und endgültigem Löschen (`DELETE /api/bookmarks/trash`, mit `?id=` für ein
-Lesezeichen; nur die Person auf der Seite, Lumens Werkzeug nicht). Lesezeichen gehören nur der Person; es gibt kein Teilen.
+The person's own start page: bookmarks with an address (HTTP or HTTPS, without user name and password), name, group and
+at most one sentence with its time. Search on the page (key `/`, Enter opens the first
+hit), trash with restoring and permanent deletion (`DELETE /api/bookmarks/trash`, with `?id=` for one
+bookmark; only the person on the page, not Lumen's tool). Bookmarks belong only to the person; there is no sharing.
 
-Bitte an Lumen: Die Zeile neben der Suche, „Lumen: Warum?“ an einem Lesezeichen, das nicht antwortet, „Richte meine
-Startseite ein“ auf der leeren Seite und „Lumen dazu fragen“ in den Details starten ein gewöhnliches Gespräch
-(`POST /api/tasks` wie die Eingabe dort). Keine eigene Lauf-Art, keine eigene Werkzeugliste.
+Asking Lumen: the line beside the search, “Lumen: Why?” on a bookmark that does not answer, “Set up my
+start page” on the empty page and “Ask Lumen about this” in the details start an ordinary conversation
+(`POST /api/tasks` like the input there). No run kind of its own, no tool list of its own.
 
-Messwerte: Ein Lesezeichen kann ein System aus Infrastruktur nennen (Formular oder `system` des Werkzeugs). Die Seite
-liest dann dessen vorhandene Messwerte über `GET /api/infrastructure` mit den Rechten der Person und zeigt am
-Lesezeichen höchstens drei, was über seiner Schwelle liegt zuerst. Die Seite misst nichts selbst. Wird das System
-entfernt, bleibt das Lesezeichen.
+Measurements: a bookmark can name a system from Infrastructure (form or `system` of the tool). The page
+then reads its existing measurements through `GET /api/infrastructure` with the person's rights and shows on
+the bookmark at most three, those above their threshold first. The page measures nothing itself. If the system
+is removed, the bookmark stays.
 
-Eine Adresse wird nur gefragt, solange die Seite offen ist (beim Öffnen, nach dem Speichern, bei der Rückkehr
-in den Browsertab) oder wenn Lumen die Lesezeichen liest; kein Taktgeber, kein Verlauf. Es ist ein `GET` ohne
-Anmeldung; ein Zertifikat wird nicht geprüft, eine Weiterleitung nur auf demselben Host verfolgt.
+An address is asked only while the page is open (when opening, after saving, on returning
+to the browser tab) or when Lumen reads the bookmarks; no timer, no history. It is one `GET` without
+sign-in; a certificate is not checked, a redirect is followed only on the same host.
 
-Das Logo eines Lesezeichens kommt vom Dienst selbst, nie von fremden Logo-Diensten: Hat ein Lesezeichen noch keines,
-fragt dieselbe Prüfung nach den Bildern, die die Seite als Icon nennt (`apple-touch-icon`, `icon`; erst
-Vektorbild, dann das größte, höchstens drei), sonst nach `/favicon.ico`. Nur derselbe Host, ohne Anmeldung und
-Cookies, nach denselben Regeln wie die Prüfung, zusammen höchstens weitere 4 Sekunden. Behalten wird PNG, JPEG,
-GIF, WebP, ICO oder SVG bis 512 KiB, wenn die Antwort sich als Bild ausgibt und der Inhalt eines ist. Eine neue
-Adresse verwirft das Logo; scheitert das Holen, bleibt der Anfangsbuchstabe und die nächste Prüfung versucht es
-wieder. Ausgeliefert wird es nur der angemeldeten Person (`GET /api/bookmarks/{id}/logo`, `nosniff`, gesperrte
-CSP) und in der Seite nur als `<img>`.
+A bookmark's logo comes from the service itself, never from third-party logo services: if a bookmark has none yet,
+the same check asks for the images that the page names as icons (`apple-touch-icon`, `icon`; first
+a vector image, then the largest, at most three), otherwise for `/favicon.ico`. Only the same host, without sign-in and
+cookies, by the same rules as the check, together at most 4 further seconds. Kept are PNG, JPEG,
+GIF, WebP, ICO or SVG up to 512 KiB, if the answer declares itself an image and the content is one. A new
+address discards the logo; if fetching fails, the initial letter stays and the next check tries
+again. It is delivered only to the signed-in person (`GET /api/bookmarks/{id}/logo`, `nosniff`, locked
+CSP) and in the page only as `<img>`.
 
-Wen der Server fragt: beim Verwaltungskonto jede eingetragene Adresse, auch im Heimnetz. Bei allen anderen
-Konten nur, wenn Schema, Host und Port ein von der Serververwaltung freigegebenes Dienstziel sind (samt
-`LUMEN_SERVICE_ORIGINS`), wie bei ihren Dienstzugängen. Vom Ergebnis bleiben „antwortet“ oder „antwortet nicht“
-(keine Antwort in 4 Sekunden, 502 bis 504), der Titel der Seite und der Zeitpunkt. „Nicht geprüft“ heißt, der
-Server fragt dort nicht: kein freigegebenes Ziel, er selbst, Link-Local oder ein Name, den er nicht auflöst. Die
-Freigabe gilt nur für diese Anfrage, nicht für Dienstzugänge, Websuche oder Rechner.
+Whom the server asks: for the administration account, every entered address, also in the home network. For all other
+accounts only if scheme, host and port are a service target released by the server administration (including
+`LUMEN_SERVICE_ORIGINS`), as for their service accesses. Of the result remain “answers” or “does not answer”
+(no answer in 4 seconds, 502 to 504), the title of the page and the time. “Not checked” means the
+server does not ask there: no released target, itself, link-local or a name it cannot resolve. The
+release applies only to this request, not to service accesses, web search or computers.
 
-Lumen nutzt `lumen_bookmarks_read` und `lumen_bookmarks_save` in jedem Lauf nach den Rechten der Person. In
-Routinen und beim Wecken schreibt es nur Sätze auf vorhandene Lesezeichen; Teilaufträge speichern nichts.
+Lumen uses `lumen_bookmarks_read` and `lumen_bookmarks_save` in every run according to the person's rights. In
+routines and on waking it writes only sentences on existing bookmarks; subtasks save nothing.
 
 ## Chat & Meet
 
-Menschen auf demselben Server schreiben sich, im Browser, am gekoppelten iPhone und in Lumen Desktop (Geräterecht
-`chat`; dort mit einer aktuellen App auch Besprechungen): Einzelchats (je Paar genau einer) und Gruppen mit Name
-und einem von vier Bildzeichen. Text bis 8000 Zeichen, Antwort mit Zitat, Emoji-Reaktionen, angeheftete Chats,
-die Linie „Neu ab hier“, Ungelesen-Zähler. Haken: „gesendet“ (der Server hat die Nachricht), „angekommen“ (ein offenes Lumen jeder Person, die
-sie sehen konnte, hat die Chatliste geladen) und „gelesen“ (alle hatten den Chat offen). Besprechungen gibt es, wo
-ein LiveKit-Server eingerichtet ist (unten). Lumen liest die Chats einer Person auf ihre Bitte („@Lumen“) und
-schreibt dort erst, wenn sie genau diesen Text erlaubt; das Chatfenster eines Geräts darf genau diesen Schritt
-erlauben oder ablehnen. Hält das Gerät das Recht `tasks`, zeigt das Chatfenster auch die Karte „Änderung von Lumen“
-unter der Nachricht des Laufs, mit Erlauben, Nicht jetzt und Zurücknehmen (am Desktop mit dem Schlüssel der Person,
-`docs/acts.md`); ohne das Recht sagt es nur, dass etwas auf ihre Erlaubnis wartet. Steht die Frage im Chat, erreicht ihr Lauf auch keine verbundenen Dienste
-(Remote-MCP, Vault, Programme des Rechners) der Person; mit „Nur ich“ bleiben sie. Frage und Antwort eines solchen Laufs liest mit dem Chat nur, wer auch ihre Gespräche lesen
-darf (Geräterecht `tasks`). Ein Bild öffnet sich groß im Chat, mit „Speichern“ und „Schließen“ (die Bildansicht von
+People on the same server write to each other, in the browser, on the paired iPhone and in Lumen Desktop (device right
+`chat`; there, with a current app, meetings too): one-to-one chats (exactly one per pair) and groups with a name
+and one of four icons. Text up to 8000 characters, reply with quote, emoji reactions, pinned chats,
+the line “New from here”, unread counters. Ticks: “sent” (the server has the message), “delivered” (an open Lumen of every person who
+could see it has loaded the chat list) and “read” (everyone had the chat open). Meetings exist where
+a meeting service runs (below). Lumen reads a person's chats at their request (“@Lumen”) and
+writes there only once they permit exactly this text; a device's chat window may permit or reject exactly this step.
+If a device lacks the right `tasks`, a message with “@Lumen” still goes out, and the
+page says which right is missing and where to give it; a question with “Only me” on the desktop continues, as everywhere, the person's own
+conversation. The chat window of Lumen Desktop has, for this and for everything further (“Make something from this”, next
+appointment, “Open conversation”), the rights they gave the device, like the iPhone; what the device lacks stays
+closed there. If the device holds the right `tasks`, the chat window also shows the card “Change by Lumen”
+under the message of the run, with Allow, Not now and Take back (on the desktop with the person's key,
+`docs/acts.md`); without the right it only says that something is waiting for their permission. If the question is in the chat, their run also reaches no connected services
+(remote MCP, Vault, programs of the computer) of the person; with “Only me” they remain. Question and answer of such a run are read along with the chat only by someone who may also read their conversations
+(device right `tasks`). An image opens large in the chat, with “Save” and “Close” (the image view of
 Photos, `web/tests/chat-stage1.browser.js`).
 
-Eine eigene Nachricht steht beim Senden sofort im Chat, mit Uhr („unterwegs“), danach mit Haken. Nimmt der Server sie
-nicht an, stehen darunter „Erneut senden“ und „Verwerfen“; erneutes Senden speichert nichts doppelt (`client_key`). Die
-eigenen Nachrichten eines Chats gehen nacheinander in der geschriebenen Reihenfolge: Eine, die nicht rausging, hält die
-danach geschriebenen zurück, bis sie erneut gesendet oder verworfen ist; jede wartende lässt sich verwerfen. Ein anderes
-Konto im selben Tab sieht davon nichts und wartet nicht darauf. Neues zeigt die Seite, sobald der Ereignisstrom es
-meldet (Migration 287). Tempo messen, nur mit Prüfkonten: `scripts/check_chat_speed.cjs`.
+In a group, the menu of a message has “Reply” and “Reply in thread” side by side. “Reply”
+quotes the message in the chat. “Reply in thread” opens its thread with the input active: the first message and
+all replies to it, including replies to replies. In the chat there is one line per thread at the newest reply (beginning
+of the first message, who wrote what last, number of replies, “new” and, on a mention, “@”), and under
+the first message the number. A tap opens the thread at that place in the chat, with the same input; “Back”
+leads to the place in the chat. What is written there, also a question to Lumen, belongs to the thread and is visible to everyone in
+the group; “Reply” quotes there within the same thread. Whoever quotes the first message of a thread in the chat
+writes into the chat. Search, pinned items, “Shared” and the address of a message open its thread at it.
+Lumen reads a thread with `lumen_chat_read` (chat and number) and answers in it if the question is there; with
+`in_thread` it chooses in `lumen_chat_write`, like a person, between thread and chat, and what they permit names the target.
+One-to-one chats and the guest page have no threads; there it stays with the quote. Unread counts per chat as before. Whether a
+message belongs in the thread is said by the sender (`in_thread` when sending); the database sets the number when
+saving (migration 445), earlier replies stay where they are (`tests/test_chat_threads.py`,
+`web/tests/chat-threads.browser.js`).
 
-Eine Datei, die noch in Drive hochgeladen wird, zeigt in ihrer Blase Balken und Prozent und darunter „Abbrechen“. Das
-nimmt die Nachricht weg, lässt Drive den schon angekommenen Teil verwerfen (`DELETE /api/drive/uploads/{id}`, der
-gemerkte Schlüssel zum Fortsetzen fällt mit), sendet nichts und lässt, was danach geschrieben wurde, sofort raus. Ist die
-Datei ganz da, gibt es nur noch „Zurücknehmen“ an der gesendeten Nachricht. Schreibt Drive den angehaltenen Teil gerade
-noch (Antwort 409), fragt Lumen bis zu sechsmal im Abstand von 0,3 s nach; ohne Antwort des Servers bleibt der Teil
-liegen und dieselbe Datei macht dort weiter. Wird „Abbrechen“ in dem Augenblick gedrückt, in dem Drive die Datei schon
-abschließt, bleibt sie in Drive liegen und nichts wird gesendet (`web/src/drive-upload.ts`, Probe
+A message of your own stands in the chat immediately when sent, with a clock (“sending”), afterwards with ticks. If the server does not
+accept it, “Send again” and “Discard” stand under it; sending again stores nothing twice (`client_key`). The
+own messages of a chat go one after another in the order written: one that did not go out holds back those
+written after it until it is sent again or discarded; every waiting one can be discarded. Another
+account in the same tab sees nothing of this and does not wait for it. The page shows new items as soon as the event stream
+reports them (migration 287). Measuring speed, only with test accounts: `scripts/check_chat_speed.cjs`.
+
+A file that is still being uploaded to Drive shows a bar and percentage in its bubble and “Cancel” under it. That
+takes the message away, lets Drive discard the part already arrived (`DELETE /api/drive/uploads/{id}`, the
+remembered key for resuming goes with it), sends nothing and lets what was written afterwards go out at once. Once the
+file is fully there, only “Take back” remains on the sent message. If Drive is still writing the held part
+(answer 409), Lumen asks again up to six times at intervals of 0.3 s; without an answer from the server the part stays
+where it is and the same file continues there. If “Cancel” is pressed at the moment Drive is already
+completing the file, it stays in Drive and nothing is sent (`web/src/drive-upload.ts`, probe
 `web/tests/chat-upload.browser.js`).
 
-Ohne Verbindung wird nichts abgelehnt: Die Nachricht wartet mit Uhr („Wartet auf die Verbindung und geht dann von selbst
-raus.“), lässt sich so lange ändern und verwerfen und geht von selbst raus, mit demselben `client_key` also höchstens
-einmal. Was noch nicht beim Server ist, bewahrt der Browser auf diesem Gerät auf, auch Datei und Sprachnachricht
-(IndexedDB): Nach Neuladen oder geschlossenem Tab geht es raus, sobald Lumen im Browser wieder offen ist, gleich in
-welcher App. Ein zweiter Tab nimmt einem offenen nichts weg; was ein geschlossener Tab zurückließ, übernimmt ein noch
-offener erst beim nächsten Öffnen eines Chats. Von selbst geht nur raus, was unter derselben Anmeldung geschrieben wurde:
-Läuft die Anmeldung ab, steht es nach erneutem Anmelden mit „Nicht gesendet.“ und „Erneut senden“ da.
-„Abmelden“ löscht den Ausgang und die Entwürfe dieses Kontos auf dem Gerät (`web/src/chat-outbox.ts`, Proben
-`web/tests/chat-outbox.test.ts` und `web/tests/chat-account.browser.js`). Ohne Verbindung kann der Browser die gespeicherte Chatliste und die
-lokalen Kopien der Nachrichten zeigen. Für fehlende Bilder, Dateien und weitere Nachrichten braucht er die Verbindung.
+Without a connection nothing is rejected: the message waits with a clock (“Waiting for the connection; it then goes by
+itself.”), can be changed and discarded for that long and goes out by itself, with the same `client_key`, so at most
+once. What is not yet on the server the browser keeps on this device, file and voice message too
+(IndexedDB): after a reload or a closed tab it goes out as soon as Lumen is open in the browser again, no matter in
+which app. A second tab takes nothing away from an open one; what a closed tab left behind, a still
+open one takes over only the next time a chat is opened. By itself only what was written under the same sign-in goes out:
+if the sign-in expires, after signing in again it is there with “Not sent.” and “Send again”.
+“Sign out” deletes this account's outbox and drafts on the device (`web/src/chat-outbox.ts`, probes
+`web/tests/chat-outbox.test.ts` and `web/tests/chat-account.browser.js`). Without a connection the browser can show the stored chat list and the
+local copies of the messages. For missing images, files and further messages it needs the connection.
 
-Vor dem Senden bleiben Text, Verweise und Antwortbezug je Konto und Chat auf dem Gerät. Gewählte Dateien,
-auch Videos, und Sprachnachrichten stehen nach Chatwechsel oder Neuladen wieder unter dem Eingabefeld.
-„Entfernen“ nimmt den jeweiligen Anhang weg. Erst „Senden“ übergibt ihn an den Ausgang. Bei laufender
-Sprachaufnahme stellt der Browser nach dem Neuladen die bereits gespeicherten Tonblöcke wieder her.
-Das Mikrofon bleibt aus. Der letzte, noch nicht gespeicherte Teil kann fehlen.
+Before sending, text, links and reply reference stay per account and chat on the device. Chosen files,
+videos too, and voice messages are back under the input field after a chat change or reload.
+“Remove” takes away the respective attachment. Only “Send” hands it to the outbox. With a running
+voice recording the browser restores the already saved audio blocks after the reload.
+The microphone stays off. The last part not yet saved may be missing.
 
-Der Browser legt die Dateien in IndexedDB ab. Nach sieben Tagen räumt er sie beim nächsten Öffnen von Lumen auf.
-Die Frist überbrückt auch ein langes Wochenende. Bis zu 64 MiB je Auswahl halten Platz für mehrere Minuten Ton
-oder ein kurzes Video bereit und begrenzen den Speicherbedarf großer Anhänge. Bei größeren Auswahlen oder wenn
-IndexedDB fehlt oder voll ist, bleibt das Senden aus der offenen Ansicht möglich. Die Wiederherstellung nach
-Neuladen ist dann nicht gesichert (`web/tests/chat-upload.browser.js`).
+The browser places the files in IndexedDB. After seven days it tidies them up the next time Lumen is opened.
+The period also bridges a long weekend. Up to 64 MiB per selection leave room for several minutes of audio
+or a short video and limit the storage needed for large attachments. With larger selections or if
+IndexedDB is missing or full, sending from the open view remains possible. Recovery after
+a reload is then not assured (`web/tests/chat-upload.browser.js`).
 
-„Aus Lumen“ hängt Verweise an eine Nachricht (höchstens zehn, auch ohne Text; Migration 284, `chat_links.rs`):
-Dateien und Ordner aus Drive, Notizen, Projekte und ihre Aufgaben, Inbox-Aufgaben und Termine aus Lumen-Kalendern.
-Termine verbundener fremder Kalender speichert Lumen nicht und lassen sich deshalb nicht verknüpfen. Gespeichert werden
-nur Art und Kennung: Die Sache bleibt in ihrer App, der Verweis gibt niemandem ein Recht, und jede Person bekommt die
-Karte mit ihren eigenen Rechten. Wer die Sache nicht sehen darf (oder sie gibt es nicht mehr), bekommt vom Server weder
-Titel noch Art noch Kennung, nur „Inhalt, den du nicht sehen darfst“. Anhängen kann man nur, was man selbst sieht, und
-nur an die eigene Nachricht. Inbox-Aufgaben gehören nur ihrer Person; andere sehen immer die gesperrte Karte. Suche:
-`GET /api/chats/things?query=`. Ein Fenster von Lumen Desktop zeigt nur seine App: Dort sind die Karten Links, die die
-Desktop-App im Browser öffnet; eine gesperrte (dem Rechner fehlt das Recht) führt zur Nachricht im Browser.
+“From Lumen” attaches links to a message (at most ten, also without text; migration 284, `chat_links.rs`):
+files and folders from Drive, notes, projects and their tasks, Inbox tasks and appointments from Lumen calendars.
+Appointments of connected external calendars are not stored by Lumen and therefore cannot be linked. Only kind and identifier are stored
+(and whether the thing may be read in the chat, see below): the thing stays in its app, the
+link gives nobody a right in that app, and every person gets the card with their own rights. Whoever
+may not read the thing either there or in the chat (or it no longer exists) gets from the server neither title nor kind nor
+identifier, only “Content you may not see”. You can attach only what you see yourself, and
+only to your own message. Inbox tasks belong only to their person; in their app others always see the locked card. Search:
+`GET /api/chats/things?query=`. A window of Lumen Desktop shows only its app: there the cards are links that the
+desktop app opens in the browser; a locked one (the computer lacks the right) leads to the message in the browser.
 
-Der Rückweg heißt überall „In Chat & Meet“ (Drive: Datei und Ordner, Notes, Projekte und Projektaufgabe, Inbox:
-Aufgabe und Termin): die Nachrichten und Gruppen, die auf die Sache zeigen, auch eine Datei, die vom Gerät gesendet
-wurde, und „In Chat teilen“ (gibt es noch keinen Chat, führt dort „Neuer Chat“ hin und nimmt die Sache mit). Er zeigt nur, was die Person in ihren eigenen Chats lesen darf, und nur zu einer Sache,
-die sie sehen darf (`GET /api/chats/linked?kind=&id=`). Bei Notiz, Ordner und Projekt steht er über dem Inhalt und ist
-dort eine aufklappbare Zeile mit der Anzahl der Orte. In Lumen Desktop und auf dem Telefon fehlt er, weil es dort
-keinen Chat gibt.
+The way back is called “In Chat & Meet” everywhere (Drive: file and folder, Notes, Projects and project task, Inbox:
+task and appointment): the messages and groups that point to the thing, also a file that was sent from the device,
+and “Share in chat” (if there is no chat yet, “New chat” leads there and takes the thing along). It shows only what the person may read in their own chats, and only for a thing
+they may see (`GET /api/chats/linked?kind=&id=`). For a note, folder and project it stands above the content and is
+there an expandable line with the number of places. In Lumen Desktop and on the phone it is missing, because there is
+no chat there.
 
-Nur wer einen Verweis geschickt hat, liest darunter, wer im Chat die Sache nicht sehen darf (je Mitglied mit dessen
-eigenen Rechten geprüft, wie bei den Mitteilungen; Personen, die erst später dazukamen, zählen nicht). Bei einer
-eigenen Datei oder einem eigenen Ordner gibt „Zum Lesen freigeben“ genau diesen Personen eine gewöhnliche
-Lese-Freigabe in Drive; dort lässt sie sich zurücknehmen. Das geht im Browser und am Telefon mit dem Geräterecht für
-eigene Drive-Freigaben (`drive_sharing`), in Lumen Desktop nie. Alles andere gibt man in seiner App frei, wo sie das kann.
-Ab drei solchen Verweisen in einer Nachricht stehen diese Zeilen hinter einer, die sich aufklappen lässt.
-Wer eine Gruppe verwaltet, verknüpft sie in der Gruppeninfo mit einem Projekt, das er sieht
-(`PUT /api/chats/{chat}/project`). Das gibt niemandem ein Recht am Projekt; wer es nicht sehen darf, sieht die
-gesperrte Karte.
+**What I send into the chat can be read there** (migration 435). Readable are single things: a file (also a photo)
+from Drive, a note, a project and
+Inbox task, an appointment, a mail, a conversation with Lumen, a recording, a bookmark, an entry from Devices & contracts and an entry from
+Code & Automation. Before something of this becomes readable (under the attachment before sending, in the forwarding dialog, beside
+“Let them read it here”) and afterwards under the message stands the same sentence: “Everyone in the chat and their Lumen can read it,
+including later changes.”; for a conversation “…: the questions asked before sending, not later ones.”, both when mixed; if the
+chat has guests, additionally “Guests do not see it.” (when forwarding, at the chat in the list).
+Only a link under which this sentence stood is readable (`read` per link when
+sending; `chat_links.readable`, only on own `shared` rows). Own means: you manage it yourself (a note,
+project task and entry from Devices & contracts also as administrator of the project, an appointment only as owner of its
+calendar; a file only from your own Drive, not from a project and not one you only get
+to read), and it is not in the trash or archive. Collections (folder, project, calendar) you share as before
+where they live; Infrastructure has its own sharing, nobody reads memory and vault this way.
 
-„Daraus anlegen“ im Menü einer Nachricht legt mit den gewöhnlichen Wegen der Apps an: eine Aufgabe (im Projekt der
-Gruppe, wenn die Person dort schreiben darf, sonst als eigene Inbox-Aufgabe), einen Termin in einem eigenen oder
-bearbeitbaren Lumen-Kalender, eine Notiz, oder sie nimmt einen Anhang der Nachricht als Material ins Projekt. Die
-Nachricht merkt sich, was daraus entstanden ist: Notiz und Projektaufgabe im selben Schritt wie das Anlegen
-(`from_message`), sonst danach mit `POST /api/chats/{chat}/messages/{id}/made`; wer die Sache nicht sehen darf, liest
-nur „Daraus wurde etwas angelegt“. Was aus der Nachricht eines anderen angelegt ist, gilt am eigenen Rechner nicht als
-eigener Inhalt: Ohne Zuschauer läuft dort danach ohne Erlaubnis nichts. Chat hat keine eigenen Aufgaben oder Termine; eine angesetzte
-Besprechung steht als Termin im Kalender (siehe Besprechungen), jeder andere Termin bekommt noch keinen Besprechungslink.
+A file is read like an attachment: an image is in the message, everything else is downloaded
+(`GET /api/chats/{chat}/messages/{id}/things/file/{kennung}/content`, the same path as for the attachment: `?preview=1`,
+partial requests, no caching, checked again on every request and during transfer). Delivered is the
+current version. A photo in the locked folder is encrypted and cannot be attached at all; if one is later
+moved there, reading ends.
 
-„Weiterleiten“ im Menü einer Nachricht legt sie als neue Nachricht der weiterleitenden Person in einen anderen ihrer Chats
-(Migration 310, `POST /api/chats/{chat}/messages/{id}/forward` mit `to` und `key`; auch in denselben Chat). Gelesen wird mit der
-Mitgliedschaft im Quellchat, geschrieben mit der im Zielchat: Es gibt kein neues Recht. Der Server kopiert den Text, nie die
-Seite. Darüber steht „Weitergeleitet von <Person> aus „<Chat>““ (der Chat nur für eine Gruppe, die die lesende Person selbst in
-der Liste hat; eigene Worte „von dir“, von Lumen geschriebene „von Lumen“); wird eine weitergeleitete Nachricht weitergeleitet,
-bleibt die erste Herkunft. Ein Anhang wird eine eigene Datei im Drive der weiterleitenden Person (oben im Drive, mit
-Namenszusatz, wenn der Name dort schon steht) und öffnet sich im Zielchat mit ihren Rechten, nicht mit denen der Person, von
-der die Datei kam. Verweise („Aus Lumen“) gehen mit, soweit die weiterleitende Person sie selbst sieht; jede lesende Person
-sieht sie mit ihren eigenen Rechten. Namen im Text („@Name“) erhalten keine Mitteilung, ein Chat mit Lumen-Lauf entsteht
-nicht, und eine weitergeleitete Nachricht lässt sich nicht ändern, nur zurücknehmen. Eine Nachricht, aus der etwas angelegt
-wird, gilt als fremder Inhalt, wenn die Worte weitergeleitet sind (`lumen_chat_taken`, Migration 310). Eine Nachricht geht an
-einen Chat: Niemand außerhalb des Zielchats wird berührt.
+**The attachment itself** (a file or an image from the device, forwarded ones too) is there for the people in the chat anyway.
+Lumen reads it there if it was sent with the sentence “Everyone in the chat and their Lumen can read it.”
+(`chat_messages.file.read`) or the person later chooses “Let Lumen read it” in the menu of their message; “Stop letting Lumen
+read it” ends that (`POST` and `DELETE …/messages/{id}/access` with `{"kind":"attachment","id":…}`). What is read is
+exactly the version sent, not a later one from Drive, with the same checks as for the links (`item` 11,
+after their ten places). Older attachments are closed. A file that Lumen itself sends also goes out closed
+(its question for permission says nothing about reading); the person in whose name it came can release it in the menu.
+Voice messages stay outside. Guests get attachments as before, and before sending it then also says “Guests see
+attached files.”. A question to @Lumen asked openly in the chat reads none of it while guests read along; with “Only
+me” it reads it, as with the links, because only the asking person sees the answer.
 
-Die eigene Nachricht lässt sich ohne Zeitgrenze ändern und zurücknehmen (Migration 288,
-`PATCH` und `DELETE /api/chats/{chat}/messages/{id}`). „Ändern“ im Menü der Nachricht (oder die Pfeiltaste nach oben im
-leeren Feld) holt den Text ins Eingabefeld; alle sehen danach „bearbeitet“, ältere Fassungen gibt es nicht. Solange
-geändert wird, lässt sich nichts anhängen. Misslingt das Speichern, steht der alte Text wieder da und der neue kommt ins
-Feld zurück, sobald dort nichts anderes steht. Eine
-Sprachnachricht hat keinen Text zum Ändern. Eine Nachricht, die nicht rausging oder dahinter wartet, ändert man direkt
-an der Blase; sie geht mit demselben `client_key`, es bleibt also auch dann bei einer, wenn der erste Versuch doch
-angekommen war.
-„Zurücknehmen“ fragt nach und lässt für alle nur „Nachricht zurückgenommen“ an der Stelle stehen: Text, Zitat,
-Reaktionen, Erwähnungen, Anhang und mitgeschickte Verweise sind vom Chat entfernt, auch aus der Chatliste und aus den
-Zitaten in Antworten. Eine mitgeschickte Datei bleibt im Drive der sendenden Person, ist über den Chat aber nicht mehr
-zu öffnen. Was aus der Nachricht angelegt wurde, bleibt samt Rückweg „In Chat & Meet“ und gilt weiter als aus ihr angelegt,
-und eine in Drive gegebene Lese-Freigabe bleibt bestehen. Was schon gelesen, kopiert oder heruntergeladen wurde, holt das nicht zurück. Wer eine
-Gruppe verlassen hat, kann dort nichts mehr ändern oder zurücknehmen, auch nach erneutem Beitritt nicht das Frühere.
+The view shows exactly this one thing (one kind = one arm in `chat_links::reading`): for tasks and appointments the
+fields and the note text (an appointment without its calendar and without reminder); for a mail From, To, date, subject
+and the plain text, without attachments, HTML and external images, fetched from the person's mailbox on opening and not
+marked as read there; for a conversation questions, interjections and answers without the line “Asked in the chat …”; for a
+recording the text without audio; for Code & Automation description and instruction, never sources, results or permissions.
+It does not show images and attachments of the thing. What is read is the
+current state, read only. A conversation is read only up to the time of sending (`chat_links.created`):
+rounds that began afterwards, and interjections from afterwards, are not part of it, not even as a title; the answer of a
+round running at the time of sending is part of it. Forwarding and “Let them read it here” show the state of the
+original message, and the person themselves sees their conversation in full in Lumen. The card opens a view beside the chat (phone: a sheet over the chat,
+`web/src/chat-read.tsx`, `GET /api/chats/{chat}/messages/{id}/things/{kind}/{kennung}`). The server checks anew on every
+read: member, the message visible to this person (since they joined) and not taken back, the link
+readable, whoever sent it still in the chat (since before this message) and the thing still theirs. Whoever reads along as a guest
+gets neither content nor title. No right arises in the thing's app: no search, no changing, no linking or
+passing on. “Stop letting them read it” under your own message (or in the block “In Chat & Meet” at the thing) ends
+it (`DELETE …/messages/{id}/access`). Older messages and links without the sentence stay locked until the person
+chooses “Let them read it here” under them (`POST …/messages/{id}/access`). That works the same in the browser, on the phone and in Lumen
+Desktop; ending works with the right “Chat & Meet” alone.
 
-In Gruppen nennt „@Name“ eine Person: Beim Tippen von „@“ steht die Liste der Mitglieder über dem Feld (Pfeiltasten,
-Enter oder Tab, Escape; antippen). Ob jemand genannt ist, liest der Server aus dem Text; es zählt der ganze Name eines
-Mitglieds, das die Nachricht lesen kann. Die genannte Person bekommt eine eigene Mitteilung (wer, welche Gruppe, ohne
-Wortlaut), auch bei stumm geschalteter Gruppe, und sieht in der Chatliste ein „@“. Es gibt kein „@alle“.
+“Shared” in the info of a chat is the list of its messages with a file or link, newest first, 30
+messages per portion, each entry with a jump to the message (`GET /api/chats/{chat}/shared?before=<seq>`, right “Chat
+& Meet”). Every entry is the same card as on the message: what you may not see or what has ended stands as a
+locked card without title. Taken-back messages are missing, whoever joined later does not see older ones, guests do not have the
+list. Voice messages are not in it.
 
-„Anheften“ im Menü einer Nachricht stellt sie für alle im Chat in die Zeile „Angeheftet“ über dem Verlauf (Migration
-290, `POST /api/chats/{chat}/messages/{id}/pin` mit `on`). Wer im Chat ist, heftet an und löst, auch was andere
-angeheftet haben. Die Zeile zeigt die zuletzt angeheftete; aufgeklappt stehen alle da, und Antippen führt zur
-Nachricht, auch weit zurück. Eine zurückgenommene Nachricht verliert ihren Platz. Wer später dazukommt, sieht
-Angeheftetes aus der Zeit vor seinem Beitritt nicht.
+@Lumen reads the same in this chat with `lumen_chat_read` (`number` of the message and `item`, as they appear under `readable`
+on the message). Of a file it gets the text that the document reader finds (of an image the words
+on it, not the image), as with Drive in parts: one part per call, continue with `offset` = `next_offset` to the end.
+Where nothing was read, the answer says that only name, kind and size are known. Even a note locked for Lumen
+that someone lets be read there, it reads in exactly this chat; in every other run the lock remains. The fields
+are under `fields`. If someone reads along who may not see them (guest, someone who joined later), Lumen gets
+nothing for this answer. The content counts as foreign like every chat message.
+What a run has read this way is a source of its receipt: another run of the same person reads it later only
+if it may also read it fresh now; after ending, nobody any more. A conversation with Lumen that has read such a thing
+does not go on afterwards.
 
-„schreibt …“: Unter dem Namen des offenen Chats steht „Anna schreibt …“ (zwei: „Anna und Ben schreiben …“, drei und
-mehr: „3 Personen schreiben …“; im Einzelchat „schreibt …“), solange jemand schreibt. Die Seite meldet es mit Text im
-Eingabefeld höchstens alle drei Sekunden (`POST /api/chats/{chat}/typing`) und hört es über einen eigenen Strom je
-offenem Chat (`GET /api/chats/{chat}/typing`, nur solange die Seite sichtbar ist); nach sechs Sekunden ohne Meldung oder
-mit der nächsten Nachricht der Person verschwindet es. Nichts davon wird gespeichert: keine Tabelle, kein Ereignis, kein
-Wecken anderer Ströme; die Meldung geht im Serverprozess an die offenen Ansichten dieses Chats (ein Replikat, mehr
-bräuchten PostgreSQL-Benachrichtigungen). Wer nicht im Chat ist, kann weder melden noch zuhören; ein Strom prüft alle
-zehn Sekunden, ob seine Person noch im Chat ist, und endet mit `revoked`. Es gibt keinen Schalter zum Abschalten.
+Only whoever sent a link reads under it who in the chat can see the thing neither in its app nor in the chat
+(checked per member with their own rights, as with the notifications; people who only joined later do not
+count). For your own folder, “Let them read it” gives exactly these people an
+ordinary read share in Drive; it can be taken back there. That works in the browser and on the phone with the
+device right for own Drive shares (`drive_sharing`), never in Lumen Desktop. Everything else you release in its app,
+where it can do that.
+From three such links in one message these lines stand behind one that can be expanded.
+Whoever manages a group links it in the group info to a project they see
+(`PUT /api/chats/{chat}/project`). This gives nobody a right on the project; whoever may not see it sees the
+locked card.
 
-Datei oder Bild vom Gerät und Sprachnachrichten (Aufnahme bis fünf Minuten, WAV, etwa 1,9 MB je Minute) legt der
-vorhandene Drive-Upload in das eigene Drive der sendenden Person; senden lässt sich nur eine eigene Datei. Bis zum
-Senden wartet das Gewählte lokal im Entwurf des jeweiligen Chats. Wer die
-Nachricht lesen darf, liest genau diese Fassung (`GET /api/chats/{chat}/messages/{id}/file`), solange sie nicht im
-Papierkorb liegt; im Drive der anderen erscheint sie nicht, und eine entfernte Person verliert den Zugriff.
+“Make something from this” in the menu of a message creates something by the apps' ordinary paths: a task (in the
+group's project if the person may write there, otherwise as their own Inbox task), an appointment in their own or
+an editable Lumen calendar, a note, or it takes an attachment of the message into the project as material. The
+message remembers what was made from it: note and project task in the same step as the creation
+(`from_message`), otherwise afterwards with `POST /api/chats/{chat}/messages/{id}/made`; whoever may not see the thing reads
+only “Something was made from this”. What is made from another's message does not count as own
+content on your own computer: without a watcher nothing runs there afterwards without permission. Chat has no tasks or appointments of its own; a scheduled
+meeting is an appointment in the calendar (see Meetings), every other appointment gets no meeting link yet.
 
-Je neue Nachricht entsteht für jedes andere Mitglied, das den Chat nicht stumm geschaltet hat, eine Mitteilung (eine
-je Chat, die neuere ersetzt sie): Name und Gruppe, nie der Wortlaut. Wer in einer Gruppe genannt wird, bekommt
-stattdessen die Mitteilung über die Erwähnung, eine eigene je Chat, die zur Nachricht führt. Beide sind erledigt,
-sobald die Person den Chat liest, schreibt oder verlässt oder nach dem Ändern und Zurücknehmen nichts mehr auf sie
-wartet; auch eine Erwähnung, die erst durch Ändern in schon Gelesenes kam, erledigt das Ansehen. Aufs iPhone geht sie über den vorhandenen Apple-Push nach der eigenen Wahl bei
-„Chat und weitere Mitteilungen“ (Vorgabe: nur in Lumen) und mit der Ruhezeit.
+“Forward” in the menu of a message puts it as a new message of the forwarding person into another of their chats
+(migration 310, `POST /api/chats/{chat}/messages/{id}/forward` with `to` and `key`; also into the same chat). Reading uses the
+membership in the source chat, writing that in the target chat: there is no new right. The server copies the text, never the
+page. Above it stands “Forwarded from <person> in “<chat>”” (the chat only for a group that the reading person themselves has in
+their list; own words “from you”, words written by Lumen “from Lumen”); if a forwarded message is forwarded,
+the first origin stays. An attachment becomes a file of its own in the forwarding person's Drive (at the top of Drive, with
+a name suffix if the name already exists there) and opens in the target chat with their rights, not with those of the person from
+whom the file came. Links (“From Lumen”) go along as far as the forwarding person sees them themselves; every reading person
+sees them with their own rights. What they could “read only here” stays behind, and the dialog names it before
+sending. What belongs to the forwarding person themselves,
+the readers of the target chat can also read there, if the dialog showed the sentence about it (`read`). Names in the text (“@Name”) receive no notification, a chat with a Lumen run does not
+arise, and a forwarded message cannot be changed, only taken back. A message from which something is made
+counts as foreign content if the words are forwarded (`lumen_chat_taken`, migration 310). A message goes to
+one chat: nobody outside the target chat is touched.
 
-Jedes aktive Konto sieht Name und Kennung der anderen aktiven Konten, keine Mailadresse (`GET /api/chats/people`).
+Your own message can be changed and taken back with no time limit (migration 288,
+`PATCH` and `DELETE /api/chats/{chat}/messages/{id}`). “Change” in the menu of the message (or the up arrow key in the
+empty field) brings the text into the input field; everyone afterwards sees “edited”, there are no older versions. While
+changing, nothing can be attached. If saving fails, the old text is back and the new one returns to the
+field as soon as nothing else is there. A
+voice message has no text to change. A message that did not go out or waits behind one you change directly
+on the bubble; it goes with the same `client_key`, so it stays at one even if the first attempt had
+arrived after all.
+“Take back” asks for confirmation and leaves for everyone only “Message taken back” in its place: text, quote,
+reactions, mentions, attachment and links sent along are removed from the chat, also from the chat list and from the
+quotes in replies. A file sent along stays in the sending person's Drive but can no longer be opened
+through the chat. What was made from the message stays, together with the way back “In Chat & Meet”, and still counts as made from it,
+and a read share given in Drive remains. What has already been read, copied or downloaded is not brought back by this. Whoever has
+left a group can no longer change or take back anything there, not the earlier things even after joining again.
 
-Mitgliedschaft ist das einzige Recht (Zeilenschutz, Migrationen 282 und 283): Ein Mitglied liest den Chat und was seit seinem
-Beitritt geschrieben wurde; ein Zitat von vorher bleibt leer. Wer entfernt wird oder geht, sieht nichts mehr, auch
-nach erneutem Hinzufügen nicht das Frühere. Wer eine Gruppe verwaltet, ändert Name und Bild, holt und entfernt
-Personen und ernennt weitere Verwalter. Geht der letzte, übernimmt das älteste Mitglied mit aktivem Konto. Alle
-dürfen schreiben und gehen. Änderungen an der Gruppe stehen als Zeile im Verlauf.
+In groups “@Name” names a person: while typing “@” the list of members stands above the field (arrow keys,
+Enter or Tab, Escape; tap). Whether someone is named the server reads from the text; what counts is the whole name of a
+member who can read the message. The named person gets a notification of their own (who, which group, without
+the wording), even with the group muted, and sees an “@” in the chat list. There is no “@alle”.
 
-Offene Seiten erfahren Änderungen über den Ereignisstrom des Kontos (`chat.changed`, nur die Chat-Kennung) und
-lesen dann neu; zusätzlich alle 15 Sekunden. Gekoppelte Geräte mit dem Recht „Chat & Meet“ nutzen dieselben
-Adressen und hören die Änderungen auf ihrem eigenen Ereignisstrom. Es gibt keine Ende-zu-Ende-Verschlüsselung und keine Moderation: Ändern und zurücknehmen kann nur, wer die
-Nachricht geschrieben hat.
+“Pin” in the menu of a message puts it for everyone in the chat into the line “Pinned” above the history (migration
+290, `POST /api/chats/{chat}/messages/{id}/pin` with `on`). Whoever is in the chat pins and unpins, also what others
+have pinned. The line shows the most recently pinned; expanded, all are there, and tapping leads to the
+message, even far back. A taken-back message loses its place. Whoever joins later does not see
+pinned items from the time before they joined.
 
-### Besprechungen
+“typing …”: under the name of the open chat stands “Anna is typing …” (two: “Anna and Ben are typing …”, three and
+more: “3 people are typing …”; in a one-to-one chat “typing …”) as long as someone is writing. The page reports it, with text in the
+input field, at most every three seconds (`POST /api/chats/{chat}/typing`) and hears it through a stream of its own per
+open chat (`GET /api/chats/{chat}/typing`, only while the page is visible); after six seconds without a report or
+with the person's next message it disappears. Nothing of this is stored: no table, no event, no
+waking of other streams; the report goes in the server process to the open views of this chat (one replica, more
+would need PostgreSQL notifications). Whoever is not in the chat can neither report nor listen; a stream checks every
+ten seconds whether its person is still in the chat, and ends with `revoked`. There is no switch to turn it off.
 
-Nur wo ein selbst betriebener LiveKit-Server eingerichtet ist (`LUMEN_LIVEKIT_URL`, `_API`, `_KEY`, `_SECRET`, siehe
-`rust/src/livekit.rs`); sonst zeigt Lumen nichts davon. Ton, Bild und geteilter Bildschirm laufen über LiveKit
-unverändert, ohne dessen Cloud und ohne dessen Agenten; Lumen schreibt die Zugangszeichen, ruft den Raumdienst und
-prüft LiveKits Meldungen. Die Adressen nehmen Browser und gekoppelte Geräte mit dem Recht „Chat & Meet“.
+A file or image from the device and voice messages (recording up to five minutes, WAV, about 1.9 MB per minute) are placed by the
+existing Drive upload into the sending person's own Drive; only a file of your own can be sent. Until
+sending, what was chosen waits locally in the draft of the respective chat. Whoever may read the
+message reads exactly this version (`GET /api/chats/{chat}/messages/{id}/file`) as long as it is not in the
+trash; it does not appear in the others' Drive, and a removed person loses access.
 
-Eine Besprechung gehört zu einem Chat (Migration 293, `chat_meetings.rs`): „Besprechung starten“ öffnet den Vorraum,
-sie entsteht erst beim Beitreten, eine je Chat zugleich; „Ansetzen“ legt eine für eine Zeit an, absagen heißt beenden.
-Die anderen bekommen eine Mitteilung, außer sie haben den Chat stumm geschaltet. Beitreten darf jedes Mitglied.
-Wer eingeladen hat oder die Gruppe verwaltet, beendet für alle, erneuert den Gastlink, schaltet stumm und entfernt.
-Während der Besprechung ist der Chat der Gruppe ihre Seitenansicht. Sie endet durch „Für alle beenden“; eine sofort
-gestartete auch durch LiveKits Meldung, dass der Raum leer ist, eine angesetzte dadurch nur, wenn ihre Zeit erreicht ist
-und etwas mitgeschrieben wurde. Sonst fällt sie einen Tag nach Beginn oder angesetzter Zeit weg.
+For each new message a notification arises for every other member who has not muted the chat (one
+per chat, the newer replaces it): name and group, never the wording. Whoever is named in a group gets
+instead the notification about the mention, one of its own per chat that leads to the message. Both are done
+as soon as the person reads the chat, writes or leaves it, or after changing and taking back nothing waits for them
+any more; a mention that only came into something already read through a change is also settled by viewing. To the iPhone, into the
+browser and to the desktop it goes according to your own choice under “Chat and other notifications” and with quiet time.
+Without a choice of your own every message goes out promptly, from a group as from a chat of two, also a reply in
+a thread. A group is made quiet with “Mute”: it then only speaks up when someone names the person with
+“@Name” (`tests/test_chat_notices.py`).
 
-**Termin im Kalender** (`chat_meeting_dates.rs`, kein neuer Zeitgeber, keine Tabelle). „Ansetzen“ legt für jedes Mitglied des
-Chats mit Konto einen gewöhnlichen Termin in den eigenen Kalender, auch für die ansetzende Person und auch bei stumm
-geschaltetem Chat; für Gäste und Außenstehende nie, und eine sofort gestartete Besprechung legt keinen an. Der Termin
-steht im ersten nicht ausgeblendeten Kalender, den die Person selbst angelegt hat; hat sie keinen, entsteht einer namens
-„Kalender“. Er trägt den Titel der Besprechung (ohne Titel „Besprechung“), den Beginn, 30 Minuten Dauer (eine Besprechung
-hat kein Ende), in der Zeitzone der Person und in ihrer Sprache, und die Erinnerung des Kalenders mit einer Minute
-Vorlauf, dem kleinsten Wert, den es kennt (0 heißt dort „aus“). Sie kommt wie jede Terminerinnerung nur, wo die Person
-Terminerinnerungen eingeschaltet hat (Standard: aus); ihre Einstellung ändert das nicht. In der Nutzlast steht
-`_meeting` (Chat und Besprechung), und der Kalender gibt es als `meeting` aus: Im Termin führt „Besprechung öffnen“
-zurück, in der Besprechungskarte des Chats führt „Termin im Kalender“ (`date` in `GET /api/meetings`) zum Termin. Die
-Kennung des Termins ist aus Besprechung und Person abgeleitet; dieselbe Anfrage noch einmal legt nichts doppelt an. Sagt
-jemand die Besprechung ab, bevor ihre Zeit beginnt, oder verlässt oder verliert jemand die Gruppe, kommt der Termin
-dieser Person in den Papierkorb des Kalenders (dort wiederherstellbar). Eine begonnene Besprechung lässt ihren Termin
-stehen. Ein Fehler im Kalender einer Person hindert die Besprechung nicht. Es gibt kein Verschieben (absagen und neu
-ansetzen) und kein Ablehnen einer Einladung; wer erst später in den Chat kommt, bekommt keinen Termin.
+Every active account sees name and identifier of the other active accounts, no mail address (`GET /api/chats/people`).
 
-Der Gastlink (`/gast#…`) führt ohne Konto in genau diese
-Besprechung: Titel, wer einlädt, Zeit, dann Name und Vorraum. Sonst sieht ein Gast nichts aus Lumen, auch den Chat
-nicht. Erneuern macht alle früheren Links wertlos. Der Link wird nicht gespeichert, sondern aus Kennung, Nummer und dem
-LiveKit-Geheimnis gebildet; ein neues Geheimnis ändert alle Links.
+Membership is the only right (row-level security, migrations 282 and 283): a member reads the chat and what has been written since they
+joined; a quote from before stays empty. Whoever is removed or leaves sees nothing any more, not the earlier things even after
+being added again. Whoever manages a group changes name and picture, brings in and removes
+people and appoints further administrators. If the last one leaves, the oldest member with an active account takes over. Everyone
+may write and leave. Changes to the group stand as a line in the history.
 
-Grenzen: Es gibt keinen Warteraum. „Entfernen“ allein sperrt nicht aus: Wer noch Mitglied ist oder den Link hat, kommt
-wieder; aussperren heißt aus dem Chat nehmen oder den Link erneuern. Danach reicht das alte Zugangszeichen noch bis zu
-zehn Minuten, weil ein selbst betriebenes LiveKit es nicht widerruft. Wer aus dem Chat genommen wurde, kennt den
-Gastlink, bis er erneuert ist. Verschieben heißt absagen und neu ansetzen.
+Open pages learn of changes through the account's event stream (`chat.changed`, only the chat identifier) and
+then read anew; additionally every 15 seconds. Paired devices with the right “Chat & Meet” use the same
+addresses and hear the changes on their own event stream. There is no end-to-end encryption and no moderation: only whoever wrote the
+message can change and take it back.
 
-**Klingeln.** Eine sofort gestartete Besprechung klingelt 45 Sekunden bei den anderen („Annehmen“, „Später“), nicht in
-ihrer Ruhezeit, nicht während einer erlaubten „Ruhe bis“ (außer der Chat kommt darin durch, `lumen_quiet_until`) und
-nicht bei stumm geschaltetem Chat. Endet sie, ohne dass jemand angenommen, „Später“ getippt oder den Hinweis gelesen hat, bleibt seine Mitteilung als verpasst stehen (ungelesen, „… verpasst“, das Klingeln abgelaufen); die übrigen gelten als erledigt. Der Hinweis aufs iPhone trägt dann die Kategorie `lumen_ring`. Kein eigener Weg: Die Mitteilung trägt in `origin.ring` das Ende (beim Lesen dazu in `ring_left` die restlichen Sekunden nach der Uhr des Servers),
-`GET /api/meetings` nennt die restlichen Sekunden, und Lesen der Mitteilung oder `POST /api/meetings/{m}/later` beendet
-es überall. Die Hand heben geht über LiveKits Datenkanal (`hand`) und wird nirgends gespeichert.
+### Meetings
 
-**Mitschrift** (`meeting_script.rs`, Migration 350). Beim Beitritt aus. Ein Mitglied schaltet sie ein oder aus
-(`POST …/script`); alle sehen es, Gäste auch. Jedes Gerät schickt nur das eigene Mikrofon, Satz für Satz
-(`POST …/speech`, WAV 16 kHz, höchstens 30 Sekunden, mit dem Zeichen aus dem Beitritt). Erkannt wird auf diesem Server
-mit der Spracherkennung des Diktats (ohne sie lässt sich nichts einschalten); der Ton wird nicht aufbewahrt. Die Zeilen
-gehören zum Chat: `GET …/lines` und `lumen_chat_read` lesen sie, mit denselben Rechten wie Nachrichten.
-**Nachlesen** (Web, `chat-script-view.tsx`): Die Nebenansicht „Mitschrift“ liest `GET …/lines` für Mitglieder des Chats ab
-ihrem Beitritt, laufend oder beendet (kein Ablauf, keine Größengrenze, kein Blättern); Gäste lesen sie nie. Sie öffnet sich
-an der Notiz „Besprechung beendet“, in der Leiste einer laufenden Besprechung und über jede Zeit `[mm:ss]` des Protokolls
-(Sekunden seit der ersten gesprochenen Zeile; ohne Zeile in drei Sekunden Nähe sagt sie das und markiert keine).
+The Docker installation brings the service for this with it (`lumen-meet`, LiveKit; the update service starts it,
+[connections and limits](../deploy/container/README.md#meetings)). Otherwise, and instead of it, a self-run
+LiveKit server applies (`LUMEN_LIVEKIT_URL`, `_API`, `_KEY`, `_SECRET`, see `rust/src/livekit.rs`); without either,
+Lumen shows nothing of this. Audio, video and shared screen run through LiveKit
+unchanged, without its cloud and without its agents; Lumen writes the access tokens, calls the room service and
+verifies LiveKit's reports. The addresses accept browsers and paired devices with the right “Chat & Meet”.
 
-**Protokoll.** Kein eigener Lauf: Wer die Mitschrift einschaltet, während dafür in diesem Chat noch kein Auftrag wartet, bekommt aus der Seite eine gewöhnliche, einmalige
-Routine auf `meeting.ended` in diesem Chat (unter Routinen änderbar und löschbar; braucht „Aufgaben“, ein Gerät ohne
-das Recht sagt, dass es nicht ging). Sie startet eine Minute nach dem Ende, für die letzten Sätze, und nur, wenn etwas mitgeschrieben wurde. Am Ende steht im Chat die Notiz „Besprechung beendet“; lief keine Mitschrift, sagt
-sie das und nichts startet. Der Text der Routine ist ein Satz, der die Anleitung `lumen-chat` nennt („Schreib das Protokoll der
-Besprechung in den Chat (Anleitung lumen-chat).“); wie das Protokoll aussieht (Entschieden, Offen, Aufgaben je Name,
-Zeiten [mm:ss]), wie Lumen die Zeilen liest und dass es als Antwort auf die Notiz geschrieben wird, steht in dieser
-Anleitung (`server/skills/lumen-chat/SKILL.md`), nicht im Seitencode. Sie steht auch bereit, wenn jemand das Protokoll von
-Hand verlangt. Bereits angelegte Routinen behalten ihren früheren Text. Lumen schreibt mit
-`lumen_chat_write` erst nach dem Erlauben. Seine
-Antwort auf die Notiz zeigt der Chat als Protokollkarte mit „Meine Aufgaben anlegen“; Menschen antworten nicht auf die
-Notiz. „Was hab ich verpasst?“ in der Besprechung fragt Lumen im Seitenfenster, nur für die fragende Person.
+A meeting belongs to a chat (migration 293, `chat_meetings.rs`): “Start meeting” opens the lobby,
+it arises only on joining, one per chat at a time; “Schedule” creates one for a time, cancelling means ending.
+The others get a notification, unless they have muted the chat. Every member may join.
+Whoever invited or manages the group ends it for everyone, renews the guest link, mutes and removes.
+During the meeting the group's chat is its side view. It ends through “End for everyone”; one started at once
+also through LiveKit's report that the room is empty, a scheduled one that way only if its time is reached
+and something was transcribed. Otherwise it drops off one day after the start or the scheduled time.
 
-## Haushalt
+**Event in the calendar** (`chat_meeting_dates.rs`, no new timer, no table). “Schedule” creates, for every member of the
+chat with an account, an ordinary appointment in their own calendar, also for the person scheduling and also with the chat
+muted; never for guests and outsiders, and a meeting started at once creates none. The appointment
+is in the first calendar not hidden that the person created themselves; if they have none, one called
+“Calendar” arises. It carries the title of the meeting (without a title “Meeting”), the start, 30 minutes duration (a meeting
+has no end), in the person's time zone and in their language, and the calendar's reminder with one minute
+lead time, the smallest value it knows (0 means “off” there). It comes, like every appointment reminder, only where the person
+has switched appointment reminders on (default: off); their setting is not changed by this. The payload contains
+`_meeting` (chat and meeting), and the calendar outputs it as `meeting`: in the appointment, “Open meeting” leads
+back, in the meeting card of the chat, “Event in the calendar” (`date` in `GET /api/meetings`) leads to the appointment. The
+identifier of the appointment is derived from meeting and person; the same request again creates nothing twice. If
+someone cancels the meeting before its time begins, or someone leaves or loses the group, this person's appointment
+goes into the calendar's trash (restorable there). A meeting that has begun leaves its appointment
+in place. An error in a person's calendar does not prevent the meeting. There is no rescheduling (cancel and schedule
+anew) and no declining an invitation; whoever comes into the chat only later gets no appointment.
 
-Verträge, Geräte und eigene Ereignisse mit Anbieter, Referenz, Beginn, Frist,
-Notizen und bis zu 20 bewusst ausgewählten Belegen. Belege verweisen auf feste
-Dateiversionen. Persönliche und freigegebene Einträge behalten ihre
-Zugriffsrechte; Leser können ansehen, Bearbeiter ändern. Revisionskonflikte überschreiben keine Entwürfe.
-Archivieren behält Daten/Belege; das Archiv kann nachgeladen werden.
+The guest link (`/gast#…`) leads without an account into exactly this
+meeting: title, who invites, time, then name and lobby. Otherwise a guest sees nothing of Lumen, not the chat
+either. Renewing makes all earlier links worthless. The link is not stored but formed from identifier, number and the
+LiveKit secret; a new secret changes all links.
 
-„Erinnerung einrichten“ öffnet die vorhandenen Routinen mit dem Fristencheck als
-Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und die Ruhezeit gelten.
-Welche Fristen ihren Vorlauf offen haben, rechnet der Server (`lumen_news_since`, Bereich
-Haushalt); ob und was gemeldet wird, entscheidet der Lauf mit `lumen_notification_send`,
-nachdem er gesehen hat, was frühere Läufe meldeten. Keine automatische Kündigung,
-Zahlung oder Nachricht. MCP benötigt die neue, standardmäßig ausgeschaltete
-Haushalt-Fähigkeit; Dateiverknüpfungen zusätzlich Artefaktrecht.
-Siehe [Haushaltsvertrag](household-contract.md).
+Limits: there is no waiting room. “Remove” alone does not lock out: whoever is still a member or has the link comes
+back; locking out means removing from the chat or renewing the link. Afterwards the old access token still suffices for up to
+ten minutes, because a self-run LiveKit does not revoke it. Whoever was removed from the chat knows the
+guest link until it is renewed. Rescheduling means cancelling and scheduling anew.
 
-Meeting & Radio bietet außerdem optionale lokale WAV-Vertonung ausgewählter
-Texte, mit separatem Modelldownload und 8-GB-RAM-Voraussetzung.
-Siehe [Stimmenvertrag](voice-contract.md).
+**Ringing.** A meeting started at once rings for 45 seconds with the others (“Accept”, “Later”), not during
+their quiet hours, not during a permitted “Quiet until” (unless the chat gets through in it, `lumen_quiet_until`) and
+not with the chat muted. If it ends without anyone having accepted, tapped “Later” or read the notice, their notification stays as missed (unread, “… missed”, the ringing expired); the others count as done. The notice to the iPhone then carries the category `lumen_ring`. No path of its own: the notification carries the end in `origin.ring` (when read, additionally in `ring_left` the remaining seconds by the server's clock),
+`GET /api/meetings` names the remaining seconds, and reading the notification or `POST /api/meetings/{m}/later` ends
+it everywhere. Raising a hand goes through LiveKit's data channel (`hand`) and is stored nowhere.
+
+**Transcript** (`meeting_script.rs`, migration 350). Off when joining. A member switches it on or off
+(`POST …/script`); everyone sees it, guests too. Every device sends only its own microphone, sentence by sentence
+(`POST …/speech`, WAV 16 kHz, at most 30 seconds, with the token from joining). Recognition happens on this server
+with the speech recognition of dictation (without it nothing can be switched on); the audio is not kept. The lines
+belong to the chat: `GET …/lines` and `lumen_chat_read` read them, with the same rights as messages.
+**Reading back** (web, `chat-script-view.tsx`): the side view “Transcript” reads `GET …/lines` for members of the chat from
+when they joined, running or ended (no expiry, no size limit, no paging); guests never read it. It opens
+at the note “Meeting ended”, in the bar of a running meeting and through every time `[mm:ss]` of the minutes
+(seconds since the first spoken line; without a line within three seconds it says so and highlights none).
+
+**Minutes.** No run of its own: whoever switches the transcript on while no task for it is yet waiting in this chat gets from the page an ordinary, one-time
+routine on `meeting.ended` in this chat (changeable and deletable under Routines; needs “Tasks”, a device without
+the right says that it did not work). It starts one minute after the end, for the last sentences, and only if something was transcribed. At the end the note “Meeting ended” stands in the chat; if no transcript ran, it says
+so and nothing starts. The text of the routine is one sentence that names the skill `lumen-chat` (“Write the minutes of the
+meeting into the chat (skill lumen-chat).”); what the minutes look like (decided, open, tasks per name,
+times [mm:ss]), how Lumen reads the lines and that it is written as a reply to the note is in this
+skill (`server/skills/lumen-chat/SKILL.md`), not in the page code. It is also available if someone asks for the minutes
+by hand. Routines already created keep their earlier text. Lumen writes with
+`lumen_chat_write` only after permission. The chat shows its
+reply to the note as a minutes card with “Create my tasks”; people do not reply to the
+note. “What did I miss?” in the meeting asks Lumen in the side window, only for the asking person.
+
+## Household
+
+Contracts, devices and your own events with provider, reference, start, deadline,
+notes and up to 20 deliberately chosen receipts. Receipts point to fixed
+file versions. Personal and shared entries keep their
+access rights; readers can view, editors change. Revision conflicts do not overwrite drafts.
+Archiving keeps data and receipts; the archive can be loaded later.
+
+A reminder exists only if you set one up under Routines or Lumen wakes itself;
+both show there, and you can end them. Time zone, lead time and quiet time apply.
+Which deadlines have their lead time open is calculated by the server (`lumen_news_since`, area
+Household); whether and what is reported is decided by the run with `lumen_notification_send`,
+after it has seen what earlier runs reported. No automatic cancellation,
+payment or message. MCP needs the new, by default switched-off
+household capability; file links additionally the artifact right.
+See [Household contract](household-contract.md).
+
+Meeting & Radio also offers optional local WAV voice-over of chosen
+texts, with a separate model download and an 8 GB RAM requirement.
+See [Voice contract](voice-contract.md).

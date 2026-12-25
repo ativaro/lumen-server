@@ -29,8 +29,8 @@ pub(crate) async fn reader(
     origin: &str,
     action: &str,
 ) -> Result<(), ApiError> {
-    if let Device::Desktop { id, ref app } = tx.session.device {
-        let app = app.clone();
+    if let Some((id, app)) = tx.session.device.app_window() {
+        let app = app.to_owned();
         if action != "cancel"
             || !matches!(
                 app.as_str(),
@@ -464,6 +464,10 @@ pub(crate) async fn change_in(
     action: &str,
 ) -> Result<Json<Value>, ApiError> {
     reader(&mut tx, db.origin(), action).await?;
+    // Before `held`: the wake's row first, then the turn, the order `wake::allowed` takes them in.
+    if action == "cancel" {
+        crate::wake::stopped(&mut tx, id).await?;
+    }
     let (task, owner) = held(db, &mut tx, id).await?;
     original(db, &mut tx, id, &task, db.origin(), action != "dismiss").await?;
     let terminal = matches!(
@@ -493,7 +497,7 @@ pub(crate) async fn change_in(
                 crate::notification_delivery::settle_approval(&mut tx, id).await?;
             }
             ran = action == "cancel"
-                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id=$1 AND name='lumen_computer_run')")
+                && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_tool_calls WHERE task_id IN (SELECT lumen_family($1)) AND name='lumen_computer_run')")
                     .bind(id)
                     .fetch_one(tx.connection())
                     .await?;

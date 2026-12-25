@@ -2,6 +2,7 @@
 use crate::{
     api::ApiError,
     tool_host::{Host, Provider, Relay},
+    torn_answer::Answer,
 };
 use axum::{
     body::{Body, Bytes, to_bytes},
@@ -10,8 +11,46 @@ use axum::{
     response::Response,
 };
 use futures_util::{StreamExt, stream};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::{sync::OwnedSemaphorePermit, time::Instant};
+use uuid::Uuid;
+
+/// How long a run that waits may take to end its exchange: it looks every second at least.
+const ENDING: Duration = Duration::from_secs(10);
+/// The results a model request carried with their computers' yes; `Some(None)` inside: they kept it back.
+type Said = Arc<OnceLock<Option<BTreeSet<Uuid>>>>;
+
+/// One attempt at a model request: its body leaves only with her computers' yes to what it carries.
+async fn model_request(
+    host: &Arc<Host>,
+    outgoing: reqwest::RequestBuilder,
+    raw: Bytes,
+) -> Result<(reqwest::Result<reqwest::Response>, Said), ApiError> {
+    // A buffered body could leave after a long TLS handshake on an expired grant.
+    // Only release bytes when the connected transport asks for its first frame.
+    let gate = host.clone();
+    let (raw, waiting) = host.prepare_model(raw).await?;
+    if raw.len() > MODEL_BYTES {
+        return Err(host.fail(TOO_LARGE));
+    }
+    let said = Said::default();
+    let tell = said.clone();
+    let sent = outgoing
+        .header("content-length", raw.len())
+        .body(reqwest::Body::wrap_stream(stream::once(async move {
+            let yes = gate.confirm_model(&waiting).await;
+            let _ = tell.set(yes.is_ok().then_some(waiting));
+            yes.map_err(|_| std::io::Error::other("Task access ended"))?;
+            Ok::<Bytes, std::io::Error>(raw)
+        })))
+        .send()
+        .await;
+    Ok((sent, said))
+}
 
 /// The largest request relayed to a connected service.
 pub(crate) const RELAY_BYTES: usize = 1024 * 1024;
@@ -23,7 +62,7 @@ const TOO_LARGE: ApiError = ApiError(
 fn invalid() -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, "Ungültige Werkzeuganfrage.")
 }
-const FAILED: ApiError = ApiError(
+pub(crate) const FAILED: ApiError = ApiError(
     StatusCode::BAD_GATEWAY,
     "Die freigegebene Verbindung ist nicht erreichbar.",
 );
@@ -72,6 +111,9 @@ fn inference(path: &str) -> bool {
             | "messages/count_tokens"
             | "completions"
             | "embeddings"
+            // Gemini through OpenCode Zen: the engine speaks Google's Interactions API, one POST per answer. Only this
+            // path; what is stored under it (`interactions/{id}`) stays closed.
+            | "interactions"
     ) {
         return true;
     }
@@ -209,29 +251,47 @@ pub(crate) async fn forward(
             && serde_json::from_slice::<serde_json::Value>(&raw)
                 .is_ok_and(|msg| msg["method"] == "tools/call"))
     {
+        // Debug builds only: the engine's model request reaches Lumen late (tests/test_provider_wait.py).
+        #[cfg(debug_assertions)]
+        if model
+            && let Some(late) = std::env::var("LUMEN_TEST_LATE_MODEL_MS")
+                .ok()
+                .and_then(|ms| ms.parse().ok())
+        {
+            tokio::time::sleep(Duration::from_millis(late)).await;
+        }
         host.before_action().await?;
+        // A run that waits for her or for its subtasks ends with this step: its model is not asked once more, for words
+        // that would come by chance and cost a whole request. One that does not end by then is asked as ever.
+        if model
+            && host
+                .checkpoint
+                .get()
+                .is_some_and(|journal| journal.pausing())
+        {
+            let until = Instant::now() + ENDING;
+            while host.is_active() && Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if !host.is_active() {
+                return Err(FAILED);
+            }
+        }
     }
     let outgoing = host.client.request(method, url).headers(headers);
-    let outgoing = if model {
-        // A buffered body could leave after a long TLS handshake on an expired grant.
-        // Only release bytes when the connected transport asks for its first frame.
-        let gate = host.clone();
-        let (raw, devices) = host.prepare_model(raw)?;
-        if raw.len() > MODEL_BYTES {
-            return Err(host.fail(TOO_LARGE));
+    let request = model.then(|| raw.clone());
+    let (sent, said) = if model {
+        let attempt = outgoing.try_clone().ok_or_else(invalid)?;
+        let (mut sent, mut said) = model_request(&host, attempt, raw.clone()).await?;
+        // Kept back at its first byte: it goes once more, without what her computers did not agree to.
+        if sent.is_err() && said.get().is_some_and(Option::is_none) && host.is_active() {
+            (sent, said) = model_request(&host, outgoing, raw).await?;
         }
-        outgoing
-            .header("content-length", raw.len())
-            .body(reqwest::Body::wrap_stream(stream::once(async move {
-                gate.confirm_model(devices)
-                    .await
-                    .map_err(|_| std::io::Error::other("Task access ended"))?;
-                Ok::<Bytes, std::io::Error>(raw)
-            })))
+        (sent, said)
     } else {
-        outgoing.body(raw)
+        (outgoing.body(raw).send().await, Said::default())
     };
-    let response = outgoing.send().await.map_err(|_| FAILED)?;
+    let response = sent.map_err(|_| FAILED)?;
     let status = response.status();
     let headers = copied(
         response.headers(),
@@ -264,31 +324,53 @@ pub(crate) async fn forward(
         *result.headers_mut() = headers;
         return Ok(result);
     }
+    // Only her yes to this very request counts: an answer can arrive before the computer's.
+    if let Some(Some(carried)) = said.get() {
+        host.delivered(carried).await;
+    }
     host.check().await?;
+    let event_stream = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"));
+    let answer = request.map(|request| Answer::new(request, event_stream));
     let stream = stream::try_unfold(
-        (response.bytes_stream(), host, Instant::now(), permit),
-        move |(mut upstream, host, mut checked, permit)| async move {
-            let Some(bytes) = upstream.next().await else {
-                return Ok::<_, std::io::Error>(None);
-            };
-            let bytes: Bytes = bytes.map_err(|error| {
-                // After acceptance a partial model reply is not a refusal. Do
-                // not let an engine retry replay an indeterminate exchange.
-                if model {
-                    host.fail(ApiError(
-                        StatusCode::BAD_GATEWAY,
-                        "Die Antwort des Modells wurde unterbrochen. Bitte prüfe vor einem neuen Versuch die bisherigen Schritte.",
-                    ));
+        (
+            response.bytes_stream(),
+            host,
+            Instant::now(),
+            permit,
+            answer,
+        ),
+        move |(mut upstream, host, mut checked, permit, mut answer)| async move {
+            let bytes: Bytes = match upstream.next().await {
+                Some(Ok(bytes)) => bytes,
+                // A model's reply that breaks off is the engine's to ask for again, like a refusal; what the
+                // broken one already carried out stays in its history, and what it cost is counted before the
+                // engine learns of the break.
+                ended => {
+                    let broke = ended.is_some() && !answer.as_ref().is_some_and(Answer::over);
+                    if let Some(lost) = answer.and_then(|answer| answer.torn(broke))
+                        && let Some(journal) = host.checkpoint.get()
+                    {
+                        journal.torn(&lost).await;
+                    }
+                    return match ended {
+                        Some(Err(error)) if broke => Err(std::io::Error::other(error)),
+                        _ => Ok(None),
+                    };
                 }
-                std::io::Error::other(error)
-            })?;
+            };
+            if let Some(answer) = &mut answer {
+                answer.read(&bytes);
+            }
             if !host.is_active() || checked.elapsed() >= Duration::from_secs(1) {
                 host.check()
                     .await
                     .map_err(|_| std::io::Error::other("Task capability ended"))?;
                 checked = Instant::now();
             }
-            Ok(Some((bytes, (upstream, host, checked, permit))))
+            Ok::<_, std::io::Error>(Some((bytes, (upstream, host, checked, permit, answer))))
         },
     );
     let mut result = Response::new(Body::from_stream(stream));
@@ -308,6 +390,7 @@ mod tests {
             "chat/completions",
             "models/gemini:streamGenerateContent",
             "model/name/converse-stream",
+            "interactions",
         ] {
             assert!(inference(path));
         }
@@ -317,6 +400,8 @@ mod tests {
             "../keys",
             "models/a/b:generateContent",
             "model/name/config",
+            "interactions/abc",
+            "interactions/abc/cancel",
         ] {
             assert!(!inference(path));
         }

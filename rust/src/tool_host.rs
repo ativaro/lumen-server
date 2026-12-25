@@ -32,12 +32,16 @@ fn invalid() -> ApiError {
 }
 mod delivery;
 const LIMIT: usize = 8 * 1024 * 1024;
-/// A domain callback is answered, or ends the listener, within this; waiting for its turn counts.
+/// A domain callback is answered, or ends the listener, within this; waiting for its turn counts, waiting for one
+/// of the places before that does not.
 pub(crate) const CALL: Duration = Duration::from_secs(180);
-/// How long a tool request beyond the four places waits for one before it is refused: far below
-/// the 200 s the engine gives a call (`engine_process`). Short in this crate's own tests.
-pub(crate) const PLACE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
-const BUSY: ApiError = ApiError(
+/// The engine's own clock for one call to this listener, in milliseconds (`engine_process`, `tool_remote`,
+/// `taskexec::code`). A call beyond the four places stays in line as long as its connection and the run live, and its
+/// `CALL` counts from its place: the engine's clock must not be what ends it.
+pub(crate) const ENGINE_WAIT_MS: u64 = 24 * 60 * 60 * 1000;
+/// The pauses before a save that failed is tried again, in milliseconds. Short in this crate's own tests.
+const SAVE_AGAIN: [u64; 2] = if cfg!(test) { [1, 1] } else { [1000, 4000] };
+pub(crate) const BUSY: ApiError = ApiError(
     StatusCode::TOO_MANY_REQUESTS,
     "Werkzeugverbindung ausgelastet.",
 );
@@ -151,12 +155,9 @@ impl Host {
             }
         }
     }
-    /// One of the four places of tool calls, waited for at most `PLACE_WAIT`; then refused.
+    /// One of the four places of tool calls. Who waits stays in line until one is free or the run ends (`stop`).
     async fn place(&self) -> Result<OwnedSemaphorePermit, ApiError> {
-        tokio::time::timeout(PLACE_WAIT, self.places.clone().acquire_owned())
-            .await
-            .map_err(|_| BUSY)?
-            .map_err(|_| ENDED)
+        self.places.clone().acquire_owned().await.map_err(|_| ENDED)
     }
     /// What a message of the engine waits for. The wait ends without it when the connection closes
     /// (this future is dropped) or the engine cancels the request (`notifications/cancelled`, which
@@ -241,15 +242,40 @@ impl Host {
     // lets the engine retry the request or ask the model to do something else.
     pub(super) async fn before_action(&self) -> Result<(), ApiError> {
         if let Some(journal) = self.checkpoint.get() {
-            journal.save().await.map_err(|_| self.fail(ApiError(
-                StatusCode::CONFLICT,
-                "Lumen konnte den Arbeitsstand nicht sicher speichern. Der Auftrag wurde angehalten. Bitte prüfe die bisherigen Schritte.",
-            )))?;
+            self.keeping(|| journal.save()).await?;
         }
         if !self.is_active() {
             return Err(ENDED);
         }
         Ok(())
+    }
+    /// A save can fail for a moment only, where the database is slow or busy: it is tried again before the run gives
+    /// up. A run that has ended saves nothing more, and what fails then is no failure of the run: the engine's next
+    /// attempt may arrive just as the run decided to wait for the provider or for her.
+    async fn keeping<F: Future<Output = Result<(), ApiError>>>(
+        &self,
+        save: impl Fn() -> F,
+    ) -> Result<(), ApiError> {
+        let mut pauses = SAVE_AGAIN.into_iter();
+        loop {
+            if !self.is_active() {
+                return Err(ENDED);
+            }
+            let Err(error) = save().await else {
+                return Ok(());
+            };
+            if !self.is_active() {
+                return Err(ENDED);
+            }
+            crate::worker::log("engine.checkpoint.failed", error.1);
+            let Some(pause) = pauses.next() else {
+                return Err(self.fail(ApiError(
+                    StatusCode::CONFLICT,
+                    "Lumen konnte den Arbeitsstand nicht sicher speichern. Der Auftrag wurde angehalten. Bitte prüfe die bisherigen Schritte.",
+                )));
+            };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+        }
     }
     pub(super) fn fail(&self, error: ApiError) -> ApiError {
         self.failure.get_or_init(|| error.1);
@@ -262,8 +288,10 @@ impl Host {
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
     }
-    fn stop(&self) {
+    /// Nothing more is taken from the engine or saved for it.
+    pub(crate) fn stop(&self) {
         self.active.store(false, Ordering::Release);
+        self.places.close();
         self.stopped.notify_one();
     }
     /// The grant check of a forwarded request.
@@ -411,10 +439,10 @@ async fn mcp(host: Arc<Host>, path: &str, request: Request) -> Result<Response, 
         return Err(invalid());
     }
     // Each request makes at most one domain callback, on the place and turn it waited for.
-    let until = Instant::now() + CALL;
     let turn = host
         .unless_cancelled(path, &value, async {
-            host.turn(Some(host.place().await?), until).await
+            let place = host.place().await?;
+            host.turn(Some(place), Instant::now() + CALL).await
         })
         .await?;
     if id.is_none() {
@@ -547,7 +575,8 @@ async fn bind(
         stopped: Notify::new(),
         requests: Arc::new(Semaphore::new(4)),
         places: Arc::new(Semaphore::new(4)),
-        cancelled: broadcast::channel(64).0,
+        // Every call in line listens for its own cancellation; one that fell behind would miss it and run.
+        cancelled: broadcast::channel(1024).0,
     });
     Ok((host, listener))
 }
@@ -679,7 +708,6 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     const TOKEN: &str = "synthetic-tool-host-capability-0123456789";
 
@@ -793,7 +821,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_call_that_waited_too_long_or_was_given_up_never_runs() {
+    async fn a_call_that_was_given_up_while_it_waited_never_runs() {
         let bench = Bench::start(None, BTreeMap::new()).await;
         // Four places: call 1 runs and stays open, 2 to 4 wait for the dispatcher.
         let mut held = vec![];
@@ -801,11 +829,6 @@ mod tests {
             held.push(bench.call(id));
             pause(100).await;
         }
-        // One more waits for a place, a bounded time, and is then refused.
-        let since = Instant::now();
-        let refused = bench.call(5).await.unwrap();
-        assert_eq!(refused.0, 429, "{refused:?}");
-        assert!(since.elapsed() >= Duration::from_secs(1), "refused at once");
         // The engine closes the connection of one that waits for a place.
         let abandoned = bench.call(6);
         pause(200).await;
@@ -835,6 +858,35 @@ mod tests {
         assert_eq!(bench.calls(), [1, 4, 8]);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_beyond_the_places_stays_in_line_until_it_has_one_or_the_run_ends() {
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        let mut held = vec![];
+        for id in 1..=4 {
+            held.push(bench.call(id));
+            pause(100).await;
+        }
+        let fifth = bench.call(5);
+        // Longer than a call waited for a place before it was refused (3 s in these tests).
+        pause(4000).await;
+        assert!(!fifth.is_finished(), "answered while it had no place");
+        bench.done.add_permits(5);
+        assert!(ran(&soon(fifth).await));
+        for call in held {
+            assert!(ran(&soon(call).await));
+        }
+        // The run ends: what still waits for a place never runs.
+        for id in 6..=9 {
+            bench.call(id);
+            pause(100).await;
+        }
+        let waiting = bench.call(10);
+        pause(200).await;
+        bench.host.stop();
+        assert!(!ran(&soon(waiting).await));
+        assert!(!bench.calls().contains(&10));
+    }
+
     #[tokio::test]
     async fn a_local_limit_stops_the_attempt_before_any_followup_tool_can_run() {
         let bench = Bench::start(
@@ -859,6 +911,57 @@ mod tests {
         bench.done.add_permits(1);
         assert!(!ran(&soon(bench.call(1)).await));
         assert!(bench.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_save_that_fails_after_the_run_ended_is_no_failure_of_the_run() {
+        let lost = || async { Err(ENDED) };
+        // The next attempt of the engine arrives when the run has just decided to stop.
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        bench.host.stop();
+        assert!(bench.host.keeping(lost).await.is_err());
+        assert_eq!(bench.host.failure(), None);
+        // The attempt was on its way already: the run ends while it saves.
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        let ending = || async {
+            bench.host.stop();
+            Err(ENDED)
+        };
+        assert!(bench.host.keeping(ending).await.is_err());
+        assert_eq!(bench.host.failure(), None);
+    }
+
+    #[tokio::test]
+    async fn a_save_is_tried_again_before_the_run_gives_up() {
+        // Failed once, as where the database is busy: the run goes on.
+        let bench = Bench::start(None, BTreeMap::new()).await;
+        let tries = AtomicU64::new(0);
+        let once = || async {
+            (tries.fetch_add(1, Ordering::Relaxed) > 0)
+                .then_some(())
+                .ok_or(ENDED)
+        };
+        assert!(bench.host.keeping(once).await.is_ok());
+        assert_eq!(
+            (tries.load(Ordering::Relaxed), bench.host.failure()),
+            (2, None)
+        );
+        assert!(bench.host.is_active());
+        // A run that cannot save executes nothing more and says so.
+        let tries = AtomicU64::new(0);
+        let lost = || async {
+            tries.fetch_add(1, Ordering::Relaxed);
+            Err(ENDED)
+        };
+        assert!(bench.host.keeping(lost).await.is_err());
+        assert_eq!(tries.load(Ordering::Relaxed), 3);
+        assert!(
+            bench
+                .host
+                .failure()
+                .is_some_and(|text| text.contains("Arbeitsstand"))
+        );
+        assert!(!bench.host.is_active());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1,3 +1,4 @@
+use crate::bridge_versions::Bridges;
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use ring::signature::{ED25519, UnparsedPublicKey};
@@ -40,6 +41,8 @@ pub struct Release {
     pub schema: u32,
     pub notes: String,
     pub images: Images,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridges: Option<Bridges>,
 }
 
 pub fn digest_image(image: &str) -> bool {
@@ -89,6 +92,15 @@ pub fn verify(envelope: &Envelope, key: &[u8], registry: &str, now: i64) -> Resu
             && release.images.keys().all(|r| role_name(r)),
         "Unvollständige Image-Gruppe."
     );
+    ensure!(
+        release.bridges.as_ref().is_none_or(Bridges::valid)
+            && ["proton_mail", "proton_dav"]
+                .iter()
+                .all(|role| release.images.contains_key(*role) == release.bridges.is_some())
+            && (release.bridges.is_none()
+                || release.images.get("proton_mail") != release.images.get("proton_dav")),
+        "Ungültiger Versionsvertrag der Bridge-Dienste."
+    );
     for (role, image) in &release.images {
         ensure!(
             digest_image(image),
@@ -123,16 +135,22 @@ pub struct Recovery {
     pub changed: bool,
     #[serde(default)]
     pub target_sequence: u64,
+    #[serde(default)]
+    pub bridge_proof: Option<String>,
 }
 
 /// Unknown fields are skipped: an update service that took over and failed may have written some.
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct State {
+    pub plan: Option<crate::update_window::Window>,
+    pub last_plan: Option<crate::update_window::Window>,
+    pub outcome: String,
     pub phase: String,
     pub message: String,
     pub current: Option<Release>,
     pub candidate: Option<Envelope>,
+    pub invalid_offer: bool,
     pub downloaded: Option<u64>,
     pub previous: Option<Release>,
     pub highest_sequence: u64,
@@ -259,6 +277,7 @@ mod tests {
         )
         .unwrap();
         let mut release = Release {
+            bridges: None,
             format: 2,
             sequence: 1,
             version: "1.0".into(),
@@ -283,6 +302,54 @@ mod tests {
                 signature: BASE64_STANDARD.encode(key.sign(&bytes).as_ref()),
             }
         };
+        let mut incomplete = release.clone();
+        incomplete
+            .images
+            .insert("proton_mail".into(), release.images["web"].clone());
+        assert!(
+            verify(
+                &sign(&incomplete),
+                key.public_key().as_ref(),
+                "images.example.test/lumen",
+                1000
+            )
+            .is_err(),
+            "partial Bridge must be rejected"
+        );
+
+        let mut paired = incomplete;
+        paired.images.insert(
+            "proton_dav".into(),
+            format!("images.example.test/lumen/dav@sha256:{}", "b".repeat(64)),
+        );
+        let component = crate::bridge_versions::Component {
+            version: "1.4".into(),
+            storage: 1,
+            protocol: 1,
+        };
+        paired.bridges = Some(Bridges {
+            proton_mail: component.clone(),
+            proton_dav: component,
+        });
+        assert!(
+            verify(
+                &sign(&paired),
+                key.public_key().as_ref(),
+                "images.example.test/lumen",
+                1000
+            )
+            .is_ok()
+        );
+        paired.bridges.as_mut().unwrap().proton_mail.protocol = 5;
+        assert!(
+            verify(
+                &sign(&paired),
+                key.public_key().as_ref(),
+                "images.example.test/lumen",
+                1000
+            )
+            .is_err()
+        );
         let env = sign(&release);
         assert!(
             verify(
@@ -341,6 +408,7 @@ mod tests {
             let mut images: Images = ROLES.into_iter().map(|r| (r.into(), image(r))).collect();
             images.insert(role.into(), value);
             let bytes = serde_json::to_vec(&Release {
+                bridges: None,
                 format: 2,
                 sequence: 1,
                 version: "1".into(),

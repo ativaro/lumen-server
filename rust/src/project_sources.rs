@@ -1,6 +1,6 @@
 //! Bounded metadata lookup under the caller's resource RLS and current device grants.
 use crate::{
-    access::{Database, Device, RequestTransaction},
+    access::{Database, RequestTransaction},
     api::{ApiError, invalid},
 };
 use axum::{
@@ -274,12 +274,12 @@ async fn matching_page(
             "recording" => "audio",
             "code" => "code",
             "system" | "incident" => "infrastructure",
-            "bookmark" => "bookmarks",
+            // No device holds a right of this name: bookmarks go with `tasks`, as their own routes do.
+            "bookmark" => "tasks",
             "household" => "household",
             _ => area(kind)?,
         };
-        let mobile_files =
-            matches!(tx.session.device, Device::Mobile(_)) && matches!(*kind, "file" | "folder");
+        let mobile_files = tx.session.device.phone_like() && matches!(*kind, "file" | "folder");
         if (mobile_files && !allowed("photos") && !allowed("drive"))
             || (!mobile_files && !allowed(required))
         {
@@ -419,7 +419,7 @@ pub(crate) async fn require(
 ) -> Result<(), ApiError> {
     let mut area = area(kind)?;
     let grants = tx.project_resource_grants().await?;
-    if matches!(tx.session.device, Device::Mobile(_)) && matches!(kind, "file" | "folder") {
+    if tx.session.device.phone_like() && matches!(kind, "file" | "folder") {
         let query = if kind == "file" {
             "SELECT lumen_photo_contains(data_owner,folder_id) FROM files WHERE id=$1 AND current AND NOT trashed AND purpose='user'"
         } else {
@@ -451,7 +451,7 @@ pub(crate) async fn resolve(
 ) -> Result<HashMap<(String, Uuid), Value>, ApiError> {
     let grants = tx.project_resource_grants().await?;
     let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|g| g == area));
-    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    let mobile = tx.session.device.phone_like();
     let mut result = HashMap::new();
     for (kind, area, query) in [
         (
@@ -546,7 +546,7 @@ pub(crate) async fn resolve(
         ),
         (
             "bookmark",
-            "bookmarks",
+            "tasks",
             "SELECT id,jsonb_build_object('id',id,'title',name,'url',url) FROM bookmarks WHERE id=ANY($1) AND deleted IS NULL",
         ),
         (

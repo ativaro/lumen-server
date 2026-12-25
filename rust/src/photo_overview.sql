@@ -1,4 +1,4 @@
-WITH visible AS MATERIALIZED (SELECT f.* FROM files f WHERE f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND lumen_photo_contains(f.data_owner,f.folder_id)),
+WITH visible AS MATERIALIZED (SELECT f.* FROM files f WHERE f.current AND f.purpose='user' AND f.mime=ANY($1) AND NOT f.trashed AND f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))),
 remaining AS MATERIALIZED (
  SELECT f.id,f.name,analysis_task.id AS task_id,analysis_task.state,analysis_task.error,analysis_task.updated,
  coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) AS can_write,

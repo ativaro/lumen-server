@@ -12,6 +12,19 @@ use tokio::time::Instant;
 /// The longest one exchange through the relay may take, whatever it reaches.
 pub(crate) const EXCHANGE: Duration = Duration::from_secs(120);
 
+/// What the client gets of a message of the service.
+pub(crate) enum Passed {
+    /// The message as it came.
+    On,
+    /// Nothing: the message is not for the client.
+    Withheld,
+    /// Nothing, and this goes back to the service in the client's session (the answer to its request on the stream).
+    Answer(Value),
+    /// This `result` or `error` as the answer to the client's own request; the exchange is over. A request of the
+    /// service that it replaces is left unanswered and the call is cancelled.
+    End(Value),
+}
+
 pub(crate) trait Authority: Send + Sync + 'static {
     fn check(&self) -> BoxFuture<'_, Result<(), ApiError>>;
     /// Whatever the client sends that is no tool call (`resources/read`, `prompts/get`, a notification, an answer
@@ -21,7 +34,30 @@ pub(crate) trait Authority: Send + Sync + 'static {
     }
     fn start(&self, request: Value) -> BoxFuture<'_, Result<(), ApiError>>;
     fn accept(&self, response: Value) -> BoxFuture<'_, Result<(), ApiError>>;
+    /// What goes to the service in place of the client's message, if anything differs; asked after `start`.
+    fn outgoing(&self, _payload: Value) -> BoxFuture<'_, Result<Option<Value>, ApiError>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Records a message of the service and says what of it the client gets.
+    fn pass(&self, response: Value) -> BoxFuture<'_, Result<Passed, ApiError>> {
+        let accepted = self.accept(response);
+        Box::pin(async move { accepted.await.map(|()| Passed::On) })
+    }
     fn finish(&self) -> BoxFuture<'_, ()>;
+    /// What the client hears if its call went out and the exchange then ends without an answer: the connection was
+    /// changed or taken back meanwhile, or the line broke. `None` while nothing went out.
+    fn unanswered(&self) -> Option<&'static str> {
+        None
+    }
+    /// The most one message may hold, either way.
+    fn limit(&self) -> usize {
+        frames::LIMIT
+    }
+    /// Whether the address is kept out of the answer like a credential. Not for an app's call to a signed-in
+    /// service: the address opens nothing there, and what the person received may well name it.
+    fn secret_address(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone)]
@@ -47,6 +83,10 @@ fn error(status: StatusCode) -> ApiError {
 fn upstream() -> ApiError {
     error(StatusCode::BAD_GATEWAY)
 }
+/// The exchange ended without an answer of the service.
+fn broken(authority: &dyn Authority, status: StatusCode) -> ApiError {
+    ApiError(status, authority.unanswered().unwrap_or(error(status).1))
+}
 fn invalid() -> ApiError {
     error(StatusCode::BAD_REQUEST)
 }
@@ -66,16 +106,17 @@ impl Watch {
     }
     async fn verify(&mut self) -> Result<(), ApiError> {
         let now = Instant::now();
+        let ended = |status| broken(&*self.authority, status);
         if now >= self.deadline {
-            return Err(error(StatusCode::GATEWAY_TIMEOUT));
+            return Err(ended(StatusCode::GATEWAY_TIMEOUT));
         }
         if now >= self.next_check {
             let limit = self.deadline.min(now + Duration::from_secs(5));
             tokio::time::timeout_at(limit, self.authority.check())
                 .await
-                .map_err(|_| error(StatusCode::GATEWAY_TIMEOUT))?
+                .map_err(|_| ended(StatusCode::GATEWAY_TIMEOUT))?
                 .map_err(|e| {
-                    error(match e.0.as_u16() {
+                    ended(match e.0.as_u16() {
                         401 | 403 | 409 | 410 | 429 => e.0,
                         _ => StatusCode::FORBIDDEN,
                     })
@@ -228,7 +269,10 @@ fn known(
     outgoing: &HeaderMap,
 ) -> Result<Vec<String>, ApiError> {
     let mut known = credential.secrets.clone();
-    known.push(credential.url.clone());
+    let address = credential.authority.secret_address();
+    if address {
+        known.push(credential.url.clone());
+    }
     for value in credential.headers.values() {
         let value = value.to_str().map_err(|_| invalid())?;
         known.push(value.to_owned());
@@ -243,10 +287,10 @@ fn known(
             known.push(value.to_str().map_err(|_| invalid())?.to_owned());
         }
     }
-    if url.path() != "/" && !url.path().is_empty() {
+    if address && url.path() != "/" && !url.path().is_empty() {
         known.push(url.path().to_owned());
     }
-    if let Some(value) = url.query() {
+    if let Some(value) = url.query().filter(|_| address) {
         known.push(value.to_owned());
     }
     if known.len() > 128 || known.iter().any(|s| s.len() > 16384) {
@@ -262,7 +306,7 @@ async fn read(body: Body, watch: &mut Watch) -> Result<Vec<u8>, ApiError> {
         .wait(async { stream.next().await.transpose().map_err(|_| invalid()) })
         .await?
     {
-        if result.len() + chunk.len() > frames::LIMIT {
+        if result.len() + chunk.len() > watch.authority.limit() {
             return Err(error(StatusCode::PAYLOAD_TOO_LARGE));
         }
         result.extend_from_slice(&chunk);
@@ -320,25 +364,64 @@ async fn deliver(
         *result.status_mut() = StatusCode::ACCEPTED;
         return Ok(result);
     }
+    let rpc = payload["id"].clone();
     let message = if program.connected() {
         announce(payload.clone(), incoming, &[], &mut watch, &mut resources).await?;
+        let changed = watch
+            .wait(resources.authority.outgoing(payload.clone()))
+            .await?;
+        let payload = changed.unwrap_or(payload);
         watch.wait(async { Ok(program.ask(payload).await) }).await?
     } else {
         // Nothing is sent and no receipt begins.
         program.absent(&payload)
     };
-    let bytes = serde_json::to_vec(&message).map_err(|_| upstream())?;
+    let mut bytes = serde_json::to_vec(&message).map_err(|_| upstream())?;
     if bytes.len() > frames::LIMIT {
         return Err(upstream());
     }
     let value = frames::inspect(&bytes, &[])?;
-    watch.wait(resources.authority.accept(value)).await?;
+    match watch.wait(resources.authority.pass(value)).await? {
+        Passed::On => {}
+        Passed::End(outcome) => bytes = framed(&rpc, outcome).to_string().into_bytes(),
+        Passed::Withheld | Passed::Answer(_) => return Err(upstream()),
+    }
     resources.finish().await;
     let mut result = Response::new(Body::from(bytes));
     let headers = result.headers_mut();
     headers.insert("cache-control", HeaderValue::from_static("no-store"));
     headers.insert("content-type", HeaderValue::from_static("application/json"));
     Ok(result)
+}
+
+/// The relay's own `result` or `error` for the client's request `rpc`.
+fn framed(rpc: &Value, mut outcome: Value) -> Value {
+    outcome["jsonrpc"] = "2.0".into();
+    outcome["id"] = rpc.clone();
+    outcome
+}
+
+/// The way back to the service within the client's session, and the id of the client's request.
+struct Back {
+    client: reqwest::Client,
+    url: reqwest::Url,
+    headers: HeaderMap,
+    rpc: Option<Value>,
+}
+impl Back {
+    /// A message of the relay itself; best effort, the exchange has its own end.
+    async fn post(&self, message: &Value) {
+        let mut headers = self.headers.clone();
+        for mirrored in ["mcp-method", "mcp-name", "last-event-id"] {
+            headers.remove(mirrored);
+        }
+        let request = self
+            .client
+            .post(self.url.clone())
+            .headers(headers)
+            .body(message.to_string());
+        let _ = tokio::time::timeout(Duration::from_secs(10), request.send()).await;
+    }
 }
 
 pub(crate) async fn relay(
@@ -375,7 +458,8 @@ pub(crate) async fn relay(
     }
     let body = read(body, &mut watch).await?;
     let payload = if method == Method::POST {
-        Some(frames::json(&body).map_err(|_| invalid())?)
+        let limit = credential.authority.limit();
+        Some(frames::json_within(&body, limit).map_err(|_| invalid())?)
     } else {
         if !body.is_empty() {
             return Err(invalid());
@@ -393,8 +477,23 @@ pub(crate) async fn relay(
         ))
         .await?;
     let known = known(&credential, &url, &outgoing)?;
+    let mut body = body;
+    let mut rpc = None;
     if let Some(payload) = payload {
-        announce(payload, &incoming, &known, &mut watch, &mut resources).await?;
+        if payload["method"].is_string() {
+            rpc = payload.get("id").cloned();
+        }
+        announce(
+            payload.clone(),
+            &incoming,
+            &known,
+            &mut watch,
+            &mut resources,
+        )
+        .await?;
+        if let Some(changed) = watch.wait(resources.authority.outgoing(payload)).await? {
+            body = serde_json::to_vec(&changed).map_err(|_| invalid())?;
+        }
     }
     let host = url.host_str().ok_or_else(invalid)?;
     let client = reqwest::Client::builder()
@@ -407,12 +506,28 @@ pub(crate) async fn relay(
         .resolve_to_addrs(host, &addresses)
         .build()
         .map_err(|_| upstream())?;
+    let back = Back {
+        client: client.clone(),
+        url: url.clone(),
+        headers: outgoing.clone(),
+        rpc,
+    };
     let request = client
         .request(method.clone(), url)
         .headers(outgoing)
         .body(body);
+    let authority = credential.authority.clone();
     let result = watch
-        .wait(async { request.send().await.map_err(|_| upstream()) })
+        .wait(async {
+            request.send().await.map_err(|failed| {
+                // Nobody there: nothing went out.
+                if failed.is_connect() {
+                    upstream()
+                } else {
+                    broken(&*authority, StatusCode::BAD_GATEWAY)
+                }
+            })
+        })
         .await?;
     response(
         method,
@@ -422,10 +537,12 @@ pub(crate) async fn relay(
         known,
         state,
         credential.scope,
+        back,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn response(
     method: Method,
     mut upstream_response: reqwest::Response,
@@ -434,6 +551,7 @@ async fn response(
     mut known: Vec<String>,
     state: sessions::Shared,
     scope: sessions::Scope,
+    back: Back,
 ) -> Result<Response<Body>, ApiError> {
     let status = upstream_response.status();
     if status.is_redirection() {
@@ -485,6 +603,7 @@ async fn response(
         .to_ascii_lowercase();
     let empty = [StatusCode::ACCEPTED, StatusCode::NO_CONTENT].contains(&status)
         || method == Method::DELETE && media.is_empty();
+    let limit = resources.authority.limit();
     let body = if !empty && media == "text/event-stream" {
         outgoing.insert(
             "content-type",
@@ -492,9 +611,10 @@ async fn response(
         );
         let (send, receive) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(1);
         tokio::spawn(async move {
+            let mut answered = false;
             // Receiver closure cancels socket I/O even when the upstream is silent.
-            let _ = async {
-                let mut events = frames::Events::default();
+            let ran = async {
+                let mut events = frames::Events::within(limit);
                 loop {
                     let chunk = tokio::select! {
                         _ = send.closed() => return Ok::<(), ApiError>(()),
@@ -502,13 +622,49 @@ async fn response(
                     };
                     let ended = chunk.is_none();
                     for lines in events.push(chunk.as_deref().unwrap_or_default(), ended)? {
-                        let (event, value) = frames::event(lines, &known, |id| sessions::bind(&state, &scope, id, true))?;
-                        if let Some(value) = value { watch.wait(resources.authority.accept(value)).await?; }
+                        let (mut event, value) = frames::event(lines, &known, |id| sessions::bind(&state, &scope, id, true))?;
+                        let mut over = false;
+                        let mut last = false;
+                        if let Some(value) = value {
+                            let request = value["method"].is_string() && value.get("id").is_some();
+                            last = !request && back.rpc.is_some() && value.get("id") == back.rpc.as_ref();
+                            match watch.wait(resources.authority.pass(value)).await? {
+                                Passed::On => {}
+                                Passed::Withheld => continue,
+                                Passed::Answer(message) => {
+                                    back.post(&message).await;
+                                    continue;
+                                }
+                                Passed::End(outcome) => {
+                                    // A stream without a request of the client has nothing to answer.
+                                    let Some(rpc) = &back.rpc else { continue };
+                                    event = format!("event: message\ndata: {}\n\n", framed(rpc, outcome)).into_bytes();
+                                    if request {
+                                        back.post(&serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+                                            "params":{"requestId":rpc,"reason":"not answered"}})).await;
+                                    }
+                                    over = true;
+                                }
+                            }
+                        }
                         watch.wait(async { send.send(Ok(Bytes::from(event))).await.map_err(|_| invalid()) }).await?;
+                        answered |= last;
+                        if over { return Ok(()); }
                     }
                     if ended { return Ok(()); }
                 }
             }.await;
+            // A broken line (502) the client may take up again. Where Lumen ended the exchange no answer can come any
+            // more, and the client would wait for it until its own time is over.
+            if let Err(ended) = ran
+                && ended.0 != StatusCode::BAD_GATEWAY
+                && !answered
+                && let (Some(rpc), Some(text)) = (&back.rpc, resources.authority.unanswered())
+            {
+                let outcome = serde_json::json!({"result":{"content":[{"type":"text","text":text}],"isError":true}});
+                let event = format!("event: message\ndata: {}\n\n", framed(rpc, outcome));
+                let _ = send.send(Ok(Bytes::from(event))).await;
+            }
             resources.finish().await;
         });
         Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(receive))
@@ -517,11 +673,15 @@ async fn response(
             return Err(upstream());
         }
         let mut bytes = Vec::new();
+        let authority = resources.authority.clone();
         while let Some(chunk) = watch
-            .wait(async { upstream_response.chunk().await.map_err(|_| upstream()) })
+            .wait(async {
+                let chunk = upstream_response.chunk().await;
+                chunk.map_err(|_| broken(&*authority, StatusCode::BAD_GATEWAY))
+            })
             .await?
         {
-            if bytes.len() + chunk.len() > frames::LIMIT {
+            if bytes.len() + chunk.len() > limit {
                 return Err(upstream());
             }
             bytes.extend_from_slice(&chunk);
@@ -531,8 +691,15 @@ async fn response(
                 return Err(upstream());
             }
         } else {
-            let value = frames::inspect(&bytes, &known)?;
-            watch.wait(resources.authority.accept(value)).await?;
+            let value = frames::inspect_within(&bytes, &known, limit)?;
+            match watch.wait(resources.authority.pass(value)).await? {
+                Passed::On => {}
+                Passed::End(outcome) => {
+                    let rpc = back.rpc.as_ref().ok_or_else(upstream)?;
+                    bytes = framed(rpc, outcome).to_string().into_bytes();
+                }
+                Passed::Withheld | Passed::Answer(_) => return Err(upstream()),
+            }
             outgoing.insert("content-type", HeaderValue::from_static("application/json"));
         }
         resources.finish().await;
@@ -555,6 +722,7 @@ mod tests {
         revoked: AtomicBool,
         accepted: AtomicUsize,
         finished: AtomicUsize,
+        sent: bool,
     }
     impl Authority for Check {
         fn check(&self) -> BoxFuture<'_, Result<(), ApiError>> {
@@ -579,6 +747,17 @@ mod tests {
             Box::pin(async {
                 self.finished.fetch_add(1, Ordering::SeqCst);
             })
+        }
+        fn unanswered(&self) -> Option<&'static str> {
+            self.sent.then_some("unclear")
+        }
+    }
+    fn back() -> Back {
+        Back {
+            client: reqwest::Client::new(),
+            url: "http://127.0.0.1:9/".parse().unwrap(),
+            headers: HeaderMap::new(),
+            rpc: None,
         }
     }
     fn scope() -> sessions::Scope {
@@ -711,6 +890,7 @@ mod tests {
             vec![],
             state.clone(),
             scope(),
+            back(),
         )
         .await
         .unwrap_or_else(|_| panic!("response"));
@@ -793,6 +973,7 @@ mod tests {
                 vec!["secret-token".into()],
                 state.clone(),
                 scope(),
+                back(),
             )
             .await;
             assert_eq!(
@@ -830,6 +1011,7 @@ mod tests {
             vec!["secret-token".into()],
             state.clone(),
             scope(),
+            back(),
         )
         .await
         .unwrap_or_else(|_| panic!("sse"));
@@ -850,6 +1032,7 @@ mod tests {
             vec![],
             state.clone(),
             scope(),
+            back(),
         )
         .await
         .unwrap_or_else(|_| panic!("sse"));
@@ -858,6 +1041,58 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+    #[tokio::test]
+    async fn a_call_that_went_out_hears_at_once_that_no_answer_comes() {
+        let state = sessions::Shared::default();
+        for (sent, answer) in [(true, ""), (false, ""), (true, "{\"id\":7,\"result\":{}}")] {
+            let check = Arc::new(Check {
+                sent,
+                ..Default::default()
+            });
+            let mut raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            if !answer.is_empty() {
+                let event = format!("data: {answer}\n\n");
+                raw.extend_from_slice(format!("{:x}\r\n{event}\r\n", event.len()).as_bytes());
+            }
+            let (result, task) = upstream_response(raw, true).await;
+            let result = response(
+                Method::POST,
+                result,
+                Watch::new(check.clone()),
+                resources(&state, check.clone()),
+                vec![],
+                state.clone(),
+                scope(),
+                Back {
+                    rpc: Some(7.into()),
+                    ..back()
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("sse"));
+            let mut stream = result.into_body().into_data_stream();
+            let mut text = String::new();
+            if !answer.is_empty() {
+                // The answer is through before the connection goes.
+                text += std::str::from_utf8(&stream.next().await.unwrap().unwrap()).unwrap();
+            }
+            check.revoked.store(true, Ordering::SeqCst);
+            while let Some(part) = stream.next().await {
+                text += std::str::from_utf8(&part.unwrap()).unwrap();
+            }
+            assert_eq!(
+                text.contains("unclear"),
+                sent && answer.is_empty(),
+                "{text}"
+            );
+            assert_eq!(
+                text.matches("\"id\":7").count(),
+                usize::from(sent),
+                "{text}"
+            );
+            task.await.unwrap();
+        }
     }
     #[tokio::test]
     async fn revocation_deadline_and_backpressure_finish_receipts() {
@@ -872,6 +1107,7 @@ mod tests {
             vec![],
             state.clone(),
             scope(),
+            back(),
         )
         .await
         .unwrap_or_else(|_| panic!("sse"));

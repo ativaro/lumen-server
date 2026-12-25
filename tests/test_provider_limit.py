@@ -3,7 +3,7 @@ engine's own wait on the run and answers after a short one; a lasting refusal en
 the provider's message apart, for the run's owner only; a wait longer than a run may stand still
 (`taskexec_engine::LIMITS`) is not sat out.
 
-Only in the image (`/usr/local/bin/opencode`), with `LUMEN_TEST_LIMIT_PROVIDER` naming the origin of
+With the engine of the image (`LUMEN_OPENCODE_BIN` or `/usr/local/bin/opencode`) and `LUMEN_TEST_LIMIT_PROVIDER` naming the origin of
 tests/provider_limit_stand_in.py on port 443 (the engine's sandbox connects to no other port).
 `LUMEN_PROVIDER_LIMIT_OUT` names a file for the task rows the app saw (the stage's browser pictures)."""
 import json
@@ -25,7 +25,8 @@ from test_rust_api import rust_server as rust_server  # noqa: F401
 from test_taskexec import submit
 
 ORIGIN = os.getenv("LUMEN_TEST_LIMIT_PROVIDER", "")
-pytestmark = pytest.mark.skipif(not ORIGIN or not Path("/usr/local/bin/opencode").is_file(),
+ENGINE = os.getenv("LUMEN_OPENCODE_BIN") or "/usr/local/bin/opencode"
+pytestmark = pytest.mark.skipif(not ORIGIN or not Path(ENGINE).is_file(),
                                 reason="needs the engine of the image and the provider stand-in")
 
 LIMITED = ("Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu viele Anfragen oder das Kontingent ist "
@@ -36,6 +37,7 @@ LIMITED = ("Der Modellanbieter nimmt gerade keine Anfragen dieses Kontos an: zu 
 @pytest.fixture
 def provider(monkeypatch):
     monkeypatch.setenv("LUMEN_PROVIDER_ORIGINS", ORIGIN)
+    monkeypatch.setenv("LUMEN_ENGINE_SKILLS", str(Path(__file__).resolve().parents[1] / "server/skills"))
     return ORIGIN, lambda: httpx.get(ORIGIN + "/_seen", timeout=5).json()
 
 

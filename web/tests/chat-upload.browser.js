@@ -247,7 +247,7 @@ async page => {
   assert(!seen.begun.length&&!seen.posted.length,'Nothing uploaded before sending');
   assert(!await page.evaluate(()=>/video-payload-123|dmlkZW8tcGF5bG9hZC0xMjM/.test(JSON.stringify(localStorage))),'No bytes in localStorage');
   assert(await rows.getByText('Entfernen',{exact:true}).isVisible(),'Visible Remove action');
-  assert((await rows.boundingBox()).y>(await field.boundingBox()).y,'Selection below the input');
+  assert((await rows.boundingBox()).y<(await field.boundingBox()).y,'What goes along stands above the input');
   await send();await until(()=>seen.posted.length===1,'restored file sent');
   assert(seen.posted[0].file&&seen.posted[0].text==='Zum Film'&&seen.puts[0].body==='video-payload-123','Original bytes and words sent');
   await reload();await ready();
@@ -305,6 +305,26 @@ async page => {
   await own().locator('.ch-ticks.sent').waitFor();
   await page.evaluate(()=>sessionStorage.removeItem('noStorage'));
   results.drafts=true;
+
+  // A file that already waited to be sent before the page noted the sentence with it goes, but is not let be read:
+  // nobody is known to have seen who would read it. One handed over now says so.
+  await reload();await ready();reset();hold=false;
+  await page.evaluate(({chat,owner,session})=>new Promise((resolve,reject)=>{
+    const opening=indexedDB.open('lumen-chat-unsent');
+    opening.onerror=()=>reject(opening.error);
+    opening.onsuccess=()=>{
+      const db=opening.result,tx=db.transaction('unsent','readwrite');
+      const attached={file:new File(['old'],'Gestern.mp4'),upload:'80000000-0000-4000-8000-0000000000f9'};
+      tx.objectStore('unsent').put({page:'gone',entry:{key:crypto.randomUUID(),chat,owner,session,created:new Date().toISOString(),text:'',reply:null,links:[],attached}});
+      tx.oncomplete=()=>{db.close();resolve();};tx.onerror=()=>reject(tx.error);
+    };
+  }),{chat:kitchen,owner:anna.id,session:anna.csrf});
+  await reload();
+  await until(()=>seen.posted.length===1,'the file that waited is sent');
+  assert(seen.posted[0].file==='80000000-0000-4000-8000-0000000000f9'&&!('read' in seen.posted[0]),'Not let be read: '+JSON.stringify(seen.posted[0]));
+  await ready();seen.posted.length=0;await select('Heute.mp4');await send();
+  await until(()=>seen.posted.length===1,'a file sent now');
+  assert(seen.posted[0].read===true,'Let be read, as the sentence below it said: '+JSON.stringify(seen.posted[0]));
 
   assert(!errors.length,'No page error: '+errors.join('|'));
   results.passed=true;

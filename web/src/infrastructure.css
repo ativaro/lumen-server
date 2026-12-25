@@ -34,7 +34,6 @@
 .infra-side .infra-rows > .infra-row:first-child { border-top: 0; }
 .infra-side h3 { margin: 4px 0 0; }
 .infra-side textarea { min-height: 64px; padding: 7px 12px; }
-.infra-side form .primary { align-self: flex-start; }
 .infra-side > .secondary { align-self: flex-start; }
 .infra-side :is(.tool-activity, .answer) { margin: 0; }
 .infra-request { color: var(--text); }
@@ -131,7 +130,9 @@ a.infra-row:hover { background: var(--soft); }
 .infra-dialog form, .infra-sheet { display: flex; flex-direction: column; gap: 12px; }
 .infra-sheet { height: 100%; min-height: 0; }
 .infra-sheet-body { display: flex; flex: 1; flex-direction: column; gap: 12px; min-height: 0; padding-right: 4px; overflow-y: auto; scrollbar-gutter: stable; }
-.infra-sheet-body > * { flex: none; margin: 0; }
+.infra-fix { display: flex; flex-direction: column; gap: 12px; }
+.infra-fix > .infra-field { align-self: stretch; }
+.infra-sheet-body > *, .infra-fix > * { flex: none; margin: 0; }
 .infra-dialog h2 { margin: 0; font-size: 20px; }
 .infra-dialog h3 { margin: 4px 0 -4px; }
 .infra-dialog label { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-size: 14px; }
@@ -351,6 +352,7 @@ a.infra-row:hover { background: var(--soft); }
 :is(.infra-person, .infra-share) label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 :is(.infra-person, .infra-share) input[type="checkbox"] { width: auto; min-height: 0; margin: 0; }
 .infra-share input[type="email"] { flex: 1 1 220px; min-width: 0; }
+.infra-share > p { flex-basis: 100%; }
 /* An Außenposten: what it is and its key above, what one can do with it below. */
 .infra-row.infra-outpost { flex-direction: column; align-items: stretch; }
 .infra-outpost .infra-cmd { overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -440,6 +442,8 @@ a.infra-row:hover { background: var(--soft); }
 .infra-dialog label.infra-read { margin-top: 12px; }
 /* Narrow: a task's bars wrap, the text above, choice and button below, nothing cut off at the side. */
 @media (max-width: 520px) {
+  /* All five views stand in the phone's width. */
+  .infra-tabs button { flex: auto; padding: 4px 6px; }
   .infra-job .infra-bar { flex-wrap: wrap; }
   .infra-job .infra-bar > p { flex-basis: 100%; }
   .infra-job .infra-row { flex-wrap: wrap; }

@@ -552,42 +552,21 @@ fn token(value: &Value, expected: &str) -> Option<Token> {
     {
         return None;
     }
-    let denied = [
-        "host",
-        "authorization",
-        "cookie",
-        "connection",
-        "content-length",
-        "content-type",
-        "transfer-encoding",
-        "accept",
-        "accept-encoding",
-        "origin",
-        "referer",
-        "upgrade",
-        "te",
-        "trailer",
-    ];
     let headers: &[&str] = match cfg.auth.as_str() {
         "headers" => &[&cfg.header, &cfg.id_header],
         "api_key" => &[&cfg.header],
         _ => &[],
     };
-    for header in headers {
-        let lower = header.to_ascii_lowercase();
-        let bytes = header.as_bytes();
-        if bytes.is_empty()
-            || bytes.len() > 64
-            || !bytes[0].is_ascii_alphabetic()
-            || !bytes
+    // As before for a vault token: `Authorization` belongs to the adapter's own forms, `Cookie`, `Origin` and `Referer`
+    // to its logins, and a name has no underscore.
+    if headers.iter().any(|header| {
+        !crate::service_access::token_header(header)
+            || header.contains('_')
+            || ["authorization", "cookie", "origin", "referer"]
                 .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
-            || denied.contains(&lower.as_str())
-            || lower.starts_with("sec-")
-            || lower.starts_with("proxy-")
-        {
-            return None;
-        }
+                .any(|own| header.eq_ignore_ascii_case(own))
+    }) {
+        return None;
     }
     if cfg.auth == "headers" && cfg.header.eq_ignore_ascii_case(&cfg.id_header)
         || cfg.auth == "token_pair" && (cfg.token_id.contains(':') || cfg.secret.contains(':'))
@@ -1068,6 +1047,16 @@ pub(crate) async fn approve(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_vault_token_never_travels_in_a_header_of_the_adapter() {
+        let origin = "https://dienst.example";
+        let entry = |header: &str| serde_json::json!({"origin":origin,"auth":"api_key","header":header,"id_header":"","token_id":"","token_secret":"s"});
+        assert!(super::token(&entry("X-API-Key"), origin).is_some());
+        for header in ["Authorization", "cookie", "Origin", "Referer", "X_Key"] {
+            assert!(super::token(&entry(header), origin).is_none(), "{header}");
+        }
+    }
+
     #[test]
     fn reflections_cover_every_finite_encoding() {
         let secret = "s3cr\u{e9}t";

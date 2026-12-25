@@ -70,6 +70,10 @@ pub(crate) fn rules(selected: &[Value], remote: &[String]) -> Vec<Value> {
     permissions
 }
 
+/// How soon a starting engine is asked again. A question waits for it, and on the loopback asking costs next to
+/// nothing.
+pub(crate) const STARTING: Duration = Duration::from_millis(5);
+
 pub(crate) async fn create(
     engine: &Engine,
     setup: &Setup,
@@ -109,7 +113,7 @@ pub(crate) async fn create(
                 {
                     break Ok(statuses);
                 }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                tokio::time::sleep(STARTING).await;
             }
         };
         let (statuses, skills) = tokio::try_join!(connections, within(deadline, engine.skills()))?;

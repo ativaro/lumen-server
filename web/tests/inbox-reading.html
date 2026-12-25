@@ -16,7 +16,7 @@ Object.defineProperty(window,'arriving',{get(){return rows.includes(arrived);},s
 // ?latency=<ms> stands for the mailbox: every request that would contact it takes that long.
 const latency=Number(options.get('latency')||0),mailbox=()=>new Promise(done=>setTimeout(done,latency)),count=key=>{document.documentElement.dataset[key]=String(Number(document.documentElement.dataset[key]||0)+1);};
 window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname;
- if(p==='/api/inbox/accounts')return Response.json([{id:'account',title:'Persönliche Post',address:'synthetic@example.test',preferences:{},revision:1,auth_provider:'google'}]);
+ if(p==='/api/inbox/accounts')return Response.json([{id:'account',title:'Persönliche Post',address:'synthetic@example.test',preferences:{},revision:1,auth_provider:'microsoft'}]);
  if(p==='/api/inbox/preferences')return Response.json({poll_minutes:0,load_images:options.has('autoImages'),default_account:'account'});
  if(p.endsWith('/folders'))return Response.json({folders:[{id:'INBOX',name:'Posteingang'}]});
  if(p==='/api/inbox/accounts/account/messages'){await mailbox();count('listReads');return Response.json({messages:rows.map(({body,body_html,...header})=>header),before:null,ahead:rows.slice(0,Math.min(5,Number(url.searchParams.get('ahead')||0)))});}

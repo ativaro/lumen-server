@@ -1,26 +1,62 @@
-.server-updates { display: grid; gap: 24px; }
-.settings-layout .server-updates .panel { background: transparent; border: 0; border-radius: 0; padding: 0; box-shadow: none; }
-.settings-layout .server-updates .panel + .panel { border-top: 1px solid var(--line); padding-top: 24px; }
-.update-title { display: flex; align-items: flex-start; gap: 16px; }
-.update-title > svg { color: var(--accent); margin-top: 3px; flex-shrink: 0; }
-.update-title h2 { margin-top: 0; }
-.update-title p { color: var(--muted); }
-.update-notes { white-space: pre-wrap; line-height: 1.6; }
-.update-progress { display: flex; flex-wrap: wrap; gap: 12px 28px; padding-left: 20px; color: var(--muted); }
-.update-progress [aria-current="step"] { color: var(--accent); font-weight: 600; }
-.update-confirm { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
-.update-news { display: grid; gap: 16px; max-width: 75ch; margin: 0; padding: 0; list-style: none; line-height: 1.6; overflow-wrap: anywhere; }
-.update-news time { color: var(--muted); font-size: 12px; }
-.update-news p { margin: 4px 0 0; }
-.server-updates summary { min-height: 44px; align-content: center; padding-inline: 4px; color: var(--muted); cursor: pointer; }
-/* The panel clips its overflow: the focus ring stays inside the summary. */
-.server-updates summary:focus-visible { outline-offset: -2px; }
-.server-updates details > .update-news { margin-top: 8px; }
-.server-updates .inline-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.server-updates button { display: inline-flex; align-items: center; gap: 8px; }
-.server-updates select { width: min(100%, 430px); }
-.server-updates code { overflow-wrap: anywhere; }
-/* Panorama section spacing between the policy fields, their note and the save action. */
-.settings-layout .server-updates .form-panel { display: grid; gap: 16px; align-content: start; }
-.server-updates .form-panel > h2, .server-updates .form-panel > p { margin: 0; }
-.server-updates .form-panel > button { justify-self: start; }
+.server-updates { min-width:0; overflow-wrap:anywhere; color:var(--text); line-height:1.56; }
+.server-updates :is(h2,p,ol,ul) { margin:0; }
+.server-updates button,.su-hero h2,.su-row,.su-hero,.su-actions,.su-progress,.su-progress li,.su-dialog label,.su-dialog footer,.su-bar { display:flex; align-items:center; gap:8px; }
+.server-updates button { font-size:14px; justify-content:center; min-height:44px; padding:9px 18px; white-space:normal; }
+.server-updates svg { flex:none; stroke-width:1.6; }
+.server-updates small { color:var(--muted); font-size:13px; }
+.server-updates .su-plain { background:none; border:0; box-shadow:none; color:inherit; padding:8px; }
+.server-updates .su-plain:hover { background:var(--soft); }
+.su-bar { justify-content:space-between; flex-wrap:wrap; }
+.su-hero,.su-dialog { background:var(--window); border:1px solid var(--line); border-radius:var(--radius); padding:22px 24px; gap:20px; }
+.server-updates .su-hero { flex-wrap:wrap; align-items:flex-start; margin-bottom:16px; }
+.su-hero>[role=status] { flex:1; min-width:min(100%,260px); }
+.su-hero .lumen-app-icon { width:64px; height:64px; align-self:flex-start; }
+.server-updates .su-hero h2,.server-updates .su-dialog h2 { font-size:21px; line-height:1.35; font-weight:500; letter-spacing:-.035em; margin:0 0 4px; }
+.server-updates p { color:var(--muted); font-size:14px; }
+.server-updates .error { color:var(--danger); margin-bottom:10px; }
+.server-updates .su-ok { color:var(--success); }
+.server-updates .su-warn { color:var(--warning); }
+.su-changes,.su-progress { flex-basis:100%; border-top:1px solid var(--line); padding-top:14px; }
+.su-changes h3 { font-size:14px; font-weight:600; margin:0 0 6px; }
+.su-changes { max-width:75ch; }
+.su-changes p+p { margin-top:8px !important; }
+.su-changes>p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+.su-changes:has(details[open])>p { display:none; }
+.su-actions { flex-wrap:wrap; flex-basis:100%; }
+.su-actions:empty { display:none; }
+.su-progress,.update-news { list-style:none; padding:0; }
+.server-updates .su-progress { padding-top:14px; }
+.su-progress { flex-wrap:wrap; gap:12px 28px; color:var(--muted); font-size:14px; }
+.su-progress [aria-current=step] { color:var(--accent); font-weight:600; }
+.su-row { gap:20px; padding:12px 2px; min-height:68px; }
+.su-row>div { flex:1; min-width:0; }
+.su-row strong { font-size:14px; font-weight:600; }
+.su-row small,.su-dialog label small { display:block; margin-top:3px; }
+.su-tech { margin-top:8px; }
+.su-tech dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:8px 20px; margin:8px 0 0; font-size:13px; }
+.su-tech dt { color:var(--muted); }
+.su-tech dd { margin:0; }
+.su-dialog { color:var(--text); width:min(540px,calc(100vw - 32px)); max-height:calc(100dvh - 40px); overscroll-behavior:contain; }
+.su-dialog::backdrop { background:#060a11aa; backdrop-filter:blur(4px); }
+.su-dialog>*+* { margin-top:14px !important; }
+.su-dialog label { padding:14px; background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); gap:12px; justify-content:space-between; font-size:14px; }
+.su-dialog label:has(select) { flex-direction:column; align-items:flex-start; }
+.su-dialog input[type=time] { width:128px; flex:none; }
+.su-dialog footer { flex-wrap:wrap; justify-content:flex-end; padding:0; background:none; }
+.su-dialog .su-bar button { width:44px; padding:0; }
+.su-dialog select { width:100%; }
+.su-news { margin-top:36px; border-top:1px solid var(--line); padding:24px 0; display:grid; gap:16px; }
+.su-news .update-news { display:grid; gap:16px; max-width:75ch; }
+.update-news time { color:var(--muted); font-size:13px; }
+.server-updates summary { min-height:44px; align-content:center; color:var(--muted); cursor:pointer; }
+.su-setup { display:grid; gap:12px; }
+@media(max-width:640px){
+ .su-hero { padding:16px; gap:12px; }
+ .su-hero .lumen-app-icon { width:44px; height:44px; }
+ .su-actions>button { flex:1 1 100%; }
+ .su-row { flex-wrap:wrap; gap:8px; }
+ .su-tech dl { grid-template-columns:minmax(0,1fr); gap:2px; }
+ .su-tech dd { margin-bottom:8px; }
+ .su-dialog { padding:18px; }
+ .su-dialog footer button { flex:auto; }
+}

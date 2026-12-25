@@ -61,6 +61,9 @@ async page => {
  assert(await said('Create task')==='Declined: 1','A change she declined is neither executed nor failed');
  assert(await said('Change project')==='Failed: 1','A change that failed is a failure');
  assert(await said('Search notes and projects')==='Executed: 1','A call that held nothing counts as before');
+ assert(await said('Delete note')==='Expired: 1','A change that ran out is neither waiting nor executed');
+ await activity.locator('li',{has:page.locator('strong',{hasText:'Delete note'})}).locator('.tool-evidence summary').click();
+ assert((await activity.innerText()).includes('Server receipt · Expired'),'The receipt of a change that ran out says so');
  await page.setViewportSize({width:390,height:844});
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Work steps fit a narrow mobile viewport');
  await page.screenshot({path:'output/playwright/tool-activity/evidence-mobile.png',fullPage:true});

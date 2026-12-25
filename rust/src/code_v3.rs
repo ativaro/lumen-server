@@ -318,7 +318,9 @@ pub(crate) async fn advance(
                 let task=crate::code_flow::child(tx,&run,&node).await?;
                 if matches!(task["state"].as_str(),Some("failed"|"cancelled"|"interrupted")){return Err(ApiError(StatusCode::CONFLICT,"Lumen-Schritt gestoppt. Verlauf prüfen; keine automatische Wiederholung."));}
                 if task["state"]!="completed"{return Ok(None);}
-                let text=task["result"].as_str().unwrap_or("");
+                let all=task["result"].as_str().unwrap_or("");
+                // Its last message; one from an earlier try of this run is not the end of what it wrote.
+                let text=task["engine_trace"]["answer"].as_str().filter(|text|!text.is_empty()&&all.ends_with(text)).unwrap_or(all);
                 if text.chars().count()>120000{return Err(invalid());}
                 output["text"]=json!(text);output["result"]=json!(text);
             }

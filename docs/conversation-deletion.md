@@ -1,57 +1,57 @@
-# Gespräche löschen
+# Deleting conversations
 
-In „Letzte Gespräche“ steht bei eigenen persönlichen Assistentengesprächen
-„Löschen“. Eine kurze Rückfrage nennt das Gespräch und erklärt, dass ausdrücklich
-gespeicherte Gedächtnis-Einträge und Dateien erhalten bleiben. Abbrechen und Escape
-schließen die Rückfrage; eine erfolgreiche Löschung entfernt auch ein geöffnetes
-Gespräch. Ein noch nicht gesendeter Entwurf bleibt im Eingabefeld.
+In “Recent conversations”, your own personal assistant conversations have
+“Delete”. A short confirmation names the conversation and explains that
+explicitly saved memory entries and files are kept. Cancel and Escape close the
+confirmation; a successful deletion also removes an open conversation. A draft
+that has not been sent yet stays in the input field.
 
-Die Rückfrage funktioniert auch aus dem schmalen Navigationsmenü. Texte und
-Fehlermeldungen sind auf Deutsch und Englisch vorhanden. Fremde und gemeinsam
-besessene Projektgespräche bieten diese Aktion nicht an.
+The confirmation also works from the narrow navigation menu. Texts and error
+messages exist in German and English. Other people's and jointly owned project
+conversations do not offer this action.
 
-## Vertrag
+## Contract
 
-`DELETE /api/conversations/{conversation_id}` benutzt die bestehende Sitzung,
-CSRF-Prüfung, Gerätefreigabe für Aufträge und ursprünglichen Leserechte. Die
-Gesprächsliste liefert `can_delete`; der Server prüft die Rechte erneut.
+`DELETE /api/conversations/{conversation_id}` uses the existing session, CSRF
+check, device permission for tasks and original read rights. The conversation
+list returns `can_delete`; the server checks the rights again.
 
-- `200 {"ok":true}`: alle Züge und Teilaufträge des eigenen Gesprächs sind entfernt.
-  Wiederholen mit derselben Identität ist unschädlich.
-- `404`: fremdes, gemeinsam besessenes oder nicht vorhandenes Gespräch; auch
-  einzelne Folgezugs- und Teilauftrags-IDs sind kein Löschziel.
-- `409`: mindestens ein Zug oder Teilauftrag ist noch aktiv oder gehört einer
-  anderen Person. Es wird nichts teilweise entfernt. Die Person kann eine aktive
-  Antwort stoppen oder ihr Ende abwarten und es danach erneut versuchen.
+- `200 {"ok":true}`: all turns and subtasks of your own conversation are removed.
+  Repeating with the same identity is harmless.
+- `404`: another person's, jointly owned or non-existent conversation; individual
+  follow-up turn and subtask IDs are not a deletion target either.
+- `409`: at least one turn or subtask is still active or belongs to another
+  person. Nothing is removed partially. The person can stop an active answer or
+  wait for it to end and then try again.
 
-Fortsetzung und Löschung verwenden dieselbe vorhandene Schreibsperre. Die Familie
-ermittelt die vorhandene Funktion `lumen_family`; es entsteht kein neuer Lauf-Weg.
+Continuation and deletion use the same existing write lock. The family is
+determined by the existing function `lumen_family`; no new run path is created.
 
-## Speicherung und Sichtbarkeit
+## Storage and visibility
 
-Der bestehende Papierkorb betrifft Dateien und andere eigene Objekttypen; er hat
-keinen passenden Vertrag für Gespräche. Gewöhnliches `tasks.dismissed` reicht
-nicht: Diagnostik darf solche Aufträge weiterhin lesen. Deshalb ergänzt Migration
-315 den booleschen Löschmarker `conversation_deleted` mit konstantem Standardwert
-`false` und zwei Leseregeln. Sie schreibt keine bestehenden Datensätze um.
+The existing trash concerns files and other object types of their own; it has no
+suitable contract for conversations. Ordinary `tasks.dismissed` is not enough:
+diagnostics may still read such tasks. Therefore migration 315 adds the boolean
+deletion marker `conversation_deleted` with the constant default value `false`
+and two read rules. It rewrites no existing records.
 
-Eine bestätigte Löschung setzt für die ganze Familie `dismissed` und den Marker
-in einer Transaktion. Gesprächs-/Auftragslisten, Suche, direkte Verlaufs-, Ereignis-
-und Werkzeugabrufe sowie Lumens Gesprächswerkzeuge verbergen diese Aufträge.
-Benachrichtigungen und Projektverweise auf das Gespräch werden ebenfalls verborgen.
-Dateileser behalten ihren vorhandenen Zugriff auf gespeicherte Ergebnisdateien.
+A confirmed deletion sets `dismissed` and the marker for the whole family in one
+transaction. Conversation and task lists, search, direct retrieval of history,
+events and tools, and Lumen's conversation tools hide these tasks.
+Notifications and project references to the conversation are hidden as well.
+Readers of files keep their existing access to stored result files.
 
-Das ist eine **logische Löschung**, keine physische Datenvernichtung. Es gibt
-keine Wiederherstellen-Aktion und keinen neuen Papierkorb. Ursprüngliche Zeilen,
-ausdrücklich gespeicherte Gedächtnis-Einträge und Dateien bleiben in der Datenbank bzw.
-im Speicher. Gewöhnliches Ausblenden in der Diagnostik bleibt unverändert.
+This is a **logical deletion**, not physical destruction of data. There is no
+restore action and no new trash. Original rows, explicitly saved memory entries
+and files remain in the database or in storage. Ordinary hiding in diagnostics
+stays unchanged.
 
-## Prüfungen
+## Checks
 
-`tests/test_conversation_delete.py` prüft zwei Personen, Folgezüge und Teilaufträge,
-Listen/Suche/Werkzeuge, direkte Zugriffe, erhaltene Gedächtnis-Einträge und Dateien,
-aktive Zustände, CSRF, Wiederholung und gleichzeitige Fortsetzung.
-`web/tests/conversation-delete.browser.js` prüft den Browserweg mit lokalen
-API-Fixtures, Deutsch/Englisch, Entwürfe, Tastaturfokus und alle vier Themes bei
-1440 und 390 Pixeln sowie Englisch bei 320 Pixeln. Zusätzlich ist der Ablauf mit
-dem nativen Backend und einer eigenen Wegwerf-Datenbank zu prüfen.
+`tests/test_conversation_delete.py` checks two people, follow-up turns and
+subtasks, lists/search/tools, direct access, kept memory entries and files,
+active states, CSRF, repetition and concurrent continuation.
+`web/tests/conversation-delete.browser.js` checks the browser path with local
+API fixtures, German/English, drafts, keyboard focus and all four themes at
+1440 and 390 pixels as well as English at 320 pixels. In addition, the flow has
+to be checked with the native backend and a separate throwaway database.

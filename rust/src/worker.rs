@@ -1,13 +1,22 @@
 //! worker: the one native job owner. Clock, outbox dispatch, queue claims, heartbeat, abort and
 //! crash recovery and every job body run here.
 use crate::access::Database;
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::{Notify, watch},
 };
 
 pub(crate) mod clock;
+#[cfg(test)]
+pub(crate) use jobs::queue_connections;
 mod devices;
 mod encoder;
 mod jobs;
@@ -26,6 +35,8 @@ pub(crate) struct Shared {
     pub(crate) photos: Notify,
     /// New work waits in the outbox (`lumen_outbox`).
     pub(crate) outbox: Notify,
+    /// The worker is stopping: a job that would go on as long as there is work ends now.
+    pub(crate) stopping: AtomicBool,
 }
 
 fn required(name: &str) -> Result<String, Box<dyn Error>> {
@@ -87,7 +98,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         crate::migrate::run(&url).await?;
     }
     prepare(&url).await?;
-    let db = Database::connect(&url, &origin)
+    let db = Database::connect_worker(&url, &origin, jobs::places())
         .await
         .map_err(|_| "Database initialization failed")?;
     if let [flag, step] = arguments
@@ -98,6 +109,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             url,
             photos: Notify::new(),
             outbox: Notify::new(),
+            stopping: AtomicBool::new(false),
         });
         let result = clock::once(&shared, step).await;
         shared.db.close().await;
@@ -107,12 +119,19 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     if !arguments.is_empty() {
         return Err("Usage: lumen-backend worker [--once STEP|--health]".into());
     }
+    // As process 1 of its container the worker reacts to a stop only with handlers of its own, also while it rests.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
     // An update candidate must become healthy without starting jobs before the update commits.
     while crate::server_updates::maintenance() {
         if let Err(error) = clock::heartbeat(&db).await {
             log("worker.maintenance_heartbeat", error.1);
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            () = tokio::time::sleep(Duration::from_secs(2)) => {},
+            _ = terminate.recv() => return Ok(()),
+            _ = interrupt.recv() => return Ok(()),
+        }
     }
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
@@ -120,6 +139,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         url,
         photos: Notify::new(),
         outbox: Notify::new(),
+        stopping: AtomicBool::new(false),
     });
     let mut running = vec![
         tokio::spawn(clock::run(shared.clone(), stopped.clone())),
@@ -128,9 +148,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         tokio::spawn(encoder::supervise(stopped.clone())),
     ];
     running.extend(jobs::start(&shared, &stopped).await?);
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    eprintln!("lumen-backend ready mode=worker");
+    eprintln!("lumen-backend ready mode=worker places={}", jobs::places());
     let mut failed = false;
     tokio::select! {
         _ = terminate.recv() => {},
@@ -142,6 +160,7 @@ pub async fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
         },
     }
     // Stop claiming; running bodies may finish and acknowledge within the container grace period.
+    shared.stopping.store(true, Ordering::Relaxed);
     let _ = stop.send(true);
     let drained = tokio::time::timeout(Duration::from_secs(25), async {
         for task in running {

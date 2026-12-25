@@ -2,16 +2,20 @@
 #![recursion_limit = "256"]
 mod about;
 pub mod access;
+mod account_sign_in;
 pub mod api;
 mod audio;
 mod audio_media; // audio
 mod audio_note;
 mod audio_records;
 mod audio_setup;
+mod bridge_versions;
 pub mod chart_init; // chart: the init container of the Helm chart
 pub mod container_install; // audio // audio
 pub mod http_probe; // health checks of the images and the chart test
 pub mod server_backup;
+mod update_window;
+
 pub mod server_updates; // the admin bridge to the update service and its maintenance marker
 // backups-admin
 mod automation_policy;
@@ -20,6 +24,7 @@ mod bookmarks;
 mod calendar_accounts;
 mod calendar_dav;
 mod calendar_events;
+mod calendar_google;
 mod calendar_ical;
 mod calendar_invitation_document;
 mod calendar_invitations;
@@ -84,7 +89,7 @@ mod document_jobs;
 mod document_page;
 mod document_read;
 mod document_source;
-pub mod document_tool;
+mod document_tool;
 mod document_write;
 mod documents;
 mod drive;
@@ -106,6 +111,7 @@ mod file_upload;
 pub mod file_write;
 pub mod hints;
 mod inbox_accounts;
+mod inbox_bridge;
 mod infrastructure;
 mod infrastructure_advisories;
 mod infrastructure_changes;
@@ -120,12 +126,12 @@ mod infrastructure_shares;
 mod infrastructure_standing;
 mod infrastructure_wishes;
 // inbox-calendar
+mod due_work;
 mod inbox_attachment_upload;
 mod inbox_attachments;
 mod inbox_calendar;
 mod inbox_change;
 mod inbox_chat;
-mod inbox_contact_provider;
 mod inbox_contact_tool;
 mod inbox_contacts;
 mod inbox_download;
@@ -161,6 +167,7 @@ mod mail_copy;
 mod mail_document;
 mod mail_folders;
 mod mail_forward;
+mod mail_google;
 mod mail_headers;
 mod mail_html;
 mod mail_messages;
@@ -171,6 +178,7 @@ mod mail_transport;
 mod mcp_client;
 mod mcp_connections;
 mod mcp_desktop;
+pub use livekit::prepare_at_start as prepare_meetings;
 pub use mcp_desktop::close as close_programs;
 mod mcp_frames;
 mod mcp_grants;
@@ -181,6 +189,7 @@ mod mcp_oauth_tokens;
 mod mcp_paired;
 #[cfg(debug_assertions)]
 pub use mcp_paired::call_seam as paired_mcp_seam;
+mod mcp_questions;
 mod mcp_receipts;
 mod mcp_schema;
 mod mcp_sessions;
@@ -312,9 +321,14 @@ mod project_file_updates;
 mod search; // one search for all apps
 mod service_access;
 mod service_calls;
+mod service_client; // one call of a tool of a connected service, for the apps and the house
+#[cfg(debug_assertions)]
+pub use service_client::seam as service_call_seam;
 mod service_config;
+mod service_directory; // known services, each with what is needed to connect it
 mod service_jobs;
 mod service_origins;
+mod service_questions; // a connected service asks in the middle of an app's call
 
 mod project_output;
 mod project_output_data;
@@ -327,6 +341,7 @@ mod project_question;
 mod conversation_context;
 mod conversation_delete;
 mod conversation_read;
+mod database_budget;
 mod desktop_artifact;
 mod project_tool;
 mod proposal_decision;
@@ -335,6 +350,7 @@ mod provider;
 mod provider_models;
 mod service_decision;
 mod token_usage;
+mod torn_answer;
 
 pub mod tool_host;
 mod tool_proxy;
@@ -355,8 +371,10 @@ pub use taskexec::dispatch_seam as tool_dispatch_seam;
 mod taskexec_context; // taskexec: model context of a running task
 mod taskexec_engine; // taskexec: engine orchestration of one model run
 mod taskexec_inbox; // taskexec: native lumen.inbox.process body
+mod taskexec_later; // taskexec: a run waits for a model provider that takes no request for now
 mod taskexec_resume; // taskexec: a run continues in its engine session
 mod taskexec_said; // taskexec: what the person writes while a run works
+mod web_push;
 pub mod worker; // worker: native job owner
 
 // assistant-tools

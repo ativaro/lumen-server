@@ -56,7 +56,7 @@ def test_paired_desktop_needs_device_control_before_targeting_another_desktop():
     owner,person=account();target,_=desktop(owner,person)
     caller=owner.post('/api/devices',json=dict(name='Synthetic caller',capabilities=['tasks','desktop'])).json()
     task=task_for(person,UUID(caller['id']))
-    assert tool(task,'lumen_devices_list',{})==[]
+    assert [row['id'] for row in tool(task,'lumen_devices_list',{})]==[caller['id']]  # itself, never the other one
     with pytest.raises(HTTPException) as refused:tool(task,'lumen_desktop_wake',{'id':target['id']})
     assert refused.value.status_code==403,refused.value.detail
     owner.put('/api/devices/'+caller['id']+'/permissions',json=dict(capabilities=['tasks','desktop','device_control'])).raise_for_status()

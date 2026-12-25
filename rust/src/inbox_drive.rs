@@ -141,9 +141,18 @@ pub(crate) async fn attach(
         ));
     }
     tx.commit().await?;
+    // The copy's place before the write place: an attachment that waits for its turn holds up no upload.
+    let processing = db
+        .copying_place(crate::waiting::WAIT)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
+        ))?;
     let slot = db.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
+        let _processing = processing;
         tokio::time::timeout(std::time::Duration::from_secs(240), async {
             let mut tx = inbox_drafts::begin(&db, &headers, &Method::POST).await?;
             sqlx::query("SET LOCAL idle_in_transaction_session_timeout='250s'")
@@ -153,10 +162,6 @@ pub(crate) async fn attach(
             let size = row["size"].as_u64().ok_or_else(invalid)?;
             let target = tx.app_data_target().await?;
             uploads::capacity(&mut tx, &target, size, false).await?;
-            let _processing = db.pdf_read_slot().await?.ok_or(ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.",
-            ))?;
             let temporary = tokio::task::spawn_blocking(crate::file_content::scratch_file)
                 .await
                 .map_err(|_| invalid())??;

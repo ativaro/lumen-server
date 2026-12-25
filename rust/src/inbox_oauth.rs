@@ -32,15 +32,8 @@ fn random(length: usize) -> Result<String, ApiError> {
 }
 pub(crate) fn scope(provider: &str, purpose: &str) -> Result<&'static str, ApiError> {
     match (provider, purpose) {
-        ("google", "mail") => Ok("openid email https://mail.google.com/"),
         ("microsoft", "mail") => Ok(
             "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send",
-        ),
-        ("google", "contacts") => {
-            Ok("openid email https://www.googleapis.com/auth/contacts.readonly")
-        }
-        ("google", "calendar") => Ok(
-            "openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly",
         ),
         ("microsoft", "calendar") => Ok(
             "openid email profile offline_access https://graph.microsoft.com/Calendars.ReadWrite",
@@ -110,7 +103,7 @@ pub(crate) async fn providers(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let tx = begin(&db, &headers, &Method::GET).await?;
-    let items=["google","microsoft"].into_iter().map(|provider|json!({"id":provider,"configured":crate::mail_oauth::registration(provider).is_ok(),"redirect_uri":callback(&db,provider)})).collect::<Vec<_>>();
+    let items=["microsoft"].into_iter().map(|provider|json!({"id":provider,"configured":crate::mail_oauth::registration(provider).is_ok(),"redirect_uri":callback(&db,provider)})).collect::<Vec<_>>();
     tx.commit().await?;
     Ok(Json(json!(items)))
 }
@@ -145,7 +138,7 @@ pub(crate) fn english(headers: &HeaderMap) -> bool {
                 .any(|part| part.trim() == "lumen-language=en")
         })
 }
-const IN_ENGLISH: [(&str, &str); 6] = [
+const IN_ENGLISH: [(&str, &str); 5] = [
     (
         "Der Anbieter hat die Anmeldung bestätigt. Schließe diesen Browser-Tab. In deiner Lumen-App steht unter Konten die Bestätigung für die erkannte Adresse bereit.",
         "The provider has confirmed the sign-in. Close this browser tab. In your Lumen app, the confirmation for the recognised address is waiting under Accounts.",
@@ -157,10 +150,6 @@ const IN_ENGLISH: [(&str, &str); 6] = [
     (
         BUSY,
         "A sign-in is being processed. Return to Lumen Inbox and try again.",
-    ),
-    (
-        NO_CONTACTS,
-        "Contact access is missing. Start the contact connection again and allow read access to Google Contacts.",
     ),
     (
         NO_CALENDAR,
@@ -175,7 +164,6 @@ const FAILED: &str =
     "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut.";
 const BUSY: &str =
     "Eine Anmeldung wird gerade verarbeitet. Kehre zu Lumen Inbox zurück und versuche es erneut.";
-const NO_CONTACTS: &str = "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte.";
 const NO_CALENDAR: &str = "Kalenderzugriff fehlt. Kalenderverbindung erneut starten und die Kalenderfreigabe beim Anbieter prüfen.";
 const NO_MAIL: &str = "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails.";
 fn page(english: bool, message: &'static str) -> axum::response::Response {
@@ -247,25 +235,13 @@ pub(crate) async fn launch(
             ("nonce", cfg["nonce"].as_str().ok_or_else(invalid)?),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
-            (
-                "prompt",
-                if provider == "google" {
-                    "consent"
-                } else {
-                    "select_account"
-                },
-            ),
+            ("prompt", "select_account"),
         ]);
-        if provider == "google" {
-            params.append_pair("access_type", "offline");
+        if provider != "microsoft" {
+            return Err(invalid());
         }
-        let destination = match provider {
-            "google" => "https://accounts.google.com/o/oauth2/v2/auth".to_owned(),
-            "microsoft" => {
-                format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize")
-            }
-            _ => return Err(invalid()),
-        };
+        let destination =
+            format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize");
         format!("{destination}?{}", params.finish())
     };
     sqlx::query("UPDATE inbox_oauth_flows SET state='launched' WHERE id=$1")
@@ -427,7 +403,6 @@ async fn callback_with(
                         .ok()
                         .and_then(|v| v["purpose"].as_str().map(str::to_owned));
                 match purpose.as_deref() {
-                    Some("contacts") => NO_CONTACTS,
                     Some("calendar") => NO_CALENDAR,
                     _ => NO_MAIL,
                 }
@@ -457,8 +432,7 @@ pub(crate) async fn start(
         crate::notes::input(&db, request, 16384, Some(Scope::Area("inbox")), "inbox").await?;
     let body: Start = serde_json::from_value(value).map_err(|_| invalid())?;
     scope(&provider, &body.purpose)?;
-    if (body.purpose == "contacts" && (provider != "google" || body.account_id.is_none()))
-        || (body.calendar_id.is_some() && body.purpose != "calendar")
+    if (body.calendar_id.is_some() && body.purpose != "calendar")
         || (body.account_id.is_some() && body.purpose == "calendar")
     {
         return Err(invalid());

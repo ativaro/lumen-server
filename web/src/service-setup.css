@@ -1,0 +1,18 @@
+/* The list of known services and one service's guided setup, wherever they stand. */
+.service-connect, .service-setup, .service-sign-in, .service-client, .service-list { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 12px; min-width: 0; }
+.service-connect { margin-block: 12px; }
+.service-setup { max-width: 560px; }
+.service-setup, .service-list { margin-block: 16px; }
+.service-connect .service-setup { margin: 0; }
+.service-sign-in, .service-client, .service-list > label, .service-list > .list-row { justify-self: stretch; }
+.service-setup h4 { margin: 0; font-size: 16px; font-weight: 500; }
+.service-setup p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.service-setup ul { margin: 0; padding-left: 20px; }
+.service-setup code { overflow-wrap: anywhere; }
+.service-setup label { display: grid; gap: 6px; justify-self: stretch; margin: 0; }
+.service-setup input { width: 100%; min-width: 0; }
+.service-steps { display: flex; flex-wrap: wrap; gap: 8px; }
+.service-list > label { display: grid; gap: 6px; }
+.service-list .list-row small { display: block; overflow-wrap: anywhere; }
+.service-list .list-row > span { flex: 1 1 220px; min-width: 0; }
+.service-list .list-row { flex-wrap: wrap; }

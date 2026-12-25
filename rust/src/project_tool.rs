@@ -175,22 +175,17 @@ pub(crate) async fn scope(
     let Some(task) = call.task_id() else {
         return Ok(());
     };
-    // The one project a conversation belongs to; a member who asks in someone's Bestand
+    // The one project a conversation belongs to; a run held to a shared Bestand (`bestand_only`)
     // has none and reads none of the owner's.
     let bound: Option<Uuid> =
         sqlx::query_scalar("SELECT project_id FROM project_chat_contexts WHERE task_id=$1")
             .bind(task)
             .fetch_optional(call.request.connection())
             .await?;
-    let member: bool =
-        sqlx::query_scalar("SELECT coalesce(initiator_id<>actor_id,false) FROM tasks WHERE id=$1")
-            .bind(task)
-            .fetch_one(call.request.connection())
-            .await?;
-    if member && bound.is_none() {
+    if crate::tool_dispatch::bestand_only(&mut call.request, task).await? && bound.is_none() {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
-            "Diese Frage stellt ein Mitglied im Bestand des Besitzers. Seine Projekte liest der Lauf nicht.",
+            "Dieser Lauf arbeitet im gemeinsam betreuten Bestand. Die Projekte des Besitzers liest er nicht.",
         ));
     }
     if let Some(bound) = bound {

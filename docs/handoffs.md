@@ -1,40 +1,40 @@
-# Bestätigte Übergabe
+# Confirmed handoff
 
-Im persönlichen Konto lassen sich eigenständige Gesprächsaufträge nach Abschluss,
-Unterbrechung oder bestätigtem Anhalten an einen anderen Ausführungsort übergeben.
-Die Webansicht zeigt Zielgerät, ausdrücklich bestätigten Zwischenstand und die
-vorherigen Ergebnisdateien. Ein neuer Folgeauftrag besitzt weiterhin seine eigene ID.
+In the personal account, self-contained conversation tasks can be handed over to another place of execution after completion,
+interruption or confirmed stopping.
+The web view shows the target device, the explicitly confirmed interim state and the
+previous result files. A new follow-up task still has its own ID.
 
-Jede Übergabe erhöht die dauerhafte Generation. Claim, Lease und Abschluss sind
-an Generation und Revision gebunden. Eine doppelte Übernahme startet keinen zweiten
-Executor; ein verspäteter Worker kann keinen neuen Stand überschreiben. Nach vier
-Übergaben ist ein neuer Auftrag erforderlich. Routinen und technische Berichte
-werden nicht als freier Desktop-Auftrag umgedeutet.
+Every handoff raises the durable generation. Claim, lease and completion are bound
+to generation and revision. A double takeover starts no second
+executor; a late worker cannot overwrite a newer state. After four
+handoffs a new task is required. Routines and technical reports
+are not reinterpreted as a free desktop task.
 
-Der Desktop pollt ausschließlich ausgehend. Vor der lokalen Ausführung erscheint
-eine native Bestätigung; nur Auftrag, Zwischenstand und ausdrücklich angehängter
-Kontext gehen an seine vorhandene Engine. Implizites Desktop-Gedächtnis, lokale
-Dateien und Werkzeuge sind deaktiviert. Eine private Quittung wird vor dem Start
-geschrieben. Der Desktop erneuert eine 60-Sekunden-Lease und hält spätestens nach
-40 Sekunden ohne Bestätigung an. Unklare Abstürze werden nicht automatisch erneut
-ausgeführt. Ein verlorener Ergebnis-Upload bleibt als Unterbrechung erkennbar.
+The desktop polls outward only. Before local execution a native confirmation
+appears; only the task, interim state and explicitly attached
+context go to its existing engine. Implicit desktop memory, local
+files and tools are disabled. A private receipt is written before the
+start. The desktop renews a 60-second lease and stops at the latest after
+40 seconds without confirmation. Unclear crashes are not automatically executed
+again. A lost result upload stays recognisable as an interruption.
 
-Textausführung ist der qualifizierte Umfang. Allgemeine Desktop-Schreibaktionen,
-Browsersteuerung oder Übertragung interner LLM-Sitzungen sind kein Bestandteil
-dieses Übergabewegs. Andere freigegebene Diagnose-/Verwaltungsaktionen haben
-einen eigenen [Gerätevertrag](device-management.md).
+Text execution is the qualified scope. General desktop write actions,
+browser control or transferring internal LLM sessions are not part
+of this handoff path. Other released diagnostic and management actions have
+their own [device contract](device-management.md).
 
-Prüfung: `pytest tests/test_handoffs.py`, nativer Qt-Test
-`files/test_server_handoff.py`; Web-Ziel/Zwischenstand und 390/768/1440px im Browser.
-Die Negativtests verwenden synthetische Modellantworten. Zusätzlich besteht
-`tests/test_engine_live.py` mit wirklicher lokaler Inferenz auf Server und Desktop,
-nativer Qt-Bestätigung, getrennten Ergebnissen und einem tatsächlichen
-API-Prozessneustart vor dem Memory-Abgleich (siehe `verification.md`).
+Check: `pytest tests/test_handoffs.py`, native Qt test
+`files/test_server_handoff.py`; web target and interim state and 390/768/1440px in the browser.
+The negative tests use synthetic model answers. In addition,
+`tests/test_engine_live.py` passes with real local inference on server and desktop,
+native Qt confirmation, separate results and an actual
+API process restart before the memory sync (see `verification.md`).
 
-Die aktuelle Kopplung wird in den Server-/Synchronisationseinstellungen des
-Desktops verwaltet. Die frühere native Ansicht mit drei Reitern für Aufträge,
-Backupstatus und Gedächtnisrevision ist ein historischer Bedienstand; sie ist
-keine Voraussetzung für die heutigen gemeinsamen Server-Apps.
-Die Quittung wird nach dem lokalen SQLite-Commit gesendet, nicht schon beim Abruf.
-Ein veralteter Stand nach einer Inhalts- oder Rechteänderung wird abgewiesen.
-Der Server zeigt Zeitpunkt und Anzahl des bestätigten Abgleichs in der Geräteansicht.
+The current pairing is managed in the server and synchronisation settings of the
+desktop. The earlier native view with three tabs for tasks,
+backup status and memory revision is a historical way of operating; it is
+not a precondition for today's shared server apps.
+The receipt is sent after the local SQLite commit, not already on fetching.
+An outdated state after a change of content or rights is rejected.
+The server shows time and number of the confirmed syncs in the device view.

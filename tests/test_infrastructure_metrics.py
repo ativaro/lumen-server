@@ -11,7 +11,7 @@ import pytest
 import native_worker
 from database import connection
 from test_auth import account
-from test_infrastructure import (account_as, administrator, call, enter_ssh, guide, refusal, run, sectioned, start,
+from test_infrastructure import (account_as, administrator, call, enter_ssh, examine, guide, refusal, run, sectioned,
                                  target as target, value)  # noqa: F401  (fixture)
 from test_rust_api import rust_server as rust_server  # noqa: F401
 
@@ -61,7 +61,7 @@ def in_run(monkeypatch, owner, system, act):
         return "Eingerichtet."
 
     monkeypatch.setattr(native_worker, "respond", respond)
-    step, task = run(start(owner, "check", system_id=system["id"]).json()["id"])
+    step, task = run(examine(owner, system["id"]).json()["id"])
     assert task["state"] == "completed", task["error"]
     return seen
 
@@ -201,8 +201,8 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     assert trace(task)["foreign"] is True
     assert "Lumen hat es selbst bemerkt" in task["prompt"] and "„web-01“" in task["prompt"]
     with connection() as db:
-        noted = db.execute("SELECT kind,system_id FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()
-    assert (noted["kind"], str(noted["system_id"])) == ("ask", system["id"])
+        noted = db.execute("SELECT system_id FROM infrastructure_tasks WHERE task_id=%s", (task["id"],)).fetchone()
+    assert str(noted["system_id"]) == system["id"]
 
     # Lumen reads, records a finding and proposes a plan for it; the notice names the plan instead of a second notice.
     def breach(task_, context, check, progress):
@@ -230,7 +230,7 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     (again,) = [notice for notice in notices(user) if notice["source_key"] == before["source_key"]]
     assert (again["updated"], again["body"]) == (before["updated"], before["body"])
     with connection() as db:
-        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s AND kind='ask'", (system["id"],)).fetchone()["count"] == 1
+        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s", (system["id"],)).fetchone()["count"] == 1
 
     # Back within: settled only after it stayed there a while.
     disk.write_text("Use%\n 60%\n")
@@ -252,7 +252,7 @@ def test_a_schwelle_crossed_tells_the_owner_once_and_lumen_proposes_a_plan(monke
     reopened = [n for n in notices(user) if n["source_key"] == before["source_key"]][0]
     assert not reopened["resolved"] and not reopened["push_pending"] and "vor Kurzem" in reopened["body"]
     with connection() as db:
-        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s AND kind='ask'", (system["id"],)).fetchone()["count"] == 1
+        assert db.execute("SELECT count(*) FROM infrastructure_tasks WHERE system_id=%s", (system["id"],)).fetchone()["count"] == 1
     # The system goes: its Messwerte and their notice with it.
     assert owner.delete(f"/api/infrastructure/systems/{system['id']}").status_code == 200
     assert all(n["resolved"] for n in notices(user) if n["source_key"] == before["source_key"])

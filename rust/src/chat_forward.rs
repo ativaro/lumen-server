@@ -22,7 +22,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::types::Json as SqlJson;
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use uuid::Uuid;
 
 const NOTHING: ApiError = ApiError(
@@ -41,6 +44,9 @@ pub(crate) struct Forwarding {
     to: Uuid,
     /// The same key again answers the message that was stored, and copies nothing twice.
     key: Uuid,
+    /// The page showed that everyone there can read what of the forwarded things is one's own.
+    #[serde(default)]
+    read: bool,
 }
 
 /// What the caller reads of the message to forward.
@@ -56,6 +62,8 @@ struct Source {
     /// Already forwarded: its words keep the first origin.
     forwarded: Option<Value>,
     links: Vec<chat_links::Key>,
+    /// When each of them was first sent, read with them: a message taken back while files are copied changes nothing.
+    since: HashMap<chat_links::Key, String>,
 }
 
 async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<Source, ApiError> {
@@ -75,8 +83,8 @@ async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<
         .fetch_optional(tx.connection())
         .await?
         .ok_or(NO_MESSAGE)?;
-    let links: Vec<(String, Uuid)> = sqlx::query_as(
-        "SELECT kind,resource_id FROM chat_links WHERE message_id=$1 AND how='shared' ORDER BY position",
+    let links: Vec<(String, Uuid, String)> = sqlx::query_as(
+        "SELECT kind,resource_id,created::text FROM chat_links WHERE message_id=$1 AND how='shared' ORDER BY position",
     )
     .bind(message)
     .fetch_all(tx.connection())
@@ -91,7 +99,11 @@ async fn read(tx: &mut RequestTransaction, chat: Uuid, message: Uuid) -> Result<
         file,
         voice,
         forwarded: forwarded.map(|origin| origin.0),
-        links,
+        since: links
+            .iter()
+            .map(|(kind, id, sent)| ((kind.clone(), *id), sent.clone()))
+            .collect(),
+        links: links.into_iter().map(|(kind, id, _)| (kind, id)).collect(),
     })
 }
 
@@ -118,6 +130,8 @@ pub(crate) struct Selection {
     to: Option<Uuid>,
     person: Option<Uuid>,
     key: Uuid,
+    #[serde(default)]
+    read: bool,
 }
 
 enum Target {
@@ -138,6 +152,7 @@ pub(crate) async fn forward(
         from,
         vec![(message, body.key)],
         Target::Chat(body.to),
+        body.read,
     )
     .await?;
     Ok(Json(json!({"seq": seqs[0]})))
@@ -164,7 +179,7 @@ pub(crate) async fn selection(
         .into_iter()
         .map(|id| (id, Uuid::new_v5(&body.key, id.as_bytes())))
         .collect();
-    let (to, seqs) = send(db, headers, from, messages, target).await?;
+    let (to, seqs) = send(db, headers, from, messages, target, body.read).await?;
     Ok(Json(json!({"to": to, "seqs": seqs})))
 }
 
@@ -187,11 +202,12 @@ async fn send(
     from: Uuid,
     messages: Vec<(Uuid, Uuid)>,
     target: Target,
+    lend: bool,
 ) -> Result<(Uuid, Vec<i64>), ApiError> {
     let mut tx = chat::begin(&db, &headers, Method::POST).await?;
     let sources = read_selection(&mut tx, from, &messages).await?;
     if !sources.iter().any(|(source, _)| source.file) {
-        let result = pass(&db, &mut tx, sources, target).await?;
+        let result = pass(&db, &mut tx, sources, target, lend).await?;
         tx.commit().await?;
         return Ok(result);
     }
@@ -203,7 +219,7 @@ async fn send(
         tokio::time::timeout(Duration::from_secs(240), async {
             let mut tx = chat::begin(&db, &headers, Method::POST).await?;
             let sources = read_selection(&mut tx, from, &messages).await?;
-            let result = pass(&db, &mut tx, sources, target).await?;
+            let result = pass(&db, &mut tx, sources, target, lend).await?;
             tx.commit().await?;
             Ok(result)
         })
@@ -220,6 +236,7 @@ async fn pass(
     tx: &mut RequestTransaction,
     sources: Vec<(Source, Uuid)>,
     target: Target,
+    lend: bool,
 ) -> Result<(Uuid, Vec<i64>), ApiError> {
     let to = match target {
         Target::Chat(to) => to,
@@ -234,11 +251,17 @@ async fn pass(
         }
         // References carry no new right; invisible ones say nothing.
         let links = chat_links::visible(tx, source.links).await?;
+        // Nothing of this one can go along: it stays behind, the rest goes.
         if source.text.is_empty() && !source.file && links.is_empty() {
-            return Err(NOTHING);
+            continue;
         }
         let file = if source.file {
-            Some(copy(db, tx, source.chat, source.message, key).await?)
+            let mut file = copy(db, tx, source.chat, source.message, key).await?;
+            // A new sending: read there as far as the page said so now, whatever the original allowed.
+            if lend && source.voice.is_none() {
+                file.0["read"] = json!(true);
+            }
+            Some(file)
         } else {
             None
         };
@@ -250,13 +273,19 @@ async fn pass(
             Some(Draft {
                 text: source.text,
                 reply_to: None,
+                in_thread: false,
                 key,
                 file,
                 voice: source.voice,
+                lend: if lend { links.clone() } else { Vec::new() },
                 links,
                 forwarded: Some(SqlJson(origin)),
+                since: source.since,
             }),
         ));
+    }
+    if drafts.is_empty() {
+        return Err(NOTHING);
     }
     chat::lock(tx, &to.to_string()).await?;
     chat::room(tx, to).await?;

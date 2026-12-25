@@ -117,38 +117,32 @@ async fn allowed(
         .await?)
 }
 
-/// Whether the caller may let others read this file or folder: then its owner and what a grant is written on.
+/// Whether the caller may let others read this folder: then its owner.
 pub(crate) async fn grantable(
     tx: &mut RequestTransaction,
-    folder: bool,
     identity: Uuid,
-) -> Result<Option<(Owner, Uuid)>, ApiError> {
-    let (owner, _, resource) = target(tx, identity, folder, false).await?;
-    let kind = if folder { "folder" } else { "file" };
-    Ok(allowed(tx, kind, resource)
-        .await?
-        .then_some((owner, resource)))
+) -> Result<Option<Owner>, ApiError> {
+    let (owner, _, resource) = target(tx, identity, true, false).await?;
+    Ok(allowed(tx, "folder", resource).await?.then_some(owner))
 }
 
 /// Lets these accounts read it, by the same rows and event as „Teilen“ in Drive. Whoever has a grant keeps it.
 pub(crate) async fn let_read(
     tx: &mut RequestTransaction,
-    folder: bool,
     identity: Uuid,
     people: &[Uuid],
 ) -> Result<(), ApiError> {
-    let (owner, _) = grantable(tx, folder, identity).await?.ok_or(NOT_OWNER)?;
+    let owner = grantable(tx, identity).await?.ok_or(NOT_OWNER)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(owner.key())
         .execute(tx.connection())
         .await?;
-    let (owner, resource) = grantable(tx, folder, identity).await?.ok_or(NOT_OWNER)?;
-    let kind = if folder { "folder" } else { "file" };
+    // Asked again under the lock; a folder is its own grant's resource.
+    let owner = grantable(tx, identity).await?.ok_or(NOT_OWNER)?;
     for person in people {
-        sqlx::query("INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role) VALUES($1,$2,$3,lumen_uid(),$4,'reader') ON CONFLICT(resource_kind,resource_id,recipient_id) DO NOTHING")
+        sqlx::query("INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role) VALUES($1,'folder',$2,lumen_uid(),$3,'reader') ON CONFLICT(resource_kind,resource_id,recipient_id) DO NOTHING")
             .bind(Uuid::new_v4())
-            .bind(kind)
-            .bind(resource)
+            .bind(identity)
             .bind(person)
             .execute(tx.connection())
             .await?;
@@ -157,7 +151,7 @@ pub(crate) async fn let_read(
         tx,
         &owner,
         "drive.share_changed",
-        json!({"kind":kind,"id":identity}),
+        json!({"kind":"folder","id":identity}),
     )
     .await
 }

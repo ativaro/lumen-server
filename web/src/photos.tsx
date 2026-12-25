@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
 import { api, states, type Profile, type Task } from "./api";
 import { isDesktopPresentation } from "./app-routes";
 import { Answer } from "./answer";
 import { locale, tr } from "./i18n";
-import { Empty, PageTitle } from "./ui";
+import { Empty, PageTitle, later } from "./ui";
 import "./photos.css";
 import PhotoText from "./photo-text";
 import PhotoEditor from "./photo-editor";
@@ -26,7 +26,7 @@ import { restorePhotoFeed, type PhotoFeed as Feed } from "./photo-feed";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 import PhotoThumbnail from "./photo-thumbnail";
 
-const LockedPhotos = lazy(() => import("./photo-locked"));
+const LockedPhotos = later(() => import("./photo-locked"));
 
 export type Photo = {
   mime: string; favorite: boolean; revision: number; folder_id: string | null; trashed: boolean;

@@ -1,4 +1,5 @@
-use crate::{model::*, renewal::Itself};
+use crate::snapshot::{Repository, validate_id};
+use crate::{model::*, renewal::Itself, update_window::Window};
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use chrono::Utc;
@@ -85,8 +86,9 @@ pub struct Runtime {
     pub process: Mutex<Option<fs::File>>,
     /// Ends the process, so that Docker starts it again.
     pub restart: tokio::sync::Notify,
-    /// One step of the waits of a renewal; only the tests set a shorter one.
+    /// One step of the waits of a renewal and of the meeting service; only the tests set a shorter one.
     pub tick: Duration,
+    pub meetings: Mutex<crate::meetings::Meetings>,
 }
 
 pub fn root_metadata(root: &Path) -> Result<Value> {
@@ -187,6 +189,13 @@ pub fn configure(root: &Path, wanted: Wanted) -> Result<()> {
     let home = root.join("updater");
     fs::create_dir_all(&home)?;
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+    if !home.join("config.json").try_exists()? && !home.join("state.json").try_exists()? {
+        let initial = State {
+            mode: Mode::Download,
+            ..State::default()
+        };
+        atomic(&home.join("state.json"), &serde_json::to_vec(&initial)?)?;
+    }
     atomic(&home.join("config.json"), &serde_json::to_vec(&config)?)?;
     registry_login(&home, &config)?;
     if !home.join("backup.key").exists() {
@@ -280,6 +289,7 @@ impl Runtime {
             process: Mutex::new(None),
             restart: tokio::sync::Notify::new(),
             tick: Duration::from_secs(1),
+            meetings: Default::default(),
         })
     }
 
@@ -301,6 +311,7 @@ impl Runtime {
 
     pub fn candidate(&self) -> Result<Release> {
         let s = self.state.lock().unwrap();
+        ensure!(!s.invalid_offer, "Bitte die Version erneut prüfen.");
         let env = s
             .candidate
             .as_ref()
@@ -318,11 +329,15 @@ impl Runtime {
         let images = read_images(&self.root.join("images.env"))?;
         if state.recovery.is_none() && state.current.as_ref().is_some_and(|r| images != r.images) {
             self.change(|s| {
+                if s.plan.is_some() {
+                    s.last_plan = s.plan.take();
+                    s.outcome = "changed".into();
+                }
                 s.current = None;
                 s.previous = None;
                 s.mode = Mode::Notify;
                 s.phase = "manual_change".into();
-                s.message = "Ein manueller Image-Wechsel wurde erkannt. Automatische Installation ist bis zur erneuten Auswahl ausgeschaltet.".into();
+                s.message = "Am Server wurde von Hand etwas anderes installiert. Updates installieren sich erst wieder von selbst, wenn du das neu einschaltest.".into();
             })?;
         } else if state.recovery.is_none()
             && state.current.is_none()
@@ -350,19 +365,164 @@ impl Runtime {
         .ok()
     }
 
+    fn offer(s: &State, release: &Release) -> Result<String> {
+        Self::bridge_contract(s.current.as_ref(), release)?;
+        ensure!(
+            s.downloaded == Some(release.sequence)
+                && s.current
+                    .as_ref()
+                    .is_none_or(|c| release.sequence != c.sequence && release.schema >= c.schema),
+            "Diese Version ist noch nicht bereit zum Installieren."
+        );
+        let pin = serde_json::to_vec(&(&s.current, release))?;
+        Ok(BASE64_STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, &pin)))
+    }
+
+    pub fn schedule(&self, offer: &str, start: Option<i64>) -> Result<()> {
+        let release = self.candidate()?;
+        let state = self.state.lock().unwrap().clone();
+        ensure!(
+            state.plan.is_none() && Self::offer(&state, &release)? == offer,
+            "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
+        );
+        let mut nonce = [0; 16];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| anyhow::anyhow!("Zufallsquelle nicht verfügbar."))?;
+        let plan = Window::new(
+            BASE64_STANDARD.encode(nonce),
+            offer.to_owned(),
+            start,
+            Utc::now().timestamp(),
+            release.expires,
+        )
+        .context("Das Zeitfenster muss in der Zukunft liegen und vor Ablauf der Version enden.")?;
+        self.change(|s| {
+            s.plan = Some(plan);
+            if s.mode == Mode::Automatic {
+                s.mode = Mode::Download;
+            }
+            s.phase = "scheduled".into();
+            s.message.clear();
+        })
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<()> {
+        ensure!(
+            self.state
+                .lock()
+                .unwrap()
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.id == id),
+            "Dieses Update kann nicht mehr abgebrochen werden."
+        );
+        self.finish_plan("cancelled")
+    }
+
+    pub fn finish_plan(&self, outcome: &str) -> Result<()> {
+        self.change(|s| {
+            // Once admitted, recovery owns phase and outcome, even on failure.
+            if s.plan.is_none() {
+                return;
+            }
+            s.last_plan = s.plan.take();
+            s.outcome = outcome.into();
+            s.phase = outcome.into();
+            s.message.clear();
+        })
+    }
+
+    async fn idle(&self) -> Result<bool> {
+        let result = self
+            .compose(&[
+                "exec",
+                "-T",
+                "api",
+                "/usr/local/bin/lumen-backend",
+                "update-probe",
+                "active",
+            ])
+            .await?;
+        Ok(result
+            .trim()
+            .parse::<u64>()
+            .context("Laufende Arbeiten konnten nicht geprüft werden.")?
+            == 0)
+    }
+
+    pub async fn run_plan(&self, plan: &Window, now: i64) -> Result<()> {
+        if now < plan.start {
+            return Ok(());
+        }
+        if !plan.open(now) {
+            return self.finish_plan("missed");
+        }
+        let release = self.candidate()?;
+        let state = self.state.lock().unwrap().clone();
+        ensure!(
+            state.plan.as_ref() == Some(plan) && Self::offer(&state, &release)? == plan.offer,
+            "Die Auswahl ist nicht mehr aktuell. Bitte erneut prüfen."
+        );
+        if !self.idle().await? {
+            if state.phase != "waiting" {
+                self.phase(
+                    "waiting",
+                    "Laufende Arbeiten werden vor der Sicherung geprüft.",
+                )?;
+            }
+            return Ok(());
+        }
+        self.install(release.sequence).await
+    }
+
     pub fn status(&self) -> Value {
-        let s = self.state.lock().unwrap();
+        let s = self.state.lock().unwrap().clone();
         let candidate = s
             .candidate
             .as_ref()
-            .and_then(|e| BASE64_STANDARD.decode(&e.payload).ok())
-            .and_then(|b| serde_json::from_slice::<Release>(&b).ok());
+            .filter(|_| !s.invalid_offer)
+            .and_then(|e| {
+                verify(
+                    e,
+                    &BASE64_STANDARD.decode(&self.config.public_key).ok()?,
+                    &self.config.registry,
+                    Utc::now().timestamp(),
+                )
+                .ok()
+            });
+        let offer = candidate
+            .as_ref()
+            .and_then(|release| Self::offer(&s, release).ok());
+        let incompatible = candidate
+            .as_ref()
+            .is_some_and(|b| Self::bridge_contract(s.current.as_ref(), b).is_err());
+        let returnable = !incompatible
+            && s.current
+                .as_ref()
+                .zip(candidate.as_ref())
+                .is_some_and(|(a, b)| {
+                    a.schema == b.schema && a.images.get("db") == b.images.get("db")
+                });
         let rollback = s
             .current
             .as_ref()
             .zip(s.previous.as_ref())
-            .is_some_and(|(a, b)| a.schema == b.schema && a.images.get("db") == b.images.get("db"));
-        json!({"available":true,"manager":"docker","renews":true,"phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,"candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,"mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,"held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,"busy":self.operation.try_lock().is_err()})
+            .is_some_and(|(a, b)| {
+                a.schema == b.schema
+                    && a.images.get("db") == b.images.get("db")
+                    && Self::bridge_contract(Some(a), b).is_ok()
+            });
+        json!({
+            "available":true,"manager":"docker","renews":true,"planning":true,
+            "offer":offer,"plan":s.plan,"last_plan":s.last_plan,"outcome":s.outcome,
+            "returnable":returnable,"bridge_blocked":incompatible,"invalid":s.invalid_offer || s.candidate.is_some() && candidate.is_none(),
+            "phase":s.phase,"message":s.message,"current":s.current,"previous":s.previous,
+            "candidate":candidate,"downloaded":s.downloaded,"checked_at":s.checked_at,
+            "mode":s.mode,"hour":s.hour,"rollback":rollback,"snapshot":s.snapshot,
+            "held_sequence":s.held_sequence,"held_by_choice":s.held_by_choice,
+            "busy":self.operation.try_lock().is_err()
+        })
     }
 
     /// Adds an error to the private diagnosis file.
@@ -391,6 +551,16 @@ impl Runtime {
     }
 
     pub(crate) async fn command(&self, binary: &str, args: &[&str]) -> Result<String> {
+        self.command_with(binary, args, &[]).await
+    }
+
+    /// `command` with variables of its own, as Compose reads them before its files.
+    async fn command_with(
+        &self,
+        binary: &str,
+        args: &[&str],
+        set: &[(&str, &str)],
+    ) -> Result<String> {
         let output = Command::new(binary)
             .args(args)
             // restic without its cache: the repository is on the same disk, and a cache that a power cut left half
@@ -403,6 +573,7 @@ impl Runtime {
             .env("DOCKER_CONFIG", self.home.join("docker"))
             .env("RESTIC_PASSWORD_FILE", self.home.join("backup.key"))
             .env("RESTIC_REPOSITORY", self.home.join("backups"))
+            .envs(set.iter().copied())
             .current_dir(&self.root)
             .kill_on_drop(true)
             .output()
@@ -549,10 +720,16 @@ impl Runtime {
         Ok(command.into_iter().map(str::to_owned).collect())
     }
 
-    async fn compose_of(&self, version: &Path, args: &[&str]) -> Result<String> {
+    pub(crate) async fn compose_of(&self, version: &Path, args: &[&str]) -> Result<String> {
         let command = self.compose_command(version, args)?;
         self.docker(&command.iter().map(String::as_str).collect::<Vec<_>>())
             .await
+    }
+
+    pub(crate) async fn compose_with(&self, set: &[(&str, &str)], args: &[&str]) -> Result<String> {
+        let command = self.compose_command(&self.root, args)?;
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        self.command_with("docker", &command, set).await
     }
 
     /// Compose with the installed version.
@@ -618,13 +795,26 @@ impl Runtime {
             );
             bytes.extend_from_slice(&chunk);
         }
-        let envelope: Envelope = serde_json::from_slice(&bytes)?;
-        let release = verify(
-            &envelope,
-            &BASE64_STANDARD.decode(&self.config.public_key)?,
-            &self.config.registry,
-            Utc::now().timestamp(),
-        )?;
+        let verified = (|| -> Result<_> {
+            let envelope: Envelope = serde_json::from_slice(&bytes)?;
+            let release = verify(
+                &envelope,
+                &BASE64_STANDARD.decode(&self.config.public_key)?,
+                &self.config.registry,
+                Utc::now().timestamp(),
+            )?;
+            Ok((envelope, release))
+        })();
+        let (envelope, release) = match verified {
+            Ok(pair) => pair,
+            Err(e) => {
+                self.change(|s| {
+                    s.downloaded = None;
+                    s.invalid_offer = true;
+                })?;
+                return Err(e);
+            }
+        };
         let s = self.state.lock().unwrap().clone();
         ensure!(
             release.sequence >= s.highest_sequence,
@@ -644,7 +834,12 @@ impl Runtime {
                 .is_none_or(|old| old.payload != envelope.payload)
             {
                 s.downloaded = None;
+                if s.outcome == "missed" {
+                    s.last_plan = None;
+                    s.outcome.clear();
+                }
             }
+            s.invalid_offer = false;
             s.highest_sequence = release.sequence;
             s.candidate = Some(envelope);
             s.checked_at = Some(Utc::now().timestamp());
@@ -664,7 +859,8 @@ impl Runtime {
 
     pub async fn download(&self) -> Result<()> {
         let candidate = self.candidate()?;
-        self.phase("downloading", "Images werden geladen.")?;
+        Self::bridge_contract(self.state.lock().unwrap().current.as_ref(), &candidate)?;
+        self.phase("downloading", "Die neue Version wird geladen.")?;
         registry_login(&self.home, &self.config)?;
         for image in candidate.images.values() {
             self.docker(&["pull", image]).await?;
@@ -696,31 +892,8 @@ impl Runtime {
             self.command("restic", &["init"]).await?;
         }
         self.unlock_backups().await?;
-        self.command("restic", &["snapshots", "--json"]).await?;
-        let excluded = self.home.to_str().unwrap();
-        let socket = self.root.join("updater-api");
-        let output = self
-            .command(
-                "restic",
-                &[
-                    "backup",
-                    "--json",
-                    "--tag",
-                    "lumen-server-update",
-                    "--exclude",
-                    excluded,
-                    "--exclude",
-                    socket.to_str().unwrap(),
-                    self.root.to_str().unwrap(),
-                ],
-            )
-            .await?;
-        self.command("restic", &["check", "--read-data"]).await?;
-        output
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find_map(|row| row["snapshot_id"].as_str().map(str::to_owned))
-            .context("Sicherungsnachweis fehlt.")
+        self.save(&self.root, &[&self.home, &self.root.join("updater-api")])
+            .await
     }
 
     /// `all`: also the worker and every further service of this version, the gateway excepted, so that one that cannot
@@ -817,6 +990,12 @@ impl Runtime {
                 .is_none_or(|c| release.schema >= c.schema),
             "Ein älterer Datenvertrag benötigt eine geplante Wiederherstellung."
         );
+        ensure!(
+            release.bridges.is_none()
+                || s.plan.as_ref().is_some_and(|p| Self::offer(&s, &release)
+                    .is_ok_and(|pin| p.offer == pin && p.open(Utc::now().timestamp()))),
+            "Bei diesem Update bitte „Jetzt installieren“ auf der Seite Serverupdates wählen."
+        );
         self.switch_release(release, None).await?;
         // Only an installation renews the update service: going back never brings an older one.
         self.renew().await
@@ -824,6 +1003,8 @@ impl Runtime {
 
     async fn switch_release(&self, release: Release, held_sequence: Option<u64>) -> Result<()> {
         self.verify_installation().await?;
+        let installed = self.state.lock().unwrap().current.clone();
+        Self::bridge_contract(installed.as_ref(), &release)?;
         // The version's settings, tried with its images and the operator's two files while everything still runs: a
         // file this service cannot read, or one that does not fit these settings, says so without an outage.
         let next = self.home.join("next");
@@ -836,10 +1017,43 @@ impl Runtime {
             .context("Der Update-Dienst kann die Einstellungen dieser Version nicht mit .env und compose.override.yaml verwenden.")?;
         self.verify_maintenance_protocol().await?;
         let before = read_images(&self.root.join("images.env"))?;
+        ensure!(
+            release.bridges.is_some()
+                || !before.contains_key("proton_mail") && !before.contains_key("proton_dav"),
+            "In dieser Version fehlen die installierten Bridge-Dienste."
+        );
+        let bridge_proof = if let Some(old) = installed.as_ref().filter(|c| c.bridges.is_some()) {
+            ensure!(
+                before == old.images,
+                "Die installierten Abbilder haben sich geändert."
+            );
+            let services = self.bridge_services(&self.root, old).await?;
+            ensure!(
+                services == self.bridge_services(&next, &release).await?,
+                "Die Zuordnung der Bridge-Dienste hat sich geändert."
+            );
+            Some(self.check_bridges(old, &services).await?)
+        } else {
+            None
+        };
         let before_settings = fs::read_to_string(self.root.join("compose.yaml")).context(
             "compose.yaml fehlt im Datenordner. Am Server sudo /srv/lumen/lumen install ausführen.",
         )?;
+        let plan = self.state.lock().unwrap().plan.clone();
+        if let Some(p) = &plan {
+            if !p.open(Utc::now().timestamp()) {
+                return self.finish_plan("missed");
+            }
+            ensure!(
+                self.candidate()? == release,
+                "Die Version hat sich geändert."
+            );
+        }
         self.change(|s| {
+            if s.plan.is_some() {
+                s.last_plan = s.plan.take();
+                s.outcome = "started".into();
+            }
             s.recovery = Some(Recovery {
                 images: before.clone(),
                 settings: before_settings,
@@ -847,6 +1061,7 @@ impl Runtime {
                 snapshot: None,
                 changed: false,
                 target_sequence: release.sequence,
+                bridge_proof: bridge_proof.clone(),
             });
         })?;
         atomic(&self.root.join("updater-api/maintenance"), b"update\n")?;
@@ -854,29 +1069,34 @@ impl Runtime {
             "waiting",
             "Laufende Arbeiten werden vor der Sicherung geprüft.",
         )?;
-        self.stop_web().await?;
-        let active = self
-            .compose(&[
-                "exec",
-                "-T",
-                "api",
-                "/usr/local/bin/lumen-backend",
-                "update-probe",
-                "active",
-            ])
-            .await?;
-        if active.trim() != "0" {
+        // The marker now holds new work. Do not close the gateway if a job
+        // arrived during preflight. Its completion must not need an outage.
+        if !self.idle().await?
+            || plan
+                .as_ref()
+                .is_some_and(|p| !p.open(Utc::now().timestamp()))
+        {
             self.change(|s| {
                 s.recovery = None;
                 s.phase = "opening".into();
                 s.attempted_day.clear();
             })?;
             self.reopen().await?;
+            if let Some(p) = plan {
+                return self.change(|s| {
+                    s.plan = Some(p);
+                    s.last_plan = None;
+                    s.outcome.clear();
+                    s.phase = "waiting".into();
+                    s.message.clear();
+                });
+            }
             return self.phase(
                 "deferred",
                 "Es laufen noch Aufgaben. Die Installation wurde verschoben.",
             );
         }
+        self.stop_web().await?;
         self.phase(
             "backing_up",
             "Dienste werden beendet und Daten verschlüsselt gesichert.",
@@ -895,6 +1115,8 @@ impl Runtime {
         atomic(&self.root.join("compose.yaml"), settings.as_bytes())?;
         write_images(&self.root.join("images.env"), &release.images)?;
         self.validate(true).await?;
+        self.confirm_bridges(Some(&release), bridge_proof.as_deref())
+            .await?;
         // Persist commitment before opening writes; crash recovery must never rewind accepted data.
         let renewal = held_sequence
             .is_none()
@@ -906,6 +1128,9 @@ impl Runtime {
             dropped = s.previous.take();
             s.previous = s.current.clone();
             s.current = Some(release);
+            if s.outcome == "started" {
+                s.outcome = "complete".into();
+            }
             s.held_sequence = held_sequence;
             s.held_by_choice = held_sequence.is_some();
             s.renewal = renewal;
@@ -921,7 +1146,10 @@ impl Runtime {
             // `renew` says what happens next.
             return Ok(());
         }
-        self.phase("complete", "Lumen wurde aktualisiert und ist bereit.")
+        self.phase(
+            "complete",
+            "Das Update ist installiert und Lumen ist bereit.",
+        )
     }
 
     /// The images that neither the running nor the previous version uses go, so that updates do not fill the disk.
@@ -954,7 +1182,7 @@ impl Runtime {
             }
             return Ok(());
         };
-        self.phase("recovering", "Bisheriger Stand wird wiederhergestellt.")?;
+        self.phase("recovering", "Die vorige Version wird wiederhergestellt.")?;
         // The previous version comes back before `down`: the failed one's file may need values the previous images do
         // not have, and what only it had goes as an orphan.
         atomic(
@@ -971,15 +1199,16 @@ impl Runtime {
             let snapshot = recovery
                 .snapshot
                 .context("Sicherungsnachweis fehlt. Zugang bleibt geschlossen.")?;
-            ensure!(
-                snapshot.len() == 64 && snapshot.bytes().all(|c| c.is_ascii_hexdigit()),
-                "Ungültiger Sicherungsnachweis."
-            );
+            validate_id(&snapshot)?;
             // The restore that this one repeats may have been cut off itself.
             self.unlock_backups().await?;
             self.command("restic", &["check"]).await?;
             root_metadata(&self.root)?;
-            for name in ["app", "db", "keys", "backups", "caddy-data", "caddy-config"] {
+            let folders = vec!["app", "db", "keys", "backups", "caddy-data", "caddy-config"];
+            if recovery.bridge_proof.is_some() {
+                self.quarantine_bridges()?;
+            }
+            for name in folders {
                 let path = self.root.join(name);
                 match fs::symlink_metadata(&path) {
                     Ok(metadata) => {
@@ -993,21 +1222,16 @@ impl Runtime {
                     Err(error) => return Err(error.into()),
                 }
             }
-            self.command(
-                "restic",
-                &[
-                    "restore",
-                    &format!("{snapshot}:{}", self.root.display()),
-                    "--target",
-                    self.root.to_str().unwrap(),
-                    "--verify",
-                ],
-            )
-            .await?;
+            self.restore_verified(&snapshot, &self.root).await?;
         }
-        self.validate(false).await?;
+        self.validate(recovery.bridge_proof.is_some()).await?;
+        self.confirm_bridges(recovery.current.as_ref(), recovery.bridge_proof.as_deref())
+            .await?;
         self.change(|s| {
             s.current = recovery.current;
+            if s.outcome == "started" {
+                s.outcome = "recovered".into();
+            }
             s.recovery = None;
             s.phase = "opening".into();
             if recovery.changed {
@@ -1019,11 +1243,11 @@ impl Runtime {
         self.phase(
             "recovered",
             if interrupted {
-                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil ein Neustart die Installation unterbrochen hat."
+                "Die vorige Version läuft wieder. Die neue Version wurde nicht installiert, weil ein Neustart dazwischenkam."
             } else if recovery.changed {
-                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil sie nicht gesund gestartet ist."
+                "Die vorige Version läuft wieder. Die neue Version wurde nicht installiert, weil sie nicht richtig gestartet ist."
             } else {
-                "Bisheriger Stand ist wieder aktiv. Die neue Version wurde nicht übernommen, weil die Sicherung davor nicht gelungen ist. Meist fehlt Speicherplatz auf dem Server: Platz schaffen und noch einmal installieren."
+                "Die vorige Version läuft wieder. Die neue Version wurde nicht installiert, weil die Sicherung davor nicht gelungen ist. Meist fehlt Speicherplatz auf dem Server: Platz schaffen und noch einmal installieren."
             },
         )
     }
@@ -1034,7 +1258,7 @@ impl Runtime {
             .current
             .as_ref()
             .zip(s.previous.as_ref())
-            .context("Kein geprüfter vorheriger Stand verfügbar.")?;
+            .context("Keine geprüfte vorige Version vorhanden.")?;
         ensure!(
             previous.sequence == sequence,
             "Die vorherige Version hat sich geändert. Bitte erneut prüfen."
@@ -1042,11 +1266,11 @@ impl Runtime {
         ensure!(
             current.schema == previous.schema
                 && current.images.get("db") == previous.images.get("db"),
-            "Datenstand ist nicht rückwärtskompatibel. Eine geplante Wiederherstellung ist erforderlich."
+            "Die vorige Version kann die heutigen Daten nicht lesen. Dafür ist eine Wiederherstellung aus der Sicherung nötig."
         );
         self.switch_release(previous.clone(), Some(current.sequence))
             .await?;
-        self.phase("complete", "Vorherige Version läuft mit aktuellem Datenstand. Automatische Wiederinstallation dieser Version ist angehalten.")
+        self.phase("complete", "Die vorige Version läuft mit den heutigen Daten. Die verlassene Version wird nicht von selbst noch einmal installiert.")
     }
 }
 
@@ -1131,7 +1355,7 @@ case "$1" in
 init) [ ! -e REPO/keys ] || exit 1; mkdir -p REPO/keys; : > REPO/config;;
 unlock) rm -f REPO/lock;;
 check) [ ! -e REPO/lock ] || exit 11;;
-backup) echo '{"snapshot_id":"abc"}';;
+backup) echo '{"snapshot_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}';;
 esac
 "#
         .replace("REPO", repository.to_str().unwrap());
@@ -1140,10 +1364,10 @@ esac
         let mut runtime = Runtime::open(root.clone()).unwrap();
         runtime.programs = format!("{}:/usr/bin:/bin", root.join("bin").display());
         // Half an `init`: keys, no config.
-        assert_eq!(runtime.backup().await.unwrap(), "abc");
+        assert_eq!(runtime.backup().await.unwrap(), "a".repeat(64));
         // A lock left behind.
         fs::write(repository.join("lock"), "").unwrap();
-        assert_eq!(runtime.backup().await.unwrap(), "abc");
+        assert_eq!(runtime.backup().await.unwrap(), "a".repeat(64));
         // What was there is moved aside, not deleted.
         assert!(fs::read_dir(root.join("updater")).unwrap().any(|entry| {
             let name = entry.unwrap().file_name();
@@ -1235,6 +1459,7 @@ esac
             .collect();
         write_images(&root.join("images.env"), &images).unwrap();
         let release = Release {
+            bridges: None,
             format: 2,
             sequence: 7,
             version: "7".into(),
@@ -1308,6 +1533,7 @@ esac
             .collect();
         // Long expired as an offer; it is what the package installed.
         let release = Release {
+            bridges: None,
             format: 2,
             sequence: 3,
             version: "3".into(),
@@ -1346,10 +1572,19 @@ esac
     /// operator's two files stay as they are, and a version that cannot be used changes nothing.
     #[tokio::test]
     async fn a_release_brings_its_settings_and_takes_them_back() {
+        exercise_release(false).await;
+    }
+    #[tokio::test]
+    async fn bridge_upgrade_restore_and_return() {
+        exercise_release(true).await;
+    }
+    async fn exercise_release(paired: bool) {
         use ring::signature::{Ed25519KeyPair, KeyPair};
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let root =
-            std::env::temp_dir().join(format!("lumen-update-settings-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "lumen-update-settings-{paired}-{}",
+            std::process::id()
+        ));
         for folder in ["updater", "updater-api", "bin", "in-image"] {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
@@ -1357,7 +1592,20 @@ esac
         let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
         let docker = r#"#!/bin/sh
 printf '%s\n' "$*" >> ROOT/calls
+for a; do case "$a" in */images.env) . "$a";; esac; done
 case "$*" in
+ *"config --format json")
+   echo "{\"services\":{\"mail\":{\"image\":\"$LUMEN_PROTON_MAIL_IMAGE\",\"labels\":{\"org.lumen.bridge\":\"proton_mail\"},\"volumes\":[{\"type\":\"bind\",\"source\":\"ROOT/bridges/mail\"}],\"healthcheck\":{\"test\":[\"CMD\",\"ok\"]}},\"dav\":{\"image\":\"$LUMEN_PROTON_DAV_IMAGE\",\"labels\":{\"org.lumen.bridge\":\"proton_dav\"},\"volumes\":[{\"type\":\"bind\",\"source\":\"ROOT/bridges/dav\"}],\"healthcheck\":{\"test\":[\"CMD\",\"ok\"]}}}}";;
+ *"ps -q mail") echo a;;
+ *"ps -q dav") echo b;;
+ inspect*Mounts*)
+   . ROOT/images.env
+   case "$*" in *" a") service=mail; image=$LUMEN_PROTON_MAIL_IMAGE;; *) service=dav; image=$LUMEN_PROTON_DAV_IMAGE;; esac
+   test ! -f ROOT/updater/wrong || image=unexpected
+   printf '["%s","healthy",[{"Type":"bind","RW":true,"Source":"ROOT/bridges/%s"}]]\n' "$image" "$service";;
+ *"update-probe bridges")
+   test ! -f ROOT/updater/offline || exit 1
+   if grep -q FAULT ROOT/compose.yaml; then touch ROOT/bridges/mail/introduced; printf '%064d\n' 2; else printf '%064d\n' 1; fi;;
  *"/bin/cat"*) for a; do case "$a" in *@sha256:*) digest=${a##*:};; esac; done; exec cat "ROOT/in-image/$digest";;
  "ps "*) echo c1;;
  inspect*working_dir*) echo ROOT;;
@@ -1365,20 +1613,30 @@ case "$*" in
  *"config --quiet"*) ! grep -q UNUSABLE ROOT/updater/next/compose.yaml;;
  *"config --services"*) printf 'db\napi\nweb\nworker\nextra\n';;
  *"update-probe protocol"*) echo 1;;
- *"update-probe active"*) echo 0;;
+ *"update-probe active"*) if test -f ROOT/activity; then cat ROOT/activity; else echo 0; fi;;
  *" down "*) cp ROOT/compose.yaml ROOT/at-down;;
  *" up "*) ! grep -q BROKEN ROOT/compose.yaml;;
 esac
 "#;
         let restic = r#"#!/bin/sh
 case "$1" in
- backup) cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
- restore) cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
+ backup) test ! -e ROOT/no-backup || exit 1; if test -d ROOT/bridges; then cp -r ROOT/bridges ROOT/updater/; fi; cp ROOT/compose.yaml ROOT/images.env ROOT/updater/; printf '{"snapshot_id":"%064d"}\n' 1;;
+ restore) if test -d ROOT/updater/bridges; then cp -r ROOT/updater/bridges ROOT/; fi; cp ROOT/updater/compose.yaml ROOT/updater/images.env ROOT/;;
 esac
 "#;
         for (name, script) in [("bin/docker", docker), ("bin/restic", restic)] {
             write(name, &script.replace("ROOT", root.to_str().unwrap()));
             fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if paired {
+            for name in ["mail", "dav"] {
+                fs::create_dir_all(root.join("bridges").join(name)).unwrap();
+            }
+            write("bridges/mail/initial", "one");
+            if let Some(path) = std::env::var_os("LUMEN_TEST_RESTIC") {
+                write("updater/backup.key", "isolated-test-key");
+                fs::copy(path, root.join("bin/restic")).unwrap();
+            }
         }
         let key = Ed25519KeyPair::from_pkcs8(
             Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
@@ -1392,16 +1650,21 @@ esac
             let digest = n.to_string().repeat(64);
             write(&format!("in-image/{digest}"), settings);
             let release = Release {
+                bridges: paired.then(||serde_json::from_value(json!({
+                "proton_mail":{"version":n.to_string(),"storage":if settings=="FORMAT"{2}else{1},"protocol":1},
+                "proton_dav":{"version":"1","storage":1,"protocol":1}
+            })).unwrap()),
                 format: 2,
                 sequence: n,
                 version: n.to_string(),
                 revision: "a".repeat(40),
-                expires: Utc::now().timestamp() + 3600,
+                expires: Utc::now().timestamp() + 7200,
                 schema: 1,
                 notes: String::new(),
                 // The database image stays the same, as the way back requires.
                 images: ROLES
                     .into_iter()
+                    .chain(["proton_mail","proton_dav"].into_iter().filter(|_|paired))
                     .chain((n >= 5).then_some("updater"))
                     .map(|r| {
                         let digest = if r == "db" {
@@ -1456,6 +1719,58 @@ esac
         };
         let own_files = || (read(".env"), read("compose.override.yaml"));
         let own = own_files();
+        if paired {
+            offer(&release(2, "FORMAT"));
+            assert_eq!(runtime.status()["bridge_blocked"], true);
+            assert!(runtime.status()["offer"].is_null());
+            offer(&release(2, "FAULT"));
+            assert!(runtime.install(2).await.is_err());
+            let plan = || {
+                let token = runtime.status()["offer"].as_str().unwrap().to_owned();
+                runtime.schedule(&token, None).unwrap();
+                runtime.state.lock().unwrap().plan.clone().unwrap()
+            };
+            let p = plan();
+            write("updater/wrong", "1");
+            assert!(runtime.run_plan(&p, p.start).await.is_err());
+            assert!(runtime.state.lock().unwrap().recovery.is_none());
+            assert!(!read("calls").contains(" stop "));
+            fs::remove_file(root.join("updater/wrong")).unwrap();
+            let failure = runtime.run_plan(&p, p.start).await.unwrap_err();
+            assert!(failure.to_string().contains("Zuordnung"), "{failure:#}");
+            assert!(root.join("bridges/mail/introduced").exists());
+            write("updater/offline", "1");
+            assert!(runtime.recover(false).await.is_err());
+            assert!(root.join("updater-api/maintenance").exists());
+            fs::remove_file(root.join("updater/offline")).unwrap();
+            runtime.recover(true).await.unwrap();
+            assert!(!root.join("updater-api/maintenance").exists());
+            assert!(!root.join("bridges/mail/introduced").exists());
+            assert_eq!(read("bridges/mail/initial"), "one");
+            assert_eq!(read("compose.yaml"), "small\n");
+            offer(&release(3, "good"));
+            let p = plan();
+            runtime.run_plan(&p, p.start).await.unwrap();
+            assert_eq!(
+                runtime.status()["current"]["bridges"]["proton_mail"]["version"],
+                "3"
+            );
+            write("bridges/dav/after", "two");
+            runtime.rollback(1).await.unwrap();
+            assert_eq!(read("bridges/dav/after"), "two");
+            assert_eq!(runtime.status()["current"]["sequence"], 1);
+            assert_eq!(own_files(), own);
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        let mut forged = release(2, "small");
+        forged.1.signature.clear();
+        offer(&forged);
+        assert_eq!(runtime.status()["invalid"], true);
+        assert!(runtime.status()["offer"].is_null());
+        assert!(runtime.schedule("any", None).is_err());
+        assert!(runtime.install(2).await.is_err());
+        assert!(read("calls").is_empty());
 
         // Settings that do not fit the operator's files: refused while everything still runs.
         offer(&release(2, "UNUSABLE\n"));
@@ -1464,9 +1779,64 @@ esac
         assert_eq!(read("compose.yaml"), "small\n");
         assert!(runtime.state.lock().unwrap().recovery.is_none());
 
+        // A failed backup must leave the selected release and user configuration intact.
+        offer(&release(2, "small\n"));
+        let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
+        runtime.schedule(&pin, None).unwrap();
+        let plan = runtime.state.lock().unwrap().plan.clone().unwrap();
+        write("activity", "0");
+        write("no-backup", "");
+        assert!(runtime.run_plan(&plan, plan.start).await.is_err());
+        fs::remove_file(root.join("no-backup")).unwrap();
+        runtime.recover(false).await.unwrap();
+        assert_eq!(runtime.status()["current"]["sequence"], installed.sequence);
+        assert!(runtime.status()["plan"].is_null());
+        assert_eq!(
+            read_images(&root.join("images.env")).unwrap(),
+            installed.images
+        );
+        assert_eq!(own_files(), own);
+
         let larger = release(3, "larger\n");
         offer(&larger);
-        runtime.install(3).await.unwrap();
+        let pin = runtime.status()["offer"].as_str().unwrap().to_owned();
+        assert!(runtime.schedule("stale", None).is_err());
+        assert!(runtime.schedule(&pin, Some(1)).is_err());
+        runtime.schedule(&pin, None).unwrap();
+        let p = runtime.state.lock().unwrap().plan.clone().unwrap();
+        assert!(runtime.schedule(&pin, None).is_err());
+        assert!(runtime.cancel("old").is_err());
+        assert_eq!(
+            Runtime::open(root.clone())
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .plan,
+            Some(p.clone())
+        );
+        write("activity", "1");
+        runtime.run_plan(&p, p.start).await.unwrap();
+        assert!(!read("calls").contains(" stop "));
+        assert!(!root.join("updater-api/maintenance").exists());
+        runtime.run_plan(&p, p.end).await.unwrap();
+        assert_eq!(runtime.status()["outcome"], "missed");
+        assert!(runtime.status()["plan"].is_null());
+        runtime.schedule(&pin, None).unwrap();
+        let p = runtime.state.lock().unwrap().plan.clone().unwrap();
+        runtime.cancel(&p.id).unwrap();
+        assert_eq!(runtime.status()["outcome"], "cancelled");
+        runtime.change(|s| s.mode = Mode::Automatic).unwrap();
+        write("activity", "0");
+        runtime.schedule(&pin, None).unwrap();
+        let p = runtime.state.lock().unwrap().plan.clone().unwrap();
+        runtime.run_plan(&p, p.start).await.unwrap();
+        assert!(runtime.status()["plan"].is_null());
+        assert_eq!(runtime.status()["outcome"], "complete");
+        assert_eq!(runtime.status()["mode"], "download");
+        runtime.finish_plan("failed").unwrap();
+        assert_eq!(runtime.status()["outcome"], "complete");
+        assert!(runtime.run_plan(&p, p.start).await.is_err());
         assert_eq!(read("compose.yaml"), "larger\n");
         assert_eq!(
             read_images(&root.join("images.env")).unwrap(),
@@ -1519,7 +1889,7 @@ esac
                 .lock()
                 .unwrap()
                 .message
-                .ends_with("nicht gesund gestartet ist.")
+                .ends_with("nicht richtig gestartet ist.")
         );
         assert_eq!(own_files(), own);
 
@@ -1577,6 +1947,7 @@ esac
                     snapshot: None,
                     changed: false,
                     target_sequence: 5,
+                    bridge_proof: None,
                 })
             })
             .unwrap();

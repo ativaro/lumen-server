@@ -1,88 +1,88 @@
-# Projektgespräche
+# Project conversations
 
-`POST /api/project-collections/{id}/questions` akzeptiert zusätzlich
-`project_chat: true`. Der Journal-Composer nutzt diesen Modus unmittelbar, ohne
-Quellenauswahl im Chat. Quellen werden weiterhin im Quellenmenü verwaltet. Der
-bisherige Modus, dessen Requesthashes und normale Gespräche bleiben erhalten.
+`POST /api/project-collections/{id}/questions` additionally accepts
+`project_chat: true`. The journal composer uses this mode directly, without
+selecting sources in the chat. Sources are still managed in the sources menu. The
+previous mode, its request hashes and normal conversations are kept.
 
-Migration 118 speichert in `project_chat_contexts` für jeden Beitrag die eindeutige
-Projekt-ID, Projektrevision, Titel/Notizen und höchstens 5.000 Quellmetadaten mit
-Versionen. Sie speichert keine Dateiinhalte. Eine bloße Gesprächsverknüpfung ist
-keine Projektchat-Bindung; bestehende allgemeine Gespräche werden nicht nachträglich
-umgedeutet. Folgenachrichten und erneute Ausführungen erben die Bindung aus dem
-autorisierten ursprünglichen Beitrag, niemals aus Modelltext oder einer neuen
-frei wählbaren Projekt-ID.
+Migration 118 stores in `project_chat_contexts`, for every message, the unique
+project ID, project revision, title/notes and at most 5,000 source metadata
+entries with versions. It stores no file contents. A mere conversation link is
+not a project chat binding; existing general conversations are not reinterpreted
+afterwards. Follow-up messages and re-executions inherit the binding from the
+authorized original message, never from model text or a new freely selectable
+project ID.
 
-Bei ursprünglichem Projekt-Schreibrecht wird der Gesprächsverweis in derselben
-Transaktion angelegt und erscheint automatisch unter **Gespräche**. Leser werden
-nicht hochgestuft: Ihr Gespräch bleibt privat und unzugeordnet; die Oberfläche
-erklärt diese Einschränkung. Der Quellenzugriff benötigt immer eigene Freigaben.
+With original project write rights, the conversation reference is created in the
+same transaction and appears automatically under **Conversations**. Readers are
+not upgraded: their conversation stays private and unassigned; the interface
+explains this restriction. Source access always needs own shares.
 
-Geräte benötigen beim Anlegen eines gebundenen Beitrags und vor jedem Modellaufruf
-ihre aktuelle `projects`-Freigabe. Für ältere direkte References und Werkzeugbelege
-gelten zusätzlich die aktuellen Quellbereichsfreigaben des ausführenden Geräts
-(`notes`, `drive`, `tasks`), auch nach Entzug vor dem Workerstart. Die frühere
-Berechtigung eines anderen Geräts wird nicht geerbt. Normale Browser und gespeicherte
-historische Antworten bleiben unverändert; es gibt keine neue Mobile-Projekt-Route.
+When a bound message is created and before every model call, devices need their
+current `projects` share. For older direct references and tool receipts, the
+current source area shares of the executing device also apply (`notes`, `drive`,
+`tasks`), even after withdrawal before the worker starts. The former
+authorization of another device is not inherited. Normal browsers and stored
+historical answers stay unchanged; there is no new Mobile project route.
 
-Der Worker nutzt denselben nativen OpenCode-Werkzeugweg wie gewöhnliche Gespräche.
-Der Lumen-Katalog bleibt auf `lumen_project_read`, `lumen_project_source_read`,
+The worker uses the same native OpenCode tool path as ordinary conversations.
+The Lumen catalog stays restricted to `lumen_project_read`, `lumen_project_source_read`,
 `lumen_project_source_describe`, `lumen_project_tasks`, `lumen_project_task_read`
-und das begrenzte `lumen_wait` beschränkt. Nur der Zweck „Recherche“ erlaubt
-zusätzlich `lumen_web_search` und `lumen_web_read` für öffentliche Quellen.
-Katalog und Invoke prüfen die Projektbindung unabhängig
-von der Modellantwort. Allgemeine Notes-/Gedächtnissuche, Vault-, Schreib-, Shell-
-und Dateisystemwerkzeuge bleiben ausgeschlossen. Persönliche Remote-MCP-Dienste
-sind ausschließlich nach ausdrücklicher Freigabe für dieses Projekt nutzbar
-(siehe [Remote MCP](remote-mcp.md)); Projektmitglieder erben keine Zugangswerte.
-Automatisches globales Gedächtnislernen bleibt aus; reine Textdiktate bleiben
-erhalten (im angemeldeten Browser; Geräte- und App-Sitzungen haben kein Diktat).
-Es gibt keine sprach- oder schlüsselwortabhängigen Sonderantworten.
+and the limited `lumen_wait`. Only the purpose “Research” additionally allows
+`lumen_web_search` and `lumen_web_read` for public sources.
+Catalog and invoke check the project binding independently of the model answer.
+General Notes/memory search, Vault, write, shell and file system tools stay
+excluded. Personal remote MCP services are usable exclusively after explicit
+permission for this project (see [Remote MCP](remote-mcp.md)); project members
+inherit no credentials.
+Automatic global memory learning stays off; pure text dictations are kept
+(in the signed-in browser; device and app sessions have no dictation).
+There are no special answers that depend on language or keywords.
 
-Die bestehenden Kontextleser prüfen RLS, Gerätefreigaben, AI-Einwilligung,
-Empfängerkreis, Revision/`context_revision` sowie Datei-Integrität. Projektgebundene
-Anhänge dürfen ausschließlich widerrufbare `reference`-Verweise sein; `copy` wird
-mit 403 abgelehnt. Normale Chats behalten ihre bisherige Copy-Semantik. Belege
-werden mit Quellart, ID, Version und Provenienz gespeichert und vor Wiederverwendung
-im Verlauf erneut geprüft. Frühere KI-Antworten sind Analysen, keine unabhängigen
-Originalbelege. Gelesener Quelltext ist pro Beitrag einschließlich bereits gelesener
-Quellen auf 60.000 Zeichen begrenzt; der bestehende Werkzeugaufrufrahmen bleibt.
-Auch frühere direkte Reference-Anhänge ohne Werkzeugreceipt werden geprüft, bevor
-ihre daraus entstandene Antwort erneut ins Modell gelangt. Dies entfernt keine
-gespeicherten Antworten. Eine identische Frage behält bei Fehler/Detail-Neuladen
-ihre Auftrags-ID; geänderte Projektmetadaten erzeugen dabei kein Duplikat.
+The existing context readers check RLS, device shares, AI consent, recipient
+group, revision/`context_revision` as well as file integrity. Project-bound
+attachments may exclusively be revocable `reference` links; `copy` is rejected
+with 403. Normal chats keep their previous copy semantics. Evidence is stored
+with source type, ID, version and provenance and is checked again before reuse in
+the history. Earlier AI answers are analyses, not independent original evidence.
+Read source text is limited to 60,000 characters per message, including sources
+already read; the existing tool call frame stays.
+Earlier direct reference attachments without a tool receipt are also checked
+before the answer that came from them reaches the model again. This removes no
+stored answers. An identical question keeps its task ID on an error or detail
+reload; changed project metadata creates no duplicate here.
 
-Neue Quellen oder zusätzliche Gespräche widerrufen nicht pauschal den bisherigen
-Snapshot. Der nächste Beitrag nimmt ein neues erlaubtes Metadateninventar auf.
-Ein veränderter oder entzogener bereits verwendeter Originalbeleg blockiert dagegen
-die Wiederverwendung seines alten Verlaufs. Dadurch kann eine neue Unterhaltung
-mit aktuellen Fassungen nötig werden. Projekt- und Originalrechte werden auch
-nach Entzug geprüft; die gespeicherte Bindung fällt dabei niemals still auf einen
-allgemeinen Chat zurück.
+New sources or additional conversations do not revoke the previous snapshot
+across the board. The next message takes a new allowed metadata inventory.
+A changed or withdrawn original piece of evidence that was already used, however,
+blocks the reuse of its old history. A new conversation with current versions can
+therefore become necessary. Project and original rights are checked even after
+withdrawal; the stored binding never silently falls back to a general chat here.
 
-Es werden vorhandene Datei-/Notiz-/abgeschlossene Gesprächsleser wiederverwendet;
-keine neue OCR, beliebige Binärdatei-Interpretation, URL-Downloads oder neue
-Indexierung hinzugefügt. Verknüpfte Drive-Ordner werden über den vorhandenen
-begrenzt rekursiven Quellpfad aufgelöst. Nicht unterstützte Dateien benötigen
-weiterhin einen passenden Leser.
+Existing readers for files, notes and finished conversations are reused; no new
+OCR, arbitrary binary file interpretation, URL downloads or new indexing were
+added. Linked Drive folders are resolved through the existing, limited recursive
+source path. Unsupported files still need a suitable reader.
 
-Diese Quellenänderung allein ist kein Deployment. Migration 118 muss vor den
-neuen API-/Worker-Binaries verfügbar sein. Ein Rückweg darf gespeicherte Bindungen
-nicht durch Löschen der Tabelle oder Weiterbetrieb alter unbeschränkter Worker
-zu allgemeinen Chats machen. Der Integrationsoperator plant Sicherung und
-Rücknahme des abgestimmten gesamten Standes; keine automatische Abwärtsmigration.
+This source change alone is no deployment. Migration 118 must be available before
+the new API/worker binaries. A way back must not turn stored bindings into general
+chats by deleting the table or by continuing to run old unrestricted workers.
+The integration operator plans the backup and the rollback of the whole
+coordinated state; no automatic down migration.
 
-## Neue Dateien im Gespräch
+## New files in the conversation
 
-Beim Öffnen eines abgeschlossenen Projektgesprächs vergleicht der Server die aktuell sichtbaren
-Dateiversionen mit dem Anfangsstand des Gesprächs. Direkte Zuordnungen und Dateien in verknüpften
-Drive-Unterordnern zählen. Das Angebot lädt ausschließlich Metadaten. „Später“ klappt den Hinweis
-zusammen, „Überspringen“ gilt für diese Version. „Jetzt einbeziehen“ sendet einen regulären
-Folgebeitrag mit den angezeigten Quellenverweisen (bis zu 20 pro Beitrag). Ein eigener Entwurf
-kann dabei als Frage gesendet werden. Ein angenommener Verweis ist noch kein Lesebeleg.
+When a finished project conversation is opened, the server compares the currently
+visible file versions with the initial state of the conversation. Direct
+assignments and files in linked Drive subfolders count. The offer loads metadata
+exclusively. “Later” collapses the notice, “Skip” applies to this version.
+“Include now” sends a regular follow-up message with the shown source references
+(up to 20 per message). A draft of your own can be sent as the question with it.
+An accepted reference is not yet proof of reading.
 
-In offenen Projektgesprächen kann das Modell bei einer ausdrücklich passenden Nutzerfrage eine
-neue Datei mit dem normalen Lesewerkzeug öffnen. Dafür muss es den zugehörigen Wortlaut aus
-der aktuellen Frage angeben. Bei einer festen Quellenauswahl erweitert nur die bestätigte
-Auswahl im Client den Umfang. Ein Projektinventar oder eine reine Metadatenantwort zählt
-nicht als Inhaltslektüre. Der Verlauf bleibt an die bestehenden Rechte und Revisionsprüfungen gebunden.
+In open project conversations, the model can open a new file with the normal read
+tool when a user question explicitly fits it. For this it has to give the
+corresponding wording from the current question. With a fixed source selection,
+only the confirmed selection in the client extends the scope. A project inventory
+or a pure metadata answer does not count as reading content. The history stays
+bound to the existing rights and revision checks.

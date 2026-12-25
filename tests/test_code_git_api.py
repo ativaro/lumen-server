@@ -15,6 +15,7 @@ def test_git_api_uses_actual_ssh_and_preserves_authority(isolated_database, ssh_
     targets['builder']['owners']=[str(user['id'])]
     targets_file.write_text(json.dumps(targets))
     with runtime(tmp_path/'code') as projects:
+        monkeypatch.setenv('LUMEN_CODE_RUNTIME_URL',str(projects.client.base_url).rstrip('/'))
         entry=client.post('/api/code-library',json={'kind':'code','title':'Git integration'}).json()
         base='/api/code-library/'+entry['id']+'/runtime'
         response=client.post(base+'/create',json={'entry_revision':entry['revision']})

@@ -33,9 +33,9 @@ pub(crate) async fn begin(
     admit(db, &mut tx, method).await?;
     Ok(tx)
 }
-/// As `begin`, and also the chat window of a device: the desktop's chat app, or a phone with the right "chat" and
-/// without "tasks". The flag says that this is such a window: it answers one kind of step only (`tool_approval`) and
-/// reaches none of the proposals here.
+/// As `begin`, and also the chat of a device without "tasks": a phone or a desktop chat window with the right "chat".
+/// The flag says that this is such a device: it answers one kind of step only (`tool_approval`) and reaches none of
+/// the proposals here.
 pub(crate) async fn begin_step(
     db: &Database,
     headers: &HeaderMap,
@@ -43,11 +43,11 @@ pub(crate) async fn begin_step(
 ) -> Result<(RequestTransaction, bool), ApiError> {
     let mut tx = db.begin(headers, method, Scope::Profile).await?;
     let has = |right: &str| tx.session.capabilities.iter().any(|c| c == right);
-    let window = match &tx.session.device {
-        Device::Desktop { app, .. } => app == "chat",
-        Device::Mobile(_) => has("chat") && !has("tasks"),
-        _ => false,
-    };
+    let window = matches!(
+        tx.session.device,
+        Device::Mobile(_) | Device::Desktop { .. }
+    ) && has("chat")
+        && !has("tasks");
     if !window {
         admit(db, &mut tx, method).await?;
     }
@@ -66,7 +66,8 @@ async fn admit(
             crate::task_access::app_reader(tx, id, &app, db.origin()).await?;
         }
         Device::Browser => {}
-        Device::Mobile(_) if tx.session.capabilities.iter().any(|c| c == "tasks") => {}
+        Device::Mobile(_) | Device::Desktop { .. }
+            if tx.session.capabilities.iter().any(|c| c == "tasks") => {}
         _ => return Err(crate::access::Error::Scope.into()),
     }
     Ok(())

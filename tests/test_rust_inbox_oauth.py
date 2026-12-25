@@ -1,4 +1,6 @@
 """Persistent native OAuth control works with original flow/token formats."""
+import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -6,12 +8,13 @@ from fastapi.testclient import TestClient
 
 from gateway_app import app
 from database import connection
+from service_keys import oauth_decrypt, oauth_encrypt
 from test_auth import account
 from test_inbox_oauth import provider as provider, finish_callback
 from test_rust_api import rust_server as rust_server, auth
 
 
-@pytest.mark.parametrize('name', ['google', 'microsoft'])
+@pytest.mark.parametrize('name', ['microsoft'])
 def test_native_oauth_control_keeps_original_state_and_session_binding(request, provider, name):
     native = request.getfixturevalue('rust_server')
     owner, user = account()
@@ -46,7 +49,7 @@ def test_native_oauth_control_keeps_original_state_and_session_binding(request, 
 def test_native_oauth_rejects_expired_wrong_purpose_and_changed_registration(request, provider):
     native = request.getfixturevalue('rust_server')
     owner, user = account()
-    path = '/api/inbox/oauth/google/start'
+    path = '/api/inbox/oauth/microsoft/start'
     for payload in ({'purpose': 'other'}, {'purpose': 'contacts'}, {'calendar_id': '00000000-0000-0000-0000-000000000001'}, {'unknown': 1}):
         assert native.post(path, headers=auth(owner), json=payload).status_code == 422
     assert native.post(path, headers={**auth(owner), 'X-Lumen-CSRF': 'wrong'}, json={}).status_code == 403
@@ -71,7 +74,7 @@ def prepare_flow(owner, native, provider, name, **body):
     return '/api/inbox/oauth/flows/'+flow['id']
 
 
-@pytest.mark.parametrize('name', ['google', 'microsoft'])
+@pytest.mark.parametrize('name', ['microsoft'])
 def test_native_confirmation_reconnect_duplicate_and_secret_binding(request, provider, name):
     native = request.getfixturevalue('rust_server')
     owner, user = account()
@@ -103,7 +106,8 @@ def test_native_confirmation_reconnect_duplicate_and_secret_binding(request, pro
     assert native.post(reconnect+'/confirm',headers=auth(other),json=confirm).status_code == 404
 
 
-@pytest.mark.parametrize('name', ['google', 'microsoft'])
+# Google's calendars come over a service connection (test_rust_calendar_google), not over a sign-in of Lumen.
+@pytest.mark.parametrize('name', ['microsoft'])
 def test_native_calendar_confirmation_keeps_separate_envelope(request, provider, name):
     native = request.getfixturevalue('rust_server')
     owner, user = account()
@@ -123,37 +127,39 @@ def test_native_calendar_confirmation_keeps_separate_envelope(request, provider,
     assert renewed.json()['revision'] == 2 and renewed.json()['title'] == 'Calendar renamed'
 
 
-def test_native_contact_confirmation_never_replaces_mail_token(request, provider):
+def test_a_sign_in_begun_for_contacts_never_replaces_the_mail_token(request, provider):
+    # Before contacts moved to a service connection such a flow could be waiting for her confirmation.
+    from service_keys import oauth_decrypt as decrypt, oauth_encrypt as encrypt
     native = request.getfixturevalue('rust_server')
     owner, user = account()
-    path = prepare_flow(owner,native,provider,'google')
+    path = prepare_flow(owner,native,provider,'microsoft')
     result = native.post(path+'/confirm',headers=auth(owner),json={'title':'Mail','store_credentials':True})
     assert result.status_code == 200, result.text
     identity = result.json()['id']
+    waiting = prepare_flow(owner,native,provider,'microsoft',account_id=identity)
     with connection(user['id']) as db:
+        flow = waiting.rsplit('/', 1)[1]
+        cfg = decrypt(db.execute('SELECT config_cipher FROM inbox_oauth_flows WHERE id=%s',(flow,)).fetchone()['config_cipher'])
+        db.execute('UPDATE inbox_oauth_flows SET config_cipher=%s WHERE id=%s',(encrypt(cfg | {'purpose':'contacts'}),flow))
         original = db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s',(identity,)).fetchone()['config_cipher']
-    contact = prepare_flow(owner,native,provider,'google',purpose='contacts',account_id=identity)
-    saved = native.post(contact+'/confirm',headers=auth(owner),json={'title':'Contacts','store_credentials':True})
-    assert saved.status_code == 200, saved.text
+    refused = native.post(waiting+'/confirm',headers=auth(owner),json={'title':'Contacts','store_credentials':True})
+    assert refused.status_code == 409, refused.text
     with connection(user['id']) as db:
-        from service_keys import oauth_decrypt as decrypt
         assert db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s',(identity,)).fetchone()['config_cipher'] == original
-        row = db.execute('SELECT config_cipher FROM inbox_contact_sources WHERE account_id=%s',(identity,)).fetchone()
-        assert decrypt(row['config_cipher'])['purpose'] == 'contacts'
 
 
 def test_native_confirmation_is_once_only_and_rechecks_account_revision(request, provider):
     from concurrent.futures import ThreadPoolExecutor
     native = request.getfixturevalue('rust_server')
     owner, user = account()
-    path = prepare_flow(owner,native,provider,'google')
+    path = prepare_flow(owner,native,provider,'microsoft')
     payload = {'title':'Single account','store_credentials':True}
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda _:native.post(path+'/confirm',headers=auth(owner),json=payload),range(2)))
     assert [row.status_code for row in responses] == [200,200]
     assert responses[0].json() == responses[1].json()
     identity = responses[0].json()['id']
-    reconnect = prepare_flow(owner,native,provider,'google',account_id=identity)
+    reconnect = prepare_flow(owner,native,provider,'microsoft',account_id=identity)
     with connection(user['id']) as db:
         cipher = db.execute('SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s',(identity,)).fetchone()['config_cipher']
     edit = native.patch('/api/inbox/accounts/'+identity+'/settings',headers=auth(owner),json={'title':'Changed','revision':1})
@@ -169,7 +175,7 @@ def test_native_oauth_return_is_bound_to_the_original_desktop_session(request, p
     native = request.getfixturevalue('rust_server')
     owner, user = account()
     device, desktop = connect(owner,user,['inbox'])
-    path = prepare_flow(desktop,native,provider,'google')
+    path = prepare_flow(desktop,native,provider,'microsoft')
     assert native.get('/api/inbox/oauth/ready',headers=auth(owner)).json() == []
     ready = native.get('/api/inbox/oauth/ready',headers=auth(desktop))
     assert ready.status_code == 200 and ready.json()[0]['id'] == path.rsplit('/',1)[-1]
@@ -181,3 +187,65 @@ def test_native_oauth_return_is_bound_to_the_original_desktop_session(request, p
     assert native.get('/api/inbox/oauth/ready',headers=auth(second)).json() == []
     owner.put('/api/devices/'+device['id']+'/permissions',json={'capabilities':[]}).raise_for_status()
     assert native.post(path+'/confirm',headers=auth(desktop),json={'title':'No longer allowed','store_credentials':True}).status_code == 403
+
+
+# Renewing a token about to run out. No provider but the fake one is reached: every renewal here ends without a usable
+# token, so the read ends there.
+GONE = 'Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden.'
+
+
+def expiring_mailbox(owner, native, provider, name):
+    """A connected mailbox whose token is within the renewal margin."""
+    provider['subject'] = name
+    provider['changes'] = {'email': name + '@example.test', 'preferred_username': name + '@example.test'}
+    provider['token_changes'] = {'expires_in': 60}
+    path = prepare_flow(owner, native, provider, 'microsoft')
+    confirmed = native.post(path + '/confirm', headers=auth(owner), json=dict(title=name, store_credentials=True))
+    assert confirmed.status_code == 200, confirmed.text
+    return confirmed.json()['id']
+
+
+class Meanwhile(list):
+    """The provider notes a call before it answers: what `do` does happens while a renewal waits."""
+
+    def __init__(self, do):
+        super().__init__()
+        self.do = do
+
+    def append(self, call):
+        if call[1] and call[1].get('grant_type') == 'refresh_token':
+            self.do()
+        super().append(call)
+
+
+def test_token_renewals_wait_for_no_place(request, provider):
+    native = request.getfixturevalue('rust_server')
+    owners = [account()[0] for _ in range(6)]
+    boxes = [expiring_mailbox(owner, native, provider, 'box%d' % n) for n, owner in enumerate(owners)]
+    provider['token_changes'] = {'token_type': 'revoked'}
+    provider['calls'] = Meanwhile(lambda: time.sleep(1.5))
+    read = lambda owner, box: native.get('/api/inbox/accounts/' + box + '/folders', headers=auth(owner), timeout=60)
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        answers = list(pool.map(read, owners, boxes))
+    assert [(a.status_code, a.json()['detail']) for a in answers] == [(409, GONE)] * 6
+
+
+def test_a_renewal_never_replaces_what_was_stored_meanwhile(request, provider):
+    native = request.getfixturevalue('rust_server')
+    owner, user = account()
+    box = expiring_mailbox(owner, native, provider, 'box')
+    stored = 'SELECT config_cipher FROM inbox_oauth_tokens WHERE account_id=%s'
+    with connection(user['id']) as db:
+        cfg = oauth_decrypt(db.execute(stored, (box,)).fetchone()['config_cipher'])
+    other = oauth_encrypt({**cfg, 'refresh_token': 'stored-meanwhile'})
+
+    def store():
+        with connection(user['id']) as db:
+            db.execute('UPDATE inbox_oauth_tokens SET config_cipher=%s WHERE account_id=%s', (other, box))
+
+    provider['token_changes'] = {}
+    provider['calls'] = Meanwhile(store)
+    answer = native.get('/api/inbox/accounts/' + box + '/folders', headers=auth(owner), timeout=60)
+    assert (answer.status_code, answer.json()['detail']) == (409, GONE)
+    with connection(user['id']) as db:
+        assert db.execute(stored, (box,)).fetchone()['config_cipher'] == other

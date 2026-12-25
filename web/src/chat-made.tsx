@@ -38,7 +38,7 @@ export function useMade(runs: Run[], { unmark, withdraw, failed }: Ways) {
   return (seq: number): Line[] => {
     const mine = (task: string) => runs.find(run => run.task === task)?.about === seq;
     const steps = acts.filter(act => mine(act.task_id) && act.state !== "declined" && act.state !== "executing").map((act): Line => ({
-      id: act.id, state: act.state, created: act.created, what: [stepTitle(act), stepSubject(act)].filter(Boolean).join(" · "),
+      id: act.id, state: act.expired ? "expired" : act.state, created: act.created, what: [stepTitle(act), stepSubject(act)].filter(Boolean).join(" · "),
       back: act.state === "done" && act.can_undo !== false ? () => api(`/acts/${act.id}/undo`, {}).then(() => window.dispatchEvent(new Event(DECIDED)), failed) : undefined,
     }));
     // A card waiting for her yes is its question (already in her language); one she allowed says what it did (`effect.line`). A mark
@@ -58,7 +58,7 @@ export function useMade(runs: Run[], { unmark, withdraw, failed }: Ways) {
 }
 
 const SAYS: Record<string, string> = {
-  proposed: "Wartet auf dein Ja", done: "Erledigt", undone: "Zurückgenommen", failed: "Nicht gelungen", uncertain: "Unsicher, ob es geklappt hat",
+  proposed: "Wartet auf deine Erlaubnis", expired: "Abgelaufen", done: "Erledigt", undone: "Zurückgenommen", failed: "Nicht gelungen", uncertain: "Unsicher, ob es geklappt hat",
 };
 
 /** One line each: what Lumen did there, and „Zurücknehmen“ while it can be taken back. */

@@ -38,7 +38,7 @@ async (page, screenshot) => {
     [id("4", 4)]: Array.from({length: 24}, (_, i) => [start + 144 * hour + i * hour, i < 20 ? 40 : 20, i < 20 ? 40 : 20, i < 20 ? 40 : 20])};
   const thresholds = [{...group, system_id: null, metric: "Platte belegt", state: "set", reason: ""}, {...metrics[2].proposed, system_id: web1.id, metric: "Zertifikat", state: "proposed"}];
   const state = {access: "confirm", systems, findings: [], plans: [], log: [], proposals: [], stopped: false, objects: [], connections: [], services: [],
-    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: null, schedules: [],
+    intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []}, can_add_ssh: true, admin: false, ranges: [], checked: null, last_run: null, 
     metrics, thresholds, incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const calls = [];
   await page.unroute("**/api/**");

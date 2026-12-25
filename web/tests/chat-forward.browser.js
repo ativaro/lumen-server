@@ -32,6 +32,7 @@ async page => {
     [planning]:[say(7,ben,'Hallo Planung.')],
     [talk]:[say(8,cleo,'Bis später.')],
   };
+  const links=[];
   page.on('pageerror',e=>errors.push(e.message));
   let refuse=0,lose=0;const stored=new Set();
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -61,7 +62,7 @@ async page => {
       return send({to,seqs:[99]});
     }
     const room=Object.keys(heads).find(id=>path==='/api/chats/'+id);
-    if(room&&method==='GET')return send({...heads[room],admin:false,messages:messages[room],reactions:[],links:[],names,pins:[],older:false,more:false,runs:[]});
+    if(room&&method==='GET')return send({...heads[room],admin:false,messages:messages[room],reactions:[],links:links.filter(link=>messages[room].some(row=>row.id===link.message)),names,pins:[],older:false,more:false,runs:[]});
     if(Object.keys(heads).some(id=>path==='/api/chats/'+id+'/read'))return send({});
     if(path==='/api/meetings')return send({on:false,meetings:[]});
     if(path==='/api/health')return send({worker:true});
@@ -198,12 +199,44 @@ async page => {
   await page.getByRole('button',{name:'Zurück zur Chatliste'}).click();
   await page.locator('.ch-rows').getByRole('button',{name:/Planung/}).first().click();
   assert(await page.locator('.ch-selection').count()===0,'Changing chats clears the selection');
+  // What one only reads here is in no app of one's own and stays behind: the dialog names it before anything is sent.
+  const offer=say(9,cleo,'Hier das Angebot.');messages[kitchen].push(offer);
+  const lent=(n,kind,title,more={})=>({message:offer.id,how:'shared',kind,id:'80000000-0000-4000-8000-00000000000'+n,title,read:true,...more});
+  links.push(lent(1,'file','Angebot.pdf',{mime:'application/pdf',size:100}),lent(2,'note','Maße'),{message:offer.id,how:'shared',locked:true});
+  const stays='Das geht nicht mit: Angebot.pdf, Maße, Gesperrter Inhalt.';
+  const dialogOf=async text=>{
+    await (await menuOf(text)).getByRole('button',{name:'Weiterleiten',exact:true}).click();
+    await dialog.getByRole('button',{name:'Dora',exact:true}).waitFor();
+    return dialog.innerText();
+  };
+  for(const theme of ['glass','graphite','atelier','midnight']){
+    for(const [label,size] of [['1280',{width:1280,height:900}],['390',{width:390,height:844}]]){
+      await page.addInitScript(theme=>localStorage.setItem('lumen-appearance',theme),theme);
+      await page.evaluate(theme=>localStorage.setItem('lumen-appearance',theme),theme);
+      await open(/Küche/,size);
+      assert((await dialogOf('Hier das Angebot')).includes(stays),'The dialog says what stays: '+await dialog.innerText());
+      assert(await dialog.evaluate(e=>e.scrollWidth<=e.clientWidth+1),'The sentence fits at '+label);
+      if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/weiterleiten-bleibt-${theme}-${label}.png`});
+      await dialog.getByRole('button',{name:'Abbrechen'}).click();await dialog.waitFor({state:'detached'});
+    }
+  }
+  await open(/Küche/,{width:1280,height:900});
+  assert(!(await dialogOf('Der Plan steht')).includes('geht nicht mit'),'Nothing is said where all goes along');
+  await dialog.getByRole('button',{name:'Abbrechen'}).click();
+  await (await menuOf('Der Plan steht')).getByRole('button',{name:'Nachrichten auswählen',exact:true}).click();
+  await page.getByRole('checkbox',{name:/Hier das Angebot/}).check();
+  await page.locator('.ch-selection').getByRole('button',{name:'Weiterleiten',exact:true}).click();
+  assert((await dialog.innerText()).includes(stays),'It is said for a selection too');
+  await dialog.getByRole('button',{name:'Abbrechen'}).click();
   // English.
   await page.addInitScript(()=>localStorage.setItem('lumen-language','en'));
   await page.evaluate(()=>localStorage.setItem('lumen-language','en'));
   await open(/Küche|Kitchen/,{width:1280,height:900});
   const english=await origins();
   assert(english[0]==='Forwarded from Cleo in “Planung”'&&english[2]==='Forwarded from Ben','English origin lines: '+JSON.stringify(english));
+  await (await menuOf('Hier das Angebot')).getByRole('button',{name:'Forward',exact:true}).click();
+  assert((await dialog.innerText()).includes('This does not go along: Angebot.pdf, Maße, Locked content.'),'English: what stays');
+  await dialog.getByRole('button',{name:'Cancel'}).click();
   const again=await menuOf('Der Plan steht');
   assert(await again.getByRole('button',{name:'Forward',exact:true}).count()===1,'English menu entry');
   await again.getByRole('button',{name:'Select messages',exact:true}).click();

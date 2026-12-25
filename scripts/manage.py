@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Manuell: benutzt die installierte Lumen-Version (Engine); Agenten starten es nicht in Prüfläufen.
+# Manuell: benutzt die installierte Lumen-Version (Engine); nicht Teil der Prüfläufe.
 import json
 import os
 from dotenv import dotenv_values

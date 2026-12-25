@@ -39,9 +39,9 @@ OLD = {
     "rust/src/taskexec.rs": ["ausdrückliche Bestätigung erlaubt die Ausführung", "wartet auf deine Freigabe", "ohne dein Ja wird nichts gesendet",
                              "ohne dein Ja startet dort nichts", "wartet auf dein Ja"],
     "rust/src/infrastructure_changes.rs": ["Zugestimmt:", "Only the user can say yes"],
-    "docs/infrastructure.md": ["Zugestimmt:", "Browserbestätigung"],
-    "docs/service-access.md": ["Browserbestätigung"],
-    "docs/acts.md": ["Eine Bestätigung gilt nur mit dem Schlüssel"],
+    "docs/infrastructure.md": ["Zugestimmt:", "Agreed to:", "browser confirmation"],
+    "docs/service-access.md": ["browser confirmation"],
+    "docs/acts.md": ["A confirmation is valid only with the key"],
     "docs/agent-continuity.md": ["wartet auf deine Freigabe"],
     "server/skills/lumen-memory/SKILL.md": ["the user approves"],
     "server/skills/lumen-inbox/SKILL.md": ["exact Inbox approval", "approve your own proposal"],
@@ -66,16 +66,20 @@ OLD = {
     "server/skills/lumen-chat/SKILL.md": ["person's yes", "without a yes", "wait for her yes", "wait for their yes"],
     # Where the single yes is named in one or two places only: the exact old phrases.
     "web/src/chat.tsx": ["Lumen sendet erst nach deinem Ja"],
+    "web/src/chat-lumen.tsx": ["Wartet auf dein Ja"],
+    "web/src/chat-made.tsx": ["Wartet auf dein Ja"],
+    "web/src/task-steps.tsx": ["Wartet auf dein Ja"],
     "web/src/note-discuss.tsx": ["Lumen ändert nichts ohne dein Ja"],
     "web/src/device-pairing.tsx": ["Dein Ja zu einem Vorschlag", "geben dieses Ja nicht für dich ab"],
     "web/src/tool-approval.tsx": ["Mit deinem Ja steht genau dieser Text", "Dein Ja gilt für alle weiteren Befehle"],
     "rust/src/mcp_tasks.rs": ["braucht das Ja der Person"],
     "rust/src/wake.rs": ["auf ein Ja wartet"],
     "rust/outpost/src/lib.rs": ["zu dem jemand Ja gesagt hat"],
-    "rust/outpost/README.md": ["ändern nur mit einem Ja zu genau diesem Plan", "zu dem jemand Ja gesagt hat"],
-    "CAPABILITIES.md": ["bestätigte Terminänderungen", "jeweilige Freigabe", "nötige Bestätigungen", "Aktionsbestätigung"],
-    "docs/engine-isolation.md": ["konkurrierende Bestätigung"],
-    "deploy/code-execution.md": ["nach ihrem Ja ruft das Modell", "Das Ja gilt für alle weiteren Befehle"],
+    "rust/outpost/README.md": ["only with a yes to exactly this plan", "someone said yes to"],
+    "CAPABILITIES.md": ["confirmed changes to appointments", "respective approval", "necessary confirmations", "action confirmation"],
+    "docs/engine-isolation.md": ["competing confirmation", "concurrent confirmation"],
+    "deploy/code-execution.md": ["after their yes", "The yes applies to all further commands"],
+    "deploy/code-execution.de.md": ["nach ihrem Ja ruft das Modell", "Das Ja gilt für alle weiteren Befehle"],
     "server/skills/lumen-project-tasks/SKILL.md": ["The person's yes to a Code step"],
     "rust/src/service_tool.rs": ["and only a yes sends it"],
 }
@@ -126,6 +130,11 @@ def test_the_yes_to_one_single_action_is_not_called_ja_in_the_files_that_speak_o
         text = LEVEL.sub("", text)
         left += [f"{name}: …{text[max(0, hit.start() - 50):hit.end() + 40]}…" for hit in re.finditer(r"\bJa\b", text)]
     assert not left, "The yes to one action is „erlauben“ (Erlaubnis), not „Ja“:\n" + "\n".join(left[:60])
+    # The English documents among these files: no "yes" either. Code (`StrictHostKeyChecking=yes`) and "yes or no" are no permission.
+    for name in NO_JA:
+        if name.startswith("docs/"):
+            text = re.sub(r"```.*?```|`[^`]*`|\b[Yy]es or no\b", " ", (ROOT / name).read_text(encoding="utf-8"), flags=re.S)
+            assert not re.search(r"\b[Yy]es\b", text), f"{name}: a person allows, she does not say yes"
 
 
 def test_the_skills_the_model_reads_say_permission_not_yes():

@@ -249,7 +249,14 @@ pub(crate) async fn read(
             let location = tx.file_storage(source.id).await?;
             tx.commit().await?;
             let result = crate::document_source::extract(
-                &db, location, &initial, &reading, offset, None, resume,
+                &db,
+                location,
+                &initial,
+                &reading,
+                offset,
+                None,
+                resume,
+                crate::waiting::WAIT,
             )
             .await;
             tx = begin(&db, &headers, &Method::POST, false).await?;

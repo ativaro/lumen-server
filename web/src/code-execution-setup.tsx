@@ -4,8 +4,8 @@ import {RefreshCw,X} from 'lucide-react';
 import {Answer} from './answer';
 import {tr,useLanguage} from './i18n';
 import {api} from './api';
-import guideGerman from '../../deploy/code-execution.md?raw';
-import guideEnglish from '../../deploy/code-execution.en.md?raw';
+import guideGerman from '../../deploy/code-execution.de.md?raw';
+import guideEnglish from '../../deploy/code-execution.md?raw';
 
 type Probe={target:string;ready:boolean;checks:Record<string,boolean>;free_bytes:number;tools:string[]};
 export const codeTargetChecks:Record<string,string>={system:'Linux auf x86_64 oder ARM64',shell:'Shell verfügbar',directory:'Buildordner vorhanden',owner:'Buildordner gehört dem SSH-Konto',private:'Buildordner ist privat',writable:'Buildordner ist beschreibbar'};

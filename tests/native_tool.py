@@ -24,15 +24,17 @@ def task_context(task, name, arguments):
                 arguments=arguments), mode='task-context')
 
 
+# The tools of `rust/src/document_tool.rs`: mode `tool` like any, with a reading's time and input, and a decoder's code.
+FILE_READERS = ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read",
+                "lumen_project_source_describe", "lumen_code_material_read")
+
+
 def mode_of(name):
     """The isolated mode the native dispatcher runs a tool in (rust/src/tool_dispatch.rs `mode`)."""
     if name == "lumen_inbox_draft":
         return "inbox-draft"
     if name == "lumen_notes_create":
         return "note-create"
-    if name in ("lumen_files_read", "lumen_files_describe", "lumen_project_source_read",
-                "lumen_project_source_describe", "lumen_code_material_read"):
-        return "document-read"
     return "pdf-export" if name == "lumen_drive_pdf_export" else "tool"
 
 
@@ -43,10 +45,7 @@ def execute(task, name, arguments, call_id):
     mode = mode_of(name)
     if not task.get("id"):
         return _run(name, dict(device=str(task["tool_device_id"]), name=name, arguments=arguments), mode=mode)
-    invocation = dict(task=str(task["id"]), call=str(call_id), generation=task["generation"])
-    if mode == "document-read":
-        invocation["attachment"] = next((ref for ref in task.get("attachments", []) if ref["kind"] == "file" and str(ref["id"]) == arguments["id"]), None)
-    return _run(name, invocation, mode=mode)
+    return _run(name, dict(task=str(task["id"]), call=str(call_id), generation=task["generation"]), mode=mode)
 
 
 invoke = execute
@@ -207,8 +206,6 @@ def _run(name, invocation, *, mode="tool"):
             "LUMEN_EXTERNAL_CONTENT_ONLY",
             "LUMEN_SERVICE_KEY_FILE",
             "SSL_CERT_FILE",
-            "LUMEN_INBOX_GOOGLE_CLIENT_ID",
-            "LUMEN_INBOX_GOOGLE_CLIENT_SECRET",
             "LUMEN_INBOX_MICROSOFT_CLIENT_ID",
             "LUMEN_INBOX_MICROSOFT_CLIENT_SECRET",
             "LUMEN_INBOX_MICROSOFT_TENANT",
@@ -228,7 +225,7 @@ def _run(name, invocation, *, mode="tool"):
     }
     env["LUMEN_DATABASE_URL"] = database_url(env["LUMEN_DATABASE_URL"])
     env["LUMEN_ORIGIN"] = origin()
-    if mode in ("photo-publish", "photo-import", "document-read", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
+    if mode in ("photo-publish", "photo-import", "pdf-export", "text-transform", "compose-pdf", "note-create", "inbox-draft"):
         invocation = {**invocation, "parent": os.getpid()}
     if mode == "photo-import":
         env.update(LUMEN_PHOTO_BIN=str(Path(os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")).resolve()))
@@ -239,7 +236,7 @@ def _run(name, invocation, *, mode="tool"):
     calendar_call = name in {'lumen_inbox_calendar_search', 'lumen_inbox_calendars', 'lumen_calendar_events', 'lumen_calendars_list', 'lumen_inbox_calendar_events', 'lumen_calendar_accounts', 'lumen_calendar_propose', 'lumen_inbox_calendar_edit', 'lumen_inbox_calendar_availability', 'lumen_inbox_calendar_propose'}
     household_call = name in {'lumen_household_list', 'lumen_household_entries', 'lumen_household_save'}
     vault_call = name in {'lumen_vault_entries', 'lumen_vault_request', 'lumen_vault_http_request', 'lumen_vault_request_status', 'lumen_vault_mcp_propose', 'lumen_vault_status'}  # vault2
-    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode in ("photo-publish", "document-read") or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_inbox_rule_prepare", "lumen_media_speak") else 8192):
+    if len(encoded) > (128 * 1024 if household_call or vault_call else 256 * 1024 if contact_call else 65536 if calendar_call else 8 * 1024 * 1024 if mode == "compose-pdf" else 256 * 1024 if mode == "paired-tasks" else 1024 * 1024 if mode == "photo-publish" or name in FILE_READERS or mode == "tool" and name == "lumen_inbox_draft" else 32 * 1024 if mode == "tool" and name == "lumen_inbox_organize" else 256 * 1024 if mode == "text-transform" else 256 * 1024 if mode == "tool" and name in ("lumen_project_create", "lumen_project_update", "lumen_project_task_update", "lumen_inbox_rule_prepare", "lumen_media_speak") else 8192):
         raise HTTPException(422, "Ungültige Werkzeugparameter.")
     with tempfile.TemporaryFile() as output, (tempfile.TemporaryFile() if mode == "photo-publish" else nullcontext()) as diagnostics:
         subprocess.run(
@@ -249,7 +246,7 @@ def _run(name, invocation, *, mode="tool"):
             stderr=diagnostics if diagnostics is not None else subprocess.DEVNULL,
             env=env,
             check=True,
-            timeout=200 if name.startswith(RUNTIME_TOOLS) else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if mode == "document-read" else 260 if name == "lumen_drive_copy" or mode in ("photo-publish", "inbox-draft") else 20,
+            timeout=200 if name.startswith(RUNTIME_TOOLS) else 100 if name == "lumen_inbox_task_create" else 45 if calendar_call else 40 if mode in ("task-context", "paired-tasks") else None if mode == "photo-import" else 420 if mode in ("pdf-export", "compose-pdf") else 275 if name in FILE_READERS else 260 if name == "lumen_drive_copy" or mode in ("photo-publish", "inbox-draft") else 20,
         )
         if diagnostics is not None:
             diagnostics.seek(0)
@@ -261,7 +258,7 @@ def _run(name, invocation, *, mode="tool"):
     if len(raw) > limit:
         raise RuntimeError("Native tool response exceeds its bound")
     reply = json.loads(raw)
-    if (mode == "document-read" and set(reply) == {"status", "detail", "document_error"}
+    if (name in FILE_READERS and set(reply) == {"status", "detail", "document_error"}
         and reply["status"] == 422 and isinstance(reply["detail"], str)
         and isinstance(reply["document_error"], str) and reply["document_error"] in {"password_required", "no_content", "parse_failed", "resource_limit", "parser_unavailable", "isolation_unavailable"}):
         raise HTTPException(422, reply["detail"], headers={"X-Lumen-Document-Error": reply["document_error"]})

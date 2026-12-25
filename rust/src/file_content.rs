@@ -19,7 +19,7 @@ use tokio::{io::AsyncWriteExt, sync::mpsc};
 use uuid::Uuid;
 
 use crate::{
-    access::{Database, PdfReadSlot, Scope},
+    access::{Database, DocumentPlace, Scope},
     api::{ApiError, invalid},
     file_read,
     file_storage::{DAMAGED, Location, Object},
@@ -71,8 +71,9 @@ struct Reader {
     // devices2: `GET /bridge/artifacts/{id}`, a task result or a claimed one-file desktop request.
     artifact: bool,
     project_output: Option<(Uuid, Uuid)>,
-    // chat: the chat and message whose file `chat::attachment` allows.
-    chat: Option<(Uuid, Uuid)>,
+    // chat: a message of a chat. Its attached file (`chat::attachment`), or the file it names that its sender lets
+    // be read (`chat_links::file`).
+    chat: Option<(Uuid, Uuid, Option<Uuid>)>,
 }
 impl Reader {
     async fn inspect(
@@ -144,9 +145,13 @@ impl Reader {
             request.commit().await?;
             return Ok((row, false, None, location));
         }
-        if let Some((chat, message)) = self.chat {
-            let (row, location) =
-                crate::chat::attachment(&mut request, chat, message, storage).await?;
+        if let Some((chat, message, named)) = self.chat {
+            let (row, location) = match named {
+                Some(id) => {
+                    crate::chat_links::file(&mut request, chat, message, id, storage).await?
+                }
+                None => crate::chat::attachment(&mut request, chat, message, storage).await?,
+            };
             request.commit().await?;
             return Ok((row, false, None, location));
         }
@@ -418,9 +423,11 @@ pub(crate) fn scratch() -> Result<(PathBuf, std::fs::File), ApiError> {
     let stat = rustix::fs::fstatvfs(&dir).map_err(|_| DAMAGED)?;
     if rustix::fs::fstat(&dir).map_err(|_| DAMAGED)?.st_dev
         == data.metadata().map_err(|_| DAMAGED)?.dev()
-        || stat.f_bavail.saturating_mul(stat.f_frsize) < 256 * 1024 * 1024
     {
         return Err(DAMAGED);
+    }
+    if stat.f_bavail.saturating_mul(stat.f_frsize) < 256 * 1024 * 1024 {
+        return Err(crate::file_copy::STORAGE);
     }
     let file =
         tempfile::tempfile_in(format!("/proc/self/fd/{}", dir.as_raw_fd())).map_err(|_| DAMAGED)?;
@@ -566,6 +573,29 @@ pub(crate) async fn chat_attachment(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
+    chat_file(database, (chat, message, None), headers, uri).await
+}
+
+// chat: `GET /api/chats/{chat}/messages/{message}/things/file/{id}/content`, the same way for a file of Drive that
+// the message's sender lets be read.
+pub(crate) async fn chat_lent_file(
+    State(database): State<Database>,
+    Path((chat, message, kind, id)): Path<(Uuid, Uuid, String, Uuid)>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
+    if kind != "file" {
+        return Err(crate::chat::NO_MESSAGE);
+    }
+    chat_file(database, (chat, message, Some(id)), headers, uri).await
+}
+
+async fn chat_file(
+    database: Database,
+    chat: (Uuid, Uuid, Option<Uuid>),
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Response, ApiError> {
     let Query(params) =
         Query::<HashMap<String, String>>::try_from_uri(&uri).map_err(|_| invalid())?;
     let reader = Reader {
@@ -581,7 +611,7 @@ pub(crate) async fn chat_attachment(
         recording: false,
         artifact: false,
         project_output: None,
-        chat: Some((chat, message)),
+        chat: Some(chat),
     };
     serve(reader, params.get("preview").is_some_and(|v| v == "1")).await
 }
@@ -739,8 +769,14 @@ async fn serve(reader: Reader, preview: bool) -> Result<Response, ApiError> {
             .map_err(|_| DAMAGED);
     }
     let pdf = bound && row["mime"] == "application/pdf";
-    let slot: Option<PdfReadSlot> = if pdf {
-        Some(reader.database.pdf_read_slot().await?.ok_or(PDF_BUSY)?)
+    let slot: Option<DocumentPlace> = if pdf {
+        Some(
+            reader
+                .database
+                .copying_place(crate::waiting::WAIT)
+                .await?
+                .ok_or(PDF_BUSY)?,
+        )
     } else {
         None
     };

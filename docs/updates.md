@@ -1,9 +1,9 @@
-# Lumen aktualisieren
+# Updating Lumen
 
-Der aktuelle Weg steht unter [Server-Updates](server-updates.md): privater
-Forgejo-Kanal, Rust-Updater, verschlüsselte Sicherung, Installationsprüfung und
-Wiederherstellung nach einem Abbruch. Bedienung in **Einstellungen → Verwaltung → Serverupdates**.
+The current way is described under [Server updates](server-updates.md): private
+Forgejo channel, Rust updater, encrypted backup, installation check and
+recovery after an abort. It is operated in **Settings → Administration → Server updates**.
 
-Der frühere Quellarchiv-Updater wurde entfernt. Vorhandene Daten und ältere
-Sicherungen wurden dadurch nicht verändert. Kubernetes bleibt beim bestehenden
-Helm-/GitOps-Verwalter.
+The earlier source archive updater was removed. Existing data and older
+backups were not changed by this. Kubernetes stays with the existing
+Helm/GitOps administrator.

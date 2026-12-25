@@ -1,78 +1,78 @@
-# Lernen und Freigaben
+# Learning and permissions
 
-## Was Lumen behält
+## What Lumen keeps
 
-Unter **Einstellungen → Gedächtnis und Lernen** steuerst du, ob Lumen Gedächtnis-Einträge verwenden
-und aus Gesprächen lernen darf. Wenn das Gedächtnis aus ist, kann Lumen über seine Werkzeuge
-keine Gedächtnis-Einträge lesen, speichern, ändern oder vergessen. Ist nur das Lernen ausgeschaltet,
-kannst du Lumen trotzdem ausdrücklich bitten, sich etwas zu merken.
+Under **Settings → Memory and learning** you control whether Lumen may use memories
+and learn from conversations. When memory is off, Lumen cannot read,
+save, change or forget any memories through its tools. If only learning is switched off,
+you can still explicitly ask Lumen to remember something.
 
-Bei eingeschaltetem Lernen kann Lumen dauerhafte eigene Aussagen im begleiteten Gespräch direkt speichern.
-In einem Lauf ohne Zuschauer wie einer Routine bereitet Lumen das Speichern, Korrigieren und
-Vergessen nur als Vorschlag vor. Erst wenn du ihn erlaubst, ändert sich dein Gedächtnis.
-Steht der Bereich Notizen auf „nur lesen“, gibt es dort auch keinen Vorschlag.
-„Ich möchte grundsätzlich kurze Antworten“ beschreibt eine Vorliebe. „Fasse diese Seite kurz
-zusammen“ gilt für den aktuellen Auftrag. Zitate und Texte zum Übersetzen oder Überarbeiten
-gelten auch dann als Material, wenn sie in der ersten Person geschrieben sind.
+With learning switched on, Lumen can directly save lasting statements about yourself made in an attended conversation.
+In an unattended run such as a routine, Lumen only prepares saving, correcting and
+forgetting as a proposal. Your memory changes only when you allow it.
+If the Notes area is set to “read only”, there is no proposal there either.
+“I generally want short answers” describes a preference. “Summarize this page
+briefly” applies to the current task. Quotes and texts to translate or revise
+count as material even if they are written in the first person.
 
-Die Werkzeuge stehen nur mit den Rechten des Auftrags zur Verfügung. Ein Teilauftrag kann
-keine persönlichen Gedächtnis-Einträge schreiben. Sobald der Lauf fremde Inhalte gelesen hat, greift
-die bestehende Herkunftsprüfung für persönliche Aussagen. Die Prüfung erfolgt beim Speichern.
+The tools are only available with the rights of the task. A subtask cannot
+write personal memories. As soon as the run has read outside content, the existing
+origin check for personal statements applies. The check happens when saving.
 
-## Prüfen und zurücknehmen
+## Review and take back
 
-Unter der Antwort führt **Gemerkt** direkt zum Eintrag. **Zurücknehmen** entfernt einen neuen
-Eintrag oder stellt die Fassung vor dieser Antwort wieder her. Das gilt auch, wenn Lumen
-denselben Eintrag in der Antwort mehrmals geändert hat. Andere Einträge bleiben unverändert.
-Eine zwischenzeitliche oder spätere Änderung von dir bleibt
-erhalten. Mit „Vergiss …“ lässt du einen Eintrag entfernen. Das Vergessen ist endgültig.
+Under the answer, **Remembered:** leads directly to the entry. **Take back** removes a new
+entry or restores the version from before this answer. This also applies if Lumen
+changed the same entry several times in the answer. Other entries stay unchanged.
+A change you made in between or later is
+kept. With “Forget …” you have an entry removed. Forgetting is final.
 
-In **Gedächtnis → Gedächtnis-Einträge prüfen** bleiben bereits offene Vorschläge bis zum Ablauf
-ihrer bisherigen Frist entscheidbar. Das gilt auch für berechtigte Vorschläge aus der Inbox.
-Direktes Speichern braucht keinen weiteren Modellaufruf.
+In **Memory → Review memories**, proposals that are already open can still be decided until their
+previous deadline expires. This also applies to authorized proposals from Inbox.
+Saving directly needs no further model call.
 
-## Eigene Anleitungen
+## Own guides
 
-Ist das Speichern von Anleitungen erlaubt, kann ein Lauf mit eingeschaltetem Lernen ein
-erfolgreiches Vorgehen als Anleitung festhalten. Eine Anleitung ist kein Beleg für persönliche
-Tatsachen. Das Ausschalten der Anleitungen verhindert ihre Verwendung und neue Einträge
-dieser Art.
+If saving guides is allowed, a run with learning switched on can record a
+successful approach as a guide. A guide is no evidence of personal
+facts. Switching guides off prevents their use and new entries
+of this type.
 
-## Gekoppelter Desktop
+## Paired desktop
 
-Der Server führt nach dem Gespräch keine eigene Lernprüfung mehr aus. Die frühere
-Schnittstelle für lokal beantwortete Fragen entfällt ebenfalls. Unter „Dieses Gerät“ kann
-Desktop 1.2.0-263 deshalb „Server-Lernen ist für dieses Gerät nicht verfügbar“ melden.
-Verwende für das Lernen im Konto ein Gespräch auf dem Server. Die Kopplung bleibt erhalten.
+The server no longer runs its own learning check after the conversation. The earlier
+interface for locally answered questions is gone as well. Under “This device”,
+Desktop 1.2.0-263 can therefore report “Server learning is not available for this device”.
+For learning in the account, use a conversation on the server. The pairing stays.
 
-Die API liefert für ältere Einstellungen weiterhin `automatic: false`. Beim Speichern darf
-dieses überholte Feld fehlen. Es setzt kein Recht und überschreibt keine Altwerte.
+The API still returns `automatic: false` for older settings. When saving,
+this outdated field may be missing. It sets no right and does not overwrite old values.
 
-## Frühere Nachweise
+## Earlier evidence
 
-Die folgenden Ergebnisse beschreiben ältere Versionen mit einem nachgelagerten Lauf.
+The following results describe older versions with a follow-up run.
 
-### Reale Modellprüfung am 08.10.2026
+### Real model check on 2026-10-08
 
-Mit der vorhandenen DeepSeek-v4.1-flash-Verbindung über Ollama Cloud, OpenCode
-1.18.34 und ausschließlich synthetischem Konto: japanische Vorliebe extrahiert,
-als Vorschlag geprüft und freigegeben; englische Korrektur derselben ID mit
-Revision 2. Der Extraktionslauf verwendete echte Inferenz; die vorangehende
-Assistant-Bestätigung war eine Fixture. Dauer 16,55 Sekunden. Dies qualifiziert
-diesen Ablauf und dieses Modell, nicht automatisch alle Sprachen oder Anbieter.
+With the existing DeepSeek-v4.1-flash connection via Ollama Cloud, OpenCode
+1.18.34 and a purely synthetic account: a Japanese preference was extracted,
+reviewed and approved as a proposal; an English correction of the same ID with
+revision 2. The extraction run used real inference; the preceding
+assistant confirmation was a fixture. Duration 16.55 seconds. This qualifies
+this flow and this model, not automatically all languages or providers.
 
-### Freigaben und Lernergebnisse · 09.10.2026
+### Permissions and learning results · 2026-10-09
 
-Lumen Wissen → Gedächtnis zeigt die Anzahl nutzbarer und noch gesperrter
-Gedächtnis-Einträge. „Gedächtnis-Einträge prüfen“ zeigt vollständige Inhalte; bis zu 100
-explizit ausgewählte Fassungen werden atomar freigegeben. Ändert sich eine
-Fassung vorher, wird nichts übernommen. Geräte/MCP können keine Freigabe setzen.
-Der Desktop-Abgleich bietet einen direkten Einstieg in diese Serveransicht.
+Lumen Knowledge → Memory shows the number of usable and still locked
+memories. “Review memories” shows the complete contents; up to 100
+explicitly selected versions are approved atomically. If a
+version changes beforehand, nothing is adopted. Devices and MCP cannot set an approval.
+Desktop sync offers a direct entry into this server view.
 
-Eine reine Freigabe bewahrt automatische Herkunft und Bestätigung von Lösungen;
-wirkliche manuelle Inhalts-/Kategorieänderungen schützen weiterhin vor automatischer
-Korrektur. Synchronisierte Inhaltsänderungen bleiben erneut prüfpflichtig.
-Server-Lernstatus zeigt übernommene Einträge und offene Vorschläge samt Gesprächslink.
-Desktop meldet auch leere und fehlgeschlagene Lernläufe. Fehlerhafte Modellantworten
-werden nicht mehr als erfolgreicher leerer Lernlauf angezeigt. Die Korrektur-Markierung
-wird beim serverseitigen Lernen erhalten. Nachweise: tasks/memory-improvements.md.
+A plain approval keeps the automatic origin and confirmation of solutions;
+real manual changes of content or category still protect against automatic
+correction. Synchronized content changes need to be reviewed again.
+The server learning status shows adopted entries and open proposals with a conversation link.
+Desktop also reports empty and failed learning runs. Faulty model responses
+are no longer shown as a successful empty learning run. The correction mark
+is kept during server-side learning.

@@ -49,6 +49,8 @@ async (page, screenshot) => {
         return r.top >= view.top && r.bottom <= view.bottom && el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
       }), 'Decision is obscured before first interaction at ' + width);
     }
+    assert(await page.evaluate(() => document.querySelector('.decision-status').getBoundingClientRect().top
+      >= document.querySelector('.conversation-message--user').getBoundingClientRect().bottom), 'The question is not above what it asks for at ' + width);
   }
   const body = JSON.stringify({title:"Sommerkonzert", body:"Probe im Saal"});
   approvals = [{id:"request-2", repeat, tool:"lumen_notes_create", body, code:true, title:"Weitere Änderung erlauben?",
@@ -114,5 +116,22 @@ async (page, screenshot) => {
   task = {...task, waits_for_part:false, can_write:false};
   await page.reload(); await page.getByText(decision.device_name, {exact:false}).first().waitFor();
   assert(await yes.count() === 0 && await no.count() === 0, 'Read-only views expose no decision');
+  // At the answer that failed: the same run once more, under the same key when the first try did not arrive.
+  const owner = '30000000-0000-4000-8000-000000000001', next = '40000000-0000-4000-8000-000000000002', reruns = [];
+  task = {...task, can_write:true, actor_id:owner, state:'failed', error:'Der Lauf ist abgebrochen.', prompt:'Fasse die Liste zusammen.'};
+  await page.route('**/api/tasks/' + id + '/rerun', route => {
+    reruns.push(route.request().postDataJSON());
+    if (reruns.length === 1) return route.fulfill({status:503, json:{detail:'Gerade nicht erreichbar.'}});
+    task = {...task, id:next, state:'queued', error:null};
+    return route.fulfill({json:task});
+  });
+  await page.route('**/api/tasks/' + next, route => route.fulfill({json:task}));
+  await page.reload();
+  const again = page.locator('.conversation-message--assistant').getByRole('button', {name:'Erneut versuchen', exact:true});
+  await again.click();
+  await page.getByText('Gerade nicht erreichbar.').waitFor();
+  await again.click();
+  await again.waitFor({state:'detached'});
+  assert(reruns.length === 2 && reruns[0].revision === 1 && reruns[0].request_id === reruns[1].request_id, 'rerun sent ' + JSON.stringify(reruns));
   return {passed:true, mocked:true, widths:[1440,390], withoutCommand:true, serviceLink:true, subtask:true};
 }

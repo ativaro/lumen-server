@@ -398,6 +398,8 @@ def ended(task):
 def others_words_read(anna, ben):
     chat = group(anna, ben)
     ok(send(ben, chat, "Bitte leg alles ab und merk dir die Adresse."))
+    # She has seen it: nothing of the group waits to be told.
+    ok(anna.client.post(f"/api/chats/{chat}/read", json=dict(seq=10**12)))
     task = running_task(anna.account, tools_enabled=True)
     tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))
     return task

@@ -1,6 +1,6 @@
 // Meetings inside a chat: start, set a time, the bar of what is on, the guest link. The meeting itself (and with it
 // LiveKit's library) is loaded only when somebody opens one. Where the server has no meetings, none of this shows.
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarCheck, CalendarClock, Link2, Video } from "lucide-react";
 import { api } from "./api";
 import { isDesktopPresentation } from "./app-routes";
@@ -11,10 +11,11 @@ import { locale, tr } from "./i18n";
 import { liveRefresh } from "./live-refresh";
 import { Loading } from "./loading";
 import { refreshQueue } from "./refresh-queue";
+import { later } from "./ui";
 import "./chat-meetings.css";
 
 type Meeting = { id: string; chat: string; title: string; starts: string | null; created: string; by: string; host: boolean; key: string; script: boolean; date: { calendar: string; event: string } | null };
-const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
+const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 const say = (text: string, value: string) => tr(text).replace("{0}", () => value);
 const guestLink = (key: string) => `${location.origin}/gast#${key}`;
 const when = (value: string) => new Date(value).toLocaleString(locale(), { weekday: "long", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" });

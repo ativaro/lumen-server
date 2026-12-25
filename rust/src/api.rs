@@ -55,6 +55,8 @@ impl IntoResponse for ApiError {
         // A busy authority or a transient database wait: the caller may simply try again.
         let busy = self.1 == crate::task_read::BUSY
             || (self.0 == StatusCode::SERVICE_UNAVAILABLE
+                && self.1 == crate::document_source::BUSY)
+            || (self.0 == StatusCode::SERVICE_UNAVAILABLE
                 && self.1 == "Der Dienst ist vorübergehend nicht verfügbar.");
         let mut response = (
             self.0,
@@ -268,6 +270,14 @@ pub fn router(database: Database) -> Router {
             get(crate::mobile_push::status)
                 .put(crate::mobile_push::register)
                 .delete(crate::mobile_push::unregister)
+                .head(not_allowed),
+        )
+        // Web Push: only a signed-in browser reaches these.
+        .route(
+            "/api/web-push",
+            get(crate::web_push::status)
+                .put(crate::web_push::register)
+                .delete(crate::web_push::unregister)
                 .head(not_allowed),
         )
         // code-events: event catalogue, source pickers, event test and the worker event fence.
@@ -631,14 +641,6 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::infrastructure::start),
         )
         .route(
-            "/api/infrastructure/schedules",
-            axum::routing::post(crate::infrastructure::schedule),
-        )
-        .route(
-            "/api/infrastructure/schedules/{id}",
-            axum::routing::delete(crate::infrastructure::remove_schedule),
-        )
-        .route(
             "/api/infrastructure/systems/{id}/metrics",
             get(crate::infrastructure_metrics::history),
         )
@@ -794,6 +796,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::routine_events::receive),
         )
         .route(
+            "/api/services/directory",
+            get(crate::service_directory::list).head(not_allowed),
+        )
+        .route(
             "/api/services/origins",
             get(crate::service_origins::list)
                 .post(crate::service_origins::change)
@@ -933,8 +939,20 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::chat_links::made),
         )
         .route(
+            "/api/chats/{chat}/shared",
+            get(crate::chat_links::shared).head(not_allowed),
+        )
+        .route(
             "/api/chats/{chat}/messages/{message}/access",
-            axum::routing::post(crate::chat_links::open_up),
+            axum::routing::post(crate::chat_links::open_up).delete(crate::chat_links::close),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/things/{kind}/{id}",
+            get(crate::chat_links::read).head(not_allowed),
+        )
+        .route(
+            "/api/chats/{chat}/messages/{message}/things/{kind}/{id}/content",
+            get(crate::file_content::chat_lent_file).head(not_allowed),
         )
         .route(
             "/api/chats/{chat}/members",
@@ -1234,11 +1252,19 @@ pub fn router(database: Database) -> Router {
         )
         .route(
             "/api/provider/vision",
-            axum::routing::put(crate::provider_models::image),
+            axum::routing::put(crate::provider_models::beside),
         )
         .route(
             "/api/provider/vision/models",
-            axum::routing::post(crate::provider_models::image),
+            axum::routing::post(crate::provider_models::beside),
+        )
+        .route(
+            "/api/provider/fallback",
+            axum::routing::put(crate::provider_models::beside),
+        )
+        .route(
+            "/api/provider/fallback/models",
+            axum::routing::post(crate::provider_models::beside),
         )
         .route(
             "/api/provider/setup",
@@ -1753,22 +1779,16 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_contacts::restore),
         )
         .route(
+            "/api/inbox/recipients/connected",
+            get(crate::inbox_recipients::connected).head(not_allowed),
+        )
+        .route(
             "/api/inbox/recipients",
             get(crate::inbox_recipients::suggest).head(not_allowed),
         )
         .route(
             "/api/inbox/contacts/discovered",
             get(crate::inbox_recipients::discovered).head(not_allowed),
-        )
-        .route(
-            "/api/inbox/accounts/{id}/contacts",
-            get(crate::inbox_contact_provider::status)
-                .delete(crate::inbox_contact_provider::disconnect)
-                .head(not_allowed),
-        )
-        .route(
-            "/api/inbox/accounts/{id}/contacts/sync",
-            axum::routing::post(crate::inbox_contact_provider::sync),
         )
         .route(
             "/api/inbox/destinations",
@@ -1905,6 +1925,26 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::inbox_oauth::cancel),
         )
         .route(
+            "/api/inbox/accounts/{id}/address-book",
+            axum::routing::post(crate::inbox_bridge::contacts::sync),
+        )
+        .route(
+            "/api/inbox/bridges/prepare",
+            axum::routing::post(crate::inbox_bridge::pool::prepare),
+        )
+        .route(
+            "/api/inbox/bridges/session/{*path}",
+            get(crate::inbox_bridge::portal::serve)
+                .post(crate::inbox_bridge::portal::serve)
+                .head(not_allowed),
+        )
+        .route(
+            "/api/inbox/bridges",
+            get(crate::inbox_bridge::available)
+                .post(crate::inbox_bridge::connect)
+                .head(not_allowed),
+        )
+        .route(
             "/api/inbox/accounts/{identity}/check",
             axum::routing::post(crate::inbox_accounts::check),
         )
@@ -1961,6 +2001,10 @@ pub fn router(database: Database) -> Router {
         )
         // inbox-calendar end
         .route(
+            "/api/inbox/accounts/service",
+            axum::routing::post(crate::mail_google::create),
+        )
+        .route(
             "/api/inbox/accounts",
             get(crate::inbox_metadata::accounts)
                 .post(crate::inbox_accounts::create)
@@ -1977,6 +2021,10 @@ pub fn router(database: Database) -> Router {
             get(crate::calendar_accounts::list)
                 .post(crate::calendar_accounts::create)
                 .head(not_allowed),
+        )
+        .route(
+            "/api/calendar/accounts/connection",
+            axum::routing::post(crate::calendar_google::connect),
         )
         .route(
             "/api/calendar/accounts/{identity}",
@@ -2512,6 +2560,10 @@ pub fn router(database: Database) -> Router {
             axum::routing::post(crate::photo_locked::move_asset),
         )
         .route("/api/me", get(me).head(not_allowed))
+        .route(
+            "/api/me/timezone",
+            axum::routing::put(crate::notification_preferences::device_zone),
+        )
         .route(
             "/api/photos/{identity}/prepare",
             axum::routing::post(crate::photo_submit::create),
@@ -3199,6 +3251,14 @@ pub fn router(database: Database) -> Router {
             get(crate::file_content::download).head(not_allowed),
         )
         // devices2: end
+        .route(
+            "/api/service-questions/{identity}",
+            get(crate::service_questions::show)
+                .head(not_allowed)
+                .post(crate::service_questions::reply),
+        )
+        // Inside `owned_writes`: a write runs in a task of its own, and the card of a question stays with it.
+        .layer(middleware::from_fn(crate::service_questions::carry))
         // A write is its person's, not the connection's: it ends when the page has gone (`telemetry::owned_writes`). The
         // few ways that must go with their caller say so themselves (`telemetry::with_the_page`); no route is named here.
         .layer(middleware::from_fn(crate::telemetry::owned_writes))
@@ -3348,7 +3408,8 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
     let row = sqlx::query(
         "SELECT lumen_data_role(ROW($1,NULL)::lumen_data_owner) IN ('manager','editor') AS can_create,
                 $2 AND EXISTS(SELECT 1 FROM installation_setup WHERE user_id=$1 AND NOT completed) AS pending,
-                CASE WHEN $3 AND lumen_uid()=$1 THEN lumen_admin() END AS account_admin",
+                CASE WHEN $3 AND lumen_uid()=$1 THEN lumen_admin() END AS account_admin,
+                NOT EXISTS(SELECT 1 FROM notification_preferences WHERE user_id=$1 AND delivery ? 'timezone') AS no_zone",
     )
     .bind(id)
     .bind(admin)
@@ -3375,7 +3436,13 @@ async fn profile(database: &Database, headers: &HeaderMap) -> Result<Value, Erro
             user["capabilities"] = json!(session.capabilities);
         }
     }
-    let value = json!({"user":user,"can_create":row.try_get::<Option<bool>,_>("can_create")?.unwrap_or(false),"installation_pending":row.try_get::<bool,_>("pending")?});
+    let mut value = json!({"user":user,"can_create":row.try_get::<Option<bool>,_>("can_create")?.unwrap_or(false),"installation_pending":row.try_get::<bool,_>("pending")?});
+    // Which version runs here, for everyone who uses it (licenses/SOURCE.txt): „Über Lumen“ shows it.
+    crate::server_updates::name_build(&mut value, crate::server_updates::running());
+    // Only while she has none: her device then says it (`PUT /api/me/timezone`).
+    if row.try_get("no_zone")? {
+        value["time_zone_missing"] = json!(true);
+    }
     request.commit().await?;
     Ok(value)
 }

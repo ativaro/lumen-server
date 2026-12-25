@@ -74,7 +74,7 @@
   "notify": {
    "group": "Handeln",
    "title": "Mich informieren",
-   "description": "Ergebnis in den Lumen-Benachrichtigungen zeigen."
+   "description": "Ergebnis unter „Mitteilungen“ zeigen."
   },
   "project_note": {
    "group": "Handeln",

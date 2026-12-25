@@ -1,6 +1,6 @@
 //! User labels remain attached to the immutable file family, under a live original-file fence.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     file_read,
     file_upload::{self, Owner},
@@ -23,7 +23,7 @@ pub(crate) async fn labels(
     let headers = request.headers().clone();
     let method = request.method().clone();
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -60,7 +60,7 @@ pub(crate) async fn labels(
         None
     };
     let mut tx = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let original = photo_catalog::original(&mut tx, id).await?;

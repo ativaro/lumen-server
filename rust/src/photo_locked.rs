@@ -1,6 +1,6 @@
 //! Opaque envelopes remain opaque; folder metadata is personal and revision-bound.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
     drive::public_row,
     drive_edit, drive_listing, file_read,
@@ -26,7 +26,7 @@ pub(crate) async fn snapshot(
     tx: &mut crate::access::RequestTransaction,
     id: Uuid,
 ) -> Result<Value, ApiError> {
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     sqlx::query_scalar::<_,SqlJson<Value>>("SELECT to_jsonb(f)||jsonb_build_object('_header_size',a.header_size,'_photo_stamp',jsonb_build_array(a.lock_id,a.revision,a.header_size)) FROM photo_locked_assets a JOIN files f ON f.id=a.id WHERE a.id=$1 AND f.purpose='photo_locked'")
@@ -41,7 +41,7 @@ pub(crate) async fn read(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let folder = sqlx::query_scalar::<_, SqlJson<Value>>("SELECT to_jsonb(l) FROM photo_locks l")
@@ -180,7 +180,7 @@ pub(crate) async fn edit(
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -198,7 +198,7 @@ pub(crate) async fn edit(
         drive_edit::revision(&body)?
     };
     let mut tx = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let result = if method == Method::POST {
@@ -279,7 +279,7 @@ pub(crate) async fn move_asset(
     let mut initial = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
-    if matches!(initial.session.device, Device::Mobile(_)) {
+    if initial.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     snapshot(&mut initial, id).await?;
@@ -303,6 +303,13 @@ pub(crate) async fn move_asset(
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
         .ok_or_else(invalid)?;
+    let _slot = db
+        .copying_place(crate::waiting::WAIT)
+        .await?
+        .ok_or(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Die Dateiprüfung ist ausgelastet. Bitte erneut versuchen.",
+        ))?;
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("photos"))
         .await?;
@@ -363,10 +370,6 @@ pub(crate) async fn move_asset(
         ));
     }
     file_read::file(&mut tx, source, None, db.origin()).await?;
-    let _slot = db.pdf_read_slot().await?.ok_or(ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Die Dateiprüfung ist ausgelastet. Bitte erneut versuchen.",
-    ))?;
     sqlx::query("SET LOCAL idle_in_transaction_session_timeout='130s'")
         .execute(tx.connection())
         .await?;

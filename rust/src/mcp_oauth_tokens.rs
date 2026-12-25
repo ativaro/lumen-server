@@ -6,11 +6,27 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
-pub(crate) fn denied() -> ApiError {
+/// The provider ended the sign-in itself (`invalid_grant`).
+const ENDED: ApiError = ApiError(
+    StatusCode::CONFLICT,
+    "Der Dienst hat die Anmeldung beendet. Die Verbindung unter Dienstzugänge erneut anmelden.",
+);
+pub(crate) fn refused(error: &ApiError) -> bool {
+    error.1 == ENDED.1
+}
+
+pub(crate) const SIGN_IN: &str =
+    "Bitte die MCP-Verbindung unter Dienstverbindungen erneut anmelden.";
+/// The sign-in service did not answer: this says nothing about the sign-in.
+fn away() -> ApiError {
     ApiError(
-        StatusCode::CONFLICT,
-        "Bitte die MCP-Verbindung unter Dienstverbindungen erneut anmelden.",
+        StatusCode::BAD_GATEWAY,
+        "Die Anmeldung der Dienstverbindung ist gerade nicht erreichbar. Bitte später erneut versuchen.",
     )
+}
+
+pub(crate) fn denied() -> ApiError {
+    ApiError(StatusCode::CONFLICT, SIGN_IN)
 }
 pub(crate) async fn lock(id: Uuid) -> tokio::sync::MutexGuard<'static, ()> {
     // Bound memory while serializing token rotation; no DB transaction remains open during network I/O.
@@ -43,21 +59,38 @@ where
     tx.commit().await?;
     let data = crate::mcp_transport::Watch::new(authority)
         .wait(refresh(&cfg))
-        .await?;
+        .await;
     let (mut tx, updated, mut cfg) = current().await?;
     service_config::approved(&mut tx, &origin).await?;
     if updated["config_cipher"] != row["config_cipher"] {
-        return Err(denied());
+        // The API and the worker renew apart from each other: what the other one stored meanwhile serves as well,
+        // also where the service took the old renewal token only once.
+        let token = access(&cfg, 0)?.ok_or_else(denied)?;
+        tx.commit().await?;
+        return Ok(token);
     }
-    cfg["oauth_data"] = data;
+    cfg["oauth_data"] = data?;
     let token = access(&cfg, 0)?.ok_or_else(denied)?;
-    let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
-        .bind(id).bind(service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(denied)?).bind(row["revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(denied)?).execute(tx.connection()).await?.rows_affected();
-    if changed != 1 {
-        return Err(denied());
+    let stored = async move {
+        let changed=sqlx::query("UPDATE service_access SET config_cipher=$2 WHERE id=$1 AND config_cipher=$3 AND revision=$4 AND NOT revoked")
+            .bind(id).bind(service_config::encrypt(&cfg)?).bind(row["config_cipher"].as_str().ok_or_else(denied)?).bind(row["revision"].as_i64().and_then(|v|i32::try_from(v).ok()).ok_or_else(denied)?).execute(tx.connection()).await?.rows_affected();
+        if changed != 1 {
+            return Err(denied());
+        }
+        tx.commit().await?;
+        Ok::<_, ApiError>(())
     }
-    tx.commit().await?;
-    Ok(token)
+    .await;
+    match stored {
+        Ok(()) => Ok(token),
+        // Both processes stored at the same moment and this one lost (the database ends one of the two): what
+        // stands now serves.
+        Err(error) => {
+            let (tx, _, cfg) = current().await?;
+            tx.commit().await?;
+            access(&cfg, 0)?.ok_or(error)
+        }
+    }
 }
 fn text(value: &Value) -> Result<&str, ApiError> {
     value
@@ -316,9 +349,15 @@ pub(crate) async fn refresh(cfg: &Value) -> Result<Value, ApiError> {
         headers,
         Some(body.into_bytes()),
     )
-    .await?;
+    .await
+    .map_err(|_| away())?;
+    if response.status.is_server_error() || response.status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(away());
+    }
     if response.status != StatusCode::OK {
-        return Err(denied());
+        // Only this answer says that no later try will help.
+        let ended = mcp_frames::json(&response.body).is_ok_and(|v| v["error"] == "invalid_grant");
+        return Err(if ended { ENDED } else { denied() });
     }
     rotated(
         cfg,

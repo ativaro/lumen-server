@@ -4,7 +4,11 @@ use super::{CLOCK_LOCK, Shared, jobs, log};
 use crate::{access::Database, api::ApiError};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Postgres, Row, Transaction, types::Json};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -15,6 +19,7 @@ const PENDING_TASKS: &str =
     "SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
     LEFT JOIN code_native_turns code ON code.task_id=t.id
     WHERE NOT o.queued AND t.state='queued'
+    AND coalesce((t.engine_trace#>>'{waited,until}')::timestamptz<=clock_timestamp(),true)
     AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
       LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
       WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
@@ -166,8 +171,11 @@ pub(super) fn job_of(
     }
 }
 
+/// Above any number of jobs one person can have waiting: what she is waiting for always goes first.
+const AWAITED: i32 = 1_000_000;
+
 async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::Error> {
-    let Some(row) = sqlx::query("SELECT kind,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
+    let Some(row) = sqlx::query("SELECT kind,actor_id,photo_background,photo_recipe->>'operation' AS operation,(SELECT metadata->>'format' FROM project_chat_contexts WHERE task_id=tasks.id) AS format,(SELECT r.asked OR r.manual_run FROM tasks r WHERE r.id=lumen_root(tasks.id)) AS awaited_by_person FROM tasks WHERE id=$1 AND generation=$2 AND state='queued'")
         .bind(task).bind(generation).fetch_optional(&mut **tx).await? else {
         return Ok(());
     };
@@ -186,8 +194,27 @@ async fn enqueue(tx: &mut Tx, task: Uuid, generation: i32) -> Result<(), sqlx::E
     // One rule of the one queue, for every run: what a person began, or started by hand, goes before what Lumen began on
     // its own (routines, wakes). A part of a run goes as its main run does.
     // no ageing: while people keep asking, Lumen's own work waits.
-    let priority = i32::from(row.try_get::<bool, _>("awaited_by_person")?);
+    let awaited = row.try_get::<bool, _>("awaited_by_person")?;
+    let mut priority = i32::from(awaited) * AWAITED;
     let mut queued = receipt(tx, task, generation, queue, name).await?;
+    let mut lock = lock;
+    if queued.is_none() && queue == "default" && lock.is_none() {
+        // Nobody's backlog stands in front of the others: each further job of one person stands one lower than the one
+        // before, so that everybody's first comes before anybody's second. The lock names whose it is; the claimer
+        // lets no person have more than her share in work (`queue::Queue::per_person`, `jobs::share`).
+        let actor: Uuid = row.try_get("actor_id")?;
+        let hers = format!("person:{actor}:");
+        let lowest: Option<i32> = sqlx::query_scalar(
+            "SELECT min(priority) FROM procrastinate_jobs WHERE status IN ('todo','doing') AND lock LIKE $1||'%' AND (priority>0)=$2",
+        )
+        .bind(&hers)
+        .bind(awaited)
+        .fetch_one(&mut **tx)
+        .await?;
+        priority = lowest.map_or(priority, |lowest| lowest - 1);
+        // One lock for each generation: a run that goes on never waits behind the job it was before.
+        lock = Some(format!("{hers}{task}:{generation}"));
+    }
     if queued.is_none() {
         // Queue INSERT and outbox ACK commit together; a racing duplicate re-reads the receipt.
         let args = json!({"task_id": task.to_string(), "generation": generation});
@@ -256,10 +283,42 @@ async fn released_runs(tx: &mut Tx) -> Result<(Vec<Uuid>, Vec<i32>), ApiError> {
         .unzip())
 }
 
+/// A task that was handed to the queue and waits, though its job is over: the run was never begun. Only what the
+/// server starts itself, as `taskexec::execute` claims it.
+macro_rules! unstarted {
+    () => {
+        "o.queued AND t.state='queued' AND t.target='server' AND t.kind<>'memory_learning'
+           AND t.updated<now()-interval '1 minute' AND NOT EXISTS(SELECT 1 FROM procrastinate_jobs j
+           WHERE j.status IN ('todo','doing') AND j.args->>'task_id'=t.id::text)"
+    };
+}
+/// How often this generation of the task was handed out again (`engine_trace.start`).
+macro_rules! handed_again {
+    () => {
+        "CASE WHEN (t.engine_trace#>>'{start,generation}')::int=t.generation THEN (t.engine_trace#>>'{start,count}')::int ELSE 0 END"
+    };
+}
+
 /// Either the worker released the current run's lock or the lease expired.
 /// Both use the same generation fence, receipts and transactional outbox.
 pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiError> {
     let mut tx = db.worker_transaction().await?;
+    // Handed to the queue, but its job is over without having begun it (no database at that moment, an engine that was
+    // not up in time): once more, at most once a minute, and `jobs::ATTEMPTS` starts in all.
+    sqlx::query(concat!(
+        "WITH again AS (UPDATE outbox o SET queued=false FROM tasks t WHERE t.id=o.task_id AND ",
+        unstarted!(),
+        " AND ",
+        handed_again!(),
+        "<$1 RETURNING o.task_id)
+         UPDATE tasks t SET updated=now(),engine_trace=jsonb_set(coalesce(t.engine_trace,'{}'::jsonb),'{start}',
+           jsonb_build_object('generation',t.generation,'count',",
+        handed_again!(),
+        "+1)) WHERE t.id IN (SELECT task_id FROM again)"
+    ))
+    .bind(jobs::ATTEMPTS - 1)
+    .execute(&mut *tx)
+    .await?;
     let (released, generations) = released_runs(&mut tx).await?;
     // A run with tools whose worker died continues in its engine session and folder: the next
     // generation is queued like the answer to a request is. It is held after three restarts in a
@@ -315,6 +374,24 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
         }
     }
     tx.commit().await?;
+    // No further start: it ends and says so. Each on its own, so that one that cannot be settled holds up nothing else.
+    let mut tx = db.worker_transaction().await?;
+    let never: Vec<Uuid> = sqlx::query_scalar(concat!(
+        "SELECT t.id FROM tasks t JOIN outbox o ON o.task_id=t.id WHERE ",
+        unstarted!(),
+        " AND ",
+        handed_again!(),
+        ">=$1"
+    ))
+    .bind(jobs::ATTEMPTS - 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    drop(tx);
+    for id in never {
+        if crate::taskexec::never_started(db, id).await.is_err() {
+            log("task.never_started_failed", &id.to_string());
+        }
+    }
     Ok(rows
         .into_iter()
         .filter(|r| SCRATCH.contains(&r.2.as_str()))
@@ -322,8 +399,8 @@ pub(crate) async fn recover(db: &Database) -> Result<Vec<(Uuid, String)>, ApiErr
         .collect())
 }
 
-pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
-    let mut tx = db.worker_transaction().await?;
+/// The sign of life that the health check reads.
+async fn alive(connection: &mut PgConnection) -> Result<(), sqlx::Error> {
     let photos = if flag("LUMEN_PHOTO_PREVIEWS") {
         "photos-producer-enabled"
     } else {
@@ -335,7 +412,42 @@ pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
         "code-events-producer-paused"
     };
     sqlx::query("INSERT INTO service_health(name) VALUES ('worker'),($1),($2) ON CONFLICT(name) DO UPDATE SET seen=now()")
-        .bind(photos).bind(code).execute(&mut *tx).await?;
+        .bind(photos).bind(code).execute(connection).await?;
+    Ok(())
+}
+
+/// How long one step of the clock may take before it counts as hanging: the sign of life stops, and the health check
+/// restarts the worker.
+const HANGING: Duration = Duration::from_secs(600);
+
+/// Runs one step of the clock and says meanwhile that the clock lives, on the clock's own connection: it never waits
+/// for a place of the pool that the work holds, and a step that waits for one does not look like a dead worker.
+async fn saying_it_lives(connection: &mut PgConnection, work: impl Future<Output = ()>) {
+    let began = Instant::now();
+    tokio::pin!(work);
+    loop {
+        // Not inside the `select`: a query given up halfway would leave its answer on the connection.
+        if began.elapsed() < HANGING
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(5), alive(connection)).await,
+                Ok(Ok(()))
+            )
+        {
+            log("worker.step_failed", "heartbeat");
+        }
+        tokio::select! {
+            () = &mut work => return,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+        }
+    }
+}
+
+pub(crate) async fn heartbeat(db: &Database) -> Result<(), ApiError> {
+    // Its own transaction: the row is free again at once, whatever the expiry below waits for.
+    let mut tx = db.worker_transaction().await?;
+    alive(&mut tx).await?;
+    tx.commit().await?;
+    let mut tx = db.worker_transaction().await?;
     sqlx::query("UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()")
         .execute(&mut *tx).await?;
     // Remote Vault unlock relays: the native API owns the lifecycle, the clock only expires them.
@@ -363,11 +475,12 @@ async fn singleton(db: &Database, queue: &str, task: &str, lock: &str) -> Result
 
 /// Scheduled sends, Inbox notices, mail and calendar refresh, document portions.
 async fn housekeeping(db: &Database) -> Result<(), ApiError> {
+    crate::account_sign_in::tell_moved(db).await?;
     let mut tx = db.worker_transaction().await?;
-    let due: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state IN ('scheduled','queued') AND scheduled_at<=now())
+    let due: bool = sqlx::query_scalar(concat!("SELECT EXISTS(SELECT 1 FROM mail_drafts d WHERE ", crate::inbox_send::due!(), ")
         OR EXISTS(SELECT 1 FROM inbox_preferences WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute')
           AND (coalesce((payload->>'notify_mail')::boolean,false) OR coalesce((payload->>'notify_calendar')::boolean,false)
-          OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false)))")
+          OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false)))"))
         .fetch_one(&mut *tx).await?;
     tx.commit().await?;
     if due {
@@ -746,9 +859,10 @@ pub(crate) async fn run(shared: Arc<Shared>, mut stopped: watch::Receiver<bool>)
         if lock.is_none() {
             lock = leader(&shared.url).await;
         }
-        if lock.is_some() {
+        if let Some(connection) = lock.as_mut() {
             count += 1;
-            tick(&shared, count, &mut runtime, &mut routine, &mut forgotten).await;
+            let work = tick(&shared, count, &mut runtime, &mut routine, &mut forgotten);
+            saying_it_lives(connection, work).await;
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
@@ -838,7 +952,9 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
         "devices" => json!({"scheduled": super::devices::tick(db).await.map_err(failed)?}),
         // taskexec: one `lumen.inbox.process` body run.
         "inbox" => {
-            crate::taskexec_inbox::process(db).await.map_err(failed)?;
+            crate::taskexec_inbox::process(db, &Default::default())
+                .await
+                .map_err(failed)?;
             json!({"step": step})
         }
         // taskexec: one `lumen.execute` body run without its queue job.
@@ -900,12 +1016,12 @@ pub(crate) async fn once(shared: &Shared, step: &str) -> Result<Value, Box<dyn s
                 .map(Uuid::parse_str)
                 .transpose()
                 .map_err(|_| "Invalid account step")?;
-            let result = if name == "mail" {
-                crate::inbox_sync_job::process(db, account).await
+            let work = if name == "mail" {
+                crate::due_work::Work::Mail
             } else {
-                crate::calendar_sync::process(db, account).await
+                crate::due_work::Work::Calendar
             };
-            json!({"result": result.map_err(failed)?})
+            json!({"result": crate::due_work::one(db, work, account).await.map_err(failed)?})
         }
         "documents" => {
             json!({"enqueued": db.document_enqueue().await.map_err(ApiError::from).map_err(failed)?})

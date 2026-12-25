@@ -23,6 +23,10 @@ pub(crate) fn hide_sources(row: &mut Value) {
         {
             trace.remove("source_start");
             trace.remove("code_wait");
+            trace.remove("delivery");
+            // Copies out of `result`, for the run itself and for a flow (`taskexec_engine`).
+            trace.remove("shown_at_wait");
+            trace.remove("answer");
         }
         if personal {
             for key in ["attachments", "context_ids", "context_sources"] {
@@ -174,6 +178,8 @@ pub(crate) fn reader(
         Device::Worker => ("legacy", None, None),
         Device::Mobile(id) => ("mobile", Some(*id), Some(request.session.csrf.clone())),
         Device::Paired(id) => ("native", Some(*id), None),
+        // The chat window holds what its device holds and reads as the device itself.
+        Device::Desktop { id, app } if app == "chat" => ("native", Some(*id), None),
         Device::Desktop { id, app } if app == "photos" => {
             ("photos", Some(*id), Some(request.session.csrf.clone()))
         }
@@ -233,9 +239,10 @@ pub(crate) async fn selected_rows(
                 .map(|id| (id, serde_json::json!({"id":id})))
                 .collect());
         }
-        // The provider's own words on a refused run are for the run's owner only.
+        // The provider's own words on a refused run, and whether her replacement model stood in, are for the run's
+        // owner only.
         Columns::Full => {
-            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t)-'quellen' ELSE (to_jsonb(t)-'quellen')#-'{engine_trace,provider}' END"
+            "CASE WHEN t.actor_id=lumen_uid() THEN to_jsonb(t)-'quellen' ELSE (to_jsonb(t)-'quellen')#-'{engine_trace,provider}'#-'{engine_trace,fallback}'#-'{engine_trace,stood_in}' END"
         }
         Columns::List => {
             "jsonb_build_object('id',t.id,'title',t.title,'state',t.state,'kind',t.kind,'revision',t.revision,'conversation_id',t.conversation_id,'created',t.created)"
@@ -259,9 +266,15 @@ pub(crate) async fn selected_rows(
     } else {
         ""
     };
+    // The list of conversations says the same word as the conversation for a run that waits for the model provider.
+    let provider = if columns == Columns::Conversation {
+        "CASE WHEN t.actor_id=lumen_uid() AND t.state='queued' AND t.engine_trace#>>'{provider,state}'='waiting' THEN jsonb_build_object('engine_trace',jsonb_build_object('provider',jsonb_build_object('state','waiting'))) ELSE '{}'::jsonb END"
+    } else {
+        "'{}'::jsonb"
+    };
     let waits = waits_for_part!("t");
     let query = format!(
-        "SELECT t.id,{fields}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc JOIN service_access sa ON sa.id=sc.service_id AND NOT sa.revoked WHERE sc.task_id=t.id AND sc.state='pending' AND sc.expires>clock_timestamp() AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
+        "SELECT t.id,{fields}||{provider}||jsonb_build_object('routine_name',r.name,'routine_enabled',r.enabled AND r.ended IS NULL,'routine_ended',r.ended IS NOT NULL,'current_routine_revision',r.revision,'lumens_text',lumen_wrote_text(t),'waits_for_part',{waits},'waits_for_service',t.state='waiting_approval' AND EXISTS(SELECT 1 FROM service_calls sc JOIN service_access sa ON sa.id=sc.service_id AND NOT sa.revoked WHERE sc.task_id=t.id AND sc.state='pending' AND sc.expires>clock_timestamp() AND sc.user_id=lumen_uid()),'can_delete',t.kind='assistant' AND NOT lumen_awaited(t) AND t.actor_id=lumen_uid() AND (t.data_owner).user_id=lumen_uid() AND (t.data_owner).project_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks other WHERE other.conversation_id=t.conversation_id AND (other.actor_id<>lumen_uid() OR other.data_owner<>t.data_owner)),'can_write',lumen_data_role(t.data_owner) IN ('manager','editor'),'can_control',NOT s.bound AND lumen_data_role(t.data_owner) IN ('manager','editor') AND NOT (t.kind IN ('radio_script','meeting_summary') AND t.state IN ('paused','completed','failed','cancelled','interrupted')),'conversation_title',root.title,'project_context',CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) || CASE WHEN pc.metadata->>'format' IS NULL THEN '{{}}'::jsonb ELSE jsonb_build_object('format',pc.metadata->'format','length',pc.metadata->'length') END END{parts}) FROM unnest($1::uuid[],$2::boolean[]) AS s(id,bound) JOIN tasks t ON t.id=s.id LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner LEFT JOIN routines r ON r.id=t.routine_id LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id WHERE NOT t.conversation_deleted"
     );
     let mut rows = sqlx::query_as::<_, (Uuid, Json<Value>)>(sqlx::AssertSqlSafe(query))
         .bind(ids)
@@ -465,7 +478,7 @@ pub(crate) async fn result_area(
     origin: &str,
     area: &str,
 ) -> Result<bool, ApiError> {
-    // A member of a shared Bestand continues a question of her own: the request works as the owner
+    // A task a member of a shared Bestand started herself, with a button: the request works as the owner
     // (`infrastructure_shares::act_as`), whose reader her session is not. Her session was proven and is held since
     // the request began; any other task of the owner takes the ordinary check below.
     let (hers, deleted): (bool, bool) = sqlx::query_as("SELECT coalesce(initiator_id::text=current_setting('lumen.infrastructure_member',true),false),conversation_deleted FROM tasks WHERE id=$1")
@@ -490,7 +503,11 @@ pub(crate) async fn result_area(
         return crate::task_access::bound(request, id, origin).await;
     }
     if area == "tasks"
-        && matches!(&request.session.device, Device::Desktop { app, .. } if app != "compose")
+        && request
+            .session
+            .device
+            .app_window()
+            .is_some_and(|(_, app)| app != "compose")
     {
         return crate::task_access::bound(request, id, origin).await;
     }
@@ -514,7 +531,7 @@ pub(crate) async fn result_area(
             }
         }
         if inbox {
-            if matches!(request.session.device, Device::Desktop { .. }) {
+            if request.session.device.app_window().is_some() {
                 return Err(denied(DENIED));
             }
             if device(request).is_some()
@@ -541,7 +558,7 @@ pub(crate) async fn result_area(
         }
     }
     // No desktop app except Inbox can enter the generic file routes. Inbox cannot read task artifacts.
-    if matches!(request.session.device, Device::Desktop { .. }) && area != "tasks" {
+    if request.session.device.app_window().is_some() && area != "tasks" {
         return Err(denied(DENIED));
     }
     let code: bool = sqlx::query_scalar("SELECT lumen_lock_code_native_turn($1,false)")
@@ -550,7 +567,7 @@ pub(crate) async fn result_area(
         .await
         .map_err(|e| policy(e, "Die Code-Auftragsfreigabe wurde geändert oder entzogen."))?;
     // Only Compose reaches this generic reader as an app session; another app's task stays closed to its cookie.
-    let foreign_app = matches!(request.session.device, Device::Desktop { .. });
+    let foreign_app = request.session.device.app_window().is_some();
     if code {
         if foreign_app {
             return Err(denied(DENIED));

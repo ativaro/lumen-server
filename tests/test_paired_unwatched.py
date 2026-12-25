@@ -1,4 +1,4 @@
-"""Seitentür (02.12.2026): a tool call through the paired MCP access outside a task is nobody's to watch.
+"""Side door (02.12.2026): a tool call through the paired MCP access outside a task is nobody's to watch.
 
 The device token can be held by every program on the person's computer (the local model loop, any MCP client), so a
 call through it is no more hers than a routine's run: `acts::offered` judges it by the one rule of every run nobody
@@ -43,7 +43,7 @@ def projects(owner):
 # public table, independently of the contract the implementation uses to decide.
 ROOT = Path(__file__).resolve().parents[1]
 CHANGING = [line.split("`")[1] for line in (ROOT / "docs/acts.md").read_text().splitlines()
-            if line.startswith("| `lumen_") and "| abgelehnt, Serverauftrag möglich |" in line]
+            if line.startswith("| `lumen_") and "| refused, server task possible |" in line]
 
 
 def change_arguments(name):
@@ -183,7 +183,7 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
     root = Path(__file__).resolve().parents[1]
     public = [row["name"] for row in json.loads((root / "rust/src/mcp_paired_catalogue.json").read_text())]
     contracts = json.loads((root / "server/tool_contract.json").read_text())["tools"]
-    doc = (root / "docs/acts.md").read_text().split("| MCP-Name |", 1)[1].split("\n\n", 1)[0]
+    doc = (root / "docs/acts.md").read_text().split("| MCP name |", 1)[1].split("\n\n", 1)[0]
     rows = [line.strip("|").split(" | ") for line in doc.splitlines() if line.startswith("| `lumen_")]
     table = {name.strip(" `"): (effect, route) for name, effect, route, _, _ in rows}
     source = (root / "rust/src/mcp_paired.rs").read_text().split("async fn dispatch(", 1)[1]
@@ -197,20 +197,20 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
     # These operations authenticate at the account/bridge/domain boundary. An addition needs a reviewed
     # classification and a specific implementation anchor. Entries outside this group use a tool contract.
     direct = {
-        "lumen_server_status": ("liest", "caller.status.clone()"),
-        "lumen_server_sync": ("liest", "devices_bridge::sync_snapshot("),
-        "lumen_server_task": ("liest", "paired_task(caller, db, method"),
-        "lumen_server_cancel": ("ändert", "paired_task(caller, db, method"),
-        "lumen_server_complete": ("ändert", 'paired_task(caller, db, "complete"'),
-        "lumen_server_submit": ("legt Auftrag an", 'paired_task(caller, db, "submit"'),
-        "lumen_server_open_artifact": ("wirkt am Gerät", 'paired_task(caller, db, "open_artifact"'),
-        "lumen_inbox_accounts": ("liest", "inbox_metadata::account_values("),
-        "lumen_inbox_labels": ("liest", "inbox_messages::labels_in("),
-        "lumen_inbox_thread": ("liest", "inbox_messages::thread_in("),
-        "lumen_inbox_folders": ("liest", "Read::Folders"),
-        "lumen_inbox_messages": ("liest", "Read::Headers("),
-        "lumen_inbox_message": ("liest", "Read::Message("),
-        "lumen_server_tools": ("liest", "assistant_catalogue::device_rows("),
+        "lumen_server_status": ("reads", "caller.status.clone()"),
+        "lumen_server_sync": ("reads", "devices_bridge::sync_snapshot("),
+        "lumen_server_task": ("reads", "paired_task(caller, db, method"),
+        "lumen_server_cancel": ("changes", "paired_task(caller, db, method"),
+        "lumen_server_complete": ("changes", 'paired_task(caller, db, "complete"'),
+        "lumen_server_submit": ("creates a task", 'paired_task(caller, db, "submit"'),
+        "lumen_server_open_artifact": ("acts on the device", 'paired_task(caller, db, "open_artifact"'),
+        "lumen_inbox_accounts": ("reads", "inbox_metadata::account_values("),
+        "lumen_inbox_labels": ("reads", "inbox_messages::labels_in("),
+        "lumen_inbox_thread": ("reads", "inbox_messages::thread_in("),
+        "lumen_inbox_folders": ("reads", "Read::Folders"),
+        "lumen_inbox_messages": ("reads", "Read::Headers("),
+        "lumen_inbox_message": ("reads", "Read::Message("),
+        "lumen_server_tools": ("reads", "assistant_catalogue::device_rows("),
     }
     for name, (effect, route) in table.items():
         body = " ".join(bodies[name].split())
@@ -219,17 +219,17 @@ def test_every_paired_dispatch_entry_has_a_reviewed_effect_and_route():
             assert (effect, route.startswith("– "), anchor in body) == (kind, True, True), name
             continue
         if name == "lumen_service_call":
-            assert (effect, route) == ("liest / ändert", "`lumen_service_read` / `lumen_service_propose`")
+            assert (effect, route) == ("reads / changes", "`lumen_service_read` / `lumen_service_propose`")
             assert "service_calls::propose_as(" in body
             continue
         if name == "lumen_server_read":
-            assert effect == "liest" and route == "Zielwerkzeug aus dem Lesekatalog"
+            assert effect == "reads" and route == "Target tool from the read catalogue"
             assert 'row["writes"] == false' in body and "device_read(caller.identity.device, &tool," in body
             continue
         native = route.strip("`")
         spec = contracts[native]
-        assert effect == {None: "liest", "proposes": "bereitet vor", "changes": "ändert",
-                          "records": "ändert", "sets_up": "legt Auftrag an"}[spec.get("effect")], name
+        assert effect == {None: "reads", "proposes": "prepares", "changes": "changes",
+                          "records": "changes", "sets_up": "creates a task"}[spec.get("effect")], name
         if name == "lumen_server_translate":
             assert native == name and "translate::paired(" in body
             assert f'.reader_tool(device, "{native}".into()' in (root / "rust/src/translate.rs").read_text()

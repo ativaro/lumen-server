@@ -110,35 +110,42 @@ pub(crate) async fn save(
     }
     let location = tx.file_storage(identity).await?;
     tx.commit().await?;
+    let pdf = bound && original["mime"] == "application/pdf";
+    let size = original["size"].as_u64().ok_or(CHANGED)?;
+    if bound
+        && size
+            > if pdf {
+                64 * 1024 * 1024
+            } else {
+                2 * 1024 * 1024
+            }
+        || pdf && size == 0
+    {
+        return Err(ApiError(
+            if pdf {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::CONFLICT
+            },
+            "Die Ergebnisdatei überschreitet die Lesegrenze.",
+        ));
+    }
+    // The copy's place before the write place: a save that waits for its turn holds up no upload.
+    let processing = if pdf {
+        Some(
+            database
+                .copying_place(crate::waiting::WAIT)
+                .await?
+                .ok_or(STORAGE)?,
+        )
+    } else {
+        None
+    };
     let slot = database.upload_slot().await?;
     crate::telemetry::owned_request(async move {
         let _slot = slot;
+        let _processing = processing;
         tokio::time::timeout(Duration::from_secs(240), async {
-            let pdf = bound && original["mime"] == "application/pdf";
-            let size = original["size"].as_u64().ok_or(CHANGED)?;
-            if bound
-                && size
-                    > if pdf {
-                        64 * 1024 * 1024
-                    } else {
-                        2 * 1024 * 1024
-                    }
-                || pdf && size == 0
-            {
-                return Err(ApiError(
-                    if pdf {
-                        StatusCode::PAYLOAD_TOO_LARGE
-                    } else {
-                        StatusCode::CONFLICT
-                    },
-                    "Die Ergebnisdatei überschreitet die Lesegrenze.",
-                ));
-            }
-            let _processing = if pdf {
-                Some(database.pdf_read_slot().await?.ok_or(STORAGE)?)
-            } else {
-                None
-            };
             let temporary = tokio::task::spawn_blocking(move || {
                 if pdf {
                     crate::file_content::scratch_file()

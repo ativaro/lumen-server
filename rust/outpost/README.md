@@ -1,49 +1,49 @@
-# lumen-outpost – Außenposten
+# lumen-outpost – outpost
 
-Ein kleines Lumen-Programm für einen Standort in einem anderen Netz. Es baut von sich aus eine ausgehende
-HTTPS-Verbindung zu deinem Lumen-Server auf; am Standort wird kein Port geöffnet. Lumen erreicht darüber
-die Systeme dort mit denselben Zeilen und Grenzen wie direkt: lesen mit einer freigegebenen Aufgabe oder
-einem Lesezugang, ändern nur mit der Erlaubnis für genau diesen Plan.
+A small Lumen program for a site in another network. It opens an outgoing
+HTTPS connection to your Lumen Server by itself; no port is opened at the site. Through it, Lumen reaches
+the systems there with the same lines and limits as directly: read with an approved task or
+a read access, change only with the permission for exactly this plan.
 
-Der Außenposten führt nur aus, was der Server schickt, und prüft selbst: eine ändernde Zeile nur zusammen
-mit dem Plan, den jemand erlaubt hat, und nur wenn der Hash des Plans zu genau diesen Schritten passt.
-Das fängt Fehler des Servers ab; wer den Server beherrscht, beherrscht auch den Außenposten. Er speichert
-nichts außer seinen eigenen Schlüsseln. Widerrufst du ihn in Lumen, nimmt der Server ihn nicht mehr an und
-er beendet sich; ein Befehl, der gerade läuft, wird nicht abgebrochen. Der Token ist sein Zugang: Wer ihn
-hat, bekommt seine Aufträge. Halte den Ordner geheim.
+The outpost only runs what the server sends and checks for itself: a changing line only together
+with the plan that somebody has permitted, and only if the hash of the plan matches exactly these steps.
+This catches mistakes of the server; whoever controls the server also controls the outpost. It stores
+nothing but its own keys. If you revoke it in Lumen, the server no longer accepts it and
+it exits; a command that is running at that moment is not cancelled. The token is its access: whoever has
+it receives its tasks. Keep the folder secret.
 
-## Woher das Programm kommt
+## Where the program comes from
 
-Eine Datei je Architektur, statisch gebaut, ohne Installation. Sie liegt im Abbild der Code-Laufzeit deines
-Lumen-Servers unter `/usr/local/lib/lumen/outpost/x86_64/lumen-outpost` (oder `aarch64`); kopiere sie von
-dort an den Standort. Die Lizenzhinweise der enthaltenen Bibliotheken liegen im selben Abbild unter
-`/app/licenses/outpost`. Aus dem Quelltext baust du sie mit
+One file per architecture, statically built, without installation. It is in the image of the Code runtime of your
+Lumen Server under `/usr/local/lib/lumen/outpost/x86_64/lumen-outpost` (or `aarch64`); copy it from
+there to the site. The licence notices of the included libraries are in the same image under
+`/app/licenses/outpost`. From the source code, you build it with
 `cargo build --release --locked --manifest-path rust/outpost/Cargo.toml`.
 
-## Einrichten
+## Setting up
 
-Voraussetzung am Rechner des Standorts: Linux (x86_64 oder aarch64), OpenSSH-Client (`ssh`, `ssh-keygen`),
-ausgehend HTTPS zum Lumen-Server und SSH zu den Systemen.
+Requirement on the computer at the site: Linux (x86_64 or aarch64), OpenSSH client (`ssh`, `ssh-keygen`),
+outgoing HTTPS to the Lumen Server and SSH to the systems.
 
-1. In Lumen: Infrastruktur → Regeln → Außenposten → „Außenposten anlegen“. Lumen zeigt einmal den Inhalt
-   von `outpost.json` und den Schlüssel `token`.
-2. Am Standort, als eigenes Konto ohne besondere Rechte:
+1. In Lumen: Infrastructure → Rules → Outposts → “Add outpost”. Lumen shows the content
+   of `outpost.json` and the key `token` once.
+2. At the site, as an account of its own without special rights:
 
    ```sh
    install -d -m 700 ~/.lumen-outpost
-   # outpost.json und token mit dem Inhalt aus Lumen anlegen, beide nur für dieses Konto lesbar:
+   # create outpost.json and token with the content from Lumen, both readable only by this account:
    chmod 600 ~/.lumen-outpost/outpost.json ~/.lumen-outpost/token
    ./lumen-outpost ~/.lumen-outpost
    ```
 
-   Beim ersten Start legt das Programm seinen SSH-Schlüssel `id_ed25519` an und meldet sich. Lumen zeigt
-   danach unter Außenposten „verbunden“ und den öffentlichen Schlüssel.
-3. Den öffentlichen Schlüssel auf jedem System am Standort beim SSH-Konto für Lumen eintragen
-   (`~/.ssh/authorized_keys`), wie Lumen es beim Eintragen des Systems zeigt.
-4. Dauerhaft betreiben, zum Beispiel als systemd-Dienst des Kontos mit `Restart=on-failure` und
-   `RestartPreventExitStatus=3` (widerrufen: nicht neu starten).
+   On the first start, the program creates its SSH key `id_ed25519` and reports in. Lumen then shows
+   “connected” and the public key under Outposts.
+3. Enter the public key on every system at the site for the SSH account for Lumen
+   (`~/.ssh/authorized_keys`), as Lumen shows it when you add the system.
+4. Run it permanently, for example as a systemd service of the account with `Restart=on-failure` and
+   `RestartPreventExitStatus=3` (revoked: do not restart).
 
-## Widerrufen
+## Revoking
 
-In Lumen „Widerrufen“: Der Server nimmt den Schlüssel sofort nicht mehr an, das Programm beendet sich mit
-Code 3. Danach den öffentlichen Schlüssel von den Systemen entfernen und den Ordner löschen.
+In Lumen, “Revoke”: the server no longer accepts the key immediately, and the program exits with
+code 3. Then remove the public key from the systems and delete the folder.

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
+import { useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { Archive, AtSign, CalendarDays, ChevronDown, ChevronRight, Clock, ContactRound, Download, Hourglass, ListFilter, ListTodo, Mail, Plus, Send, Settings2, ShieldCheck, SlidersHorizontal, Star, Trash2 } from "lucide-react";
 import { CalendarView } from "./calendar";
 import { readAppRoute, type AppRoute } from "./app-routes";
@@ -7,10 +7,11 @@ import { tr } from "./i18n";
 import { AppIcon } from "./app-icon";
 import { LumenHalo } from "./lumen-halo";
 import { InboxContacts } from "./inbox-contacts";
-const InboxTasks=lazy(()=>import("./inbox-tasks").then(m=>({default:m.InboxTasks})));
-const InboxRules=lazy(()=>import("./inbox-rules").then(m=>({default:m.InboxRules})));
+const InboxTasks=later(()=>import("./inbox-tasks").then(m=>({default:m.InboxTasks})));
+const InboxRules=later(()=>import("./inbox-rules").then(m=>({default:m.InboxRules})));
 import { InboxPreferences } from "./inbox-preferences";
 import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
+import { movedAway } from "./inbox-provider-settings";
 import { InboxMessageCache } from "./inbox-cache";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 import { InboxMail, type InboxMessage } from "./inbox-mail";
@@ -19,6 +20,8 @@ import type { ComposeIntent, MailDraft, MailComposerHandle } from "./inbox-compo
 import { InboxChat, type InboxScope } from "./inbox-chat";
 import "./inbox.css";
 import {InboxOfflinePanel} from "./inbox-offline-panel";
+import { later } from "./ui";
+import { liveRefresh } from "./live-refresh";
 
 // The first four are always in view; the rest wait under "Weitere Ordner".
 const mainViews = [
@@ -72,6 +75,14 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const [material, setMaterial] = useState<{kind:"task"|"event";message:InboxMessage}|null>(null);
   const [sectionDirty, setSectionDirty] = useState(false), [mailBusy, setMailBusy] = useState(false), [detail, setDetail] = useState(false), [error, setError] = useState("");
   const dirty = sectionDirty || chatDirty;
+  // Where a connected account has to be signed in anew: from a notice, a push or the note above the mail.
+  const [login,setLogin]=useState<{id:string;store:string}|null>(null);
+  function signInAgain(id:string,store:string){
+    // Contacts have no account here: their sign-in is the chosen connection's own.
+    if(store==="contacts"){location.replace("/?app=settings&section=connections&connection="+encodeURIComponent(id));return;}
+    go("accounts");setLogin({id,store});
+  }
+  useEffect(()=>{if(route?.kind==="inbox_account")signInAgain(route.id,route.task||"mail");},[route?.kind,route?.id,route?.task]);
   useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   useEffect(() => {
     const leave = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
@@ -85,9 +96,12 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
     setAccount(old => a.some(v => v.id === old) ? old : a.some(v=>v.id===p?.default_account)?p.default_account:a[0]?.id || "");
   }
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
+  // A sign-in that ends, or is renewed on another device, comes with a notice: the note above the mail follows it.
+  useEffect(()=>liveRefresh(()=>{if(!document.hidden)void refresh().catch(()=>{});},300000,kind=>kind.startsWith("notification.")),[]);
   function compose(values: Partial<ComposeIntent> = {}) {
     if (!accounts.length) { setArea("accounts"); return; }
-    const next={...values,id:values.id||crypto.randomUUID(),account_id:values.account_id||account,token:crypto.randomUUID()};
+    const wanted=values.account_id||account;
+    const next={...values,id:values.id||crypto.randomUUID(),account_id:accounts.some(a=>a.id===wanted)?wanted:accounts[0].id,token:crypto.randomUUID()};
     const show=(reference?:InboxMessage)=>{
       setIntent(next);setComposeDraft(values.revision?values as MailDraft:null);setArea("mail");setDetail(true);
       if(reference){setAccount(reference.account_id);setBox("inbox");setMessageRef(reference.reference_id);resolvedRef.current=reference.reference_id;onNavigate?.({id:reference.reference_id,kind:"inbox_message"});}
@@ -101,7 +115,9 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   useEffect(()=>{if(!draftRef||intent?.id===draftRef)return;const c=new AbortController();void api<MailDraft>("/inbox/drafts/"+draftRef,undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)compose(value);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[draftRef,accounts.length]);
   const drafting = (!!intent&&box==="drafts") || ["drafts", "scheduled", "outbox"].includes(box) || (box === "sent" && !accounts.find(a => a.id === account)?.preferences.sent_folder);
   const ownChat=area!=="mail"||drafting;
-  const chatAvailable=area!=="mail"||(drafting?!!composeDraft:detail);
+  const chatAvailable=area!=="mail"||(drafting?!!composeDraft||!!intent:detail);
+  // Lumen needs a draft to talk about: with the chat open, an untouched new mail is saved after all.
+  useEffect(()=>{if(drafting&&chatOpen&&intent&&!composeDraft)void composerController.current?.flush().catch(()=>{});},[drafting,chatOpen,intent,composeDraft]);
   function closeChat(){setChatOpen(false);chatToggle.current?.focus({preventScroll:true});}
   function go(id:string){ setIntent(null);setComposeDraft(null);setRuleSeed(null);setRuleTemplate('');setRuleOpen('');setArea(id); setMaterial(null);setMessageRef(null);selectedMessage(null); }
   function toggleChat(){setChatOpen(v=>!v);setPane("Lumen");}
@@ -131,14 +147,15 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
       {ownChat&&chatOpen&&<div className="li-chat-pane-switch"><button aria-pressed={pane==="Inhalt"} onClick={()=>setPane("Inhalt")}>{tr("Inhalt")}</button><button aria-pressed={pane==="Lumen"} onClick={()=>setPane("Lumen")}>Lumen</button></div>}
       <div className={ownChat?"li-with-chat":""} data-pane={chatOpen?pane:"Inhalt"} data-chat-open={chatOpen}><fieldset className="li-area-content" disabled={ownChat&&chatDirty}>
       {error && <p role="alert" className="error">{error}</p>}
+      {area!=="accounts"&&accounts.filter(a=>a.sign_in_ended).map(a=><div key={a.id} className="li-notice" role="alert"><p><strong>{a.title}</strong> · {tr(movedAway(a)?"Google wird jetzt anders verbunden. Lumen holt hier nichts mehr ab; alles Gespeicherte bleibt erhalten.":"Die Anmeldung wurde beendet. Dieses Postfach wird erst nach einer neuen Anmeldung wieder abgeglichen.")}</p><button className="primary" disabled={dirty||mailBusy} onClick={()=>signInAgain(a.id,"mail")}>{tr(movedAway(a)?"Neu verbinden":"Neu anmelden")}</button></div>)}
       {area==="mail" && (drafting
         ? <InboxDrafts userId={userId} key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate&&!chatDirty} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={closeCompose} onCompose={compose} onSaved={setComposeDraft} controller={composerController}/>
         : <InboxMail userId={userId} key={account} mailCache={mailCache} images={imageCache} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} toggleChat={toggleChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setSectionDirty} intent={intent} accounts={accounts} closeIntent={closeCompose} onSaved={setComposeDraft} controller={composerController} onAccounts={()=>setArea("accounts")} onRule={rule=>{setRuleTemplate('');setRuleSeed(null);setRuleOpen(rule);setArea('rules');}} onMaterial={(kind,message)=>{if(kind==='rule'){setRuleTemplate('');setRuleOpen('');setRuleSeed(message);setArea('rules');return;}setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
-      {area==="calendar" && <CalendarView onAutomation={()=>{setRuleSeed(null);setRuleOpen("");setRuleTemplate("meeting_brief");setArea("rules");}} onOffline={()=>setOfflineTrigger(v=>v+1)} key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
+      {area==="calendar" && <CalendarView protonAccounts={accounts.filter(a=>a.preferences?.bridge).map(a=>a.id)} onAutomation={()=>{setRuleSeed(null);setRuleOpen("");setRuleTemplate("meeting_brief");setArea("rules");}} onOffline={()=>setOfflineTrigger(v=>v+1)} key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <Suspense fallback={<p role="status">{tr("Aufgaben werden geladen …")}</p>}><InboxTasks initialId={taskRef} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/></Suspense>}
       {area==="contacts" && <InboxContacts initialId={contactRef} refreshKey={contactRefresh} onSelect={id=>onNavigate?.(id?{id,kind:"inbox_contact"}:null)} assist={(prompt,resource)=>{setInboxPrompt({id:crypto.randomUUID(),prompt,resource});setChatOpen(true);setPane("Lumen");}} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <Suspense fallback={<p role="status">{tr("Regeln werden geladen …")}</p>}><InboxRules initialTemplate={ruleTemplate} open={ruleOpen} key={ruleSeed?.reference_id||ruleTemplate||ruleOpen||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/></Suspense>}
-      {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
+      {area==="accounts" && <InboxAccounts login={login} onLoginOpened={()=>setLogin(null)} onOffline={()=>setOfflineTrigger(v=>v+1)} accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty} assist={prompt=>{setInboxPrompt({id:crypto.randomUUID(),prompt});setChatOpen(true);setPane("Lumen");}}/>}
       </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} draftPrompt={["contacts","preferences"].includes(area)?inboxPrompt:undefined} onPromptConsumed={()=>setInboxPrompt(null)} onComplete={area==="contacts"?()=>setContactRefresh(v=>v+1):undefined} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>
     </section></div>

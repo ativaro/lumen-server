@@ -1,62 +1,62 @@
-# Lumen Server · Dokumentation
+# Lumen Server · documentation
 
-Lumen Server verbindet Gespräche, persönliche Inhalte und Aufgaben im Browser.
-Desktop und Mobile können mit gezielten Freigaben hinzukommen. Der Quellcode des
-Servers ist öffentlich; Lumen Mobile ist eine eigene App und nicht Teil dieses Repositorys.
+Lumen Server brings conversations, personal content and tasks together in the browser.
+Desktop and Mobile can be added with targeted data shares. The server's source code
+is public; Lumen Mobile is its own app and not part of this repository.
 
-Diese Navigation trennt aktuelle Bedienung von Entwicklungsverträgen und alten
-Auslieferungsbelegen. Eine Datumsangabe in einem Testbericht beschreibt den damaligen
-Teststand; sie ist keine Zusage, dass ein heute laufender Server dieselbe Version hat.
+This navigation separates current usage from development contracts and old
+delivery evidence. A date in a test report describes the test state at that
+time; it does not promise that a server running today has the same version.
 
-## Anfangen
+## Getting started
 
-| Du möchtest … | Einstieg |
+| You want to … | Entry point |
 | --- | --- |
-| wissen, was Lumen kann | [Lumen Server kennenlernen](../README.md), [Funktionsumfang und Grenzen](../CAPABILITIES.md) |
-| eine eigene Instanz installieren | [Selbst bauen mit `./lumen install --build`](../README.md#build-from-source); [mit einem Befehl, ohne Bauen](../README.md#install-with-one-command) |
-| einen vorhandenen Server nutzen | Serveradresse und persönliche Einladung vom Betreiber erhalten |
-| eine Instanz betreiben | [Containerbetrieb](../deploy/container/README.md), [Quellcodeweg und Betrieb](../deploy/README.md) |
-| ein Gerät verbinden | [Mobile](mobile-access.md), [Geräte und Datenfreigaben](device-data-access.md) |
-| verstehen, welche Daten freigegeben sind | [Konten und Ressourcen](account-resources.md), [Sicherheitsgrenzen](../SECURITY.md) |
+| know what Lumen can do | [Get to know Lumen Server](../README.md), [features and limits](../CAPABILITIES.md) |
+| install your own instance | [Build it yourself with `./lumen install --build`](../README.md#build-from-source); [with one command, without building](../README.md#install-with-one-command) |
+| use an existing server | get the server address and a personal invitation from the operator |
+| operate an instance | [Container operation](../deploy/container/README.md), [source code path and operation](../deploy/README.md) |
+| connect a device | [Mobile](mobile-access.md), [devices and data shares](device-data-access.md) |
+| understand which data is shared | [Accounts and resources](account-resources.md), [security limits](../SECURITY.md) |
 
-## Mit Lumen arbeiten
+## Working with Lumen
 
-- [Assistentenwerkzeuge](assistant-tools.md), [Personas](personas.md)
-- [Projekte und Aufgaben](projects.md), [Projektmaterial und Gespräche](project-conversations.md), [Projektjournal](project-journal.md)
-- [Notes](wissen.md), [Notizen bearbeiten](notes-rich-web.md), [Gedächtnis und Lernen](memory/README.md)
-- [Dateien](files.md), [Dateiquellen](files-sources.md), [Drive und Ordnerabgleich](drive-sync.md), [Fotos](pictus-integration/bibliothek.md)
-- [Reader und Compose](apps.md), [Inbox](inbox.md), [Kalender](calendar-contract.md), [Haushalt](household-contract.md)
-- [Code-Sammlung](code-automation.md), [Code & Automation](code-automation-v3.md), [Aufträge steuern](task-control.md)
-- [Audio](media-contract.md), [Stimmen und Sprache](voice-contract.md), [Mitteilungen](notifications.md)
-- [Vault im Browser](vault-web.md), [Vault mit Geräten abgleichen](vault-sync.md), [Sicherungen](backups.md)
+- [Assistant tools](assistant-tools.md), [Personas](personas.md)
+- [Projects and tasks](projects.md), [project material and conversations](project-conversations.md), [project journal](project-journal.md)
+- [Notes](notes.md), [editing notes](notes-rich-web.md), [memory and learning](memory/README.md)
+- [Files](files.md), [file sources](files-sources.md), [Drive and folder sync](drive-sync.md), [photos](pictus-integration/library.md)
+- [Reader and Compose](apps.md), [Inbox](inbox.md), [Calendar](calendar-contract.md), [Household](household-contract.md)
+- [Code collection](code-automation.md), [Code & Automation](code-automation-v3.md), [controlling tasks](task-control.md)
+- [Audio](media-contract.md), [voices and speech](voice-contract.md), [notifications](notifications.md)
+- [Vault in the browser](vault-web.md), [syncing the Vault with devices](vault-sync.md), [Backups](backups.md)
 
-## Geräte, Freigaben und Speicher
+## Devices, shares and storage
 
-- [Desktop-/Mobile-Rechte](device-data-access.md), [Gerät trennen und Daten erhalten](device-disconnection.md)
-- [Geräteverwaltung](device-management.md), [Diagnose](device-diagnostics.md), [Wake-on-LAN](wake-on-lan.md)
-- [Speicherziele einrichten](storage.md), [Speichergrenzen](storage-safety.md)
-- [Synchronisationsgrenzen](sync-security.md), [älterer Notizabgleich](note-sync.md), [Gedächtnisabgleich](memory/sync.md)
-- [Vault-Passkeys](vault-device-unlock.md), [Mobile-Vault](vault-mobile-unlock.md), [Remote-Entsperrung und MCP](vault-mcp-sessions.md)
-- [Native Serveranbindung](server-desktop-platform.md), [Übergaben zwischen Apps](handoffs.md)
+- [Desktop/Mobile rights](device-data-access.md), [disconnecting a device and keeping data](device-disconnection.md)
+- [Device management](device-management.md), [diagnostics](device-diagnostics.md), [Wake-on-LAN](wake-on-lan.md)
+- [Setting up storage targets](storage.md), [storage limits](storage-safety.md)
+- [Synchronisation limits](sync-security.md), [older note sync](note-sync.md), [memory sync](memory/sync.md)
+- [Vault passkeys](vault-device-unlock.md), [mobile Vault](vault-mobile-unlock.md), [remote unlocking and MCP](vault-mcp-sessions.md)
+- [Native server connection](server-desktop-platform.md), [handovers between apps](handoffs.md)
 
-## Betrieb und Entwicklung
+## Operation and development
 
-- [Zugriffsmatrix](access-matrix.md), [Engine-Isolation](engine-isolation.md)
-- [KI- und Suchmodell-Abhängigkeiten](dependencies.md), [Suchmodell einrichten](memory/installation.md)
-- [MCP](remote-mcp.md), [delegierte Dienste](service-access.md), [Dienstprüfungen](service-checks.md), [Infrastruktur](infrastructure.md)
-- [Server-Updates und private Releases](server-updates.md), [Host-Befehle](host-console.md), [Server-Recovery älterer Installationen](server-recovery.md)
-- [Staging-Desktop-Simulator](staging-desktop-simulator.md), [App-Diagnose](app-diagnostics.md)
+- [Access matrix](access-matrix.md), [engine isolation](engine-isolation.md)
+- [AI and search model dependencies](dependencies.md), [setting up the search model](memory/installation.md)
+- [MCP](remote-mcp.md), [delegated services](service-access.md), [service checks](service-checks.md), [Infrastructure](infrastructure.md)
+- [Server updates and private releases](server-updates.md), [host commands](host-console.md), [server recovery of older installations](server-recovery.md)
+- [Staging desktop simulator](staging-desktop-simulator.md), [app diagnostics](app-diagnostics.md)
 
-`deploy/recovery.py` bedient den Export/Restore älterer Quellcodeinstallationen.
-Aktuelle Containerinstallationen verwenden den getrennten Rust-Updater.
-Vorhandene Laufzeitdaten und private Schlüssel werden nie durch eine
-Dokumentationskorrektur migriert oder zurückgesetzt.
+`deploy/recovery.py` handles the export/restore of older source installations.
+Current container installations use the separate Rust updater.
+Existing runtime data and private keys are never migrated or reset by a
+documentation correction.
 
-## Ältere Pläne und Prüfberichte
+## Older plans and test reports
 
-Entwurfs- und Abnahmeunterlagen, soweit sie hier liegen, bleiben für Herkunft,
-Entscheidungen und Migrationsgrenzen erhalten. Ihr Status steht auf der jeweiligen Seite.
+Design and acceptance documents, where they are kept here, remain for provenance,
+decisions and migration limits. Their status is stated on each page.
 
-Ein dokumentierter Plan oder ein grüner Einzeltest bedeutet weder eine abgeschlossene
-Gesamtumsetzung noch eine aktuelle Produktionsinstallation. Für Bedienung zuerst
-die oben verlinkten Anleitungen verwenden.
+A documented plan or a single green test means neither a completed
+overall implementation nor a current production installation. For usage, use
+the guides linked above first.

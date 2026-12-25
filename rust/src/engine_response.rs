@@ -102,6 +102,8 @@ mod tests {
         creates: Mutex<Vec<Value>>,
         payload: Mutex<Value>,
         mcp: Value,
+        /// How often the tool connection still answers "pending" before `mcp` applies.
+        negotiating: AtomicUsize,
         skills: Option<Value>,
         usage: Value,
     }
@@ -127,6 +129,7 @@ mod tests {
                 creates: Mutex::default(),
                 payload: Mutex::default(),
                 mcp: json!({"lumen":{"status":"connected"}}),
+                negotiating: AtomicUsize::new(0),
                 skills: None,
                 usage: json!({"data":{"id":"turn_1","title":"Private title","tokens":{"input":6,"output":1,"reasoning":0,"cache":{"read":0,"write":0}}}}),
             }
@@ -387,7 +390,19 @@ mod tests {
                 }
                 reply(json!({"turn_1":{"type":kind}}))
             }
-            ("GET", "/mcp") => reply(state.mcp.clone()),
+            ("GET", "/mcp") => reply(
+                if state
+                    .negotiating
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+                {
+                    json!({"lumen":{"status":"pending"}})
+                } else {
+                    state.mcp.clone()
+                },
+            ),
             ("GET", "/skill") => reply(state.skills.clone().unwrap_or_else(|| {
                 let names: Value =
                     serde_json::from_str(include_str!("../../server/native_skills.json")).unwrap();
@@ -449,6 +464,33 @@ mod tests {
         tokens: 5_000_000,
         writes: 40,
     };
+
+    /// A question waits for this connection, so the engine is asked in short steps.
+    #[tokio::test]
+    async fn a_connection_still_negotiating_is_asked_again_at_once() {
+        let (engine, state, server) = peer(Peer {
+            negotiating: AtomicUsize::new(60),
+            ..Peer::default()
+        })
+        .await;
+        let started = Instant::now();
+        crate::engine_session::create(
+            &engine,
+            &setup(true),
+            &mut json!({}),
+            None,
+            &Worker::default(),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{}", e.1));
+        server.abort();
+        assert_eq!(state.negotiating.load(Ordering::SeqCst), 0);
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            started.elapsed()
+        );
+    }
 
     #[tokio::test]
     async fn a_run_that_keeps_moving_outlives_the_standstill_time() {
@@ -889,23 +931,34 @@ mod tests {
     /// The model of the test below and Lumen's tool listener, on the one local port the engine's cage
     /// opens. Answers in order; the second step is a tool call that reports a context far beyond full,
     /// and a request without tools is the engine compacting.
+    /// The engine's request for a summary of the session: it names the tools too, so only its text tells.
+    fn summarizes(request: &Value) -> bool {
+        request["messages"]
+            .to_string()
+            .contains("summarize the conversation above")
+    }
+
+    /// A summary as the engine's template wants it; anything else fails the compaction.
+    const SUMMARY: &str = "## Objective\n- Go on.\n## Requirements\n- (none)\n## Decisions\n- (none)\n## Work State\n### Completed\n- (none)\n### Active\n- (none)\n### Blocked\n- (none)\n## Next Move\n1. (none)\n## Relevant Files\n(none)\n## Important Context\n- (none)\n";
+
     async fn model(
         State(asked): State<Arc<Mutex<Vec<Value>>>>,
         axum::Json(request): axum::Json<Value>,
     ) -> Response {
-        let tooled = request["tools"].is_array();
+        let tooled = request["tools"].is_array() && !summarizes(&request);
         let step = {
             let mut asked = asked.lock().unwrap();
             asked.push(request);
-            asked.iter().filter(|r| r["tools"].is_array()).count()
+            let steps = asked.iter().filter(|r| r["tools"].is_array());
+            steps.filter(|r| !summarizes(r)).count()
         };
         let text = |text: &str| (json!({"role":"assistant","content":text}), "stop", 100);
         let (delta, finish, used) = match (tooled, step) {
-            (false, _) => text("Summary of the work."),
+            (false, _) => text(SUMMARY),
             (true, 1) => text("First answer."),
             (true, 2) => (
-                json!({"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function",
-                    "function":{"name":"lumen_work","arguments":"{}"}}]}),
+                json!({"role":"assistant","content":"Before the tool.","tool_calls":[{"index":0,"id":"call_1",
+                    "type":"function","function":{"name":"lumen_work","arguments":"{}"}}]}),
                 "tool_calls",
                 10_000_000,
             ),
@@ -993,6 +1046,8 @@ mod tests {
         };
         let user = uuid::Uuid::new_v4();
         let mut session: Option<String> = None;
+        // The engine keeps its sessions in memory, so the run carries its session to the next engine.
+        let mut saved = None;
         // The first exchange, then the run goes on after its wait, with a new engine in its folder.
         for expected in ["First answer.", "Done after compacting."] {
             let mut engine = Engine::spawn_runtime(user, &cfg, &runtime)
@@ -1004,7 +1059,8 @@ mod tests {
             let mut payload = json!({"agent":"lumen-native",
                 "model":{"providerID":"deepseek","modelID":"deepseek-flash"},
                 "system":"Marker LUMEN-SYSTEM-TEXT.","parts":[{"type":"text","text":"Go on."}]});
-            if let Some(session) = &session {
+            if let (Some(session), Some(saved)) = (&session, &saved) {
+                engine.import_session(session, saved).await.unwrap();
                 let rows = engine
                     .messages(session, None)
                     .await
@@ -1031,11 +1087,47 @@ mod tests {
                 .collect();
             assert_eq!(text, expected, "{answer}");
             session = Some(worker.sessions.lock().unwrap()[0].clone());
+            // The result of the run: what it wrote before the engine compacted is still listed, the summary is none of it.
+            let rows = engine
+                .messages(session.as_deref().unwrap(), None)
+                .await
+                .unwrap()
+                .json()
+                .unwrap();
+            let written = crate::taskexec_engine::written(rows.as_array().unwrap(), "");
+            assert!(
+                written.starts_with("First answer.") && written.ends_with(expected),
+                "{written:?} {rows}"
+            );
+            if expected != "First answer." {
+                assert_eq!(
+                    written,
+                    format!("First answer.\n\nBefore the tool.\n\n{expected}"),
+                    "{rows}"
+                );
+            }
+            saved = Some(
+                engine
+                    .export_session(session.as_deref().unwrap())
+                    .await
+                    .unwrap(),
+            );
             engine.close().await;
         }
         let asked = asked.lock().unwrap();
-        let steps: Vec<&Value> = asked.iter().filter(|r| r["tools"].is_array()).collect();
+        let steps: Vec<&Value> = asked
+            .iter()
+            .filter(|r| r["tools"].is_array() && !summarizes(r))
+            .collect();
         assert!(asked.len() > steps.len(), "the engine compacted");
+        // The instructions a run loads by itself are offered to it by name and description: a typed question about
+        // the user's systems has no other way to the rules of the Infrastructure app.
+        let first = steps[0].to_string();
+        assert!(
+            first.contains("lumen-infrastructure")
+                && first.contains("any question about these systems"),
+            "{first}"
+        );
         for (step, request) in steps.iter().enumerate() {
             let sent = request["messages"].to_string();
             assert!(

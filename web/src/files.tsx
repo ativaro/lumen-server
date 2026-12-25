@@ -5,12 +5,12 @@ import { DriveCopy } from "./drive-copy";
 import { DriveReuse } from "./drive-reuse";
 import { droppedTree, pickedTree, uploadDrive, type TreeFile } from "./drive-upload";
 import { AppIcon } from "./app-icon";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Folder, FolderPlus, FolderUp, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
 import { gone, lastRead } from "./read-requests";
 import { tr, locale } from "./i18n";
-import { InChat } from "./chat-links";
+import { bytes, InChat } from "./chat-links";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
 import { Sources } from "./sources";
 import type { Attachment } from "./context-picker";
@@ -19,9 +19,10 @@ import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
 import { Menu as FileMenu, menuBelow, type MenuTarget } from "./menu";
 import {ConfirmPurge, type PurgePreview, type PurgeTarget} from "./drive-trash";
+import { later } from "./ui";
 import "./files.css";
 
-const PDFWorkshop=lazy(()=>import("./pdf-workshop"));
+const PDFWorkshop=later(()=>import("./pdf-workshop"));
 
 type FileRow = { can_purge?: boolean; can_write: boolean; shared_with_me?: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
 type Inventory = {can_empty:boolean; items: FileRow[]; folders: FolderRow[]; next_offset: number | null; trash_count:number; matches: SearchHit[]};
@@ -32,7 +33,6 @@ type Replacement = { file: File; previous: FileRow; label: string };
 const canPickFolder = "webkitdirectory" in HTMLInputElement.prototype;
 const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
 const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/json", "text/csv"].includes(f.mime) && f.size <= 60000;
-const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
 const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
 const url = (f: FileRow) => "/api/files/" + f.id + "/content";
 const lumenFileActions = [
@@ -406,7 +406,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const inspectorContent = <>
         <div className="lf-inspecttitle">{tr("DATEI-EINBLICK")}{selected && <button aria-label={tr("Vorschau schließen")} onClick={() => compactInspector ? setInspectorOpen(false) : setSelected(null)}><X size={15}/></button>}</div>
         {selected && scope !== "sources" ? <>
-          <div className="lf-preview">{imageFile(selected) ? <img src={url(selected) + "?preview=true"} alt={selected.name}/> : textFile(selected) ? <pre>{text || tr("Textvorschau wird geladen …")}</pre> : <div className="lf-document"><FileText size={48} strokeWidth={1}/><strong>{selected.name.split(".").pop()?.toUpperCase()}</strong>{selected.mime === "application/pdf" && <button onClick={() => openReader(selected.id)}>{tr("In Reader öffnen")}<ExternalLink size={13}/></button>}</div>}</div>
+          <div className="lf-preview">{imageFile(selected) ? <img src={url(selected) + "?preview=true"} alt={selected.name}/> : textFile(selected) ? <pre>{text || tr("Textvorschau wird geladen …")}</pre> : <div className="lf-document"><FileText size={48} strokeWidth={1}/><strong>{selected.name.split(".").pop()?.toUpperCase()}</strong></div>}</div>
           <h2>{selected.name}</h2><p className="lf-small">{bytes(selected.size)} · {tr("Version")} {selected.version}</p>
           <div className="lf-fileactions">
             {selected.trashed ? <button className="primary" disabled={!selectedWritable || busy} onClick={() => run(async () => { await edit(selected, {trashed:false}); await load(); })}><RotateCcw size={16}/>{tr("Wiederherstellen")}</button> : <button className="primary" onClick={() => photoInLibrary(selected) ? openPhotos(selected.id) : openReader(selected.id)}>{photoInLibrary(selected) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(selected) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>}

@@ -1,8 +1,8 @@
 import { tr, locale, order } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, RotateCcw } from "lucide-react";
 import { LumenHalo } from "./lumen-halo";
-import { api, isWoken, stateLabel, waitsForPart, type Said, Task } from "./api";
+import { api, isWoken, stateLabel, waitsForPart, waitsForProvider, type Said, Task } from "./api";
 import { gone, lastRead } from "./read-requests";
 
 export { Answer } from "./answer";
@@ -16,7 +16,7 @@ export function WakeStatus({ created }: { created?: string | number }) {
   </p>;
 }
 
-export function ConversationMessages({ task, children, result, resend }: { task: Task; children?: ReactNode; result?:ReactNode; resend?: (said: Said) => Promise<void> }) {
+export function ConversationMessages({ task, children, result, resend, again, cards }: { task: Task; children?: ReactNode; result?:ReactNode; resend?: (said: Said) => Promise<void>; again?: () => Promise<void>; cards?: ReactNode }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
   useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
@@ -28,17 +28,19 @@ export function ConversationMessages({ task, children, result, resend }: { task:
       {time}
     </div>}
     <SaidMessages task={task} resend={resend}/>
+    {cards}
     <div className="conversation-message-row conversation-message-row--assistant">
-      <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval"}/><strong>Lumen</strong>{time}</div>
+      <div className="conversation-speaker"><LumenHalo active={active && task.state !== "waiting_approval" && !waitsForProvider(task)}/><strong>Lumen</strong>{time}</div>
       <div className="conversation-message conversation-message--assistant">
         {!!task.outcomes?.length && <ol className="conversation-outcomes">
           {task.outcomes.map(row => <li key={row.id}>
             <strong>{row.title}</strong><p className="words">{row.body}</p>
           </li>)}
         </ol>}
-        {result??(task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
+        {result??(task.result ? <Answer text={task.result}/> : waitsForProvider(task) ? null : <p className="muted" role="status">{tr(active && task.state !== "waiting_approval" ? "Antwort wird vorbereitet …" : stateLabel(task))}</p>)}
         {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
         <ProviderNote task={task}/>
+        {again && <AgainButton run={again}/>}
       </div>
       {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(stateLabel(task))}</small>}
       {(task.result || children) && <div className="conversation-actions">
@@ -51,6 +53,25 @@ export function ConversationMessages({ task, children, result, resend }: { task:
       {error && <p className="error" role="alert">{error}</p>}
     </div>
   </>;
+}
+
+/** „Erneut versuchen“ (`POST /tasks/{id}/rerun`), wherever an answer stands. One key for a run until another one is
+    repeated, so that a double click or a second try after a lost answer starts one task. */
+export function useRerun() {
+  const key = useRef({ task: "", id: "" });
+  return (task: { id: string; revision: number }) => {
+    if (key.current.task !== task.id) key.current = { task: task.id, id: crypto.randomUUID() };
+    return api<Task>("/tasks/" + task.id + "/rerun", { revision: task.revision, request_id: key.current.id });
+  };
+}
+
+/** At the answer that failed or was stopped: the same run once more. */
+export function AgainButton({ run }: { run: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  return <button type="button" className="secondary conversation-again" disabled={busy} onClick={async () => {
+    setBusy(true);
+    try { await run(); } finally { setBusy(false); }
+  }}><RotateCcw size={16}/>{tr("Erneut versuchen")}</button>;
 }
 
 /** What the person wrote while the run worked, and whether Lumen read it. */
@@ -71,21 +92,35 @@ function SaidMessages({ task, resend }: { task: Task; resend?: (said: Said) => P
   </div>)}</>;
 }
 
+/** Which model worked where her replacement stood in, and why. */
+function replacement(task: Task) {
+  const answered = task.engine_trace?.stood_in, now = task.engine_trace?.fallback;
+  // Once it answered, that stays said, however the run went on; before that, only what the run does with it now.
+  const mark = answered ?? (now?.active || now?.failed ? now : null);
+  if (!mark) return null;
+  const text = !answered && now?.failed ? tr("Dein Ersatzmodell {0} konnte diesen Auftrag nicht übernehmen.")
+    : mark.why === "quota" ? tr("Dein Ersatzmodell {0} ist eingesprungen, weil das Guthaben für {1} aufgebraucht war.")
+    : mark.why === "down" ? tr("Dein Ersatzmodell {0} ist eingesprungen, weil {1} gestört oder nicht erreichbar war.")
+    : tr("Dein Ersatzmodell {0} ist eingesprungen, weil {1} keine Anfragen annahm.");
+  return text.replace("{0}", () => mark.model).replace("{1}", () => mark.from);
+}
+
 /** What a limit of the model provider means for the run: Lumen waits for the next attempt, or
  * the refusal stands. The provider's own words only as plain text, marked as theirs. */
 export function ProviderNote({ task }: { task: Task }) {
+  const replaced = replacement(task);
   const note = task.engine_trace?.provider;
   const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
-  if (!note || note.state === "waiting" && !active) return null;
+  if (!note || note.state === "waiting" && !active) return replaced && <div className="provider-note" role="status"><p>{replaced}</p></div>;
   const until = note.until ? new Date(note.until) : null;
   const known = until && !Number.isNaN(until.getTime());
-  const time = known ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
   const day = known ? until.toDateString() === new Date().toDateString() ? until.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })
     : until.toLocaleString(locale(), { dateStyle: "short", timeStyle: "short" }) : "";
   return <div className="provider-note" role="status">
-    {note.state === "waiting" ? <p>{tr("Der Modellanbieter lehnt gerade ab. Lumen wartet und versucht es noch einmal um")} {time}.</p>
+    {replaced && <p>{replaced}</p>}
+    {note.state === "waiting" ? <p>{tr("Wartet auf den Anbieter. Nächster Versuch:")} {day}</p>
       : day && <p>{tr("Laut Modellanbieter frühestens wieder ab")} {day}.</p>}
-    {note.quote && <p className="muted">{tr("Der Modellanbieter schreibt:")} „{note.quote}“</p>}
+    {note.quote && <p className="muted">{tr("Der Modellanbieter schreibt:")} {tr("„{0}“").replace("{0}", () => note.quote!)}</p>}
     <a href="/?app=settings&section=provider#tokenverbrauch">{tr("Tokenverbrauch ansehen")}</a>
   </div>;
 }
@@ -118,7 +153,7 @@ export function ConversationHistory({ task, dialog = false }: { task: Task; dial
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          {dialog ? <ConversationMessages task={row}/> : <>{isWoken(row) ? <WakeStatus created={row.created}/> : <div className="user-message">{order(row.prompt)}</div>}<SaidMessages task={row}/><Answer text={row.result || ""}/></>}
+          {dialog ? <ConversationMessages task={row}/> : <>{isWoken(row) ? <WakeStatus created={row.created}/> : <div className="user-message">{order(row.prompt)}</div>}<SaidMessages task={row}/><Answer text={row.result || ""}/><ProviderNote task={row}/></>}
         </div>
       ))}
     </>

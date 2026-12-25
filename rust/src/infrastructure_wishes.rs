@@ -192,12 +192,11 @@ fn sender_seen(name: &str, address: &str, known: &[(String, String)], own: &[Str
     }
 }
 
-/// The owner's contacts and the directory of the owner's mail accounts (name and address), and the
-/// owner's own addresses.
+/// The owner's contacts and a paired address book (name and address), and the owner's own addresses.
 async fn people(
     tx: &mut RequestTransaction,
 ) -> Result<(Vec<(String, String)>, Vec<String>), ApiError> {
-    let known: Vec<(String, String)> = sqlx::query_as("SELECT coalesce(c.payload->>'name',''),lower(c.payload->>'email') FROM inbox_contacts c WHERE c.owner_id=lumen_uid() AND coalesce(c.payload->>'email','')<>'' AND NOT coalesce((c.payload->>'trashed')::boolean,false) UNION SELECT coalesce(p.payload->>'name',''),lower(p.payload->>'email') FROM inbox_provider_contacts p JOIN inbox_contact_sources s ON s.account_id=p.account_id AND s.complete_id=p.scan_id JOIN mail_accounts a ON a.id=p.account_id AND NOT a.revoked WHERE p.user_id=lumen_uid() AND coalesce(p.payload->>'email','')<>'' LIMIT 20000")
+    let known: Vec<(String, String)> = sqlx::query_as("SELECT coalesce(c.payload->>'name',''),lower(c.payload->>'email') FROM inbox_contacts c WHERE c.owner_id=lumen_uid() AND coalesce(c.payload->>'email','')<>'' AND NOT coalesce((c.payload->>'trashed')::boolean,false) UNION SELECT coalesce(p.payload->>'name',''),lower(p.payload->>'email') FROM inbox_provider_contacts p JOIN inbox_contact_sources s ON s.account_id=p.account_id AND s.complete_id=p.scan_id JOIN mail_accounts a ON a.id=p.account_id AND NOT a.revoked AND a.preferences ? 'bridge' WHERE p.user_id=lumen_uid() AND coalesce(p.payload->>'email','')<>'' LIMIT 20000")
         .fetch_all(tx.connection())
         .await?;
     let own: Vec<String> = sqlx::query_scalar(

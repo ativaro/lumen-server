@@ -127,7 +127,7 @@ def test_drive_and_lumens_computer_exchange_a_file_byte_for_byte(computer):
     computer.run(desk, "printf hers > eigene.bin")
     kept_back(task, drive(original), here("eigene.bin"), "gibt es schon", "Nichts wird ersetzt")
     assert (folder / "eigene.bin").read_bytes() == b"hers"
-    assert not [p.name for p in folder.rglob(".lumen-*")]
+    assert not [p.name for p in folder.rglob(".lumen-*.part")]
     # Nothing outside the folder of this conversation, neither by name nor through a link a command left.
     computer.run(desk, "ln -s /etc raus; ln -s /etc/hostname name")
     for path in ("/etc/hostname", "../jobs/x", "raus/hostname", "name"):

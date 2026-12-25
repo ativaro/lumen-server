@@ -358,7 +358,7 @@ pub(crate) async fn connections(
     let tx = db
         .begin(&headers, &Method::GET, Scope::Area("notes"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(crate::access::Error::Scope.into());
     }
     tx.commit().await?;

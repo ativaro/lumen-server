@@ -30,17 +30,17 @@ function ReadingBlock({text,block}:{text:string;block:Block}) {
 }
 export function DocumentContent({id,revision,initialOffset=0}:{id:string;revision:number;initialOffset?:number}) {
   const [offset,setOffset]=useState(initialOffset),[history,setHistory]=useState<number[]>([]);
-  const [value,setValue]=useState<Portion|null>(null),[error,setError]=useState("");
+  const [value,setValue]=useState<Portion|null>(null),[error,setError]=useState(""),[retry,setRetry]=useState(0);
   useEffect(()=>{setOffset(initialOffset);setHistory([]);},[id,revision,initialOffset]);
   useEffect(()=>{const c=new AbortController();setValue(null);setError("");
     api<Portion>(`/drive/documents/${id}/content?revision=${revision}&offset=${offset}`,undefined,undefined,c.signal)
       .then(v=>{if(!c.signal.aborted)setValue(v);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return ()=>c.abort();
-  },[id,revision,offset]);
+  },[id,revision,offset,retry]);
   const characters=Array.from(value?.text??"");
   return <section className="lr-document" aria-label={tr("Dokumentinhalt")}>
-    <header><strong>{tr("Inhaltsansicht")}</strong><span>{value?.reading?.format.toUpperCase()} · {tr("Abschnitt ab Zeichen")} {offset+1}</span></header>
-    {error&&<p role="alert" className="error">{error}</p>}
+    <header><strong>{tr("Inhaltsansicht")}</strong><span>{value?.reading&&value.reading.format.toUpperCase()+" · "}{tr("Abschnitt ab Zeichen")} {offset+1}</span></header>
+    {error&&<div><p role="alert" className="error">{error}</p><button className="secondary" onClick={()=>setRetry(n=>n+1)}>{tr("Erneut versuchen")}</button></div>}
     {!value&&!error&&<p role="status">{tr("Dokument wird auf dem Server gelesen …")}</p>}
     {value&&<>{value.coverage.pages_without_text?.length ? <p role="status">{tr("Ohne erkannten Text:")} {value.coverage.pages_without_text.join(", ")}</p>:null}
       {value.blocks.some(b=>b.method==="office")&&<p className="lr-reading-note">{tr("Lesefassung des gespeicherten Inhalts. Layout, Diagramme und Formeln werden nicht neu berechnet; Makros werden nicht ausgeführt.")}</p>}
@@ -48,7 +48,8 @@ export function DocumentContent({id,revision,initialOffset=0}:{id:string;revisio
         <h3>{locationName(b.location)}{b.method==="ocr"&&<small> · OCR</small>}</h3>
         {b.method==="office"?<ReadingBlock text={characters.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset)).join("")} block={b}/>:<pre>{characters.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset)).join("")}</pre>}
       </article>)}
-      <footer><button disabled={!history.length} onClick={()=>{setOffset(history[history.length-1]);setHistory(h=>h.slice(0,-1));}}>{tr("Voriger Abschnitt")}</button><span role="status">{tr(value.next_offset===null?"Ende des Dokuments":"Weiterer Inhalt verfügbar")}</span><button disabled={value.next_offset===null} onClick={()=>{setHistory(h=>[...h,offset]);setOffset(value.next_offset!);}}>{tr("Weiterlesen")}</button></footer>
     </>}
+    {/* The way back stays where a section did not load. */}
+    {(value||history.length>0)&&<footer><button disabled={!history.length} onClick={()=>{setOffset(history[history.length-1]);setHistory(h=>h.slice(0,-1));}}>{tr("Voriger Abschnitt")}</button><span role="status">{value&&tr(value.next_offset===null?"Ende des Dokuments":"Weiterer Inhalt verfügbar")}</span><button disabled={value?.next_offset==null} onClick={()=>{setHistory(h=>[...h,offset]);setOffset(value!.next_offset!);}}>{tr("Weiterlesen")}</button></footer>}
   </section>;
 }

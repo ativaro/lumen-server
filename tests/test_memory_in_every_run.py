@@ -1,10 +1,10 @@
-"""Zielbild, Punkt 7: Jeder Lauf bekommt beim Start die Gedächtnis-Einträge, die zu seinem Auftrag passen, nach den Rechten der
-Person (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Mitgegebene Gedächtnis-Einträge zählen nicht als gelesenes
-Privates (Entscheidung der Person vom 12.12.2026; `acts::read_private`): Ein Lauf ohne Zuschauer, der nur sie und
-Fremdes las, behält Dienste und Netz. Ein nur geänderter Gedächtnis-Eintrag beendet den Lauf nicht; eine gelöschte oder entzogene wird nicht weiter
-mitgegeben, auch nicht über eine Engine-Sitzung, in der ein Lauf fortsetzt.
+"""Target picture, point 7: every run gets at its start the memory entries that fit its order, by the person's
+rights (`rust/src/memory_sources.rs`, `rust/src/taskexec.rs`). Memory entries handed along do not count as private
+content read (the person's decision of 12.12.2026; `acts::read_private`): a run nobody watches that read only them and
+foreign content keeps services and network. A memory entry that only changed does not end the run; a deleted or withdrawn one is not
+handed along any further, not even through an engine session in which a run continues.
 
-Das Modell ist über die Debug-Naht der Engine geskriptet; Suche, Rechte und Belege sind die echten."""
+The model is scripted through the engine's debug seam; search, rights and receipts are the real ones."""
 import json
 from uuid import uuid4
 

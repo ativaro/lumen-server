@@ -1,8 +1,9 @@
 //! Contact tools use the address book's private readers and revision-bound mutations.
 use crate::{
-    access::ToolCall,
+    access::{Database, ToolCall},
     api::{ApiError, invalid},
     inbox_contacts,
+    inbox_recipients::{self, Connected},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,6 +39,37 @@ struct Query {
     query: String,
 }
 
+/// Own contacts, correspondence and, from three characters, the connection chosen for contacts. That one is asked
+/// while no lock is held on the call.
+pub(crate) async fn recipients(
+    db: &Database,
+    mut call: ToolCall,
+    proof: &[u8],
+) -> Result<Value, ApiError> {
+    call.workflow(db).await?;
+    crate::inbox_metadata::lock(&mut call.request).await?;
+    let args: Query = serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
+    let user = call.request.session.id;
+    let mut connected = Ok(Connected::Found(Vec::new()));
+    if let Some(chosen) = inbox_recipients::chosen(&mut call.request, &args.query).await? {
+        let asked = async { Ok(inbox_recipients::ask(db, user, chosen, &args.query).await) };
+        (call, connected) = crate::tool::unlocked(db, call, proof, asked).await?;
+        crate::inbox_metadata::lock(&mut call.request).await?;
+    }
+    let (found, failed) = match connected {
+        Ok(Connected::Found(found)) => (found, None),
+        Ok(Connected::SignIn(_)) => (Vec::new(), Some(inbox_recipients::SIGN_IN)),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    let value = inbox_recipients::suggest_in(&mut call.request, args.query, found).await?;
+    call.finish().await?;
+    match failed {
+        // An empty answer would say that there is nobody.
+        Some(error) if value.as_array().is_some_and(Vec::is_empty) => Err(error),
+        _ => Ok(value),
+    }
+}
+
 pub(crate) async fn execute(
     call: &mut ToolCall,
     operation: Option<Uuid>,
@@ -58,11 +90,6 @@ pub(crate) async fn execute(
                 args.trash,
             )
             .await
-        }
-        "lumen_inbox_recipients" => {
-            let args: Query =
-                serde_json::from_value(call.arguments.clone()).map_err(|_| invalid())?;
-            crate::inbox_recipients::suggest_in(&mut call.request, args.query).await
         }
         "lumen_inbox_contact_save" => {
             operation.ok_or_else(invalid)?;

@@ -51,6 +51,23 @@ def test_native_new_dav_proposal_needs_approval_and_cannot_send_twice(calendar_a
     assert len(peer["writes"]) == 1
 
 
+@pytest.mark.parametrize("login", [None, "another-user"])
+def test_a_new_password_keeps_an_open_proposal_and_another_login_does_not(calendar_account, rust_server, login):
+    owner, _, saved, peer = calendar_account
+    prepared = rust_server.post("/api/calendar/proposals", headers=auth(owner), json=proposal(saved))
+    prepared.raise_for_status()
+    [current] = rust_server.get("/api/calendar/accounts", headers=auth(owner)).json()
+    path = "/api/calendar/accounts/" + saved["id"] + "/settings"
+    details = rust_server.get(path, headers=auth(owner)).json()
+    # The stand-in knows one password; entering it anew is a new sign-in all the same.
+    change = {"title": details["title"], "revision": current["revision"], "target_id": details["target_id"],
+              "path": details["path"], "username": login or details["username"], "password": peer["cfg"]["password"]}
+    rust_server.patch(path, headers=auth(owner), json=change).raise_for_status()
+    approved = rust_server.post("/api/calendar/proposals/" + prepared.json()["id"] + "/approve", headers=auth(owner))
+    assert approved.status_code == (409 if login else 200), approved.text
+    assert len(peer["writes"]) == (0 if login else 1)
+
+
 @pytest.mark.parametrize(
     "start_line",
     [

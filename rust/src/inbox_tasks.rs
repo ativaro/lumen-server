@@ -413,7 +413,7 @@ async fn edit_in(
 }
 
 async fn write(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<Value>, ApiError> {
-    let (headers, value, slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         256 * 1024,
@@ -428,7 +428,6 @@ async fn write(db: Database, request: Request, id: Option<Uuid>) -> Result<Json<
         .map_err(|_| invalid())?
         .check(id.is_some())?;
     crate::telemetry::owned_request(async move {
-        let _slot = slot;
         if let Some(id) = id {
             edit_in(&db, &headers, id, body).await
         } else {

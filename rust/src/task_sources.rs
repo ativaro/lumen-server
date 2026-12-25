@@ -473,7 +473,14 @@ async fn snapshots(
                         let location = tx.file_storage(source.id).await?;
                         tx.commit().await?;
                         let result = document_source::extract(
-                            db, location, &row, &reading, offset, None, resume,
+                            db,
+                            location,
+                            &row,
+                            &reading,
+                            offset,
+                            None,
+                            resume,
+                            crate::waiting::WAIT,
                         )
                         .await;
                         tx = reopen.begin(db).await?;

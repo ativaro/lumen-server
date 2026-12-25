@@ -1,9 +1,9 @@
+import {BridgeContacts} from "./inbox-bridge-contacts";
 import { InChat } from "./chat-links";
 import {Loading} from "./loading";
 import {useEffect,useRef,useState} from 'react';
 import {ArrowLeft,Check,Mail,MoreHorizontal,Phone,Plus,Search,Star,Trash2,UserRound} from 'lucide-react';
 import {api} from './api';
-import {InboxContactSources} from './inbox-contact-sources';
 import type {InboxAccount} from './inbox-accounts';
 import {InboxRecipientGroups} from './inbox-recipient-groups';
 import {tr} from './i18n';
@@ -16,6 +16,7 @@ const blank=():Contact=>({id:crypto.randomUUID(),revision:0,name:'',email:'',org
 const fields=(value:Contact):Contact=>Object.fromEntries(Object.keys(blank()).map(key=>[key,value[key as keyof Contact]??(key==='trashed'?false:'')])) as Contact;
 
 export function InboxContacts({accounts,canCreate,onDirty,onContext,compose,initialId,onSelect,assist,refreshKey}:{accounts:InboxAccount[];canCreate:boolean;onDirty:(v:boolean)=>void;onContext:(v:InboxScope)=>void;compose:(email:string)=>void;initialId?:string|null;refreshKey?:number;onSelect?:(id:string|null)=>void;assist?:(prompt:string,resource?:string)=>void}){
+ const paired=accounts.filter(a=>a.preferences?.bridge);
  const [view,setView]=useState('contacts'),[filter,setFilter]=useState('all'),[query,setQuery]=useState('');
  const [rows,setRows]=useState<Person[]>([]),[next,setNext]=useState<string|null>(null),[limited,setLimited]=useState(false),[loading,setLoading]=useState(true),[reload,setReload]=useState(0);
  const [selected,setSelected]=useState<Person|null>(null),[draft,setDraft]=useState<Contact|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[confirmTrash,setConfirmTrash]=useState(false),[more,setMore]=useState(false),[groupDirty,setGroupDirty]=useState(false);
@@ -54,9 +55,9 @@ export function InboxContacts({accounts,canCreate,onDirty,onContext,compose,init
  function withLumen(text:string){if(!selected||!assist)return;const details=selected.origin?'\n'+JSON.stringify({name:selected.name,email:selected.email,organization:selected.organization,phone:selected.phone}):'';assist(text+details,selected.origin?undefined:selected.id);}
  return <section className="li-contacts" aria-label={tr('Kontakte')}>
   <div className="li-pagehead"><div><h2>{tr('Kontakte')}</h2><p>{tr('Menschen, mit denen du in Verbindung bleibst.')}</p></div><button className="primary" disabled={!canCreate||busy||dirty||groupDirty} onClick={()=>{choose(null);setView('contacts');setDraft(blank());}}><Plus size={16}/>{tr('Neuer Kontakt')}</button></div>
-  <nav className="li-contact-tabs" aria-label={tr('Kontaktbereiche')}>{[['contacts','Adressbuch'],['groups','Gruppen'],['connections','Verbindungen']].map(([id,title])=><button key={id} disabled={dirty||busy||groupDirty} aria-pressed={view===id} onClick={()=>tab(id)}>{tr(title)}</button>)}</nav>
+  <nav className="li-contact-tabs" aria-label={tr('Kontaktbereiche')}>{[['contacts','Adressbuch'],...(paired.length?[['proton','Proton']]:[]),['groups','Gruppen']].map(([id,title])=><button key={id} disabled={dirty||busy||groupDirty} aria-pressed={view===id} onClick={()=>tab(id)}>{tr(title)}</button>)}</nav>
   {error&&<p className="error" role="alert">{error}<button disabled={busy} onClick={()=>void act(reloadContact)}>{tr('Neu laden')}</button></p>}
-  {view==='groups'?<InboxRecipientGroups expanded canCreate={canCreate} onDirty={setGroupDirty}/>:view==='connections'?<InboxContactSources expanded accounts={accounts} canCreate={canCreate} changed={()=>setReload(v=>v+1)}/>:<div className="li-contact-grid" data-selected={!!selected||!!draft}>
+  {view==='proton'?<BridgeContacts accounts={paired} canCreate={canCreate} onDirty={setGroupDirty}/>:view==='groups'?<InboxRecipientGroups expanded canCreate={canCreate} onDirty={setGroupDirty}/>:<div className="li-contact-grid" data-selected={!!selected||!!draft}>
    <aside className="li-contact-list" aria-label={tr('Kontaktliste')}>
     <label className="li-search"><Search size={17}/><input type="search" aria-label={tr('Kontakte durchsuchen')} placeholder={tr('Name, E-Mail, Firma …')} disabled={dirty||busy} value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <div className="li-contact-filters" aria-label={tr('Kontakte filtern')}>{[['all','Alle'],['favorites','Favoriten'],['suggestions','Vorschläge'],['trash','Papierkorb']].map(([id,title])=><button key={id} disabled={dirty||busy} aria-pressed={filter===id} onClick={()=>{choose(null);setFilter(id);}}>{tr(title)}</button>)}</div>
@@ -75,7 +76,7 @@ export function InboxContacts({accounts,canCreate,onDirty,onContext,compose,init
      <label className="check"><input type="checkbox" checked={draft.favorite} onChange={e=>setDraft({...draft,favorite:e.target.checked})}/>{tr('Als Favorit merken')}</label>
      <div className="inline-actions"><button className="primary" disabled={!dirty||!draft.name.trim()}><Check size={16}/>{tr('Kontakt speichern')}</button><button type="button" onClick={discard}>{tr('Abbrechen')}</button></div>
     </fieldset></form>:selected?<>
-     <header className="li-contact-person"><span className="li-avatar" aria-hidden="true">{selected.name.split(' ').map(v=>v[0]).slice(0,2).join('')}</span><div><h3>{selected.name}</h3><p>{selected.organization||tr(selected.origin==='google'?'Google-Kontakt':selected.origin?'Aus deiner Korrespondenz':'Eigenes Adressbuch')}</p></div></header>
+     <header className="li-contact-person"><span className="li-avatar" aria-hidden="true">{selected.name.split(' ').map(v=>v[0]).slice(0,2).join('')}</span><div><h3>{selected.name}</h3><p>{selected.organization||tr(selected.origin==='proton'?'Proton':selected.origin?'Aus deiner Korrespondenz':'Eigenes Adressbuch')}</p></div></header>
      <div className="li-contact-actions"><button disabled={busy||!selected.email} onClick={()=>compose(selected.email)}><Mail size={16}/>{tr('Schreiben')}</button>{selected.phone&&<a className="button" href={'tel:'+encodeURIComponent(selected.phone)}><Phone size={16}/>{tr('Anrufen')}</a>}{!selected.trashed&&<button disabled={!canCreate||busy} onClick={()=>setDraft(selected.origin?{...fields(selected),id:crypto.randomUUID(),revision:0}:fields(selected))}>{tr(selected.origin?'Als Kontakt übernehmen':'Bearbeiten')}</button>}{selected.trashed&&<button disabled={!canCreate||busy} onClick={()=>setConfirmTrash(true)}>{tr("Wiederherstellen")}</button>}{!selected.origin&&!selected.trashed&&<button disabled={!canCreate||busy} aria-pressed={selected.favorite} aria-label={tr(selected.favorite?'Favorit entfernen':'Als Favorit merken')} onClick={()=>void act(favorite)}><Star size={17} fill={selected.favorite?'currentColor':'none'}/></button>}<button aria-label={tr('Weitere Kontaktaktionen')} aria-expanded={more} disabled={busy} onClick={()=>setMore(v=>!v)}><MoreHorizontal size={18}/></button></div>
      {more&&<div className="li-contact-more">{selected.origin?<p>{tr('Dieser Kontakt stammt aus einer Verbindung. Übernehmen erstellt eine eigene bearbeitbare Kopie; der Ursprung bleibt unverändert.')}</p>:<button disabled={!canCreate||busy} onClick={()=>setConfirmTrash(true)}><Trash2 size={16}/>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button>}{selected.reference_id&&<a href={'?app=inbox&mail='+selected.reference_id}>{tr('Originalmail öffnen')}</a>}</div>}
      {confirmTrash&&<div className="li-notice"><p>{tr(selected.trashed?'Diesen Kontakt im Adressbuch wiederherstellen?':'Der Kontakt kommt in den Papierkorb und kann wiederhergestellt werden. Verbundene Adressbücher bleiben unverändert.')}</p><div className="inline-actions"><button disabled={busy||!canCreate} onClick={()=>void act(archive)}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button><button disabled={busy} onClick={()=>setConfirmTrash(false)}>{tr('Abbrechen')}</button></div></div>}

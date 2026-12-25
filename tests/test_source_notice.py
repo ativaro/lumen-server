@@ -5,14 +5,14 @@ The one place of the public address is the line `Source:` of licenses/SOURCE.txt
 import os
 import re
 import shutil
-import socket
 import subprocess
-import time
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
+
+from caddy_gateway import start
 
 ROOT = Path(__file__).resolve().parents[1]
 NOTICE = ROOT / "licenses/SOURCE.txt"
@@ -48,32 +48,14 @@ def test_the_gateway_serves_the_notice_without_signing_in(tmp_path):
     (web / "notices").mkdir(parents=True)
     (web / "index.html").write_text("the app")
     shutil.copy(NOTICE, web / "notices/SOURCE.txt")  # where `COPY licenses /srv/notices` puts it
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    config = (
-        (ROOT / "deploy/Caddyfile").read_text().replace("{$LUMEN_WEB_ADDRESS}", f"http://127.0.0.1:{port}")
-        .replace(" {$LUMEN_WEB_TLS}\n", "").replace("{$LUMEN_PROXY_SCHEME}", "http")
-    )
+    config = (ROOT / "deploy/Caddyfile").read_text().replace(" {$LUMEN_WEB_TLS}\n", "").replace("{$LUMEN_PROXY_SCHEME}", "http")
     name = "lumen-source-notice-" + uuid4().hex[:10]
-    command = ["docker", "run", "--rm", "-i", "--name", name, "--network", "host", "--read-only", "--tmpfs", "/tmp:rw,size=32m",
-               "-v", f"{web}:/srv:ro", "-e", "XDG_DATA_HOME=/tmp/caddy", "--entrypoint", "caddy",
-               os.environ["LUMEN_CADDY_TEST_IMAGE"], "run", "--config", "/dev/stdin", "--adapter", "caddyfile"]
     try:
         with (tmp_path / "gateway.log").open("wb") as log:
-            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=log)
-            process.stdin.write(config.encode())
-            process.stdin.close()
-            deadline = time.monotonic() + 15
-            while True:
-                assert process.poll() is None, "Gateway exited"
-                try:
-                    # No cookie, no header: nobody is signed in.
-                    reply = httpx.get(f"http://127.0.0.1:{port}/notices/SOURCE.txt", trust_env=False, timeout=3)
-                    break
-                except httpx.ConnectError:
-                    assert time.monotonic() < deadline
-                    time.sleep(0.1)
+            port = start(name, lambda port: config.replace("{$LUMEN_WEB_ADDRESS}", f"http://127.0.0.1:{port}"), log,
+                         docker_args=("-v", f"{web}:/srv:ro"))
+        # No cookie, no header: nobody is signed in.
+        reply = httpx.get(f"http://127.0.0.1:{port}/notices/SOURCE.txt", trust_env=False, timeout=3)
     finally:
         subprocess.run(["docker", "rm", "-f", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=15)
     assert reply.status_code == 200 and reply.headers["content-type"].startswith("text/plain")

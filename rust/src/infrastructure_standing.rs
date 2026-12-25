@@ -669,7 +669,11 @@ async fn window(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Result<b
         .fetch_all(tx.connection())
         .await?;
     let guide = row["guide"].as_str().unwrap_or_default();
-    let on = crate::infrastructure::guided(&mut tx, guide, &open).await?;
+    let note: Uuid = row["note_id"]
+        .as_str()
+        .and_then(|id| id.parse().ok())
+        .ok_or_else(invalid)?;
+    let on = crate::infrastructure::guided(&mut tx, note, &open).await?;
     if !going
         || crate::infrastructure_changes::stopped(&mut tx).await?
         || !current(&notes, &row)
@@ -685,15 +689,13 @@ async fn window(db: &Database, id: Uuid, user: Uuid, now: Timestamp) -> Result<b
         &id,
         format!("{start}{}", row["resumed"].as_str().unwrap_or_default()).as_bytes(),
     );
-    let (text, foreign) = crate::infrastructure::guide_text(guide, &on);
-    crate::infrastructure::timed(
-        &mut tx,
-        (format!("{text}\n{RUN}"), foreign),
-        occurrence,
-        db.origin(),
-        (&on, Some(id)),
-    )
-    .await?;
+    let text = format!(
+        "Führe die freigegebene Aufgabe „{guide}“ (Notiz {note}) nur auf {} aus, auf keinem anderen System, so wie deine Anleitung unter „Running an approved task“ es beschreibt.\n{RUN}",
+        crate::infrastructure::named(on.iter().map(|row| row.name.as_str()))
+    );
+    let foreign = on.iter().any(|row| row.foreign);
+    crate::infrastructure::timed(&mut tx, (text, foreign), occurrence, db.origin(), (&on, id))
+        .await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -855,7 +857,7 @@ pub(crate) async fn verdict(
     };
     Ok(Verdict::Take(
         id,
-        format!("{head} {counted} Not-Aus ist aus. Erlaubt."),
+        format!("{head} {counted} Not-Aus ist nicht an. Erlaubt."),
     ))
 }
 

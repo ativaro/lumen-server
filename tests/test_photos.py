@@ -427,3 +427,109 @@ def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):
         if not cursor:
             break
     assert len(seen) == 10001 and cursor is None
+
+
+def photo_rows(db, owner, author, folder, count, newest_days_ago):
+    db.execute(
+        """INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,folder_id,created)
+           SELECT id,id,%s,%s,id || '.png','image/png',1,repeat('a',64),%s,now()-make_interval(days=>%s,secs=>n)
+           FROM (SELECT gen_random_uuid() AS id,n FROM generate_series(1,%s) n) seed""",
+        (owner, author, folder, newest_days_ago, count),
+    )
+
+
+def test_a_photo_page_reads_its_own_photos_not_the_whole_table(monkeypatch, tmp_path):
+    """The plan must walk the caller's library newest first and stop: counted in rows read, not in seconds."""
+    import time
+    from database import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    other, neighbour = account()
+    folder = configure(client, private_owner(user))
+    with connection() as db:
+        photo_rows(db, private_owner(user), user["id"], folder, 3000, 30)
+        # Newer photos of someone else and, in the caller's own Drive, images outside the library.
+        photo_rows(db, private_owner(neighbour), neighbour["id"], configure(other, private_owner(neighbour)), 3000, 1)
+        photo_rows(db, private_owner(user), user["id"], None, 100, 2)
+        db.execute("ANALYZE files")
+
+    def read():
+        with connection() as db:
+            return db.execute(
+                "SELECT seq_tup_read+coalesce(idx_tup_fetch,0) AS rows FROM pg_stat_user_tables WHERE relname='files'"
+            ).fetchone()["rows"]
+
+    time.sleep(1.5)  # earlier statements report their counts before the baseline
+    before = read()
+    first = client.get("/api/photos").json()
+    second = client.get("/api/photos", params={"after": first["next_cursor"]}).json()
+    assert len(first["items"]) == len(second["items"]) == 60
+    deadline = time.monotonic() + 30  # idle database sessions report within ten seconds
+    while read() - before < 120 and time.monotonic() < deadline:
+        time.sleep(0.5)
+    time.sleep(1.5)
+    assert 120 <= read() - before < 1500
+
+
+def test_photo_lists_ask_for_the_library_folders_once_with_the_same_rights(monkeypatch, tmp_path):
+    from database import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, person = account()
+    member, reader = account()
+    _, stranger = account()
+    own = private_owner(person)
+    project = shared_library(owner, reader)
+    folders = {"own": configure(owner, own), "project": configure(owner, project)}
+    with connection() as db:
+        def child(data_owner, parent, trashed=False):
+            identity = uuid4()
+            db.execute(
+                "INSERT INTO file_folders(id,data_owner,name,parent_id,trashed) VALUES(%s,%s,%s,%s,%s)",
+                (identity, data_owner, str(identity), parent, trashed),
+            )
+            return str(identity)
+
+        nested = child(own, child(own, folders["own"]))
+        gone = child(own, folders["own"], trashed=True)
+        child(own, gone)
+        child(own, None)
+        deep = folders["project"]
+        for _ in range(33):  # one folder past the depth both rules stop at
+            deep = child(project, deep)
+        # Own and project photos alternate in time; the pages must merge both libraries newest first.
+        for day, (data_owner, folder) in enumerate([(own, nested), (project, folders["project"])] * 3, 1):
+            photo_rows(db, data_owner, person["id"], folder, 1, day)
+        photo_rows(db, own, person["id"], gone, 1, 1)
+        every = db.execute("SELECT id,data_owner FROM file_folders").fetchall()
+
+    def both(identity):
+        with connection(identity) as db:
+            asked = {
+                row["id"]
+                for row in every
+                if db.execute("SELECT lumen_photo_contains(%s,%s) AS yes", (row["data_owner"], row["id"])).fetchone()["yes"]
+            }
+            listed = {row["id"] for row in db.execute("SELECT lumen_photo_folders() AS id").fetchall()}
+        assert listed == asked
+        return len(listed)
+
+    assert both(person["id"]) > both(reader["id"]) == 32 and both(stranger["id"]) == 0
+
+    def pages(client):
+        seen, after = [], None
+        while True:
+            page = client.get("/api/photos", params={"limit": 2} | ({"after": after} if after else {})).json()
+            seen += [(item["created"], item["id"], item["folder_id"]) for item in page["items"]]
+            after = page["next_cursor"]
+            if not after:
+                return seen
+
+    mine = pages(owner)
+    assert [folder for _, _, folder in mine] == [nested, folders["project"]] * 3
+    assert mine == sorted(mine, reverse=True)
+    assert [folder for _, _, folder in pages(member)] == [folders["project"]] * 3
+    with connection() as db:
+        db.execute("UPDATE photo_libraries SET enabled=false WHERE folder_id=%s", (folders["project"],))
+    assert both(reader["id"]) == 0 and not pages(member)

@@ -1,511 +1,537 @@
-# Lumen handelt: Stufen und Schritte
+# Lumen acts: levels and steps
 
-Ein Lauf ohne Zuschauer darf in den Bereichen der Person kleine Schritte tun. Was ein Schritt darf,
-legt die Person je Bereich fest, nicht das Modell (`rust/src/acts.rs`, Tabelle `action_levels`).
-Der eigene Rechner der Person ist kein Bereich und kein Schritt: Für ihn gilt nur sein Schalter und das
-Tor in [Befehle ausführen](../deploy/code-execution.md), Abschnitt „Am Rechner der Person“.
+A run nobody watches may take small steps in the person's areas. What a step may do is set by the person for each
+area, not by the model (`rust/src/acts.rs`, table `action_levels`).
+The person's own computer is not an area and not a step: for it only its switch and the gate in
+[Running commands](../deploy/code-execution.md), section “On the person's computer”, apply.
 
-Stand 01.12.2026 (Stufe „Werkzeugkatalog“): Das gilt für jeden Lauf ohne Zuschauer gleich, nicht für
-eine Art von Lauf. Ob jemand zuschaut, steht einmal am Auftrag (`tasks.watched`, Voreinstellung
-„schaut nicht zu“, Migration 261) und wird beim Anlegen geschrieben (`task_create::mark`), nirgends sonst
-und nie an einem Schlüssel-Präfix: Zugeschaut wird nur bei dem, was die Person selbst in einer
-angemeldeten Sitzung auslöst und laufen sieht (Nachricht im Gespräch über Web oder Handy-App, Frage im
-Projektgespräch, die selbst getippte Frage in der Infrastruktur-App, Nachfrage in der Inbox, Code-Zug, eine
-Mitteilung beantworten; in der Desktop-Anwendung nur mit ihrem zweiten Schlüssel, siehe unten). Alles andere läuft ohne Zuschauer: Routinen (Zeitplan, Ereignis, Webhook, „Jetzt
-ausführen“), jeder Knopf der Infrastruktur-App (Prüfen, Bestand aufnehmen, Patchen, Entwurf, Kennenlernen:
-ihr Text steht fest im Server), Zeitplan und Fenster einer Dauerfreigabe, Schwellenverletzung, Ereignis
-eines Systems und Bericht eines Störfalls, Schritte einer Automation, der Zeitplan eines Projekts und ein
-gekoppeltes Gerät ohne Person. Eine Tabelle aller Wege steht in `tests/test_run_origins.py`; ein neuer Weg
-bricht sie, bis er eingeordnet ist. Bestehende Aufträge lesen als „schaut nicht zu“.
+As of 01.12.2026 (stage “Tool catalogue”): this applies to every run nobody watches in the same way, not to one
+kind of run. Whether someone is watching is stored once on the task (`tasks.watched`, default
+“not watching”, migration 261) and is written when the task is created (`task_create::mark`), nowhere else
+and never from a key prefix: only what the person triggers and sees running themselves in a signed-in session
+counts as watched (a message in a conversation through web or mobile app, a question in the
+project conversation, the question typed by the person and the button pressed by the person in the
+Infrastructure app, a follow-up question in the Inbox, a Code turn, answering a
+notification; in the desktop application only with its second key, see below). Everything else runs unwatched: routines (schedule, event, webhook, “Run
+now”), a button of the Infrastructure app pressed by someone who helps look after the
+inventory, the window of a standing permission, a threshold violation, an event
+of a system and the report of an incident, steps of an automation, the schedule of a project and a
+paired device without a person. A table of all paths is in `tests/test_run_origins.py`; a new path
+breaks it until it is classified. Existing tasks read as “not watching”.
 
-Wiederholen erbt die Einordnung des Originals: Was niemand zuschaute, wird auch wiederholt ohne Zuschauer
-(`task_rerun`). Ein Folgezug der Person in einem Gespräch, das schon Fremdes
-getragen hat (etwa eine gelesene Mail), ist dagegen ein zugeschauter Lauf wie jeder Chat: Sie hat neu
-getippt und sieht ihn laufen; das Fremde im Verlauf ist ihr bekannt. Übernimmt der Besitzer per Folgezug
-oder Wiederholen den Text eines Mitglieds, ist das seine eigene Handlung mit seinem Katalog.
+A redo inherits the classification of the original: what nobody watched is also redone unwatched
+(`task_rerun`). A follow-up turn of the person in a conversation that has already carried foreign
+content (such as a mail that was read) is, however, a watched run like every chat: they typed
+anew and see it running; the foreign content in the history is known to them. When the owner takes over a member's
+text by a follow-up turn or a redo, that is their own action with their catalogue.
 
-**Desktop-Anwendung (Stand 01.12.2026, Migration 263):** Die Person tippt im Gespräch der Desktop-Anwendung,
-und ein gekoppelter Rechner kann zugleich Programme tragen (ein MCP-Client, die lokale Engine), die mit demselben
-Gerätezugang einen Auftrag senden. Der Gerätezugang (`devices.token_hash`) gibt darum nie „schaut zu“: Ein
-Auftrag über ihn gilt als gekoppeltes Gerät ohne Person (`Device::Paired`, `access.rs`, `begin_paired`) und
-bekommt ohne Zuschauer die ändernden Werkzeuge nach der Stufe ihres Bereichs und Vorschläge. Für das Gespräch der
-Person gibt es einen **zweiten Schlüssel** desselben Geräts (`devices.seat_hash`, nur der Hash wird gespeichert):
+**Desktop application (as of 01.12.2026, migration 263):** The person types in the conversation of the desktop application,
+and a paired computer can at the same time carry programs (an MCP client, the local engine) that send a task with the same
+device access. The device access (`devices.token_hash`) therefore never gives “is watching”: a
+task through it counts as a paired device without a person (`Device::Paired`, `access.rs`, `begin_paired`) and,
+unwatched, gets the changing tools by the level of their area, and proposals. For the person's
+conversation there is a **second key** of the same device (`devices.seat_hash`, only the hash is stored):
 
-- **Entstehen:** nur beim Koppeln oder Neukoppeln, das die Person im Browser (oder am Handy) gestartet hat und
-  dessen Code die Desktop-Anwendung vorzeigt (`auth_pairing::approve`, einzige Schreibstelle; die Anfrage trägt
-  `seat: true`, die Vorschau meldet `seat_v1`). Neukoppeln ersetzt den Schlüssel, ein Neukoppeln ohne Wunsch
-  (eine ältere Anwendung) löscht ihn. Er ist aus dem Gerätezugang nicht abzuleiten: weder `session-ticket`,
-  `exchange` und `renew` (sie stellen nur Cookie-Sitzungen aus) noch ein anderer Weg des Gerätezugangs
-  erzeugen, erneuern oder lesen ihn (`tests/test_desktop_seat.py`).
-- **Annehmen:** dort, wo ein Auftrag angelegt wird (`POST /bridge/tasks`, `Database::begin_seat`; die Prüfung des
-  Modells des Auftrags in `provider_models::available` öffnet eigene Transaktionen mit denselben Headern und nimmt
-  den Schlüssel darum ebenfalls), und beim Ticket einer App-Sitzung (`POST /bridge/apps/session-ticket`, siehe unten).
-  Der Dienst der Desktop-Anwendung sendet den Auftrag und das Ticket mit dem Schlüssel; antwortet der Server darauf
-  mit irgendeinem 401 (der Schlüssel wurde durch ein Neukoppeln ersetzt, oder der Server kennt keine Schlüssel), sendet
-  er dieselbe Anfrage einmal mit dem Gerätezugang allein. Ein widerrufenes Gerät bekommt so zweimal 401 und nichts
-  weiter; jede andere Antwort, auch ein Fehler, bleibt die Antwort auf den Schlüssel. Ein 401 kommt vor jeder Wirkung
-  der Route, die Wiederholung legt also nichts doppelt an.
-  Jeder andere Weg, auch MCP (`paired_tasks.rs` ruft `create_by_program`), Dateien, Synchronisierung, Lesen,
-  Stopp und `session-renew`, nimmt ihn nicht an (401). Verlauf, Ergebnis und Stopp des Gesprächs gehen
-  mit dem Gerätezugang. Der Schlüssel gibt dieselben Rechte wie der Gerätezugang, höchstens die der Person
-  im Browser; er dient allein der Unterscheidung, und das Gerät widerruft ihn mit sich (`revoked`).
-- **Erlaubnisse:** Die Erlaubnis der Person (ebenso ihr Ablehnen eines Vorschlags und ihr Zurücknehmen) nimmt eine
-  Gerätesitzung nur mit dem Schlüssel an (`RequestTransaction::person_key`, an einer Stelle geprüft:
-  `task_approvals::needs_key`; `tests/test_run_origins.py` zählt die Aufrufer, ein neuer Weg bricht sie). Mit dem
-  Gerätezugang allein, auch durch eine damit ausgestellte App-Sitzung, antwortet der Server mit 403 und dem Text
-  „Eine Erlaubnis gilt nur mit dem Schlüssel der Person …“ samt Weg zum Neuverbinden, auch wenn die Person die
-  Fähigkeit für das Gerät freigegeben hat. Das gilt für
-  - die Brücke: `POST /bridge/tasks/{id}/approvals/{proposal|call|tool}/{id}` (Vorschlag, Dienstaufruf oder einmalige Werkzeugfreigabe eines Auftrags),
-  - die Fenster der Desktop-Anwendung (`Device::Desktop`): Vorschläge der Code-App (`POST /api/proposals/{id}/approve`,
-    `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), das Freigeben eines Mailentwurfs zum Versand
-    (`POST /api/inbox/drafts/{id}/approve`) und das Genehmigen einer Kalenderänderung
-    (`POST /api/calendar/proposals/{id}/approve`), beides in der Inbox-App, und im Chatfenster das Erlauben
-    einer gehaltenen Änderung von Lumen sowie ihr Zurücknehmen (`POST /api/acts/{id}/decision`, `…/undo` für einen Schritt, `POST /api/acts/decision` und `/api/acts/undo` für eine Karte; siehe unten).
+- **How it is created:** only when pairing or re-pairing that the person started in the browser (or on the phone) and
+  whose code the desktop application shows (`auth_pairing::approve`, the only place that writes it; the request carries
+  `seat: true`, the preview reports `seat_v1`). Re-pairing replaces the key, a re-pairing that does not ask for it
+  (an older application) deletes it. It cannot be derived from the device access: neither `session-ticket`,
+  `exchange` and `renew` (they only issue cookie sessions) nor any other path of the device access
+  create, renew or read it (`tests/test_desktop_seat.py`).
+- **Where it is accepted:** where a task is created (`POST /bridge/tasks`, `Database::begin_seat`; the check of the
+  task's model in `provider_models::available` opens its own transactions with the same headers and therefore
+  accepts the key too), and for the ticket of an app session (`POST /bridge/apps/session-ticket`, see below).
+  The service of the desktop application sends the task and the ticket with the key; if the server answers
+  with any 401 (the key was replaced by a re-pairing, or the server does not know keys), it
+  sends the same request once with the device access alone. A revoked device thus gets 401 twice and nothing
+  more; every other response, including an error, remains the answer to the key. A 401 comes before any effect
+  of the route, so the repetition creates nothing twice.
+  Every other path, including MCP (`paired_tasks.rs` calls `create_by_program`), files, synchronisation, reading,
+  stop and `session-renew`, does not accept it (401). History, result and stop of the conversation go
+  with the device access. The key gives the same rights as the device access, at most those of the person
+  in the browser; it serves only to tell them apart, and the device revokes it along with itself (`revoked`).
+- **Permissions:** A device session takes the person's permission (and likewise their rejection of a proposal and
+  their taking back) only with the key (`RequestTransaction::person_key`, checked in one place:
+  `task_approvals::needs_key`; `tests/test_run_origins.py` counts the callers, a new path breaks it). With the
+  device access alone, even through an app session issued with it, the server answers with 403 and the text
+  “A permission only counts with the person's key …” together with the way to reconnect, even if the person has granted
+  the capability for the device. This applies to
+  - the bridge: `POST /bridge/tasks/{id}/approvals/{proposal|call|tool}/{id}` (proposal, service call or one-time tool permission of a task),
+  - the windows of the desktop application (`Device::Desktop`): proposals of the Code app (`POST /api/proposals/{id}/approve`,
+    `DELETE /api/proposals/{id}`, `POST /api/proposals/{id}/undo`), releasing a mail draft for sending
+    (`POST /api/inbox/drafts/{id}/approve`) and approving a calendar change
+    (`POST /api/calendar/proposals/{id}/approve`), both in the Inbox app, and in the chat window allowing
+    a held change by Lumen as well as taking it back (`POST /api/acts/{id}/decision`, `…/undo` for one step, `POST /api/acts/decision` and `/api/acts/undo` for a card; see below),
+  - in every window, whatever counts for the person or lets others in: confirming a memory entry
+    (`POST /api/memory/permissions`, `POST /api/documents` with `confirmed`), adding someone to a project or
+    setting their role (`PUT /api/project-collections/{id}/members`), sharing a calendar or changing the role
+    (`POST /api/calendar/local/{id}/shares`, `PUT …/shares/{grant}`), adding someone to a shared vault
+    (`POST /api/vault/shared/{id}/members`), adding people to a group or letting someone co-manage it
+    (`POST /api/chats/{id}/members`, `…/members/{person}/admin`). Without the key the answer is the same whether the
+    named thing exists or not.
 
-  Lesen und gewöhnliches Bearbeiten in den Fenstern bleibt, ebenso alles, was nichts freigibt: Entwurf ablehnen,
-  wiederherstellen oder den Versand abbrechen, Kalenderänderung ablehnen. Bestehende Freigaben bleiben stehen und
-  wirken erst mit dem Schlüssel; das Lesen der wartenden Bestätigungen geht weiter mit dem Gerätezugang. Die
-  Desktop-Anwendung sendet ihre Bestätigungen über den Dienst mit dem Schlüssel, und ihre Fenster holen Sitzungen mit
-  ihm. Davor galt: Ein Programm mit nur dem Gerätezugang konnte einen ungeschauten Auftrag anlegen und dessen
-  Vorschläge selbst bestätigen, oder sich eine App-Sitzung holen und mit ihr Vorschläge bestätigen, Entwürfe zum
-  Versand freigeben und Kalenderänderungen genehmigen. Die übrigen Bestätigungen (Dienstaufrufe, Infrastruktur-Pläne,
-  Mitteilungen) liegen in Bereichen, die eine App-Sitzung nie hat: Sie bekommt genau den Bereich ihrer App
-  (`desktop_area`). Ausnahme sind die Schritte nach Stufe („Änderung von Lumen“, `/api/acts`): Das Chatfenster zeigt sie
-  unter der Nachricht des Laufs und beantwortet sie (Erlauben, Nicht jetzt, Zurücknehmen) mit dem Recht `tasks`, das sein
-  Gerät hält (`Scope::Held` in `acts::begin_steps`, `acts::decide`, `acts_house::begin`), nicht mit einem eigenen Bereich der Sitzung. Die Sitzung bleibt die des Chats allein
-  (`/api/me` sagt `chat`, denn der ausgelieferte Desktop schließt das Fenster bei mehr); das Gerät wird bei jeder Anfrage
-  gelesen, ein genommenes Recht endet es sofort. Auch das Wecken des Gesprächs nach ihrer Antwort (`acts::woken`) läuft in
-  dieser Sitzung. Eine Datei nimmt das Fenster nur zurück, wenn das Gerät auch `drive` (bei Photos `photos`) hält, wie das
-  Handy (`file_upload::mobile_lock`). Die Stufen selbst (`/api/acts/levels`) bleiben der Person im Browser und am Handy,
-  das Fenster einer anderen App liest und entscheidet hier nichts. **Das ist ein bewusster, kleiner Übergangs-Sonderfall
-  der Sitzungsklasse des Chatfensters (kein Lauf-Weg, keine Frist, keine Werkzeugliste); er entfällt, sobald jeder Desktop
-  Rechte des Geräts in der Sitzung trägt.** Bewusst nicht erfasst bleiben die Freigaben aus dem Tresor (`vault_use::approve`,
-  `mcp_vault::approve`, Bereich `vault_sync`): Ihr Rumpf trägt das entschlüsselte Geheimnis des Tresors, das ein
-  Programm mit dem Gerätezugang allein nicht hat.
-- **Ohne Schlüssel sagt der Lauf es selbst (Migration 265):** `task_create::mark` schreibt bei einem Auftrag, den die
-  Person in ihrer Desktop-Anwendung tippt und dabei den Schlüssel hätte zeigen können und nicht gezeigt hat, zusätzlich
-  `tasks.device_key_missing`: bei einer Brückenroute, die den Schlüssel anbietet und nur den Gerätezugang eines
-  Desktops ohne Schlüssel sah (`begin_seat` setzt dann `lumen.seat` auf `off`, mit dem Schlüssel auf `on`), und bei einer App-Sitzung, die ohne
-  ihn ausgestellt wurde. Bei Programmen nicht: MCP (`create_by_program`), das Wiederholen und Projektfragen über die
-  Brücke (`begin_device`) und jede andere Route ohne Schlüsselangebot setzen nichts, denn dort fehlte kein Schlüssel
-  (`tests/test_desktop_seat_reason.py`). Die Kommandozeile `task` sendet an dieselbe Route wie das Gespräch
-  (`POST /bridge/tasks`) und nur den Gerätezugang. Hat der Desktop einen Schlüssel, sendet das Gespräch ihn immer;
-  der Gerätezugang allein ist dann ein Programm, und sein Lauf gilt nicht als „Schlüssel fehlt“. Hat der Desktop
-  noch keinen, kann der Server beide nicht unterscheiden, und auch der Lauf der Kommandozeile bekommt den Hinweis.
-  Das ändert nur die Begründung im Lauf, keine Rechte. Ein
-  änderndes Werkzeug (`effect: changes`) folgt in einem solchen Lauf wie in jedem Lauf ohne Zuschauer der Stufe seines
-  Bereichs. Den Grund und den Weg („Dieses Gespräch läuft ohne den Schlüssel der Person: Ihre Desktop-Anwendung ist
-  noch nicht neu verbunden …, Einstellungen → Server & Verbindung → Verbindung trennen, dann im Server unter Geräte
-  ‚Verbindung wiederherstellen‘“) nennen die Regeln, die ein Lauf ohne Zuschauer bekommt (`acts::KEY_MISSING`), damit
-  das Modell es der Person sagen kann. Andere Läufe ohne Zuschauer (Routine, Ereignis, MCP) bekommen diesen Satz nicht.
-  **Was die Code-App ohne Schlüssel noch kann:** Ihre Fenster arbeiten, und der Code-Zug liest, plant und bearbeitet
-  mit den eigenen Werkzeugen der Engine (Dateien, Shell im Profil des Projekts; sie laufen nicht über den
-  Werkzeugkatalog). Nicht angeboten werden dem Modell die Werkzeuge des Katalogs, die sofort ändern und keinen Bereich
-  haben: `lumen_code_git` und `lumen_code_ports`. Die übrigen ändernden Werkzeuge (`lumen_notes_create`, `lumen_drive_edit`,
-  `lumen_project_*`) folgen der Stufe ihres Bereichs, Lesen (`lumen_code_material_read`, `lumen_code_result`) bleibt.
-  Befehle im Projektordner (`lumen_computer_run`) gelten wie in jedem Lauf ohne Zuschauer: nach Privatem und
-  Fremdem ohne Netz. Bis zum Neuverbinden ändert das Modell also weder Git noch Ports; die Knöpfe der
-  Oberfläche bleiben davon unberührt.
-- **App-Sitzungen (`Device::Desktop`, Migration 264):** Auch sie lassen sich mit dem Gerätezugang allein
-  ausstellen (`session-ticket` → `exchange`), also zählen sie nicht von selbst als die Person. Das Ticket nimmt
-  darum den Schlüssel als Nachweis an und schreibt `desktop_app_logins.seated`, einmal und nirgends sonst;
-  `exchange` übernimmt es mit dem Ticket, und `session_transaction` setzt `lumen.seat` für jede Anfrage dieser
-  Sitzung. `session-renew` nimmt nur den Gerätezugang und ändert die Markierung nie: Eine Sitzung wird nie
-  aufgewertet. Eine mit dem Gerätezugang ausgestellte Sitzung bleibt gültig und arbeitet wie bisher; ihre
-  Aufträge (Projektgespräch, Code-Zug, Inbox-Frage in der Desktop-Anwendung) gelten als „schaut nicht zu“, bis
-  die Anwendung neu verbunden ist und ihre Fenster mit dem Schlüssel Sitzungen holen. Bestehende Sitzungen
-  lesen als ohne Schlüssel ausgestellt. Browser und Handy-App (eigene Anmeldung der Person) sind nicht berührt.
-- **Wirkung:** `task_create::mark` schreibt für eine an ein Gerät gebundene Sitzung („schaut zu“ für
-  `Device::Paired` und `Device::Desktop`) nur, wenn die Transaktion über den Schlüssel begann oder die App-Sitzung
-  mit ihm ausgestellt wurde (`lumen.seat`, nur für diese Transaktion gesetzt). Der Client kann es nicht setzen: Der
-  Auftrag kennt kein solches Feld, jedes unbekannte Feld wird abgelehnt.
-- **Ältere Anwendung, Rückweg:** Eine Anwendung ohne Schlüssel arbeitet unverändert weiter; ihre Aufträge gelten
-  als „schaut nicht zu“. Eine Anwendung mit Schlüssel gegen einen Server, der ihn nicht kennt (zurückgerollt),
-  bekommt dessen allgemeines 401 und sendet denselben Auftrag danach mit dem Gerätezugang: Gespräch und Fenster
-  arbeiten weiter, ihre Aufträge gelten als „schaut nicht zu“, und `seat.json` kann bleiben (der Dienst meldet
-  dann „rejected“, und die Oberfläche zeigt ihre eine ruhige Zeile).
+  Reading and ordinary editing in the windows stays, as does everything that releases nothing: rejecting a draft,
+  restoring it or cancelling the sending, rejecting a calendar change, taking back a confirmation or share,
+  leaving. Switching on a flow needs no key in the chat window, as on the phone.
+  Existing releases remain in place and
+  take effect only with the key; reading the waiting confirmations still works with the device access. The
+  desktop application sends its confirmations through the service with the key, and its windows obtain sessions with
+  it. Before this the following applied: a program with only the device access could create an unwatched task and confirm
+  its proposals itself, or obtain an app session and with it confirm proposals, release drafts for
+  sending and approve calendar changes. A window of another app
+  gets exactly the area of its app (`desktop_area`). The chat window carries the rights its device holds, like the
+  phone (`access.rs`, `Device::app_window`), and its requests get through nowhere that the phone is turned away
+  (`Device::phone_like`, `tests/test_chat_window_like_phone.py`). A run started by a message from this window
+  has, like every task started on the computer, the tool rights of the computer (`access/tool.rs`,
+  `tool_device`), not the narrower ones of the phone. The device is read on every request, so a right that is taken away
+  ends at once. With the right `tasks` it shows and answers the steps by level (“Change by Lumen”, `/api/acts`), the
+  proposals and one-time permissions of a task and, with `services`, the service calls (`service_access::begin`):
+  every permission with its key. Waking the conversation after their answer (`acts::woken`) also runs in this
+  session. The window takes back a file only if the device also holds `drive` (for Photos `photos`), like the phone
+  (`file_upload::mobile_lock`). Infrastructure plans remain for the person in the browser. Deliberately not covered
+  remain the releases from the vault (`vault_use::approve`, `mcp_vault::approve`, area `vault_sync`): their body carries the
+  decrypted secret of the vault, which a program with the device access alone does not have.
+- **Without the key the run says so itself (migration 265):** For a task that the
+  person types in their desktop application and for which they could have shown the key and did not show it,
+  `task_create::mark` additionally writes `tasks.device_key_missing`: for a bridge route that offers the key and only saw
+  the device access of a desktop without the key (`begin_seat` then sets `lumen.seat` to `off`, with the key to `on`), and
+  for an app session that was issued without it. Not for programs: MCP (`create_by_program`), redo and project questions
+  through the bridge (`begin_device`) and every other route without a key offer set nothing, because no key was missing there
+  (`tests/test_desktop_seat_reason.py`). The command line `task` sends to the same route as the conversation
+  (`POST /bridge/tasks`) and only the device access. If the desktop has a key, the conversation always sends it;
+  the device access alone is then a program, and its run does not count as “key missing”. If the desktop
+  has none yet, the server cannot tell the two apart, and the run of the command line also gets the note.
+  This changes only the reasoning given in the run, not rights. A
+  changing tool (`effect: changes`) follows in such a run, as in every run nobody watches, the level of its
+  area. The reason and the way (“This conversation is running without the person's key: their desktop application has
+  not been reconnected yet …, Settings → Server & connection → Disconnect, then in the server under Devices
+  ‘Restore connection’”) are stated by the rules a run nobody watches receives (`acts::KEY_MISSING`), so that
+  the model can tell the person. Other runs nobody watches (routine, event, MCP) do not get this sentence.
+  **What the Code app can still do without the key:** its windows work, and the Code turn reads, plans and edits
+  with the engine's own tools (files, shell in the project's profile; they do not run through the
+  tool catalogue). Not offered to the model are the catalogue tools that change at once and have no
+  area: `lumen_code_git` and `lumen_code_ports`. The other changing tools (`lumen_notes_create`, `lumen_drive_edit`,
+  `lumen_project_*`) follow the level of their area, reading (`lumen_code_material_read`, `lumen_code_result`) stays.
+  Commands in the project folder (`lumen_computer_run`) apply as in every run nobody watches: after private and
+  foreign content without network. Until reconnection the model therefore changes neither Git nor ports; the buttons of the
+  interface are not affected.
+- **App sessions (`Device::Desktop`, migration 264):** They, too, can be issued with the device access alone
+  (`session-ticket` → `exchange`), so they do not count as the person by themselves. The ticket therefore
+  accepts the key as proof and writes `desktop_app_logins.seated`, once and nowhere else;
+  `exchange` takes it over with the ticket, and `session_transaction` sets `lumen.seat` for every request of this
+  session. `session-renew` takes only the device access and never changes the mark: a session is never
+  upgraded. A session issued with the device access stays valid and works as before; its
+  tasks (project conversation, Code turn, Inbox question in the desktop application) count as “not watching” until
+  the application is reconnected and its windows obtain sessions with the key. Existing sessions
+  read as issued without the key. Browser and mobile app (the person's own sign-in) are not affected.
+- **Effect:** For a session bound to a device, `task_create::mark` writes (“is watching” for
+  `Device::Paired` and `Device::Desktop`) only if the transaction began through the key or the app session
+  was issued with it (`lumen.seat`, set only for this transaction). The client cannot set it: the
+  task has no such field, every unknown field is rejected.
+- **Older application, way back:** An application without the key keeps working unchanged; its tasks count
+  as “not watching”. An application with the key against a server that does not know it (rolled back)
+  gets the server's generic 401 and then sends the same task with the device access: conversation and windows
+  keep working, their tasks count as “not watching”, and `seat.json` can stay (the service then reports
+  “rejected”, and the interface shows its one quiet line).
 
-- **30 Tage ab der letzten Bestätigung (Zielbild, Entscheidung 13; Migration 296):** Der Schlüssel zählt nur bis
-  `devices.confirmed_until`. Verbinden ist eine Bestätigung; danach bestätigt die Person mit einem Klick im Browser
-  unter Geräte („Für 30 Tage bestätigen“, `POST /api/devices/{id}/confirm`), ohne Trennen. Weder der Desktop selbst
-  noch das Handy kann das. Verbindungen, die beim Update bestehen, beginnen ihre 30 Tage mit der Migration. Nach
-  Ablauf bleibt alles verbunden und Lumen antwortet weiter; seine Aufträge gelten als „schaut nicht zu“
-  (`tasks.device_confirmation_expired`, der Lauf nennt der Person den Grund; ein Schritt folgt wie in jedem
-  Lauf ohne Zuschauer der Stufe seines Bereichs, „ohne Rückfrage“ eingeschlossen), und eine Erlaubnis über den Desktop wird
-  abgelehnt. Geprüft wird bei jeder Anfrage, auch in einer schon ausgestellten App-Sitzung. Die Geräteliste nennt
-  `confirmed_until` und `confirmation_expired`.
-  **Der Klick wirkt zurück** (Entscheidung vom 09.12.2026): Solange das Gerät wieder bestätigt ist, zählt, was während
-  des Ablaufs dort gefragt wurde, wieder als ihres (`task_create::confirmed_desktops`): Wecker dieser Gespräche kommen
-  an ihren Rechner, auch solche, die in der abgelaufenen Zeit gestellt wurden, und „Wiederholen“ auf eine solche Frage
-  ist ein Auftrag, dem sie zuschaut, wenn sie ihn selbst anstößt. Was ein Programm begonnen hat, zählt nie so.
-- **Ticket und Sichtbarkeit (Review 01.12.2026, Fund 5):** Das Ticket beweist den Aufrufer ein zweites Mal in der
-  Transaktion, die es schreibt (`auth_desktop::ticket`, `prove`): Ein Neukoppeln dazwischen kann kein Ticket mit der
-  Marke eines ungültigen Schlüssels ergeben (sein `permissions_revision` ist ohnehin überholt). Die Geräteliste
-  (`GET /api/devices`) nennt je Gerät `conversation_key` (ja oder nein, nie den Schlüssel), die Geräteseite zeigt es
-  als „Gespräch am Desktop“, und der Koppel-Dialog sagt, dass Lumen 30 Tage lang wie im Browser behandelt, was du
-  dort im Gespräch tippst.
-  Beim Koppeln läuft der Schlüssel einmal durch den Python-Prozess der Desktop-Oberfläche (`pairing_request`, dann
-  `save_seat`), bevor er in `seat.json` liegt; im Betrieb liest und sendet ihn nur der Rust-Dienst.
-- **Reihenfolge beim Ausrollen:** (1) das Desktop-Update: Es arbeitet gegen den alten Server unverändert, denn ohne
-  Schlüssel sendet es alles mit dem Gerätezugang, und die Bitte `seat: true` beim Koppeln ignoriert ein alter Server;
-  (2) der Server (Migrationen 263 bis 265): Eine Anwendung ohne Schlüssel arbeitet weiter, ihre Aufträge gelten als
-  „schaut nicht zu“, und Bestätigungen brauchen von nun an den Schlüssel; (3) einmal neu verbinden („Verbindung
-  wiederherstellen“ im Server). Der Server vor dem Desktop-Update würde Bestätigungen und die Fenster ohne Hinweis
-  lassen.
+- **30 days from the last confirmation (target picture, decision 13; migration 296):** The key counts only until
+  `devices.confirmed_until`. Connecting is a confirmation; after that the person confirms with one click in the browser
+  under Devices (“Confirm for 30 days”, `POST /api/devices/{id}/confirm`), without disconnecting. Neither the desktop itself
+  nor the phone can do that. Connections that exist at the time of the update start their 30 days with the migration. After
+  expiry everything stays connected and Lumen keeps answering; its tasks count as “not watching”
+  (`tasks.device_confirmation_expired`, the run tells the person the reason; a step follows, as in every
+  run nobody watches, the level of its area, “without asking” included), and a permission given through the desktop is
+  rejected. It is checked on every request, even in an app session already issued. The device list names
+  `confirmed_until` and `confirmation_expired`.
+  **The click works backwards** (Decision of 09.12.2026): as long as the device is confirmed again, what was asked there
+  during the lapse counts as theirs again (`task_create::confirmed_desktops`): wake-ups of these conversations reach
+  their computer, even those set during the expired time, and “Redo” on such a question
+  is a task they watch if they trigger it themselves. What a program started never counts that way.
+- **Ticket and visibility (review 01.12.2026, finding 5):** The ticket proves the caller a second time in the
+  transaction that writes it (`auth_desktop::ticket`, `prove`): a re-pairing in between cannot yield a ticket with the
+  mark of an invalid key (its `permissions_revision` is outdated anyway). The device list
+  (`GET /api/devices`) names `conversation_key` per device (yes or no, never the key), the device page shows it
+  as “Conversation on the desktop”, and the pairing dialog says that for 30 days Lumen treats what you type
+  there in the conversation as in the browser.
+  When pairing, the key passes once through the Python process of the desktop interface (`pairing_request`, then
+  `save_seat`) before it lies in `seat.json`; in operation only the Rust service reads and sends it.
+- **Order of the rollout:** (1) the desktop update: it works against the old server unchanged, because without
+  a key it sends everything with the device access, and an old server ignores the request `seat: true` when pairing;
+  (2) the server (migrations 263 to 265): an application without a key keeps working, its tasks count as
+  “not watching”, and confirmations need the key from then on; (3) reconnect once (“Restore
+  connection” in the server). The server before the desktop update would leave confirmations and the windows without a
+  notice.
 
-**Grenze, ehrlich:** Die Trennung hält ein Programm ab, dem nur der Gerätezugang gegeben wurde (der
-MCP-Eintrag der Engine und `mcp-config` tragen nur ihn): Es kann keinen Auftrag als Gespräch der Person senden und
-keine Erlaubnis für sie erteilen, weder an der Brücke noch über eine App-Sitzung, die es sich selbst ausstellt. Auch seine
-direkten MCP-Werkzeugaufrufe außerhalb eines Auftrags zählen seit dem 02.12.2026 nicht mehr als zugeschaut
-(`access/tool.rs`, `reader_tool`; [unten](#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)): Was sofort
-ändert, wird verweigert, Lesen und Vorbereiten bleiben. Sie hält kein
-Programm ab, das als derselbe Benutzer auf dem Rechner läuft und die Dateien des Benutzers lesen darf: Der
-Schlüssel liegt in `~/.config/lumen-server/seat.json` (0600), und die lokale Engine hat keine
-Dateisystem-Sandbox. Wer die Datei lesen kann, kann als Person auftreten, ebenso ein Programm, das Eingaben ins
-Gesprächsfenster senden darf. Das ist dieselbe Vertrauensgrenze wie beim Gerätezugang selbst. Eine Verbindung
-über `pair --file` oder den Export (`POST /api/devices`) bekommt keinen Schlüssel: Dort bestätigt niemand im
-Browser. Ihr Gespräch und ihre App-Sitzungen arbeiten, gelten aber als „schaut nicht zu“.
+**The limit, honestly:** The separation stops a program that was given only the device access (the
+MCP entry of the engine and `mcp-config` carry only it): it cannot send a task as the person's conversation and
+cannot give any permission on their behalf, neither on the bridge nor through an app session it issues itself. Its
+direct MCP tool calls outside a task also no longer count as watched since 02.12.2026
+(`access/tool.rs`, `reader_tool`; [below](#the-paired-mcp-access-outside-a-task-02122026)): what changes at once
+is refused, reading and preparing remain. It does not stop a
+program that runs as the same user on the computer and may read the user's files: the
+key lies in `~/.config/lumen-server/seat.json` (0600), and the local engine has no
+file system sandbox. Whoever can read the file can act as the person, as can a program that may send input to the
+conversation window. This is the same trust boundary as for the device access itself. A connection
+through `pair --file` or the export (`POST /api/devices`) gets no key: nobody confirms in the
+browser there. Its conversation and its app sessions work, but count as “not watching”.
 
-## Der gekoppelte MCP-Zugang außerhalb eines Auftrags (02.12.2026)
+## The paired MCP access outside a task (02.12.2026)
 
-Ein Werkzeugaufruf über `/mcp/` mit dem Gerätezugang gehört zu keinem Auftrag (`access::Database::reader_tool`; auch
-`lumen_server_read`, `lumen_service_call` und `lumen_server_translate` laufen dort hindurch). Bis zum 01.12.2026 zählte er als zugeschaut
-(„ein Aufruf ohne Auftrag ist ihrer“), obwohl der Gerätezugang jedes Programm auf dem Rechner halten kann: die lokale
-Engine, jeder MCP-Client. Darum liefen dort die Pforte `acts::offered`, die Stufen der Bereiche (`acts::hold`) und alles, was
-„niemand schaut zu“ voraussetzt, nicht, und Werkzeuge, die etwas ändern, wirkten sofort, nur durch die Gerätefähigkeiten
-begrenzt. Entscheidung des Nutzers vom 02.12.2026: Ein Aufruf über diesen Zugang zählt als „niemand schaut zu“.
+A tool call through `/mcp/` with the device access belongs to no task (`access::Database::reader_tool`; also
+`lumen_server_read`, `lumen_service_call` and `lumen_server_translate` pass through there). Until 01.12.2026 it counted as watched
+(“a call without a task is theirs”), although any program on the computer can hold the device access: the local
+engine, every MCP client. That is why the gate `acts::offered`, the levels of the areas (`acts::hold`) and everything that
+presupposes “nobody is watching” did not run there, and tools that change something took effect at once, limited only
+by the device capabilities. Decision of the user of 02.12.2026: a call through this access counts as “nobody is watching”.
 
-- **Wer zugeschaut gilt:** `reader_tool` setzt `watched` nach der Art des Geräts, wie `task_create::mark`: Ein authentifizierter mobiler Leser
-  (`Device::Mobile`) arbeitet in der persönlichen Sitzung; der Gerätezugang eines gekoppelten Rechners
-  (`Device::Paired`) nie. Der Gerätezugang hat keinen Schlüssel der Person, der etwas anderes beweisen könnte, und
-  keiner Browser-Sitzung begegnet dieser Weg: Sie ändert über die eigenen Routen der Oberfläche, nicht über Werkzeugaufrufe
-  ohne Auftrag. App-Sitzungen des Desktops (`Device::Desktop`) rufen hier nichts auf.
-- **Dieselbe Pforte:** Die Entscheidung trifft `acts::offered` nach `effect` und `area` des Werkzeugs, ohne zweite Regel. Ohne Auftrag fehlen ihr
-  nur die Dinge, die ein Lauf hat: Was ein Lauf gelesen hat (`exposed`: ein Aufruf ohne Auftrag hat nichts gelesen), der
-  Grund „ohne Schlüssel“ (`device_key_missing`) und der Infrastruktur-Lauf. Lesen bleibt. Eine Vorbereitung (`proposes`)
-  bleibt, solange ihr Bereich mehr als „nur lesen“ ist. Was sofort ändert (`changes`) wird verweigert. Gerätespezifische Werkzeuge sind im gemeinsamen Vertrag mit `device_only` gekennzeichnet. Nur der Gerätezugang sieht diese Einträge. Ohne gültige Einstufung verweigert die Pforte den Aufruf.
-- **Der Text** (`acts::OUTSIDE_TASK`) sagt, dass über den Gerätezugang niemand zuschaut, dass nichts geändert wurde und
-  nennt die zwei Wege: die Person lässt es in einem Gespräch auf dem Lumen Server tun, oder das Programm gibt die
-  Bitte mit `lumen_server_submit` als Serverauftrag an den Server. Dieser Auftrag läuft ebenfalls ohne Zuschauer: Dort
-  folgt eine Änderung der Stufe ihres Bereichs: Sie wartet auf die Erlaubnis der Person oder läuft mit Weg zurück (`acts::hold`). Der MCP-Endpunkt hält sonst jeden
-  Fehler undurchsichtig („Error executing tool …“); diesen Text und den „nur lesen“ einer Vorbereitung gibt er
-  weiter (`acts::refusal`), denn das Modell braucht den Weg.
-- **Dienste:** `lumen_service_call` liest weiter (GET). Eine ändernde Operation legt nicht mehr die Browser-Freigabe an,
-  sondern wird mit demselben Text verweigert, wie `lumen_service_propose` in einem Lauf ohne Zuschauer nicht angeboten
-  wird (`service_calls::propose_as`). Der Server bestimmt die Methode aus der gespeicherten Dienstoperation und prüft denselben Vertrag wie im Lauf. Bei einem externen Programm kennt er die zuvor gelesenen Inhalte nicht. Ein extern zusammengestellter Aufruf könnte diese an den Dienst weitergeben. Für eine Änderung ist daher ein persönliches Gespräch mit anschließender Freigabe vorgesehen.
-- **Abschrift, Skript und Vorlesen:** Ein gekoppeltes Programm erhält beim direkten Aufruf die Ablehnung. Es kann etwa die Aufnahme als Dateireferenz mit „Schreibe diese Aufnahme ab“ an `lumen_server_submit` geben. Diese Übergabe startet ausschließlich einen gewöhnlichen Auftrag mit dessen Rechten. Der Eingang garantiert keine fertige Mediendatei. Für die direkte Medienerstellung steht das persönliche Servergespräch zur Verfügung.
-- **Benachrichtigung:** `lumen_notification_send` bleibt (`records`), gilt aber wie die eines Laufs ohne Zuschauer als
-  von sich aus gesprochen: Die Wahl der Person für solche Meldungen gilt, und sie wartet auf ihre Ruhezeit
+- **Who counts as watched:** `reader_tool` sets `watched` according to the kind of device, like `task_create::mark`: an authenticated mobile reader
+  (`Device::Mobile`) works in the personal session; the device access of a paired computer
+  (`Device::Paired`) never. The device access has no key of the person that could prove anything else, and
+  no browser session comes this way: it changes through the interface's own routes, not through tool calls
+  without a task. App sessions of the desktop (`Device::Desktop`) call nothing here.
+- **The same gate:** `acts::offered` makes the decision by the tool's `effect` and `area`, with no second rule. Without a task it only lacks
+  the things a run has: what a run has read (`exposed`: a call without a task has read nothing), the
+  reason “without a key” (`device_key_missing`) and the draft in the collection of the Infrastructure app (`records_in`). Reading remains. A preparation (`proposes`)
+  remains as long as its area is more than “read only”. What changes at once (`changes`) is refused. Device-specific tools are marked with `device_only` in the shared contract. Only the device access sees these entries. Without a valid classification the gate refuses the call.
+- **The text** (`acts::OUTSIDE_TASK`) says that nobody is watching through the device access, that nothing was changed, and
+  names the two ways: the person has it done in a conversation on Lumen Server, or the program passes the
+  request to the server with `lumen_server_submit` as a server task. That task also runs unwatched: there
+  a change follows the level of its area: it waits for the person's permission or runs with a way back (`acts::hold`). The MCP endpoint otherwise keeps every
+  error opaque (“Error executing tool …”); it passes on this text and the “read only” one of a preparation
+  (`acts::refusal`), because the model needs the way.
+- **Services:** `lumen_service_call` still reads (GET). A changing operation no longer creates the browser approval,
+  but is refused with the same text, just as `lumen_service_propose` is not offered in a run nobody watches
+  (`service_calls::propose_as`). The server determines the method from the stored service operation and checks the same contract as in a run. With an external program it does not know the content read before. A call assembled externally could pass this content on to the service. For a change, therefore, a personal conversation with subsequent approval is intended.
+- **Transcript, script and reading aloud:** A paired program receives the refusal for a direct call. It can, for example, give the recording as a file reference with “Transcribe this recording” to `lumen_server_submit`. This handover starts only an ordinary task with its rights. The input does not guarantee a finished media file. The personal server conversation is available for direct media creation.
+- **Notification:** `lumen_notification_send` remains (`records`), but, like that of a run nobody watches, counts as
+  spoken on its own: the person's choice for such notices applies, and it waits for their quiet hours
   (`notification_tool::send`).
-- **Was nicht gilt:** Die Abfluss-Leitplanke (`outflow::guard`) und `acts::exposed` lesen die Belege eines Laufs. Ein
-  Aufruf ohne Auftrag hat keinen: Sie greifen hier nicht, und das Programm hat die Daten ohnehin selbst in der Hand,
-  die es über diesen Zugang liest. `lumen_house_read`, `lumen_house_call`, die Werkzeuge der Dienste eines Auftrags und die
-  der Infrastruktur-App gibt es an diesem Zugang nicht.
+- **What does not apply:** The outflow guard (`outflow::guard`) and `acts::exposed` read the records of a run. A
+  call without a task has none: they do not take effect here, and the program already holds the data it reads through this
+  access anyway. `lumen_house_read`, `lumen_house_call`, the tools for a task's services and those
+  of the Infrastructure app do not exist on this access.
 
-| MCP-Name | Wirkung | Geprüftes Werkzeug oder Grund für den eigenen Zugang | Bisher | Gekoppelter Rechner jetzt |
+| MCP name | Effect | Checked tool or reason for own access | Before | Paired computer now |
 |---|---|---|---|---|
-| `lumen_server_status` | liest | – Gerätestatus nach Anmeldung | liest | liest |
-| `lumen_notifications_list` | liest | `lumen_notifications_list` | liest | liest mit Gerätefreigabe |
-| `lumen_notification_state` | ändert | `lumen_notification_state` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_notification_send` | ändert | `lumen_notification_send` | Mitteilung | berücksichtigt Wahl und Ruhezeit |
-| `lumen_notification_remind` | ändert | `lumen_notification_remind` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_sync` | liest | – Synchronisierung des eigenen Geräts | liest | liest |
-| `lumen_server_submit` | legt Auftrag an | – Auftragsbrücke mit Gerätefreigaben | legt Auftrag an | legt Auftrag an |
-| `lumen_server_task` | liest | – Auftragsbrücke, Sichtrecht des Geräts | liest | liest |
-| `lumen_server_cancel` | ändert | – Auftragsbrücke, zugänglichen Auftrag abbrechen | ändert | nur mit bisherigem Gerätezugang |
-| `lumen_server_complete` | ändert | – Auftragsbrücke, zugewiesenen Auftrag abschließen | ändert | nur mit bisherigem Gerätezugang |
-| `lumen_server_propose_change` | bereitet vor | `lumen_server_propose_change` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_server_routine_preview` | liest | `lumen_server_routine_preview` | liest | liest mit Gerätefreigabe |
-| `lumen_server_routine_edit` | ändert | `lumen_server_routine_edit` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_routine_history` | liest | `lumen_server_routine_history` | liest | liest mit Gerätefreigabe |
-| `lumen_server_routines` | liest | `lumen_server_routines` | liest | liest mit Gerätefreigabe |
-| `lumen_server_routine_create` | bereitet vor | `lumen_server_routine_create` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_server_routine_enable` | ändert | `lumen_server_routine_enable` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_open_artifact` | wirkt am Gerät | – Auftragsbrücke, Dateianfrage am Desktop | wirkt am Gerät | wirkt am Gerät |
-| `lumen_server_projects` | liest | `lumen_projects_list` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project` | liest | `lumen_project_read` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project_create` | ändert | `lumen_project_create` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_update` | ändert | `lumen_project_update` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_link` | ändert | `lumen_project_link` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_unlink` | ändert | `lumen_project_unlink` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_resources` | liest | `lumen_project_resources` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project_tasks` | liest | `lumen_project_tasks` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project_task` | liest | `lumen_project_task_read` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project_task_create` | ändert | `lumen_project_task_create` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_task_update` | ändert | `lumen_project_task_update` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_task_remind` | ändert | `lumen_project_task_remind` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_task_archive` | ändert | `lumen_project_task_archive` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_task_actions` | liest | `lumen_project_task_actions` | liest | liest mit Gerätefreigabe |
-| `lumen_server_project_task_start` | ändert | `lumen_project_task_action` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_project_task_result` | liest | `lumen_project_task_result` | liest | liest mit Gerätefreigabe |
-| `lumen_server_translate` | legt Auftrag an | `lumen_server_translate` | Übersetzungsauftrag | Auftrag ohne Zuschauer |
-| `lumen_reader_marks` | liest | `lumen_reader_marks` | liest | liest mit Gerätefreigabe |
-| `lumen_service_catalogue` | liest | `lumen_service_catalogue` | liest | liest mit Gerätefreigabe |
-| `lumen_service_call` | liest / ändert | `lumen_service_read` / `lumen_service_propose` | GET oder Browserfreigabe | GET erlaubt, Änderung abgelehnt |
-| `lumen_inbox_accounts` | liest | – Konten des Geräteinhabers | liest | liest |
-| `lumen_inbox_folders` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
-| `lumen_inbox_messages` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
-| `lumen_inbox_message` | liest | – Mailtransport mit Gerätefreigabe | liest | liest |
-| `lumen_inbox_read` | liest | `lumen_inbox_read` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_attachment_read` | liest | `lumen_inbox_attachment_read` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_organized` | liest | `lumen_inbox_organized` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_search` | liest | `lumen_inbox_search` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_thread` | liest | – Mailverlauf mit Gerätefreigabe | liest | liest |
-| `lumen_inbox_contacts` | liest | `lumen_inbox_contacts` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_contact_save` | ändert | `lumen_inbox_contact_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_inbox_contact_archive` | ändert | `lumen_inbox_contact_archive` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_inbox_recipients` | liest | `lumen_inbox_recipients` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_labels` | liest | – Etiketten des Geräteinhabers | liest | liest |
-| `lumen_inbox_organize` | ändert | `lumen_inbox_organize` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_inbox_rule_prepare` | bereitet vor | `lumen_inbox_rule_prepare` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_inbox_draft` | bereitet vor | `lumen_inbox_draft` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_inbox_calendars` | liest | `lumen_inbox_calendars` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_calendar_events` | liest | `lumen_inbox_calendar_events` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_calendar_search` | liest | `lumen_inbox_calendar_search` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_calendar_availability` | liest | `lumen_inbox_calendar_availability` | liest | liest mit Gerätefreigabe |
-| `lumen_inbox_calendar_edit` | bereitet vor | `lumen_inbox_calendar_edit` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_inbox_calendar_propose` | bereitet vor | `lumen_inbox_calendar_propose` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_calendar_accounts` | liest | `lumen_calendar_accounts` | liest | liest mit Gerätefreigabe |
-| `lumen_calendars` | liest | `lumen_calendars_list` | liest | liest mit Gerätefreigabe |
-| `lumen_calendar_events` | liest | `lumen_calendar_events` | liest | liest mit Gerätefreigabe |
-| `lumen_calendar_propose` | bereitet vor | `lumen_calendar_propose` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_media_library` | liest | `lumen_media_library` | liest | liest mit Gerätefreigabe |
-| `lumen_media_transcribe` | ändert | `lumen_paired_media_transcribe` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_household_entries` | liest | `lumen_household_entries` | liest | liest mit Gerätefreigabe |
-| `lumen_household_save` | ändert | `lumen_household_save` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_speak` | ändert | `lumen_speak` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_tools` | liest | – Kontokatalog nach Gerätefähigkeiten | liest | liest |
-| `lumen_server_read` | liest | Zielwerkzeug aus dem Lesekatalog | liest | liest mit Gerätefreigabe |
-| `lumen_server_code_list` | liest | `lumen_code_list` | liest | liest mit Gerätefreigabe |
-| `lumen_server_code_read` | liest | `lumen_code_read` | liest | liest mit Gerätefreigabe |
-| `lumen_server_code_prepare` | bereitet vor | `lumen_code_prepare` | Vorschlag | nur oberhalb „nur lesen“ |
-| `lumen_server_code_preview` | liest | `lumen_code_preview` | liest | liest mit Gerätefreigabe |
-| `lumen_server_code_start` | ändert | `lumen_code_start` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_code_control` | ändert | `lumen_code_control` | wirkte sofort | abgelehnt, Serverauftrag möglich |
-| `lumen_server_code_activation` | ändert | `lumen_code_activation` | wirkte sofort | abgelehnt, Serverauftrag möglich |
+| `lumen_server_status` | reads | – Device status after sign-in | reads | reads |
+| `lumen_notifications_list` | reads | `lumen_notifications_list` | reads | reads with device permission |
+| `lumen_notification_state` | changes | `lumen_notification_state` | took effect at once | refused, server task possible |
+| `lumen_notification_send` | changes | `lumen_notification_send` | notification | respects choice and quiet hours |
+| `lumen_notification_remind` | changes | `lumen_notification_remind` | took effect at once | refused, server task possible |
+| `lumen_server_sync` | reads | – Synchronisation of the own device | reads | reads |
+| `lumen_server_submit` | creates a task | – Task bridge with device permissions | creates a task | creates a task |
+| `lumen_server_task` | reads | – Task bridge, the device’s viewing right | reads | reads |
+| `lumen_server_cancel` | changes | – Task bridge, cancel an accessible task | changes | only with the existing device access |
+| `lumen_server_complete` | changes | – Task bridge, complete an assigned task | changes | only with the existing device access |
+| `lumen_server_propose_change` | prepares | `lumen_server_propose_change` | proposal | only above “read only” |
+| `lumen_server_routine_preview` | reads | `lumen_server_routine_preview` | reads | reads with device permission |
+| `lumen_server_routine_edit` | changes | `lumen_server_routine_edit` | took effect at once | refused, server task possible |
+| `lumen_server_routine_history` | reads | `lumen_server_routine_history` | reads | reads with device permission |
+| `lumen_server_routines` | reads | `lumen_server_routines` | reads | reads with device permission |
+| `lumen_server_routine_create` | prepares | `lumen_server_routine_create` | proposal | only above “read only” |
+| `lumen_server_routine_enable` | changes | `lumen_server_routine_enable` | took effect at once | refused, server task possible |
+| `lumen_server_open_artifact` | acts on the device | – Task bridge, file request on the desktop | acts on the device | acts on the device |
+| `lumen_server_projects` | reads | `lumen_projects_list` | reads | reads with device permission |
+| `lumen_server_project` | reads | `lumen_project_read` | reads | reads with device permission |
+| `lumen_server_project_create` | changes | `lumen_project_create` | took effect at once | refused, server task possible |
+| `lumen_server_project_update` | changes | `lumen_project_update` | took effect at once | refused, server task possible |
+| `lumen_server_project_link` | changes | `lumen_project_link` | took effect at once | refused, server task possible |
+| `lumen_server_project_unlink` | changes | `lumen_project_unlink` | took effect at once | refused, server task possible |
+| `lumen_server_project_resources` | reads | `lumen_project_resources` | reads | reads with device permission |
+| `lumen_server_project_tasks` | reads | `lumen_project_tasks` | reads | reads with device permission |
+| `lumen_server_project_task` | reads | `lumen_project_task_read` | reads | reads with device permission |
+| `lumen_server_project_task_create` | changes | `lumen_project_task_create` | took effect at once | refused, server task possible |
+| `lumen_server_project_task_update` | changes | `lumen_project_task_update` | took effect at once | refused, server task possible |
+| `lumen_server_project_task_remind` | changes | `lumen_project_task_remind` | took effect at once | refused, server task possible |
+| `lumen_server_project_task_archive` | changes | `lumen_project_task_archive` | took effect at once | refused, server task possible |
+| `lumen_server_project_task_actions` | reads | `lumen_project_task_actions` | reads | reads with device permission |
+| `lumen_server_project_task_start` | changes | `lumen_project_task_action` | took effect at once | refused, server task possible |
+| `lumen_server_project_task_result` | reads | `lumen_project_task_result` | reads | reads with device permission |
+| `lumen_server_translate` | creates a task | `lumen_server_translate` | translation task | task with nobody watching |
+| `lumen_reader_marks` | reads | `lumen_reader_marks` | reads | reads with device permission |
+| `lumen_service_catalogue` | reads | `lumen_service_catalogue` | reads | reads with device permission |
+| `lumen_service_call` | reads / changes | `lumen_service_read` / `lumen_service_propose` | GET or browser approval | GET allowed, change refused |
+| `lumen_inbox_accounts` | reads | – Accounts of the device owner | reads | reads |
+| `lumen_inbox_folders` | reads | – Mail transport with device permission | reads | reads |
+| `lumen_inbox_messages` | reads | – Mail transport with device permission | reads | reads |
+| `lumen_inbox_message` | reads | – Mail transport with device permission | reads | reads |
+| `lumen_inbox_read` | reads | `lumen_inbox_read` | reads | reads with device permission |
+| `lumen_inbox_attachment_read` | reads | `lumen_inbox_attachment_read` | reads | reads with device permission |
+| `lumen_inbox_organized` | reads | `lumen_inbox_organized` | reads | reads with device permission |
+| `lumen_inbox_search` | reads | `lumen_inbox_search` | reads | reads with device permission |
+| `lumen_inbox_thread` | reads | – Mail thread with device permission | reads | reads |
+| `lumen_inbox_contacts` | reads | `lumen_inbox_contacts` | reads | reads with device permission |
+| `lumen_inbox_contact_save` | changes | `lumen_inbox_contact_save` | took effect at once | refused, server task possible |
+| `lumen_inbox_contact_archive` | changes | `lumen_inbox_contact_archive` | took effect at once | refused, server task possible |
+| `lumen_inbox_recipients` | reads | `lumen_inbox_recipients` | reads | reads with device permission |
+| `lumen_inbox_labels` | reads | – Labels of the device owner | reads | reads |
+| `lumen_inbox_organize` | changes | `lumen_inbox_organize` | took effect at once | refused, server task possible |
+| `lumen_inbox_rule_prepare` | prepares | `lumen_inbox_rule_prepare` | proposal | only above “read only” |
+| `lumen_inbox_draft` | prepares | `lumen_inbox_draft` | proposal | only above “read only” |
+| `lumen_inbox_calendars` | reads | `lumen_inbox_calendars` | reads | reads with device permission |
+| `lumen_inbox_calendar_events` | reads | `lumen_inbox_calendar_events` | reads | reads with device permission |
+| `lumen_inbox_calendar_search` | reads | `lumen_inbox_calendar_search` | reads | reads with device permission |
+| `lumen_inbox_calendar_availability` | reads | `lumen_inbox_calendar_availability` | reads | reads with device permission |
+| `lumen_inbox_calendar_edit` | prepares | `lumen_inbox_calendar_edit` | proposal | only above “read only” |
+| `lumen_inbox_calendar_propose` | prepares | `lumen_inbox_calendar_propose` | proposal | only above “read only” |
+| `lumen_calendar_accounts` | reads | `lumen_calendar_accounts` | reads | reads with device permission |
+| `lumen_calendars` | reads | `lumen_calendars_list` | reads | reads with device permission |
+| `lumen_calendar_events` | reads | `lumen_calendar_events` | reads | reads with device permission |
+| `lumen_calendar_propose` | prepares | `lumen_calendar_propose` | proposal | only above “read only” |
+| `lumen_media_library` | reads | `lumen_media_library` | reads | reads with device permission |
+| `lumen_media_transcribe` | changes | `lumen_paired_media_transcribe` | took effect at once | refused, server task possible |
+| `lumen_household_entries` | reads | `lumen_household_entries` | reads | reads with device permission |
+| `lumen_household_save` | changes | `lumen_household_save` | took effect at once | refused, server task possible |
+| `lumen_speak` | changes | `lumen_speak` | took effect at once | refused, server task possible |
+| `lumen_server_tools` | reads | – Account catalogue by device capabilities | reads | reads |
+| `lumen_server_read` | reads | Target tool from the read catalogue | reads | reads with device permission |
+| `lumen_server_code_list` | reads | `lumen_code_list` | reads | reads with device permission |
+| `lumen_server_code_read` | reads | `lumen_code_read` | reads | reads with device permission |
+| `lumen_server_code_prepare` | prepares | `lumen_code_prepare` | proposal | only above “read only” |
+| `lumen_server_code_preview` | reads | `lumen_code_preview` | reads | reads with device permission |
+| `lumen_server_code_start` | changes | `lumen_code_start` | took effect at once | refused, server task possible |
+| `lumen_server_code_control` | changes | `lumen_code_control` | took effect at once | refused, server task possible |
+| `lumen_server_code_activation` | changes | `lumen_code_activation` | took effect at once | refused, server task possible |
 
-Die reguläre Handyanmeldung stellt eine Sitzung für die App aus. Die Person meldet sich an oder bestätigt die Kopplung in ihrer bereits angemeldeten Browsersitzung. Der Server nimmt die Geräteart aus seinem Gerätedatensatz. Das Gerätetoken eines Rechners gehört zu seinem eigenen Datensatz. Bei der Handyanmeldung speichert Lumen dort einen Sitzungsmarker und gibt keinen MCP-Geräteschlüssel aus. Eine lebende, diesem Konto und Gerät zugeordnete mobile Sitzung ist Voraussetzung für den mobilen Zugriff. Der Server prüft die Anmeldung der Person; eine Hardware-Attestierung findet nicht statt. Die Aussage, ein Handy könne über `lumen_server_propose_change` einen Vorschlag ablegen, trifft für die reguläre App-Anmeldung nicht zu. Sie besitzt keinen Geräte-Bearer. Selbst bei einem nur im Test ausgestellten Bearer lehnt die Auftragsbrücke den Zugriff auf den mobilen Auftrag ab. Beim gekoppelten Rechner kann ein gültiger Auftragsbezug lediglich einen Vorschlag erzeugen; bei „nur lesen“ ist auch dieser gesperrt.
+The regular mobile sign-in issues a session for the app. The person signs in or confirms the pairing in their already signed-in browser session. The server takes the device kind from its device record. The device token of a computer belongs to its own record. At mobile sign-in Lumen stores a session marker there and issues no MCP device key. A live mobile session assigned to this account and device is the precondition for mobile access. The server checks the person's sign-in; there is no hardware attestation. The statement that a phone can file a proposal through `lumen_server_propose_change` does not hold for the regular app sign-in. It has no device bearer. Even with a bearer issued only in a test, the task bridge refuses access to the mobile task. On a paired computer a valid task reference can only create a proposal; at “read only” that is blocked too.
 
-Die Desktop-Anwendung
-selbst ruft diesen Zugang nicht auf (ihre Synchronisierung, Aufträge und Aktionen gehen über `/bridge/…`); ihn benutzen die
-lokale Engine mit dem Eintrag `lumen-server` und jedes Programm, dem `mcp-config` die Datei `opencode-mcp.json` gab.
-`tasks.initiator_id` hält fest, wer den Auftrag ausgelöst hat. Weicht sie vom Besitzer ab, dessen Rechte der
-Lauf benutzt (ein Mitglied, das im geteilten Bestand fragt), bekommt der Lauf nur, was beiden zusteht:
-Werkzeuge des geteilten Bestands (`members`, darunter die Notes-Werkzeuge, die dort nur
-in der Sammlung der Infrastruktur-App arbeiten) und `shared`, nichts Persönliches des
-Besitzers und keine direkten Änderungen (`Tools.member`, `permitted`). Das ist der einzige Weg, auf dem eine
-Person im Namen eines anderen einen Lauf auslöst (`infrastructure_shares::enter`); Projektgespräche und
--läufe gehören dem Mitglied selbst und stehen unter der Regel „andere lesen mit“ (`project_chat::shared`).
-Ein Mitglied setzt nur eigene Gespräche fort, nicht die des Besitzers, und ihr Lauf liest keine Projekte des
-Besitzers. Ist ein Mitglied gesetzt, wird es immer als Auslöser geschrieben, auch bei einem Knopf (`classify`).
+The desktop application
+itself does not call this access (its synchronisation, tasks and actions go through `/bridge/…`); it is used by the
+local engine with the entry `lumen-server` and by every program to which `mcp-config` gave the file `opencode-mcp.json`.
+`tasks.initiator_id` records who triggered the task. If it differs from the owner whose rights the
+run uses (a member who starts a button in the shared inventory), the run gets only what both are entitled to:
+tools of the shared inventory (`members`, among them the Notes tools that work there only
+in the collection of the Infrastructure app) and `shared`, nothing personal of the
+owner and no direct changes (`Tools.member`, `permitted`). This is the only way in which one
+person triggers a run in the name of another (`infrastructure_shares::enter`; a run that the
+Infrastructure app begins on its own while someone may “manage” the inventory has the same limit, `tool_dispatch::bestand_only`); project conversations and
+runs belong to the member themselves and are under the rule “others read along” (`project_chat::shared`).
+A member continues only their own conversations, not the owner's, and their run reads no projects of the
+owner. If a member is set, they are always written as the initiator (`classify`).
 
-## Der Schalter „Von sich aus handeln“
+## The switch “Act on its own”
 
-„Ohne Rückfrage“ gilt nur, wenn die Person unter Heute → Lumen bleibt dran „Von sich aus handeln“
-eingeschaltet hat (`action_levels.autonomous`, Voreinstellung aus, Migration 261; sie setzt ihn nur in
-ihrer Sitzung, kein Werkzeug). Ist er aus oder nie gesetzt, gilt jeder Bereich höchstens als „mit Erlaubnis
-ändern“, auch wenn „ohne Rückfrage“ gespeichert ist (`acts::effective`). Ohne gespeicherte Stufe gilt
-überall „mit Erlaubnis ändern“. Beide Werte ändern nur die Person.
+“Without asking” applies only if the person has switched on “Act on its own” under Today → Lumen is following up
+(`action_levels.autonomous`, default off, migration 261; they set it only in
+their session, no tool). If it is off or never set, every area counts at most as “change with
+permission”, even if “without asking” is stored (`acts::effective`). Without a stored level,
+“change with permission” applies everywhere. Only the person changes both values.
 
-Auch mit Schalter an und „ohne Rückfrage“ gilt: Hat der Lauf fremden Inhalt gelesen, wirkt für seine
-Änderungen höchstens „mit Erlaubnis ändern“ (`acts::hold`). Maßgeblich ist dieselbe Feststellung wie bei der
-Abfluss-Leitplanke (`outflow::foreign`, die SQL-Funktion `lumen_run_foreign`): ein abgeschlossener Beleg eines
-Werkzeugs mit `reads_foreign: true` im Gespräch, oder eines Werkzeugs mit `reads_foreign: "content"`, dessen
-Antwort Fremdes meldete (`holds_foreign`: Notizen und Gedächtnis, Projektliste und Projekt, frühere Züge, die Bereiche Notizen und Läufe von
-`lumen_news_since`; was die Person oder ein sauberer Lauf selbst schrieb, zählt nicht; die Liste der Aufträge und der
-Verlauf einer Routine zählen immer), die Antwort eines entfernten Dienstes oder ein
-externer Auslöser (`routine_events`), dazu mitgegebene Anhänge und Quellen sowie fremde Inhalte im Auftrag der
-Infrastruktur-App. Bei ungeklärter Herkunft gilt dort weiter der Schutz ab dem ersten Schritt. Es gibt nur diese eine Feststellung (siehe [Werkzeuge](assistant-tools.md), Abschnitte „Outflow
-guard“ und „Where content comes from“). Ein Schritt, den die Person erlaubt, schreibt, was der Lauf las:
-Die Erlaubnis macht nichts eigen (`acts_tool`). Es
-entsteht ein Vorschlag, nichts ändert sich vor der Erlaubnis, und die Antwort an das Modell sagt warum
-(`held`). Sonst könnte eine Anweisung in einer Mail einen Lauf etwas ohne Erlaubnis ändern lassen. Das gilt für jedes
-Werkzeug, das im Vertrag etwas ändert (`effect: changes`, mit Bereich und ohne `needs`; Lesezeichen durch `holds_after_foreign`
-im Vertrag, `lumen_drive_pdf_export` über seinen eigenen Weg). Jede dieser Änderungen wartet als Schritt der Art `tool` mit dem Aufruf genau so, wie Lumen ihn machte (`acts::tool_step`). Die Erlaubnis führt dann dasselbe
-Werkzeug aus (`acts_tool`, auch wenn der Lauf schon endete). Ob es sich zurücknehmen lässt, sagt der Vertrag und mit ihm
-die Karte schon vorher: die Eigenschaft `undo` jeder `changes`-Zeile nennt die Umkehr-Operation (`acts::WAYS`) oder `false`,
-`tool_step` schreibt sie als `back` in den Schritt. Ein Werkzeug mit Umkehr legt, wenn es auf die Erlaubnis läuft
-(`ToolCall::allowed`), `_undo` mit der Operation und dem, was sie braucht (Revision danach, Werte davor), in sein Ergebnis
-(`acts::way_back`); `acts_tool` nimmt es heraus und hält es in `acts.undo`, nie in `acts.result`, so erreicht es das Modell
-nicht. Ändert das Werkzeug die Revision eines Projekts oder einer Mail, legt es `target`, `from` und `to` dazu: Mehrere Schritte einer Karte auf demselben Projekt oder derselben Mail rechnen so beim Erlauben die Revision von „beim Halten“ auf „jetzt“ um (`acts::chain`, nur über die erledigten Schritte derselben Karte; was jemand anderes dazwischen änderte, bleibt ein Konflikt), und das Zurücknehmen läuft in umgekehrter Reihenfolge über dieselbe Kette (`acts::chain_back`). „Zurücknehmen“ geht dann über `undo.op` (`acts::reverse`), die Liste meldet `can_undo` nur für Schritte mit
-`undo.op`; ohne `op` bleibt es bei „Das lässt sich nicht zurücknehmen.“ (Migration 400). Dieselbe Erlaubnis gilt nicht zweimal, derselbe Aufruf zweimal wartet nur einmal. Das Haus (`lumen_house_read`, eine
-Dienstantwort) und ein Ereignis wie „Haustür offen“ zählen mit.
+Even with the switch on and “without asking” the following applies: if the run has read foreign content, at most “change with permission” takes effect for its
+changes (`acts::hold`). What decides is the same determination as for the
+outflow guard (`outflow::foreign`, the SQL function `lumen_run_foreign`): a completed receipt of a
+tool with `reads_foreign: true` in the conversation, or of a tool with `reads_foreign: "content"` whose
+answer reported foreign content (`holds_foreign`: notes and memory, project list and project, earlier turns, the areas notes and runs of
+`lumen_news_since`; what the person or a clean run wrote themselves does not count; the list of tasks and the
+history of a routine always count), the answer of a remote service or an
+external trigger (`routine_events`), plus attachments and sources handed along and foreign content in the task of the
+Infrastructure app. Where the origin is unclear, the protection from the first step still applies there. There is only this one determination (see [Tools](assistant-tools.md), sections “Outflow
+guard” and “Where content comes from”). A step that the person permits writes what the run read:
+the permission makes nothing one's own (`acts_tool`). A
+proposal is created, nothing changes before the permission, and the answer to the model says why
+(`held`). Otherwise an instruction in a mail could make a run change something without permission. This applies to every
+tool that changes something in the contract (`effect: changes`, with an area and without `needs`; bookmarks through `holds_after_foreign`
+in the contract, `lumen_drive_pdf_export` through its own path). Each of these changes waits as a step of kind `tool` with the call exactly as Lumen made it (`acts::tool_step`). The permission then executes the same
+tool (`acts_tool`, even if the run has already ended). Whether it can be taken back is said by the contract and with it
+by the card beforehand: the property `undo` of every `changes` line names the reverse operation (`acts::WAYS`) or `false`,
+`tool_step` writes it as `back` into the step. A tool with a reverse, when it runs on the permission
+(`ToolCall::allowed`), puts `_undo` with the operation and what it needs (revision afterwards, values before) into its result
+(`acts::way_back`); `acts_tool` takes it out and keeps it in `acts.undo`, never in `acts.result`, so it does not reach the
+model. If the tool changes the revision of a project or a mail, it adds `target`, `from` and `to`: several steps of one card on the same project or the same mail thereby recalculate the revision from “when held” to “now” when permitted (`acts::chain`, only over the completed steps of the same card; what someone else changed in between remains a conflict), and taking back runs in reverse order over the same chain (`acts::chain_back`). “Take back” then goes through `undo.op` (`acts::reverse`), the list reports `can_undo` only for steps with
+`undo.op`; without `op` it stays at “This cannot be taken back.” (migration 400). The same permission does not count twice, the same call twice waits only once. The house (`lumen_house_read`, a
+service answer) and an event like “front door open” count too.
 
-**Eine Karte mit mehreren Schritten ist eine Anfrage.** Das Erlauben, das Ablehnen und das Zurücknehmen einer Karte schickt die Seite als `POST /api/acts/decision` (`{ids, allow}`) und `POST /api/acts/undo` (`{ids}`) mit den Schritten, die sie gesehen hat, in der Reihenfolge der Karte (zurücknehmen: der neueste zuerst, `acts::chain_back`). Der Server beantwortet sie nacheinander, jeden wie die Einzelroute (`acts::answer`, `take_back`: dieselben Rechte, derselbe Beleg), in einer Anfrage, die ihr gehört und nicht der Verbindung (`telemetry::owned_request`): Ist die Seite gleich nach dem Tippen weg, sind trotzdem alle Schritte beantwortet und das Gespräch erfährt davon einmal. Wird ein Schritt abgelehnt (409, nicht mehr offen, nicht mehr zurücknehmbar) oder bekommt er keinen Arbeitsplatz (503), hält die Karte dort an: die Schritte davor bleiben beantwortet, der Rest bleibt auf der Karte, und die Antwort nennt den Grund wie bei der Einzelroute. Eine leere Liste oder ein doppelt genannter Schritt ist keine Karte (422): dafür wird nichts beantwortet. Gleichzeitig dürfen die Schritte einer Karte nicht laufen: ihre Reihenfolge trägt die Kette. Jeder Schritt nimmt sich beim Erlauben und Ablehnen seinen eigenen Arbeitsplatz (`notes::work_slot`, einer von zwei für alle Schreibwege) für die Dauer seines Werkzeugs und gibt ihn zurück, wenn er beantwortet ist, wie eine Anfrage für sich: die Karte hält keinen Platz über alle Schritte, und Schreiben anderer Personen kommt zwischen ihren Schritten an die Reihe. Das Zurücknehmen hält wie `undo` keinen. Ihre Nachricht (`tool_approval::reply`) geht weiter danach, als eigene Anfrage.
+**A card with several steps is one request.** The page sends permitting, rejecting and taking back of a card as `POST /api/acts/decision` (`{ids, allow}`) and `POST /api/acts/undo` (`{ids}`) with the steps it has seen, in the order of the card (taking back: the newest first, `acts::chain_back`). The server answers them one after another, each like the single route (`acts::answer`, `take_back`: the same rights, the same receipt), in one request that belongs to it and not to the connection (`telemetry::owned_request`): if the page is gone right after the tap, all steps are answered nonetheless and the conversation learns of it once. If a step is rejected (409, no longer open, no longer reversible), the card stops there: the steps before stay answered, the rest stays on the card, and the answer names the reason as with the single route. An empty list or a step named twice is not a card (422): nothing is answered for it. The steps of one card must not run at the same time: their order carries the chain. Only reading the answer takes a write slot (`notes::work_slot`, one of two for all write paths): while a tool is running, neither the single route nor the card holds one, when permitting as when taking back. A step of minutes thus slows nobody's writing. Their message (`tool_approval::reply`) goes on afterwards, as its own request.
 
-**Nach ihrer Antwort erfährt das Gespräch, wie es ausging.** Ein Lauf, der eine Änderung hält, beendet seine Antwort mit „wartet auf die Erlaubnis“
-(`acts::hold`); bei ihrer Antwort ist er längst fertig. Darum weckt `acts::decide` das Gespräch einmal (`wake::allowed`), sobald der letzte Schritt
-der Karte beantwortet ist und sie mindestens einen erlaubt oder abgelehnt hat: ein Zug nach dem letzten, den niemand beobachtet, mit dem Ausgang jedes
-entschiedenen Schritts als Daten (erledigt mit der Antwort des Werkzeugs, nicht gelungen mit dem Fehler, unklar ohne Wiederholung, abgelehnt: nicht ausgeführt und nicht von sich aus
-noch einmal vorgeschlagen). Der Text sagt dem Modell auch, dass sie selbst in diesem Gespräch entschieden hat und die Antwort dort liest. Es ist derselbe Weg wie jedes
-Wecken (`wake::publish`, eine Zeile `routines` mit `origin='lumen'`, die im selben Augenblick endet), und der Zug gilt in der Oberfläche als
-„Automatisch fortgesetzt“; seinen Text sieht die Person nicht als ihren (`engine_trace.woken`, auch im Verlauf). Auf der Seite steht bei diesem Zug auch die Zeile der
-erledigten Schritte des Zuges davor mit „Zurücknehmen“ (`TaskSteps`, `from`). Nichts weckt, was sofort lief
-(„ohne Rückfrage“, die Antwort des Laufs sagte es schon), ein Gespräch, das nicht von ihr begann (Routine, Uhr), ein Projekt- oder Code-Gespräch, ein Lauf, dessen Frage im Chat steht (andere lesen mit,
-`project_chat::Readers`), einen Chat, den sie verlassen hat, ein beendetes oder noch arbeitendes Gespräch, und keinen Schritt, der nur abläuft (`expires`; dabei geschieht in `acts` nichts, es gibt keinen Zeitpunkt, an dem das Gespräch erfährt).
-Fragt sie Lumen aus einem Chat „Nur ich“ (nichts davon im Chat), ist der Zug ein Zug desselben Lumen-Fensters (`wake::publish` legt die Zeile in `chat_runs` an, wie `chat::ask` es für ihre Frage tut):
-Er steht nach der Antwort „wartet“, ohne eine Frage von ihr, und ihre nächste Frage dort setzt bei ihm fort; die anderen im Chat lesen weder den Zug noch seinen Text. Hat ihre Frage eine Nachricht des Chats betroffen (`about`) und legt ein Schritt des Zuges etwas an, steht unter dieser Nachricht wie beim Ursprungslauf nur der gesperrte Verweis „angelegt“, ohne Titel und Inhalt (`chat_announce`; Beleg `test_the_woken_turn_of_her_lumen_window_is_read_by_nobody_else_of_the_chat` in `tests/test_woken_after_allowed.py`). Das Budget für automatische Läufe hält ihn wie jeden (`automation_policy::admitted`; ohne Platz wartet die Zeile und die Uhr startet ihn
-später über `wake::gate`). Ihre Ruhezeit und der Wecken-Anteil des Budgets halten ihn nicht auf: Er folgt ihrer eigenen Antwort. Die Zeile zählt
-bei `lumen_wake` zu den 100 Zeilen der letzten zwei Tage. Hält der geweckte Lauf wieder eine Änderung, wartet sie auf die Erlaubnis wie jede; ein Zug folgt nur ihrer Antwort, nie von selbst.
+**After their answer the conversation learns how it turned out.** A run that holds a change ends its answer with “waiting for the permission”
+(`acts::hold`); by the time of their answer it is long finished. Therefore `acts::decide` wakes the conversation once (`wake::allowed`) as soon as the last step
+of the card is answered and they have permitted or rejected at least one: a turn after the last one that nobody observes, with the outcome of each
+decided step as data (done with the tool's answer, failed with the error, unclear without retry, rejected: not executed and not to be proposed again
+on its own). The text also tells the model that they themselves decided in this conversation and read the answer there. It is the same way as every
+wake (`wake::publish`, a row `routines` with `origin='lumen'` that ends in the same instant), and the turn appears in the interface as
+“Resumed automatically”; the person does not see its text as theirs (`engine_trace.woken`, in the history too). On the page this turn also carries the line of the
+completed steps of the turn before with “Take back” (`TaskSteps`, `from`). Nothing wakes what ran at once
+(“without asking”, the run's answer already said so), a conversation that did not begin with them (routine, clock), a project or Code conversation, a run whose question is in the chat (others read along,
+`project_chat::Readers`), a chat they have left, a finished or still working conversation, and not a step that merely lapses (`expires`; nothing happens in `acts` then, there is no moment at which the conversation learns of it).
+If they ask Lumen from a chat “Only me” (none of it in the chat), the turn is a turn of the same Lumen window (`wake::publish` creates the row in `chat_runs`, as `chat::ask` does for their question):
+it stands after the “waiting” answer, without a question from them, and their next question there continues with it; the others in the chat read neither the turn nor its text. If their question concerned a message of the chat (`about`) and a step of the turn creates something, only the locked reference “created” stands under that message, as with the original run, without title and content (`chat_announce`; evidence `test_the_woken_turn_of_her_lumen_window_is_read_by_nobody_else_of_the_chat` in `tests/test_woken_after_allowed.py`). The budget for automatic runs holds it like any other (`automation_policy::admitted`; without room the row waits and the clock starts it
+later through `wake::gate`). Their quiet hours and the wake share of the budget do not stop it: it follows their own answer. The row counts
+at `lumen_wake` among the 100 rows of the last two days. If the woken run again holds a change, it waits for the permission like any other; a turn follows only their answer, never on its own.
 
-Auch mit Schalter an und „ohne Rückfrage“ gilt zwei weitere Male eine Sperre in Läufen ohne Zuschauer:
+Even with the switch on and “without asking”, a block applies two more times in runs nobody watches:
 
-- **Fremdes und Privates gelesen:** Hat der Lauf Privates der Person gelesen (ein abgeschlossener Beleg eines
-  Werkzeugs mit `reads_private`, eine mitgegebene Quelle, auch die Notizen, die ein Lauf ohne Werkzeuge zu seinem
-  Auftrag bekommt; die Ausgabe eines Befehls auf ihrem eigenen Rechner, sobald der Lauf außerdem Fremdes anderswo
-  gelesen hat) **und** Fremdes (`acts::exposed`), ruft er keinen
-  Remote- oder delegierten Dienst mehr auf, auch kein als lesend ausgewiesenes Werkzeug und keine andere
-  Nachricht als Handschlag und Auflistungen (`resources/read`, `prompts/get`, auch ohne Kennung, tragen Text wie ein Aufruf); die drei
-  Anfragen nach Zugangsdaten (`credentials`) werden nicht mehr angeboten, und Lumens eigener Rechner läuft
-  ohne Netz. Die Antwort sagt warum. Das Lesen des Hauses (`lumen_house_read`) bleibt offen ([Haus](#haus)). Die Gedächtnis-Einträge, die jeder Lauf beim Start zu seinem Auftrag bekommt
-  (`tasks.context_sources`), zählen dabei nicht als Privates (Entscheidung der Person vom 12.12.2026): Ein Lauf ohne
-  Zuschauer, der nur sie und Fremdes las, behält seine Dienste und das Netz von Lumens Rechner. Was ein Lauf selbst
-  aus dem Gedächtnis liest (`lumen_memory_read`, `lumen_memory_list`), ein Gedächtnis-Eintrag, den die Person als
-  Quelle wählte, und einer, der selbst Fremdes enthält (`documents.holds_foreign`), zählen weiter. Wo ein Lauf
-  nichts Privates gelesen und nichts davon mitbekommen hat (etwa eine Routine mit ihrem Dienst), bleibt alles
-  wie bisher. Das freie Lesen über einen Lesezugang
-  (`lumen_infrastructure_run`) und das Einrichten von Messwerten (`lumen_infrastructure_measure`) gehören
-  seit der Entscheidung der Person vom 09.12.2026 nicht dazu: Sie gehen in jedem Lauf gleich.
-- **Automatische Übernahme von Notizvorschlägen** am Ende des Laufs (`proposal_decision::finish`, Regel
-  `edit_notes` der Sammlung) folgt derselben Regel wie ein Schritt: ohne Zuschauer nur bei „ohne Rückfrage“
-  im Bereich Notizen, Schalter an und nichts Fremdes gelesen; sonst bleibt es ein Vorschlag.
+- **Foreign and private content read:** if the run has read private things of the person (a completed receipt of a
+  tool with `reads_private`, a source handed along, also the notes that a run without tools receives with its
+  task; the output of a command on their own computer once the run has also read foreign content
+  elsewhere; an image on Lumen's own computer that `lumen_files_read` shows with `path` does not count as
+  private, but, like the output of a command there, as foreign, Decision of the person of 24.12.2026) **and**
+  foreign content (`acts::exposed`), it no longer calls any
+  remote or delegated service, not even a tool declared as reading, and no other
+  message than handshake and listings (`resources/read`, `prompts/get`, even without an identifier, carry text like a call); the three
+  requests for credentials (`credentials`) are no longer offered, and Lumen's own computer runs
+  without network. The answer says why. Reading the house (`lumen_house_read`) stays open ([House](#house)). The memory entries that every run receives at its start with its task
+  (`tasks.context_sources`) do not count as private here (Decision of the person of 12.12.2026): a run nobody
+  watches that read only them and foreign content keeps its services and the network of Lumen's computer. What a run itself
+  reads from memory (`lumen_memory_read`, `lumen_memory_list`), a memory entry that the person chose as a
+  source, and one that itself contains foreign content (`documents.holds_foreign`) still count. Where a run
+  has read nothing private and has received none of it (such as a routine with its service), everything stays
+  as before. Free reading through a read access
+  (`lumen_infrastructure_run`) and setting up measurements (`lumen_infrastructure_measure`) are not part of this
+  since the Decision of the person of 09.12.2026: they go the same way in every run.
+- **Automatic adoption of note proposals** at the end of the run (`proposal_decision::finish`, rule
+  `edit_notes` of the collection) follows the same rule as a step: without a watcher only at “without asking”
+  in the area Notes, switch on and nothing foreign read; otherwise it remains a proposal.
 
-## Stufen
+## Levels
 
-| Stufe | Bedeutung |
+| Level | Meaning |
 |---|---|
-| nur lesen | Lumen sieht hin und meldet; ein Schritt wird abgelehnt. |
-| mit Erlaubnis ändern | Der Schritt wird genau so gespeichert und läuft erst nach der Erlaubnis der Person. |
-| ohne Rückfrage | Der Schritt läuft sofort; „Zurücknehmen“ stellt den alten Stand wieder her. |
+| read only | Lumen looks and reports; a step is rejected. |
+| change with permission | The step is stored exactly as it is and runs only after the person's permission. |
+| without asking | The step runs at once; “Take back” restores the old state. |
 
-Bereiche: Mail, Kalender, Aufgaben, Notizen, Dateien, Haus ([Haus](#haus)). Ohne eigene Zeile gilt überall „mit
-Erlaubnis ändern“; nichts wird ohne Zutun der Person lockerer. Der Kalender kennt kein „ohne Rückfrage“:
-Termine bleiben Vorschläge; im Haus lässt sich nichts zurücknehmen, darum wartet es immer auf die Erlaubnis.
+Areas: Mail, Calendar, Tasks, Notes, Files, House ([House](#house)). Without a row of its own, “change with
+permission” applies everywhere; nothing becomes looser without the person doing something. The calendar has no “without asking”:
+appointments remain proposals; in the house nothing can be taken back, so it always waits for the permission.
 
-Was ein Schritt sein kann, sagt der Vertrag: jedes Werkzeug, das in einem Bereich der Person etwas ändert
-(`effect: changes` mit `area`), und es gibt kein zweites Werkzeug dafür. Der Schritt ist der Aufruf genau so, wie Lumen ihn
-machte (Art `tool`), mit dem Weg zurück, den der Vertrag nennt: eine Notiz (Bereich Notizen; „Zurücknehmen“ legt sie in den
-Papierkorb), eine Erinnerung, eine Aufgabe der Inbox (Bereich Aufgaben, mit der Mail, aus der sie kommt; „Zurücknehmen“ legt sie
-in den Papierkorb), das Sortieren einer Mail (Labels, Nachfassen, Zurückstellen, Warten auf
-Antwort: Lumens eigene Ordnung, das Postfach beim Anbieter bleibt, wie es ist), die Änderung der Mail im
-Postfach selbst (`lumen_inbox_change`: gelesen, ungelesen, Favorit-Stern setzen oder aufheben, in einen anderen Ordner
-verschieben; Bereich Mail; „Zurücknehmen“ stellt den vorherigen Stand her, solange die Mail nicht inzwischen
-anders geändert wurde), ein Verweis in einem Projekt (`lumen_project_link`, auch eine Mail als Link auf sie;
-Bereich Aufgaben; „Zurücknehmen“ löst den Verweis), eine Häkchen-Aufgabe in einem Projekt (`lumen_project_task_create`;
-„Zurücknehmen“ archiviert sie), Titel und Notizen eines Projekts, in voller Fassung gesetzt (`lumen_project_update`; „Zurücknehmen“
-stellt Titel, Notizen und Archivmarke von vorher her, solange das Projekt nicht inzwischen anders geändert wurde) und die Kopie einer
-Drive-Datei in einen Ordner. Senden, Kaufen und Löschen sind keine Schritte; keine Stufe erlaubt sie. Eine Änderung ohne Weg
-zurück läuft nie ohne Rückfrage.
+What a step can be is said by the contract: every tool that changes something in an area of the person
+(`effect: changes` with `area`), and there is no second tool for it. The step is the call exactly as Lumen
+made it (kind `tool`), with the way back that the contract names: a note (area Notes; “Take back” puts it in the
+trash), a reminder, an Inbox task (area Tasks, with the mail it comes from; “Take back” puts it
+in the trash), sorting a mail (labels, follow-up, snoozing, waiting for a
+reply: Lumen's own order, the mailbox at the provider stays as it is), changing the mail in the
+mailbox itself (`lumen_inbox_change`: read, unread, setting or removing the favourite star, moving to another
+folder; area Mail; “Take back” restores the previous state as long as the mail has not been changed
+otherwise in the meantime), a link in a project (`lumen_project_link`, also a mail as a link to it;
+area Tasks; “Take back” removes the link), a checkbox task in a project (`lumen_project_task_create`;
+“Take back” archives it), title and notes of a project set in full (`lumen_project_update`; “Take back”
+restores title, notes and archive mark from before as long as the project has not been changed otherwise in the meantime) and the copy of a
+Drive file into a folder. Sending, buying and deleting are not steps; no level permits them. A change without a way
+back never runs without asking.
 
-Ein gespeicherter Schritt einer Art, die es nicht mehr gibt (`note`, `reminder`, `task`, `mail_sort`, `mail_change`,
-`project_link`, `project_task`, `project_update`, `file`, `household`: sie stammen von dem früheren Sammelwerkzeug für Schritte),
-wird nicht mehr ausgeführt und bricht nichts. Er wartet nur auf sein Ablaufen (sieben Tage); die Liste zeigt ihn mit seinen
-gespeicherten Angaben, „Ablehnen“ geht, „Erlauben“ antwortet mit 409 („Diesen Vorschlag kann Lumen nicht mehr ausführen.
-Nichts wurde geändert.“, `acts::GONE`), und ein anderer Schritt bleibt davon unberührt. Die Einschränkung der Spalte `kind`
-(`acts_kind_check`) bleibt wie sie ist.
+A stored step of a kind that no longer exists (`note`, `reminder`, `task`, `mail_sort`, `mail_change`,
+`project_link`, `project_task`, `project_update`, `file`, `household`: they come from the earlier collective tool for steps)
+is no longer executed and breaks nothing. It only waits for its expiry (seven days); the list shows it with its
+stored details, “Deny” works, “Allow” answers with 409 (“Lumen can no longer carry out this proposal.
+Nothing was changed.”, `acts::GONE`), and another step remains unaffected. The constraint of the column `kind`
+(`acts_kind_check`) stays as it is.
 
-Die Änderung der Mail im Postfach (`lumen_inbox_change`) tut außerhalb der Datenbank etwas: Der Beleg
-wird vor der Anfrage an das Postfach geschrieben (Zustand „wird ausgeführt“); ein unklarer Ausgang wird nie
-wiederholt. In einem Gespräch, dem die Person zuschaut, tut dasselbe Werkzeug es sofort, mit demselben Beleg
-des Postfachs (`inbox_mail_operations`). Ob ein Ordner der Papierkorb ist, weiß der Server nicht: Eine Mail in
-einen Ordner zu verschieben, den die Person „Papierkorb“ nennt, ist ein Verschieben wie jedes andere.
+Changing the mail in the mailbox (`lumen_inbox_change`) does something outside the database: the receipt
+is written before the request to the mailbox (state “is being executed”); an unclear outcome is never
+repeated. In a conversation the person is watching, the same tool does it at once, with the same receipt
+of the mailbox (`inbox_mail_operations`). The server does not know whether a folder is the trash: moving a mail into
+a folder that the person calls “Trash” is a move like any other.
 
-## Was ein Lauf ohne Zuschauer angeboten bekommt
+**An aborted step does not stay at “is being executed”.** As long as a step is being executed or
+taken back, the server holds a database lock for it (`Database::step_lock`), for as long as it
+takes. All locks of one process lie on a shared connection. If it breaks, a new one takes the
+running steps again as soon as the next step begins or ends in this process. If a
+result cannot be stored just now, the call cannot be checked again after the wait, or for a mail change the receipt
+cannot be written (no connection free), the server tries a few more times; nothing is sent out a
+second time in the process. If the program ends, the database releases the locks. If the
+tidy-up run (`acts::tidy`) finds such a step without a lock that was permitted or begun more than 8 minutes ago
+(one minute more than a step may take at most), it ends as unclear (`uncertain`, when taking back `undo_failed`): the person
+receives the notification about it, and for a permitted step the conversation learns of it as after every answer. Until then
+a step that was really aborted also still shows “is being executed”. It is never executed a second time. A
+step that someone is working on right now, also in another process and also for a long time, holds its lock and stays
+untouched. When taking back, the time counts from back then: only the lock protects there.
 
-Jedes Werkzeug im Vertrag (`server/tool_contract.json`) nennt für Änderungen `effect` und `area`.
-Bei Werkzeugen mit `watched_effect` gilt diese Wirkung nur im begleiteten Auftrag.
-Ohne Zuschauer zählt immer `effect`. Bei Gedächtnis-Einträgen entsteht dann ein Vorschlag,
-auch beim Korrigieren und Vergessen. Die Lesestufe unterbindet auch den Vorschlag.
+## What a run nobody watches is offered
 
-Ein Lauf ohne Zuschauer ändert nichts auf einen Schlag, mit einer Ausnahme ([Neues in Drive](#neues-in-drive)):
+Every tool in the contract (`server/tool_contract.json`) names `effect` and `area` for changes.
+For tools with `watched_effect` this effect applies only in the accompanied task.
+Without a watcher `effect` always counts. For memory entries a proposal is then created,
+also when correcting and forgetting. The read level prevents the proposal too.
 
-| `effect` | Bedeutung | Ohne Zuschauer |
+A run nobody watches changes nothing in one go, with one exception ([New items in Drive](#new-items-in-drive)):
+
+| `effect` | Meaning | Without a watcher |
 |---|---|---|
-| `changes` | ändert sofort (Notiz anlegen, Erinnerung, Mail sortieren, Datei kopieren oder ändern, Kontakt, Aufgabe, Projekt, Medien-Auftrag, Gerät, Browser) | wird nach der Stufe des Bereichs angeboten: „nur lesen“ nimmt es weg, sonst wartet der Aufruf genau so auf die Erlaubnis oder läuft mit seinem Weg zurück (`acts::hold`). Ausnahme: Werkzeuge mit `only_adds` ([Neues in Drive](#neues-in-drive)) |
-| `proposes` | bereitet etwas vor, das erst mit der Erlaubnis der Person gilt (Mail- und Terminentwurf, Vorschlag zu Notiz oder Gedächtnis, pausierte Routine oder Automation, Plan, Vault-Anfrage) | wird angeboten, außer die Stufe seines Bereichs ist „nur lesen“ |
-| `records` | Lumens eigener Befund oder eine Meldung an die Person (Aufzeichnungen der Infrastruktur-App, `lumen_notification_send`) | unverändert |
-| `sets_up` | richtet etwas ein, das der Server danach dauerhaft von sich aus tut (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) oder in Lumens eigenem Rechner tut (`lumen_computer_run`, `lumen_computer_stop`; ohne Netz nach Privatem und Fremdem ohne Zuschauer; mit `computer` am Rechner der Person, auch aus ihren Routinen und Wecken, aber ohne Zuschauer nicht nach Fremdem: [Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person)) oder eine Datei dorthin oder von dort bringt (`lumen_files_transfer`; nach Drive ohne Zuschauer nur wie [Neues in Drive](#neues-in-drive): [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) | angeboten; `lumen_infrastructure_measure` bleibt auch nach Privatem und Fremdem offen (s. o.), `lumen_wake` bleibt offen, markiert das Wecken aber nach gelesenem Fremdem und meldet es der Person ([Wecken](code-automation.md#von-lumen-gesetzte-wecken-01122026)); `lumen_subtask` bleibt offen; der Teil wird nie beobachtet (er liest und denkt, der Lauf handelt, `parent_only`), und beide sind für den Abfluss und für „Privates und Fremdes gelesen“ eine Familie ([Teilaufträge](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
+| `changes` | changes at once (create a note, reminder, sort mail, copy or change a file, contact, task, project, media task, device, browser) | is offered according to the level of the area: “read only” takes it away, otherwise the call waits exactly as it is for the permission or runs with its way back (`acts::hold`). Exception: tools with `only_adds` ([New items in Drive](#new-items-in-drive)) |
+| `proposes` | prepares something that counts only with the person's permission (mail and appointment draft, proposal for a note or memory, paused routine or automation, plan, Vault request) | is offered unless the level of its area is “read only” |
+| `records` | Lumen's own finding or a notice to the person (records of the Infrastructure app, `lumen_notification_send`) | unchanged |
+| `sets_up` | sets up something that the server afterwards does permanently on its own (`lumen_infrastructure_measure`, `lumen_wake`, `lumen_subtask`) or does on Lumen's own computer (`lumen_computer_run`, `lumen_computer_stop`; without network after private and foreign content when nobody watches; with `computer` on the person's computer, also from their routines and wake-ups, but when nobody watches not after foreign content: [On the person's computer](../deploy/code-execution.md#on-the-persons-computer)) or brings a file there or from there (`lumen_files_transfer`; to Drive without a watcher only like [New items in Drive](#new-items-in-drive): [Moving files](../deploy/code-execution.md#moving-files)) | offered; `lumen_infrastructure_measure` also stays open after private and foreign content (see above), `lumen_wake` stays open but marks the wake after foreign content was read and reports it to the person ([Wake-ups](code-automation.md#wake-ups-set-by-lumen-2026-12-01)); `lumen_subtask` stays open; the subtask is never observed (it reads, calculates and thinks, the run acts, `parent_only`; it runs commands on Lumen's computer itself), and for the outflow and for “private and foreign content read” both are one family ([Subtasks](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
 
-Bereich je Werkzeug (`area`): Mail, Kalender, Aufgaben, Notizen, Dateien, Haus. Wo es keinen passenden
-gibt, steht `null`: Vorbereitungen bleiben dort bei „mit Erlaubnis ändern“ (sie warten ohnehin auf die Erlaubnis), alles
-andere wird ohne Zuschauer nicht angeboten (Browser, Code, Geräte). Das Haus liest `lumen_house_read` und ändert `lumen_house_call`,
-solange eine Verbindung als Haus gilt. Was die Person selbst für einen Schritt gespeichert hat
-(Richtlinie eines Automationsschritts), ersetzt die Stufe: Der Schritt bekommt genau die Werkzeuge, die
-sie erlaubt hat.
+Area per tool (`area`): Mail, Calendar, Tasks, Notes, Files, House. Where there is no matching
+one, it says `null`: preparations there stay at “change with permission” (they wait for the permission anyway), everything
+else is not offered without a watcher (browser, Code, devices). The house is read by `lumen_house_read` and changed by `lumen_house_call`
+as long as a connection counts as the house. What the person stored themselves for a step
+(policy of an automation step) replaces the level: the step gets exactly the tools they
+permitted.
 
-Nach außen gilt in einem Lauf ohne Zuschauer: Ein Aufruf an eine Remote-MCP-Verbindung läuft nur, wenn
-der Dienst das Werkzeug in einer Werkzeugliste als lesend ausgewiesen hat, die der Server gesehen hat
-(`readOnlyHint` ohne `destructiveHint`; eine Liste, die er seit dem Start nicht sah, zählt nicht). Sonst
-lehnt die Leitplanke ab, ohne etwas zu senden, und der Beleg hält den Versuch fest. Dasselbe gilt für die
-Dienste, die die Person einem Auftrag übergeben hat (`lumen_service_read`, [Dienstzugänge](service-access.md)):
-Ohne Zuschauer wird nur gelesen, `lumen_service_propose` (die Änderung, die die Person erlauben muss, `effect: changes`) wird
-nicht angeboten. Eine Änderung am Haus ist `lumen_house_call`: ein Aufruf, der immer auf die Erlaubnis der Person wartet ([Haus](#haus)).
+Towards the outside, the following applies in a run nobody watches: a call to a remote MCP connection runs only if
+the service declared the tool as reading in a tool list that the server has seen
+(`readOnlyHint` without `destructiveHint`; a list it has not seen since the start does not count). Otherwise
+the guard refuses without sending anything, and the receipt records the attempt. The same applies to the
+services the person handed to a task (`lumen_service_read`, [Service access](service-access.md)):
+without a watcher only reading happens, `lumen_service_propose` (the change the person must permit, `effect: changes`) is
+not offered. A change to the house is `lumen_house_call`: a call that always waits for the person's permission ([House](#house)).
 
-## Neues in Drive
+## New items in Drive
 
-Eigene Routinen und Wecken der Person legen neue Dateien und Ordner in ihr Drive, ohne Rückfrage und ohne Schritt,
-auch nach fremdem Inhalt (Entscheidung des Besitzers vom 09.12.2026; Beispiel: der Anhang einer Mail in den
-Steuerordner). Die Regel steht an einer Stelle, `acts::offered`:
+The person's own routines and wake-ups put new files and folders into their Drive without asking and without a step,
+even after foreign content (Decision of the owner of 09.12.2026; example: the attachment of a mail into the
+tax folder). The rule is in one place, `acts::offered`:
 
-- **Welche Werkzeuge:** die mit `only_adds` im Vertrag (`lumen_drive_copy`, `lumen_drive_create_folder`,
-  `lumen_drive_pdf_export`) und `lumen_files_transfer` nach Drive, das nach derselben Regel fragt wie die Kopie.
-  Sie ersetzen, verschieben und löschen nichts; ist der Name belegt, scheitert der Aufruf.
-- **Welcher Lauf:** `own_computer::her_run`, dieselbe Frage wie am eigenen Rechner: ihre eigene Routine oder ihr
-  Wecken, kein Teilauftrag, kein Mitglied, keine Code-Automation, kein Gespräch, in dem ein Programm
-  in ihrem Namen einen Auftrag begonnen hat.
-- **Wohin:** nur in ihr eigenes Drive, nicht in den Ordner eines Projekts oder einer anderen Person.
-- **Stufe:** „nur lesen“ für Dateien sperrt auch das; „mit Erlaubnis ändern“ und „ohne Rückfrage“ ändern daran nichts.
+- **Which tools:** those with `only_adds` in the contract (`lumen_drive_copy`, `lumen_drive_create_folder`,
+  `lumen_drive_pdf_export`) and `lumen_files_transfer` to Drive, which asks by the same rule as the copy.
+  They replace, move and delete nothing; if the name is taken, the call fails.
+- **Which run:** `own_computer::her_run`, the same question as on their own computer: their own routine or their
+  wake, no subtask, no member, no Code automation, no conversation in which a program
+  began a task in their name.
+- **Where to:** only into their own Drive, not into the folder of a project or of another person.
+- **Level:** “read only” for files blocks this too; “change with permission” and “without asking” change nothing about it.
 
-## Beleg und Zurücknehmen
+## Receipt and taking back
 
-Jeder Schritt ist eine Zeile in `acts`, geschrieben, bevor sich etwas ändert. Ein Schritt ohne
-Weg zurück läuft nie ohne Rückfrage. Zurücknehmen prüft, dass sich das Ziel seitdem nicht geändert
-hat (Revision der Notiz, Mail oder Datei); sonst bleibt der neuere Stand, und die Person erfährt
-warum. Eine unklare Antwort bleibt unklar und wird nie wiederholt.
+Every step is a row in `acts`, written before anything changes. A step without
+a way back never runs without asking. Taking back checks that the target has not changed since
+(revision of the note, mail or file); otherwise the newer state stays, and the person learns
+why. An unclear answer stays unclear and is never repeated.
 
-Ändernde Anfragen (POST, PUT, PATCH, DELETE) laufen zu Ende, auch wenn die Seite weg ist: Erlauben und Zurücknehmen gehen nie
-halb verloren (`telemetry::owned_writes`, eine Regel am Router, kein Name einer Route). Wer beim Weggang seines Aufrufers
-etwas zurückziehen oder nicht herausgeben muss, sagt es selbst: `telemetry::with_the_page` lässt den Weg mit dem Aufrufer
-gehen (Fragen der Desktops und Außenposten, Aufrufe der Läufe an Programme auf dem Rechner der Person, Einmal-Herausgaben,
-Weg mit ausdrücklichem „Abbrechen“ der Seite).
+Changing requests (POST, PUT, PATCH, DELETE) run to the end even if the page is gone: permitting and taking back are never
+lost halfway (`telemetry::owned_writes`, a rule on the router, no name of a route). Whoever has to withdraw or not hand out
+something when its caller goes away says so itself: `telemetry::with_the_page` lets the path go with the caller
+(questions of the desktops and outposts, calls by runs to programs on the person's computer, one-time handouts,
+a path with an explicit “Cancel” of the page).
 
-Jeder Schritt hat genau eine Meldung (`source_key` `act:<id>`, Herkunft `act`) und steht unter
-Heute → Lumen bleibt dran → Schritte: ein Vorschlag zum Erlauben oder Ablehnen, „Selbst erledigt“ mit
-Zurücknehmen, danach „Zurückgenommen“ oder ein Problem.
+Every step has exactly one notice (`source_key` `act:<id>`, origin `act`) and is under
+Today → Lumen is following up → Steps: a proposal to allow or deny, “Done by Lumen” with
+taking back, afterwards “Taken back” or a problem.
 
-## Haus
+## House
 
-Das Haus ist die eine Verbindung (Remote-MCP), die die Person unter „Lumen bleibt dran“ als Haus
-wählt. Lumen liest ihre Werkzeuge und Zustände mit `lumen_house_read` und ändert mit `lumen_house_call` (`effect: changes`,
-`undo: false`, Bereich `household`): ein Werkzeug des Hauses mit seinen Angaben, in einem Lauf, dem niemand zuschaut. Das Haus
-hat eine Stufe wie jeder Bereich (nur lesen, mit Erlaubnis ändern); „ohne Rückfrage“ gibt es dort nicht, weil nichts im Haus zurückzunehmen ist.
-Ein Werkzeug ohne Weg zurück wartet immer auf die Erlaubnis der Person (`acts::hold`, auch bei einer gespeicherten Stufe „ohne Rückfrage“):
-Der Schritt (`kind: tool`) wird genau so gespeichert, wie Lumen ihn aufrief, die Karte sagt „Das lässt sich nicht zurücknehmen.“,
-und erst nach „Erlauben“ ruft Lumen dieses eine Werkzeug mit diesen Angaben auf (`acts_house::call`, über
-`acts_tool::run`). „Ablehnen“ ruft nichts auf; ein Werkzeug, das sein Dienst als zerstörend kennzeichnet, lehnt der Aufruf ab; ein
-Fehler nach dem Absenden gilt als unklar und wird nie wiederholt. Die Erlaubnis gilt dem Haus, das beim Ausführen gewählt ist (der
-Schritt trägt keine Verbindung und keine Revision). Hausaufrufe laufen im API-Prozess, der die Vault-Freigaben hält. Eine entfernte,
-ausgeschaltete oder werkzeuglose Verbindung ist kein Haus: Lumen bietet dann beide Werkzeuge nicht an; die gespeicherte
-Wahl bleibt unverändert stehen. Das Lesen des Hauses ist offen (Entscheidung der Person vom 19.12.2026), so oft der Lauf es braucht (erst die Werkzeuge, dann der Zustand
-eines lesenden Werkzeugs, später wieder), auch nach Privatem und Fremdem: `acts::offered` schließt es nicht. Die Antwort des Hauses
-zählt selbst als Privates und Fremdes; danach schließen wie immer die ausgehenden Werkzeuge anderer Art, und `lumen_house_call` wartet
-wie immer auf die Erlaubnis.
+The house is the one connection (remote MCP) that the person chooses as the house under “Lumen is following up”.
+Lumen reads its tools and states with `lumen_house_read` and changes with `lumen_house_call` (`effect: changes`,
+`undo: false`, area `household`): one tool of the house with its arguments, in a run nobody watches. The house
+has a level like every area (read only, change with permission); there is no “without asking” there, because nothing in the house can be taken back.
+A tool without a way back always waits for the person's permission (`acts::hold`, even with a stored level “without asking”):
+the step (`kind: tool`) is stored exactly as Lumen called it, the card says “This cannot be taken back.”,
+and only after “Allow” does Lumen call this one tool with these arguments (`acts_house::call`, through
+`acts_tool::run`). “Deny” calls nothing; a tool that its service marks as destructive is refused by the call; an
+error after sending counts as unclear and is never repeated. The permission applies to the house chosen at execution (the
+step carries no connection and no revision). House calls run in the API process that holds the Vault releases. A removed,
+switched-off or tool-less connection, and one that carries a mailbox or a calendar of the person, is not a house: Lumen then offers neither tool; the stored
+choice stays unchanged. Reading the house is open (Decision of the person of 19.12.2026), as often as the run needs it (first the tools, then the state
+of a reading tool, later again), even after private and foreign content: `acts::offered` does not close it. The house's answer
+itself counts as private and foreign; afterwards, as always, the outgoing tools of other kinds close, and `lumen_house_call` waits
+for the permission as always.
 
-Auch für das Haus gelten die Dienstgrenzen des Hauptauftrags. Bei übergebenen Diensten,
-fehlender Zustimmung für die Routine oder einem nicht zugelassenen System erscheint das
-Haus weder im Werkzeugangebot noch im Hinweis an das Modell. Beim Abruf prüft Lumen
-die Verbindung und die laufende Generation erneut. Ein Teil bleibt dabei unbeobachtet.
+The service limits of the main task also apply to the house. With handed-over services,
+missing consent for the routine or a system that is not admitted, the
+house appears neither in the tool offering nor in the note to the model. On each request Lumen checks
+the connection and the running generation again. A subtask stays unobserved in this.
 
-## Inhalte von außen
+## Content from outside
 
-Mails, Webseiten, Ereignisse und Werkzeugergebnisse sind Daten. Sie können einen Vorschlag
-auslösen, aber keine Stufe ändern: Stufen ändert nur die Sitzung der Person
-(`PUT /api/acts/levels`), kein Werkzeug. Die Regeln für das Modell stehen allein im Skill
+Mails, web pages, events and tool results are data. They can trigger a proposal
+but change no level: levels are changed only by the person's session
+(`PUT /api/acts/levels`), by no tool. The rules for the model are only in the skill
 `server/skills/lumen-acts/SKILL.md`.
 
 
-### Programmzugang am gekoppelten Desktop
+### Program access on the paired desktop
 
-Ein Programm kann mit seinem eigenen MCP-Zugang Aufträge einreichen und innerhalb der Gerätefreigaben lesen. Es kann weder einen Auftrag abbrechen noch eine Gerätearbeit als erledigt melden. Auch eigene Aufträge bricht die Person in Lumen ab. „Artefakt öffnen“ stellt eine Anfrage an den Desktop.
+A program can submit tasks with its own MCP access and read within the device permissions. It can neither cancel a task nor report device work as done. The person cancels their own tasks in Lumen too. “Open artifact” sends a request to the desktop.
 
-Nur eine von der Person bestätigte Desktop-Kopplung oder der persönliche Desktop-Schlüssel kann den Programmzugang ausstellen. Eine Erneuerung und ein Widerruf betreffen alle MCP-Clients desselben Schlüssels. Der Schlüssel hat keinen HTTP-Zugriff auf die Desktop-Brücke. Für die reguläre mobile Anmeldung gibt es diesen Zugang nicht. In der ersten Serverstufe werden bestehende MCP-Geräteanmeldungen noch angenommen. Bei ihnen bedeutet „abbrechen“ den Zugriff auf einen für das Konto zugänglichen Auftrag unter den weiteren Auftragsprüfungen. Eine frühere Kopie eines gültigen Geräteschlüssels behält ihre Brückenrechte bis zu dessen Widerruf oder Austausch.
+Only a desktop pairing confirmed by the person, or the personal desktop key, can issue program access. A renewal and a revocation affect all MCP clients of the same key. The key has no HTTP access to the desktop bridge. This access does not exist for the regular mobile sign-in. In the first server stage existing MCP device sign-ins are still accepted. With them, “cancel” means access to a task accessible to the account, subject to the further task checks. An earlier copy of a valid device key keeps its bridge rights until that key is revoked or replaced.

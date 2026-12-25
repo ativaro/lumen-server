@@ -80,8 +80,8 @@ async (page, screenshot) => {
     decided: earlier, unasked: true, allowance_id: id("e", 1), allowable: null, detail: "Schritt 2 von 2: beendet mit 3",
     steps: [{kind: "changes", line: "vmctl start mail", hash: "d".repeat(64), guide: "Steuern", state: "completed"}, {kind: "reads", line: "vmctl state mail", hash: "d".repeat(64), guide: "Steuern", state: "failed"}]};
   const state = {access: "read_only", systems, findings, plans: [], log: [], proposals: [plan, unasked, done], stopped: false, objects, connections: [], services: [], intro: {title: "Kennenlernen", hash: "c".repeat(64), purpose: "", commands: []},
-    can_add_ssh: true, admin: false, ranges: [], templates: [], last_check: {task_id: id("7", 0), state: "completed", started: earlier, checked: earlier},
-    schedules: [{id: id("d", 1), guide: "Zustand prüfen", systems: [pve.id], every: "daily", next_run: earlier, last: null}], metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
+    can_add_ssh: true, admin: false, ranges: [], checked: earlier, last_run: {task_id: id("7", 0), state: "completed", started: earlier},
+    metrics: [], thresholds: [], incidents: [], events: [], desired: [], desired_results: [], advisories: [], wishes: [], standing: [], wake_groups: []};
   const calls = [];
   await page.unroute("**/api/**");
   await page.route("**/api/**", async route => {
@@ -91,6 +91,10 @@ async (page, screenshot) => {
     if (method !== "GET") calls.push({method, path, input});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Infra QA", admin: false, csrf: "synthetic"}, can_create: true});
     if (path === "/infrastructure") return send(state);
+    if (path === "/services" && method === "GET") return send([{...fw.service, revision: 1, revoked: false, always_on: true, unlocked: true,
+      operations: [{id: "status", title: "Status", method: "GET", path: "/"}], sent: {auth: "bearer", header: "Authorization", prefix: "Token", text: false}}]);
+    if (path === "/services/calls" || path === "/services/mcp") return send([]);
+    if (path === "/services/origins") return send([{origin: fw.service.origin, host_managed: false}]);
     const access = /^\/infrastructure\/systems\/([^/]+)\/access$/.exec(path);
     if (access) {
       const on = systems.find(row => row.id === access[1]);
@@ -124,7 +128,8 @@ async (page, screenshot) => {
       if (setting[2] === "renew") Object.assign(on, {old: false, collection: "Infrastruktur"});
       return send({ok: true});
     }
-    if (path === "/infrastructure/schedules" && method === "POST") { state.schedules[0] = {...state.schedules[0], systems: input.systems, every: input.every}; return send({next_run: now}); }
+    if (path === "/routines" && method === "POST") return send({id: id("d", 1), revision: 1});
+    if (path === "/routines/" + id("d", 1) && method === "PATCH") return send({id: id("d", 1), revision: 2});
     if (/^\/infrastructure\/systems\/[^/]+$/.test(path) && method === "DELETE") { systems.splice(systems.findIndex(row => row.id === path.split("/")[3]), 1); return send({ok: true}); }
     if (path === "/infrastructure/tasks" && method === "POST") return send({id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true});
     if (path === "/tasks/" + id("7", 1)) return send({id: id("7", 1), title: "Infrastruktur", prompt: "", state: "running", result: null, error: null, revision: 1, created: now, kind: "assistant", can_write: true});
@@ -162,7 +167,7 @@ async (page, screenshot) => {
 
   // The system: its head, the three states as tabs, the most urgent chosen, its findings with what fixes them.
   const head = await view.locator(".infra-headline").innerText();
-  assert(head.includes("Virtualisierung · Keller, Schrank 1 · Hypervisor VE 9.1") && head.includes("wieder täglich") && head.includes("Jetzt prüfen") && head.includes("Einstellungen"), "The head of the draft: " + head);
+  assert(head.includes("Virtualisierung · Keller, Schrank 1 · Hypervisor VE 9.1") && head.includes("Jetzt prüfen") && head.includes("Einstellungen"), "The head of the draft: " + head);
   assert((await tabs()).join("|") === "Stabilität In Ordnung Läuft seit 41 Tagen ohne Ausfall.|Performance Hinweis Arbeitsspeicher zu 86 % belegt.|Sicherheit Wichtig 3 Sicherheitsupdates offen, das älteste seit 12 Tagen.", "Three states: " + (await tabs()).join("|"));
   assert(await view.locator("[role=tab][aria-selected=true]").innerText().then(text => text.startsWith("Sicherheit")), "The most urgent state is shown first");
   const panel = view.locator(".infra-state-panel");
@@ -190,7 +195,9 @@ async (page, screenshot) => {
   await change.getByRole("heading", {name: "Künftig ohne Rückfrage?"}).waitFor();
   const asked = await change.innerText();
   for (const said of ["pve-01 · web-01 · aus der freigegebenen Aufgabe „Steuern“", "vmctl reboot web-01", "Höchstens einmal je Stunde. Danach Nachprüfung und Mitteilung an dich.",
-    "Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage."]) assert(asked.includes(said), `The dialog says „${said}“: ` + asked);
+    "Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage.",
+    "Das gilt auch in deinen Gesprächen, in Routinen und in Aufträgen, die Lumen selbst beginnt."]) assert(asked.includes(said), `The dialog says „${said}“: ` + asked);
+  assert(!asked.includes("in einem Gespräch"), "No promise for any conversation: " + asked);
   assert(!asked.includes("vmctl state web-01"), "Only the changing line is allowed");
   await shot("ohne-rueckfrage");
   await change.getByRole("button", {name: "Erlauben"}).click();
@@ -297,6 +304,7 @@ async (page, screenshot) => {
   await page.waitForTimeout(200);
   assert(last().path === `/infrastructure/allowances/${id("e", 1)}/renew` && !(await unaskedRows.nth(0).innerText()).includes("Ruht"), "Allowed again");
   assert((await unaskedRows.nth(1).innerText()).includes("vmctl reboot web-01") && (await view.locator(".infra-pane").innerText()).includes("Löschen, Bereitstellen und Zurücksetzen gehen nie ohne Rückfrage."), "The new one and the limit");
+  assert((await view.locator(".infra-pane").innerText()).includes("Das gilt auch in deinen Gesprächen, in Routinen und in Aufträgen, die Lumen selbst beginnt."), "Where a line runs without asking");
   await shot("einstellungen-darf");
   await view.getByRole("radio", {name: /Nur lesen/}).click();
   await page.waitForTimeout(200);
@@ -311,7 +319,7 @@ async (page, screenshot) => {
 
   await pane("Prüfung");
   await view.getByRole("heading", {name: "Prüfung"}).waitFor();
-  assert(await view.getByLabel("Wie oft Lumen nachsieht").inputValue() === "daily", "How often Lumen looks: the task's schedule");
+  assert(await view.getByLabel("Wie oft Lumen nachsieht").inputValue() === "", "How often Lumen looks is a routine to make");
   // How the owner hears of a finding, in the product's words for delivery.
   const told = view.getByLabel("Mitteilung", {exact: true});
   assert(await told.inputValue() === "important" && (await told.locator("option").allInnerTexts()).join("|") ===
@@ -322,7 +330,10 @@ async (page, screenshot) => {
   assert(last().path === `/infrastructure/systems/${pve.id}/notify` && last().input.notify === "digest" && await told.inputValue() === "digest", "Everything in the daily summary");
   await view.getByLabel("Wie oft Lumen nachsieht").selectOption("weekly");
   await page.waitForTimeout(200);
-  assert(last().path === "/infrastructure/schedules" && last().input.every === "weekly" && last().input.guide === "Zustand prüfen" && last().input.systems.join() === pve.id, "The schedule of „Zustand prüfen“");
+  await view.getByRole("link", {name: "Unter Routinen"}).waitFor();
+  const routine = calls.findLast(call => call.path === "/routines").input;
+  assert(routine.name === "Zustand prüfen" && routine.cron === "0 7 * * 1" && routine.prompt.includes(`(Notiz ${id("8", 12)})`) && routine.prompt.includes("nur auf „pve-01“ aus") && !routine.prompt.includes("Zustand prüfen"),
+    "A weekly routine for „Zustand prüfen“ of this system: " + JSON.stringify(routine));
   await view.locator(".infra-set-row").filter({hasText: "Performance"}).getByRole("button", {name: "Ändern"}).click();
   await view.getByLabel("Maßstab für Performance").fill("Hinweis ab 80 % Arbeitsspeicher.");
   await view.getByRole("button", {name: "Speichern", exact: true}).click();
@@ -374,6 +385,11 @@ async (page, screenshot) => {
   await view.getByRole("button", {name: "Stimmt überein, übernehmen"}).click();
   await page.waitForTimeout(200);
   assert(JSON.stringify(last().input) === JSON.stringify({step: "pin", fingerprint: "sha256:" + "cd".repeat(32)}), "The compared certificate is held");
+  // The button leads to the access itself, opened for changing in the settings.
+  await view.getByRole("link", {name: "In den Dienstzugängen ändern"}).click();
+  await page.locator("form.service-form").getByRole("heading", {name: "Dienstzugang ändern: Lesekonto fw-01"}).waitFor();
+  assert(new URL(page.url()).searchParams.get("connection") === fw.service_id, "The link names the access: " + page.url());
+  await page.goto(origin + "/?app=infrastructure");
 
   // A system from before the one collection: a short note and „Neu einrichten“, nothing else to do.
   await page.locator(".infra-tabs button").filter({hasText: /^Bestand/}).click();

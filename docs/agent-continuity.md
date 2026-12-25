@@ -177,6 +177,42 @@ hold for every run with tools; no kind of run has a path of its own.
   so ("Der Lauf konnte nicht fortgesetzt werden …"). It never begins again in a new
   session: a new start could repeat a write that already went out.
 
+## A run that goes on from earlier work is told what was done
+
+„Erneut versuchen“ (`task_rerun`), a follow-up, a woken turn and a handoff to a device start a new
+session, which holds nothing of the calls made before it. `taskexec_resume::earlier_runs` is the one
+definition of the runs whose calls it does not hold:
+
+- what this run follows (`parent_id`) or tries again (`rerun_of`), however far back, as far as that
+  did not complete; from a completed run its answer stands in the history. Who tries a completed run
+  again wants it done once more, so what that run itself tried again is not looked at;
+- every other try at one of these that did not complete, and whatever went on from or tried again a
+  run that did not complete, also where it completed;
+- a run that was handed to another device or back, itself included: its answer is that of the last
+  one alone;
+- the subtasks of all of these.
+
+What stands before the request, or with the context a device claims, lists their calls that took
+effect, may have, or still wait for the person (`taskexec_resume::earlier`), and says which a try
+that completed made. Only receipt and conversation ids, the tool names of the contract and the
+server's own words cross. It is information, not a lock.
+
+- What a call was and gave, the model reads with `lumen_conversation_read` under today's grants,
+  also in the conversation of a finished subtask or try that the task list does not show. A receipt
+  read there says under `now` what became of a card, a held step or a stored request since the call
+  was made; the stored result stays as written. A chat message or mark she took back since stands as
+  nothing any more.
+- What was sent to whom is part of that: the receipt of a connected service keeps the arguments of
+  the call as the engine asked it, as the receipt of one of Lumen's own tools does. The service's
+  key or token is a header the server adds afterwards and is in no receipt. Receipts made before
+  this keep `{}`.
+- Reading the conversation of such a run marks the reader only where a run there read what is not
+  hers, as with her own conversation. Every other conversation counts as foreign, also as a hit of
+  `view=search`.
+- Not readable: from a shared project conversation any other conversation, and anything on a device,
+  whose run has no tools. A change she made herself after a call, such as deleting a note, does not
+  change what is told of it.
+
 ## A run continues after the server restarted
 
 - A run in a run folder marks itself as one that a restart does not end: when its engine session
@@ -253,9 +289,8 @@ the model made the write again.
   attempt cannot stand for the same write that is gone. A step with a result whose arguments the
   engine wrote another way still shows a receipt of its tool. A compacted session keeps its steps.
 - Each receipt that no step shows is named in the next message (tool, receipt, carried out or
-  unclear, arguments and result as the server recorded them, as data; a remote call keeps no
-  arguments) and marked in `engine_trace.resume.carried`, with or without open steps. Nothing is
-  held, and no table is added.
+  unclear; arguments and result stay in the receipt, read with `view=call`) and marked in
+  `engine_trace.resume.carried`, with or without open steps. Nothing is held, and no table is added.
 - A handoff-only call that was carried out is left out: it keeps no result.
 - It cannot know more than the receipts: what the model said or planned in the lost steps is gone.
 
@@ -282,6 +317,9 @@ field for it, and the run path does not branch on it. That a task is a subtask i
 `tool_contract::parent_only` with `subtask::allowed` in `Tools::permitted`, the family of the outflow guard
 (`lumen_family`), `task_read::listed!` and the `parts` of a full row, and `taskexec_resume::notice`.
 
+- **Lumen's computer.** A subtask runs commands there like its run (also the browser), in the folder of the run's
+  conversation, with a `$PORT` of its own (`$RUN_PORT` is the run's). Files need no handover: the subtask names the
+  paths in its answer. Stopping the run ends the commands of all its subtasks.
 - **Rights.** A subtask reads and thinks, its run acts. It has the owner, the device (`tool_device_id`), the model and
   the chain of automatic runs of its run, and it is never watched, whether the person watches its run or not: the rule of
   every unwatched run (`acts::offered`) takes the changing tools away from it, and `parent_only` the rest that has an
@@ -302,7 +340,7 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   checks and checks the task, root, device, routine and live revisions again before sending it. It skips
   previous turns, checkpoints and automatic recall. A restart requires the same bound session and selection.
   House discovery and actual reads both follow the root's service and routine permissions.
-- **What it may not do** is a property of the tool, not a list: `parent_only` (52 tools). Subtasks cannot write memories.
+- **What it may not do** is a property of the tool, not a list: `parent_only` (49 tools). Subtasks cannot write memories.
 - **Context.** What bounds the rights of a run and hangs on its row is read from its root (`lumen_root`: the run that
   handed it work, for any other task the task itself), so that a subtask has nothing wider than its run: the consent
   of a routine for remote connections and the background approval (`mcp_tasks::scope`, hence the relay and
@@ -335,7 +373,8 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   first step (the row of the event in `routine_events`), so an address the event brought is neither named nor seen.
 - **Limits and budget.** The one limit rule (`taskexec_engine::LIMITS`) holds for a run and its subtasks together,
   with no number of their own: a run records its steps and tokens at every step (`engine_trace.spent`, counted by the
-  function that counts them for the rule), `lumen_spent` adds up what the others of the family used, and the run
+  function that counts them for the rule; what was read again from the model service's cache counts a tenth for it
+  and in full in the budget below), `lumen_spent` adds up what the others of the family used, and the run
   has that taken from the rule (`Progress::share`), at its start and again at every step, because subtasks work side by
   side. So many subtasks reach the token limit together, one after the other or at once (each may go one step over
   before it sees the others' last one), a subtask has what its run has left, and a run counts what its subtasks used.
@@ -350,8 +389,9 @@ field for it, and the run path does not branch on it. That a task is a subtask i
   the person's Yes stops further subtasks as it stops every call. Depth one, and no number of subtasks of their own:
   what bounds them are the rules of every run and task (40 writes of a run; 20 open tasks and 100 new ones an hour per
   account; the daily budget below). They queue like any task and run as many at once as the worker has places
-  (`LUMEN_JOB_CONCURRENCY`, at most 16). The one queue takes what a person began or started by hand before what Lumen
-  began on its own, a subtask as its main run. A run that waits holds no place, so that runs waiting for their subtasks never
+  (from its memory, or `LUMEN_JOB_CONCURRENCY`), one account at most three quarters of them. The one queue takes what
+  a person began or started by hand before what Lumen began on its own, a subtask as its main run, and takes the
+  accounts in turns. A run that waits holds no place, so that runs waiting for their subtasks never
   keep those from running, even with one place. The clock (`subtask::tick`, every two seconds) queues the run in its
   next generation as soon as no subtask of it is open, whatever they ended with, and stops the open subtasks of a run
   that ended (the person stopped it, it failed, it was interrupted). One that fails or is stopped leaves the others

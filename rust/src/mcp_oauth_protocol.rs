@@ -153,7 +153,7 @@ pub(crate) fn resource(server: &str, metadata: &Value) -> Result<String, ApiErro
     }
     Ok(value.trim_end_matches('/').to_owned())
 }
-pub(crate) fn issuer(metadata: &Value, expected: &str, legacy: bool) -> Result<String, ApiError> {
+pub(crate) fn issuer(metadata: &Value, expected: &str) -> Result<String, ApiError> {
     let issuer = metadata["issuer"].as_str().ok_or_else(denied)?;
     origin(issuer)?;
     if reqwest::Url::parse(issuer)
@@ -167,9 +167,10 @@ pub(crate) fn issuer(metadata: &Value, expected: &str, legacy: bool) -> Result<S
     {
         return Err(denied());
     }
+    // An address without a path is the same with and without its closing slash (RFC 3986 6.2.3);
+    // services name their sign-in either way.
     if issuer != expected
-        && !(legacy
-            && issuer.trim_end_matches('/') == expected.trim_end_matches('/')
+        && !(issuer.trim_end_matches('/') == expected.trim_end_matches('/')
             && reqwest::Url::parse(issuer).map_err(|_| denied())?.path() == "/")
     {
         return Err(denied());
@@ -228,6 +229,44 @@ pub(crate) fn scopes(
     }
     Ok(selected)
 }
+/// A list of right names as configured or posted; an absent, empty or other value says nothing.
+pub(crate) fn rights(value: &Value) -> Option<Vec<String>> {
+    let list = value
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    (!list.is_empty()).then_some(list)
+}
+
+/// Right names a person or an app may set: scope tokens of RFC 6749, a bounded number of them.
+pub(crate) fn right_names(list: &[String]) -> Result<(), ApiError> {
+    let token = |name: &String| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b == 33 || (35..=91).contains(&b) || (93..=126).contains(&b))
+    };
+    if list.len() > 64 || !list.iter().all(token) || list.join(" ").len() > 7900 {
+        return Err(crate::api::invalid());
+    }
+    Ok(())
+}
+
+/// The rights a person chooses among: those the connection says it needs, else those the service names.
+/// `offline_access` is no choice: without it the sign-in would end with the first token.
+pub(crate) fn offered(needed: Option<&[String]>, named: Option<&str>) -> Vec<String> {
+    match needed {
+        Some(list) => list.to_vec(),
+        None => named
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .filter(|name| *name != "offline_access")
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
 pub(crate) fn callback_issuer(metadata: &Value, value: Option<&str>) -> Result<(), ApiError> {
     if let Some(value) = value {
         if metadata["issuer"] != value {
@@ -283,6 +322,37 @@ pub(crate) fn registration(
         }
     }
     Ok(output)
+}
+
+/// A client the person created at the service themselves, for a service that signs up no program.
+/// The secret is optional: some services hand out an identifier only.
+pub(crate) fn own_client(
+    id: &str,
+    secret: &str,
+    metadata: &Value,
+    issuer: &str,
+    redirect: &str,
+) -> Result<Value, ApiError> {
+    let offers = |method: &str| {
+        metadata["token_endpoint_auth_methods_supported"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|m| m == method))
+    };
+    // RFC 8414: basic unless the service says otherwise.
+    let method = if secret.is_empty() {
+        "none"
+    } else if offers("client_secret_post") && !offers("client_secret_basic") {
+        "client_secret_post"
+    } else {
+        "client_secret_basic"
+    };
+    let mut value = serde_json::json!({"client_id":id,"token_endpoint_auth_method":method});
+    if !secret.is_empty() {
+        value["client_secret"] = secret.into();
+    }
+    let mut client = registration(&value, issuer, redirect)?;
+    client["own"] = true.into();
+    Ok(client)
 }
 
 #[cfg(test)]
@@ -354,8 +424,12 @@ mod tests {
     #[test]
     fn issuer_resource_and_scope_do_not_expand_authority() {
         let meta = json!({"issuer":"https://auth.test/tenant","authorization_endpoint":"https://auth.test/login","token_endpoint":"https://auth.test/token","response_types_supported":["code"],"scopes_supported":["read","offline_access"],"authorization_response_iss_parameter_supported":true});
-        assert!(issuer(&meta, "https://auth.test/tenant", false).is_ok());
-        assert!(issuer(&meta, "https://other.test/tenant", false).is_err());
+        assert!(issuer(&meta, "https://auth.test/tenant").is_ok());
+        assert!(issuer(&meta, "https://other.test/tenant").is_err());
+        assert!(issuer(&meta, "https://auth.test/tenant/").is_err());
+        let mut root = meta.clone();
+        root["issuer"] = json!("https://auth.test");
+        assert!(issuer(&root, "https://auth.test/").is_ok());
         assert!(callback_issuer(&meta, None).is_err());
         assert!(callback_issuer(&meta, Some("https://auth.test/tenant")).is_ok());
         assert!(callback_issuer(&meta, Some("https://auth.test/tenant/")).is_err());
@@ -380,6 +454,34 @@ mod tests {
                 .as_deref(),
             Some("write offline_access")
         );
+    }
+    #[test]
+    fn an_own_client_authenticates_the_way_the_service_takes_it() {
+        let method = |secret: &str, offered: Value| {
+            let metadata = json!({"token_endpoint_auth_methods_supported":offered});
+            own_client(
+                "id",
+                secret,
+                &metadata,
+                "https://auth.test",
+                "https://lumen.test/x",
+            )
+            .unwrap_or_else(|_| panic!("own client"))["token_endpoint_auth_method"]
+                .clone()
+        };
+        assert_eq!(
+            method(
+                "secret",
+                json!(["client_secret_post", "client_secret_basic"])
+            ),
+            "client_secret_basic"
+        );
+        assert_eq!(method("secret", Value::Null), "client_secret_basic");
+        assert_eq!(
+            method("secret", json!(["client_secret_post"])),
+            "client_secret_post"
+        );
+        assert_eq!(method("", Value::Null), "none");
     }
     #[test]
     fn a_registration_cannot_change_callback_or_token_authentication() {

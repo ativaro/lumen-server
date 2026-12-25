@@ -55,13 +55,13 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn is(node: Node, space: &str, name: &str) -> bool {
+pub(crate) fn is(node: Node, space: &str, name: &str) -> bool {
     node.is_element()
         && node.tag_name().name() == name
         && node.tag_name().namespace() == Some(space)
 }
 
-fn child<'a, 'i>(node: Node<'a, 'i>, space: &str, name: &str) -> Option<Node<'a, 'i>> {
+pub(crate) fn child<'a, 'i>(node: Node<'a, 'i>, space: &str, name: &str) -> Option<Node<'a, 'i>> {
     node.children().find(|c| is(*c, space, name))
 }
 
@@ -74,7 +74,7 @@ fn children<'a, 'i: 'a>(
 }
 
 /// The node itself and everything below it, in document order.
-fn all<'a, 'i: 'a>(
+pub(crate) fn all<'a, 'i: 'a>(
     node: Node<'a, 'i>,
     space: &'a str,
     name: &'a str,
@@ -180,7 +180,7 @@ impl Pack {
     }
 
     /// Targets of a part's relationships, as archive names; links out of the file are left out.
-    fn relations(&self, name: &str) -> Outcome<HashMap<String, String>> {
+    pub(crate) fn relations(&self, name: &str) -> Outcome<HashMap<String, String>> {
         let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
         let path = join(&join(folder, "_rels"), &format!("{file}.rels"));
         let mut result = HashMap::new();
@@ -651,7 +651,7 @@ fn pattern(code: &str) -> String {
 }
 
 /// Day, month, year, hour and minute for a serial day number; None outside the years 1 to 9999.
-fn moment(epoch_days: i64, serial: f64) -> Option<(i64, u32, u32, u32, u32)> {
+pub(crate) fn moment(epoch_days: i64, serial: f64) -> Option<(i64, u32, u32, u32, u32)> {
     let micros = (serial * 86_400_000_000.0).round_ties_even();
     if !micros.is_finite() || micros.abs() > 4e17 {
         return None;

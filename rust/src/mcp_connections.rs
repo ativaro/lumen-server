@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    mcp_grants, service_config,
+    mcp_grants, mcp_oauth_protocol as protocol, service_config,
 };
 use axum::{
     Json,
@@ -59,9 +59,24 @@ pub(crate) async fn metadata(tx: &mut RequestTransaction) -> Result<Vec<Value>, 
             "target_approval_required":program.is_none()&&!allowed.contains(row["origin"].as_str().ok_or_else(invalid)?),
             "credential_source":if vault{"vault"}else{"stored"},"grant_expires":null,
             "oauth":cfg["oauth"].as_bool().unwrap_or(false),
-            "oauth_ready":cfg["oauth_data"]["tokens"].as_object().is_some_and(|v|!v.is_empty())});
+            "oauth_ready":cfg["oauth_data"]["tokens"].as_object().is_some_and(|v|!v.is_empty()),
+            "scopes":cfg["scopes"]});
         for key in ["project_ids", "code_ids", "routine_ids"] {
             value[key] = cfg.get(key).cloned().unwrap_or_else(|| json!([]));
+        }
+        if cfg["oauth_data"]["client"]["own"] == true {
+            // Its owner can enter another one; the identifier and secret stay here.
+            value["oauth_own"] = json!(true);
+            // What she then chooses among, and what she chose.
+            let data = &cfg["oauth_data"];
+            let named = protocol::scopes(None, &data["resource"], &data["metadata"])
+                .ok()
+                .flatten();
+            value["oauth_scopes"] = json!(protocol::offered(
+                protocol::rights(&cfg["scopes"]).as_deref(),
+                named.as_deref(),
+            ));
+            value["oauth_chosen"] = data["chosen"].clone();
         }
         if let Some(program) = program {
             value["program"] = cfg["program"].clone();
@@ -79,6 +94,9 @@ pub(crate) async fn values(
 ) -> Result<Vec<Value>, ApiError> {
     let mut values = metadata(tx).await?;
     for value in &mut values {
+        if value["oauth_own"] == true {
+            value["oauth_redirect"] = json!(crate::mcp_oauth::redirect_uri(db));
+        }
         if value["credential_source"] != "vault" {
             continue;
         }

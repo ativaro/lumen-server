@@ -1,0 +1,56 @@
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/lumen-brand.css"><title>Gmail over a service connection · synthetic data</title></head><body><div id="root"></div><script>if(new URLSearchParams(location.search).has('en'))localStorage.setItem('lumen-language','en');else localStorage.removeItem('lumen-language')</script><script type="module">
+import React from 'react';import {createRoot} from 'react-dom/client';import {Inbox} from '../src/inbox.tsx';
+import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
+const options=new URLSearchParams(location.search);
+if(options.has('theme'))document.documentElement.dataset.theme=options.get('theme');
+window.calls=[];window.posted=[];
+const system=(id,name,fixed=false)=>({id,name,system:true,...(fixed?{fixed}:{})});
+const folders=[system('INBOX','Posteingang'),system('U1RBUlJFRA','Markiert',true),system('SU1QT1JUQU5U','Wichtig',true),system('U0VOVA','Gesendet',true),system('QVJDSElWRQ','Archiv'),system('VFJBU0g','Papierkorb'),{id:'TGFiZWxfMQ',name:'Verein'}];
+const sender=['Wochenpost <news@example.test>','Kim Beispiel <kim@example.test>','Team Nordlicht <team@example.test>'];
+const rows=Array.from({length:6},(_,i)=>({reference_id:'mail-'+i,reference_revision:1,account_id:'gmail',folder:'INBOX',uid:40-i,validity:'1',
+  subject:['Probenplan für Januar','Rückfrage zur Rechnung 1042','Einladung: Jahresessen','Neue Ideen für Deine Woche','Fotos vom Konzert','Kurze Info zum Umbau'][i],
+  sender:sender[i%3],to:'post@example.test',cc:'',sent:'2026-12-2'+(3-(i>3))+'T0'+(9-i)+':10:00Z',unread:i<2,favorite:i===2,has_attachments:i===0,
+  snoozed_until:null,followup_at:null,wait_for_reply:false,labels:[],view_url:'https://mail.google.com/mail/u/0/#inbox/thread-'+i}));
+const full=row=>({...row,body:'Hallo\n\nhier der Plan für die ersten Proben im neuen Jahr. Die Noten hängen an.\n\nViele Grüße',body_html:null,external_images:[],truncated:false,attachments:row.has_attachments?[{id:0,name:'probenplan.pdf'}]:[]});
+let accounts=options.has('empty')?[]:[{id:'gmail',title:'post@example.test',address:'post@example.test',imap_target:null,smtp_target:null,service_id:'service-1',preferences:{archive_folder:'QVJDSElWRQ',trash_folder:'VFJBU0g',sent_folder:'U0VOVA',spam_folder:'U1BBTQ'},revision:1,sign_in_ended:options.has('ended')}];
+let draft=null;
+window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname,method=init.method||'GET';
+ window.calls.push(method+' '+p+url.search);
+ if(method!=='GET')window.posted.push({path:p,body:init.body?JSON.parse(init.body):null});
+ if(p==='/api/inbox/accounts/service'){const body=JSON.parse(init.body);accounts=[{...body,service_id:body.service_id,preferences:{},revision:1}];return Response.json(accounts[0]);}
+ if(p==='/api/inbox/accounts')return Response.json(accounts);
+ if(p==='/api/services/directory')return Response.json({redirect:'https://lumen.test/api/services/mcp/oauth/callback',may_allow:false,entries:[]});
+ if(p==='/api/services/mcp')return Response.json([{id:'service-1',title:'Gmail',enabled:true},{id:'service-2',title:'Abgeschaltet',enabled:false}]);
+ if(p==='/api/inbox/preferences')return Response.json({poll_minutes:0,load_images:false,default_account:'gmail'});
+ if(p==='/api/inbox/messages/actions'){const body=JSON.parse(init.body);return Response.json({id:body.operation_id,state:'accepted',detail:'',results:body.messages.map(m=>{const row=rows.find(r=>r.reference_id===m.id);
+   Object.assign(row,{reference_revision:m.revision+1},body.action==='read'?{unread:false}:body.action==='move'?{folder:body.destination}:{});return {...row};})});}
+ if(p.endsWith('/compose')){const forward=url.searchParams.get('mode')==='forward',row=rows[0];return Response.json({account_id:'gmail',recipients:forward?[]:['news@example.test'],cc:[],bcc:[],
+   subject:(forward?'Fwd: ':'Re: ')+row.subject,body:'',source_id:row.reference_id,...(forward?{forward:true,source_attachments:[],forwarded:{account_id:'gmail',reference_id:row.reference_id,subject:row.subject,sender:row.sender,to:row.to,sent:row.sent,body:full(row).body,body_html:'',external_images:[],truncated:false}}:{})});}
+ // A released mail waits: Google asks first.
+ if(p==='/api/inbox/drafts'||p.startsWith('/api/inbox/drafts/')){
+   if(p==='/api/inbox/drafts'&&method==='GET')return Response.json([]);
+   const body=init.body?JSON.parse(init.body):null;
+   if(p.endsWith('/approve'))draft={...draft,state:'queued',detail:'Google fragt nach, bevor es diese Mail sendet. Antworte in der Mitteilung; danach geht sie hinaus.'};
+   else if(method!=='GET')draft={...body,revision:(draft?.revision||0)+1,state:'pending',recipients:['news@example.test'],attachments:[]};
+   return Response.json(draft);
+ }
+ if(p==='/api/inbox/recipients')return Response.json([]);
+ if(p==='/api/inbox/recipients/connected')return Response.json({items:[]});
+ // Under the label one mail is archived already.
+ if(p==='/api/inbox/accounts/gmail/messages')return Response.json({messages:url.searchParams.get('folder')==='U1BBTQ'?[]:url.searchParams.get('folder')==='TGFiZWxfMQ'?rows.map((r,i)=>i===1?Object.assign(r,{folder:'QVJDSElWRQ'}):r):rows,validity:'1',before:null,hidden:url.searchParams.get('folder')==='INBOX'?3:0,...(url.searchParams.has('include_folders')?{folders,truncated:false}:{})});
+ if(p.endsWith('/reference'))return Response.json(rows.find(r=>p.includes(r.reference_id+'/'))||rows[0]);
+ if(p==='/api/chats/linked')return Response.json({places:[],chats:[],names:{}});
+ if(p.endsWith('/links'))return Response.json({items:[]});
+ if(p.endsWith('/analyses'))return Response.json([]);
+ if(p.endsWith('/thread'))return Response.json({items:p.includes('mail-0/')?[rows[0],{...rows[1],reference_id:'sent-1',folder:'U0VOVA',sender:'post@example.test',sent:'2026-12-23T11:00:00Z'}]:[],truncated:false,coverage:'complete',hidden:0});
+ if(p.startsWith('/api/inbox/messages/'))return Response.json(full(rows.find(r=>p.endsWith(r.reference_id))||rows[0]));
+ if(p==='/api/inbox/labels')return Response.json({items:[]});
+ if(p==='/api/inbox/chat')return Response.json(null);
+ if(p==='/api/inbox/oauth/providers'||p==='/api/inbox/oauth/ready'||p==='/api/inbox/targets'||p==='/api/calendar/accounts'||p==='/api/inbox/projects')return Response.json([]);
+ (window.unknown=window.unknown||[]).push(method+' '+p);throw Error('Unexpected fixture request '+p);
+};
+const {textsReady}=await import('../src/i18n.tsx');await textsReady;
+// The shell the app puts around an app page: Panorama styles hang on it.
+createRoot(document.getElementById('root')).render(React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},
+  React.createElement('main',{className:'content'},React.createElement(Inbox,{canCreate:true,admin:false,onDirty:()=>{}}))));
+</script></body></html>

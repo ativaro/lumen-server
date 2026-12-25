@@ -62,6 +62,15 @@
   }
   reverse_proxy {$LUMEN_LIVEKIT_UPSTREAM:livekit.invalid:7880}
  }
+ # Another app shares to Lumen (`share_target` of the manifest). The browser's service worker takes it on the device;
+ # where that does not run yet the request ends here, and the page says so instead of a bare refusal. Nothing is kept.
+ @share {
+  method POST
+  path /share
+ }
+ handle @share {
+  redir * /?share=failed 303
+ }
  handle /assets/* {
   root * /srv
   @asset file

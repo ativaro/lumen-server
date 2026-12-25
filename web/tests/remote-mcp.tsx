@@ -31,6 +31,7 @@ window.fetch = async (input, init = {}) => {
   if(path===`/api/services/mcp/${connectionID}/grant`&&method==='DELETE'){grants++;rows[0].grant_expires=null;rows[0].revision++;return json({ok:true});}
   if(path===`/api/services/mcp/${connectionID}/renew`&&method==='POST'){renewals++;return json({id:'f10a2026-1022-4000-8000-000000000051',scope:'personal',state:'pending',expired:false,action:{kind:'mcp',title:'Lumen Vault MCP',path:'/mcp',connection_id:connectionID,revision:rows[0].revision}});}
   if (path.startsWith("/api/services/") && method === "DELETE") { rows = rows.filter(r => r.id !== path.split("/").pop()); return json({ ok: true }); }
+  if (path === "/api/services/directory") return json({ redirect: "https://lumen.test/api/services/mcp/oauth/callback", may_allow: true, entries: [] });
   if (path === "/api/services/origins") return json([{ origin: "https://remote.test", host_managed: true }]);
   if (path === "/api/services" || path === "/api/services/calls") return json([]);
   throw Error("Unexpected synthetic API route");

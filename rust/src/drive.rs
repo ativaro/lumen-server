@@ -70,7 +70,7 @@ pub(crate) async fn browse(
            AND current AND purpose='user' AND (folder_id IS NULL OR NOT folder_id=ANY($2)))
          OR EXISTS(SELECT 1 FROM file_folders WHERE data_owner=$1::text::lumen_data_owner AND trashed AND NOT id=ANY($2))"
     ).bind(trash_owner.sql()).bind(&protected).fetch_one(request.connection()).await?;
-    let hide_photos = matches!(request.session.device, Device::Mobile(_))
+    let hide_photos = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|c| c == "photos");
     let pattern = format!(
         "%{}%",
@@ -101,7 +101,7 @@ pub(crate) async fn browse(
         AND ($3!='favorites' OR EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
         AND ($4='all' OR (f.mime LIKE 'image/%')=($4='images'))
         AND (f.name ILIKE $5 OR ($6 AND f.id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$7))))
-        AND (NOT $8 OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
+        AND (NOT $8 OR (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         ORDER BY "#,
     );
     sql.push(order).push(" LIMIT 101 OFFSET $9) page");
@@ -133,7 +133,7 @@ pub(crate) async fn browse(
         (d.data_owner).user_id<>lumen_uid() AS shared_with_me,coalesce(c.n,0) AS count
         FROM file_folders d LEFT JOIN LATERAL (
             SELECT count(*) AS n FROM files WHERE folder_id=d.id AND purpose='user' AND current AND NOT trashed
-        ) c ON true WHERE NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id)
+        ) c ON true WHERE NOT $1 OR (d.id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE
         ORDER BY d.id LIMIT 100001) folder"#).bind(hide_photos).fetch_all(request.connection()).await?;
     if folders.len() > 100000 {
         return Err(ApiError(
@@ -141,7 +141,7 @@ pub(crate) async fn browse(
             "Drive-Bestand zu groß für diese Ansicht.",
         ));
     }
-    let trash: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE purpose='user' AND current AND trashed AND (NOT $1 OR NOT lumen_photo_contains(data_owner,folder_id))").bind(hide_photos).fetch_one(request.connection()).await?;
+    let trash: i64 = sqlx::query_scalar("SELECT count(*) FROM files WHERE purpose='user' AND current AND trashed AND (NOT $1 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)").bind(hide_photos).fetch_one(request.connection()).await?;
     let ids: Vec<Uuid> = items
         .iter()
         .map(|r| {
@@ -362,8 +362,8 @@ pub(crate) async fn changes(
                 .await?,
         );
     }
-    let hidden = matches!(tx.session.device, Device::Mobile(_))
-        && !tx.session.capabilities.iter().any(|v| v == "photos");
+    let hidden =
+        tx.session.device.phone_like() && !tx.session.capabilities.iter().any(|v| v == "photos");
     let items:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) FROM files f WHERE purpose='user' AND current AND family=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,folder_id))")
         .bind(families).bind(hidden).fetch_all(tx.connection()).await?;
     let dirs:Vec<SqlJson<Value>>=sqlx::query_scalar("SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id')||jsonb_build_object('can_write',coalesce(lumen_data_role(data_owner) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) FROM file_folders f WHERE id=ANY($1) AND (NOT $2 OR NOT lumen_photo_contains(data_owner,id))")
@@ -411,7 +411,7 @@ pub(crate) async fn inventory(
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let hide_photos = matches!(request.session.device, Device::Mobile(_))
+    let hide_photos = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|c| c == "photos");
     let stamp = account_stamp(&mut request).await?;
     let cursor: i64 = sqlx::query_scalar("SELECT coalesce(max(id),0) FROM events")
@@ -422,7 +422,7 @@ pub(crate) async fn inventory(
         'shared_with_me',(f.data_owner).user_id<>lumen_uid(),
         'favorite',EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=lumen_uid()))
         FROM files f WHERE purpose='user' AND current AND family>$1
-        AND (NOT $2 OR NOT lumen_photo_contains(f.data_owner,f.folder_id))
+        AND (NOT $2 OR (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         AND (NOT $4 OR (NOT trashed AND ($5<>'' OR folder_id IS NOT DISTINCT FROM $6::uuid) AND name ILIKE $7))
         ORDER BY family LIMIT $3"#)
         .bind(after.unwrap_or(Uuid::nil())).bind(hide_photos).bind(limit+1).bind(browse).bind(search).bind(folder).bind(pattern).fetch_all(request.connection()).await?;
@@ -435,7 +435,7 @@ pub(crate) async fn inventory(
         sqlx::query_scalar(r#"SELECT (to_jsonb(f)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
             'can_write',coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) OR f.id IN(SELECT id FROM lumen_drive_shared_folders(true)),
             'shared_with_me',(f.data_owner).user_id<>lumen_uid()) FROM file_folders f
-            WHERE NOT $1 OR NOT lumen_photo_contains(data_owner,id) ORDER BY id LIMIT 100001"#)
+            WHERE NOT $1 OR (id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE ORDER BY id LIMIT 100001"#)
             .bind(hide_photos).fetch_all(request.connection()).await?
     } else {
         vec![]
@@ -614,7 +614,7 @@ pub(crate) async fn search_files(
     owners: Option<Vec<String>>,
     folder: Option<Uuid>,
 ) -> Result<Value, ApiError> {
-    let hidden = matches!(request.session.device, Device::Mobile(_))
+    let hidden = request.session.device.phone_like()
         && !request.session.capabilities.iter().any(|v| v == "photos");
     let pattern = format!(
         "%{}%",
@@ -626,7 +626,7 @@ pub(crate) async fn search_files(
     let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(r#"SELECT to_jsonb(page) FROM (SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
         WHERE current AND NOT trashed AND purpose='user' AND (name ILIKE $1 OR id IN(SELECT s.file_id FROM document_sections s JOIN document_preparations p ON p.file_id=s.file_id JOIN files d ON d.id=s.file_id WHERE p.reader=3 AND p.resume->'revision'=to_jsonb(d.revision) AND s.search @@ websearch_to_tsquery('simple',$2)))
         AND ($4::text[] IS NULL OR data_owner=ANY(ARRAY(SELECT unnest($4::text[])::lumen_data_owner)))
-        AND (NOT $5 OR NOT lumen_photo_contains(data_owner,folder_id))
+        AND (NOT $5 OR (folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         AND ($6::uuid IS NULL OR folder_id=$6)
         AND ($8::timestamptz IS NULL OR updated>=$8::timestamptz) AND ($9::timestamptz IS NULL OR updated<$9::timestamptz)
         ORDER BY updated DESC,id LIMIT $7 OFFSET $3) page"#).bind(pattern).bind(query).bind(page.offset).bind(owners).bind(hidden).bind(folder).bind(page.most).bind(page.from).bind(page.to).fetch_all(request.connection()).await?;
@@ -662,7 +662,7 @@ pub(crate) async fn search_files(
     Ok(json!(items))
 }
 
-async fn matches(
+pub(crate) async fn matches(
     connection: &mut PgConnection,
     ids: &[Uuid],
     query: &str,

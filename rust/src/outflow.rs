@@ -50,8 +50,8 @@ pub(crate) const HANDED_NOTICE: &str =
 
 /// The words of the person in the tasks of a conversation (`$2`, `$3`: the two beginnings above).
 /// The text of a woken turn and of a subtask is Lumen's (`lumen_wrote_text`), and so is the text of
-/// a task that Lumen began on its own without a routine (`tasks.asked`: the buttons and schedules of
-/// the Infrastructure app, an event of a system, a Störfall). A text the server put together around
+/// a task that Lumen began on its own without a routine (`tasks.asked`: Dauerfreigaben of the
+/// Infrastructure app, an event of a system, a Störfall, a member's button). A text the server put together around
 /// other content holds none of her words either: a handed mail or notice. Where the maker of a task
 /// knows better, it says which words are hers (`engine_trace.words`, `stated`): her answer to a
 /// notice, what she typed into the field of a button. Of a routine that an event started only the
@@ -602,6 +602,10 @@ pub(crate) async fn own_read(
     refs: &[Value],
     revisions: &Map<String, Value>,
 ) -> Result<bool, ApiError> {
+    // A picture on Lumen's computer is what commands left there, not surely hers.
+    if crate::document_tool::computer_path(name, arguments).is_some() {
+        return Ok(false);
+    }
     // documents, files, household entries, projects, other tasks, to-dos and links of projects
     let mut shown: [Vec<&str>; 6] = Default::default();
     shown[0].extend(refs.iter().filter_map(Value::as_str));

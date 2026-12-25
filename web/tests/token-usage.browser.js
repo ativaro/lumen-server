@@ -22,7 +22,7 @@ async (page, screenshot, theme) => {
     const path = new URL(route.request().url()).pathname.slice(4), send = json => route.fulfill({status: 200, json});
     if (path === "/events/stream") return route.fulfill({contentType: "text/event-stream", body: ": fixture\n\n"});
     if (path === "/me") return send({user: {id: "30000000-0000-4000-8000-000000000001", name: "Token QA", admin: false, csrf: "synthetic"}, can_create: true});
-    if (path === "/provider") return send({provider: "opencode", model: "opencode/claude-fixture", vision, has_key: true, base_url: "", model_name: "Claude Fixture", verified_at: "2026-11-04T12:00:00Z", configured: true});
+    if (path === "/provider") return send({provider: "opencode", model: "opencode/claude-fixture", vision, fallback: vision, has_key: true, base_url: "", model_name: "Claude Fixture", verified_at: "2026-11-04T12:00:00Z", configured: true});
     if (path === "/token-usage") return send(usage);
     if (path === "/files-storage") return send({files: 3.2e9, application: 4.1e8, knowledge: 2e7, cache: 9e8, backups: 6e9, backups_complete: true});
     if (path === "/tasks/" + id) return send(refused);
@@ -42,7 +42,7 @@ async (page, screenshot, theme) => {
   let said = await section.innerText();
   assert(said.includes("kein Kontostand und kein Preis") && said.includes("weiß nur dein Modellanbieter"), "The honest sentence is missing: " + said);
   assert(said.includes("Mio.") && !said.includes(current), "This month is not short: " + said);
-  assert(said.includes("Modellsitzungen mit Messwerten: 11 / 12"), "Sessions are missing: " + said);
+  assert(said.includes("Gemessen bei 11 von 12 Läufen") && said.includes("Überlegungen"), "Sessions are missing: " + said);
   assert(said.includes("Vormonate") && (await section.locator("details.token-usage-month").count()) === 3, "Previous months are missing: " + said);
   const title = await section.locator("dd").first().getAttribute("title");
   assert(title === current, "The exact number is not reachable: " + title);

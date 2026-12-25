@@ -2,6 +2,8 @@
 //! The backend holds no registry credentials, signing key or Docker socket. The service's
 //! persistent maintenance marker blocks writes here and holds the worker before it starts jobs.
 
+mod managed;
+pub(crate) use managed::running;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -21,11 +23,11 @@ use crate::api::{ApiError, carried};
 pub const PROTOCOL: u32 = 1;
 const UNREACHABLE: ApiError = ApiError(
     StatusCode::SERVICE_UNAVAILABLE,
-    "Update-Dienst ist nicht erreichbar. Host-Einrichtung prüfen.",
+    "Updates sind gerade nicht erreichbar. Bitte später noch einmal versuchen.",
 );
-const REJECTED: &str = "Der Updater hat den Auftrag abgewiesen.";
+const REJECTED: &str = "Das wurde nicht angenommen. Bitte noch einmal versuchen.";
 pub(crate) const MAINTENANCE: &str =
-    "Lumen wird aktualisiert. Bitte anschließend erneut versuchen.";
+    "Lumen installiert gerade ein Update. Bitte gleich noch einmal versuchen.";
 
 fn socket() -> PathBuf {
     std::env::var_os("LUMEN_UPDATER_SOCKET")
@@ -81,18 +83,49 @@ pub(crate) async fn status(
     State(db): State<Database>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    crate::backups_admin::admin(&db, &headers, &Method::GET)
-        .await?
-        .commit()
-        .await?;
-    if !socket().exists() {
-        let manager = manager(
-            std::env::var("LUMEN_DEPLOYMENT_MANAGER").ok(),
-            std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
+    let tx = crate::backups_admin::admin(&db, &headers, &Method::GET).await?;
+    let owner = tx.session.id;
+    tx.commit().await?;
+    let mut value = read_status().await?;
+    // What runs here is known without an offer too. Not in `read_status`: the notice to the administrators reads that.
+    name_build(&mut value, running());
+    if value["planning"] == true {
+        let mut tx = db.worker_transaction().await?;
+        value["active"] = json!(
+            sqlx::query_scalar::<_, i64>(ACTIVE)
+                .fetch_one(&mut *tx)
+                .await?
         );
-        return Ok(Json(json!({"available": false, "manager": manager})));
+        // Only the administrator's own paired computers, never other users' names or inventory.
+        value["devices"]=json!(sqlx::query_scalar::<_,sqlx::types::Json<Value>>("SELECT jsonb_build_object('name',name,'version',inventory->>'lumen','seen',inventory_seen) FROM devices WHERE user_id=$1 AND kind='desktop' AND NOT removed AND NOT revoked AND disconnected_at IS NULL ORDER BY name")
+            .bind(owner).fetch_all(&mut *tx).await?);
+        tx.commit().await?;
     }
-    Ok(Json(exchange(json!({"action": "status"})).await?))
+    Ok(Json(value))
+}
+
+/// The commit of this program in an answer to the person, as `revision`; nothing where the build does not know it.
+pub(crate) fn name_build(answer: &mut Value, revision: Option<&str>) {
+    if let Some(revision) = revision {
+        answer["revision"] = json!(revision);
+    }
+}
+
+fn managed_installation() -> bool {
+    manager(
+        std::env::var("LUMEN_DEPLOYMENT_MANAGER").ok(),
+        std::env::var_os("KUBERNETES_SERVICE_HOST").is_some(),
+    ) == "helm"
+}
+
+async fn read_status() -> Result<Value, ApiError> {
+    if managed_installation() {
+        return managed::request(None).await;
+    }
+    if !socket().exists() {
+        return Ok(json!({"available":false,"manager":"docker"}));
+    }
+    exchange(json!({"action":"status"})).await
 }
 
 /// Who updates an installation without the Docker update service: a Kubernetes pod (the kubelet
@@ -101,21 +134,25 @@ fn manager(explicit: Option<String>, kubernetes: bool) -> String {
     explicit.unwrap_or_else(|| if kubernetes { "helm" } else { "docker" }.into())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "lowercase")]
-enum Step {
-    Check,
-    Download,
-    Install,
-    Rollback,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Action {
-    action: Step,
-    #[serde(default)]
-    sequence: Option<u64>,
+#[derive(Deserialize, serde::Serialize)]
+#[serde(tag = "action", deny_unknown_fields, rename_all = "lowercase")]
+enum Action {
+    Check {},
+    Download {},
+    Install {
+        sequence: u64,
+    },
+    Rollback {
+        sequence: u64,
+    },
+    Schedule {
+        offer: String,
+        start: Option<i64>,
+        confirmed: bool,
+    },
+    Cancel {
+        id: String,
+    },
 }
 
 pub(crate) async fn action(
@@ -128,26 +165,26 @@ pub(crate) async fn action(
         .commit()
         .await?;
     let body: Action = serde_json::from_slice(&body).map_err(|_| crate::api::invalid())?;
-    if body.sequence.is_some_and(|s| s == 0 || s > i64::MAX as u64) {
-        return Err(crate::api::invalid());
+    match &body {
+        Action::Install { sequence } | Action::Rollback { sequence }
+            if *sequence == 0 || *sequence > i64::MAX as u64 =>
+        {
+            return Err(crate::api::invalid());
+        }
+        Action::Schedule {
+            offer, confirmed, ..
+        } if !confirmed || offer.is_empty() || offer.len() > 64 => {
+            return Err(crate::api::invalid());
+        }
+        Action::Cancel { id } if id.is_empty() || id.len() > 48 => {
+            return Err(crate::api::invalid());
+        }
+        _ => (),
     }
-    let (name, chosen) = match body.action {
-        Step::Check => ("check", false),
-        Step::Download => ("download", false),
-        Step::Install => ("install", true),
-        Step::Rollback => ("rollback", true),
-    };
-    if chosen != body.sequence.is_some() {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Installation und Rückwechsel benötigen die gewählte Versionsnummer.",
-        ));
+    if managed_installation() {
+        return managed::request(Some(body)).await.map(Json);
     }
-    let mut request = json!({"action": name});
-    if let Some(sequence) = body.sequence {
-        request["sequence"] = json!(sequence);
-    }
-    Ok(Json(exchange(request).await?))
+    Ok(Json(exchange(json!(body)).await?))
 }
 
 #[derive(Deserialize)]
@@ -175,7 +212,7 @@ pub(crate) async fn policy(
         .commit()
         .await?;
     let body: Policy = serde_json::from_slice(&body).map_err(|_| crate::api::invalid())?;
-    if body.hour > 23 {
+    if managed_installation() || body.hour > 23 {
         return Err(crate::api::invalid());
     }
     let mode = match body.mode {
@@ -191,22 +228,38 @@ pub(crate) async fn policy(
 /// The worker's clock: one durable notice per release in each active administrator's inbox,
 /// with their own delivery preferences. A newer release or an installed one settles older notices.
 pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError> {
-    if !socket().exists() {
+    let Ok(status) = read_status().await else {
+        return Ok(());
+    };
+    let candidate = status.get("candidate").filter(|c| c.is_object());
+    // A cluster without a candidate has no offer left (way back, install from elsewhere): settle its notices.
+    if candidate.is_none() && status["manager"] != "helm" {
         return Ok(());
     }
-    let Ok(status) = exchange(json!({"action": "status"})).await else {
-        return Ok(());
+    let sequence = match candidate {
+        Some(c) => c["sequence"].as_u64().ok_or_else(crate::api::invalid)?,
+        None => 0,
     };
-    let Some(candidate) = status.get("candidate").filter(|c| c.is_object()) else {
-        return Ok(());
+    let version = candidate
+        .and_then(|c| c["version"].as_str())
+        .unwrap_or_default();
+    let missed =
+        status["phase"] == "missed" || (status["outcome"] == "missed" && status["plan"].is_null());
+    let key = if missed {
+        format!(
+            "server-update:{sequence}:{}",
+            status["last_plan"]["id"].as_str().unwrap_or_default()
+        )
+    } else {
+        format!("server-update:{sequence}")
     };
-    let sequence = candidate["sequence"]
-        .as_u64()
-        .ok_or_else(crate::api::invalid)?;
-    let version = candidate["version"].as_str().unwrap_or_default();
-    let key = format!("server-update:{sequence}");
-    let installed = status["current"]["sequence"].as_u64() == Some(sequence);
-    let held = status["held_sequence"].as_u64() == Some(sequence);
+    // In a cluster a failed switch stays a problem also while the new version runs. The compose update service
+    // says "failed" after any check that did not get through, with the installed version as its offer.
+    let installed = candidate.is_none()
+        || (status["current"]["sequence"].as_u64() == Some(sequence)
+            && !(status["manager"] == "helm" && status["phase"] == "failed"));
+    let held =
+        missed || status["phase"] == "failed" || status["held_sequence"].as_u64() == Some(sequence);
     // The administrator's own way back is no disturbance: nothing to report about the version left.
     let chosen = held && status["held_by_choice"].as_bool() == Some(true);
     let mut tx = db.worker_transaction().await?;
@@ -222,20 +275,36 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
             sqlx::query("UPDATE notifications SET resolved=true,read=true,attention=false,push_pending=false,updated=clock_timestamp() WHERE user_id=$1 AND source_key=$2 AND NOT resolved")
                 .bind(user).bind(&key).execute(tx.connection()).await?;
         } else {
+            // A cluster names a version by its commit, which tells a person nothing.
+            let named = candidate
+                .and_then(|c| c["revision"].as_str())
+                .zip(version.rsplit(' ').next())
+                .is_none_or(|(revision, last)| !revision.starts_with(last));
             let title = format!(
-                "{}{version}",
-                if held {
-                    "Update angehalten: "
+                "{}{}",
+                if missed {
+                    "Update nicht installiert"
+                } else if held {
+                    "Update angehalten"
                 } else {
-                    "Neue Lumen-Version: "
+                    "Neue Lumen-Version"
+                },
+                if named && !version.is_empty() {
+                    format!(": {version}")
+                } else {
+                    String::new()
                 }
             );
             let body = format!(
                 "Details unter Einstellungen → Verwaltung → Serverupdates. {}",
-                if held {
-                    "Der bisherige Stand bleibt aktiv; diese Version wird nicht automatisch erneut installiert."
+                if missed {
+                    "Die gewählte Zeit ist vorbei. Installiere das Update, wenn es dir passt."
+                } else if held && status["manager"] == "helm" {
+                    "Das Update wurde nicht bestätigt. Wer deinen Server betreut, sollte nachsehen."
+                } else if held {
+                    "Diese Version wird nicht von selbst noch einmal installiert."
                 } else {
-                    "Vor der Installation werden Daten und Schlüssel gesichert."
+                    "Vor der Installation werden deine Daten gesichert."
                 }
             );
             let delivery = crate::notification_delivery::settings(&mut tx).await?;
@@ -261,6 +330,24 @@ pub(crate) async fn notify_administrators(db: &Database) -> Result<(), ApiError>
     Ok(())
 }
 
+const ACTIVE: &str = "SELECT (SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')) + (SELECT count(*) FROM procrastinate_jobs WHERE status='doing')";
+
+async fn probe_active() -> Result<i64, Box<dyn std::error::Error>> {
+    let url = std::env::var("LUMEN_DATABASE_URL")?;
+    let origin = std::env::var("LUMEN_ORIGIN")?;
+    let db = Database::connect(&url, &origin)
+        .await
+        .map_err(|_| "Database initialization failed")?;
+    let mut tx = db
+        .worker_transaction()
+        .await
+        .map_err(|_| "Database transaction failed")?;
+    let running: i64 = sqlx::query_scalar(ACTIVE).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    db.close().await;
+    Ok(running)
+}
+
 /// `lumen-backend update-probe protocol|health|active`, run by the update service inside the
 /// API container: the maintenance protocol, the native API's own status answer, and the number
 /// of running tasks and jobs that must finish before a switch.
@@ -283,31 +370,36 @@ pub async fn probe(arguments: &[String]) -> Result<(), Box<dyn std::error::Error
             }
             serde_json::from_slice::<Value>(&response.bytes().await?)?;
         }
-        [what] if what == "active" => {
-            let url = std::env::var("LUMEN_DATABASE_URL")?;
-            let origin = std::env::var("LUMEN_ORIGIN")?;
-            let db = Database::connect(&url, &origin)
-                .await
-                .map_err(|_| "Database initialization failed")?;
-            let mut tx = db
-                .worker_transaction()
-                .await
-                .map_err(|_| "Database transaction failed")?;
-            let running: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM tasks WHERE state IN ('running','device_running','pause_requested')) + (SELECT count(*) FROM procrastinate_jobs WHERE status='doing')")
-                .fetch_one(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            db.close().await;
-            println!("{running}");
+        [what] if what == "active" => println!("{}", probe_active().await?),
+        [what] if what == "capacity" => crate::inbox_bridge::pool::command().await?,
+        [what] if what == "bridges" => println!("{}", crate::inbox_bridge::update_check().await?),
+        [what] if what == "managed" => managed::command().await?,
+        _ => {
+            return Err(
+                "Usage: lumen-backend update-probe protocol|health|active|managed|bridges|capacity"
+                    .into(),
+            );
         }
-        _ => return Err("Usage: lumen-backend update-probe protocol|health|active".into()),
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::manager;
+    use super::{manager, name_build};
+    use serde_json::json;
+
+    #[test]
+    fn the_running_build_is_named_also_without_an_offer() {
+        let mut answer = json!({"available":false,"manager":"helm"});
+        name_build(&mut answer, None);
+        assert_eq!(answer, json!({"available":false,"manager":"helm"}));
+        name_build(&mut answer, Some("abc"));
+        assert_eq!(
+            answer,
+            json!({"available":false,"manager":"helm","revision":"abc"})
+        );
+    }
 
     #[test]
     fn a_cluster_installation_is_never_offered_the_docker_updater() {

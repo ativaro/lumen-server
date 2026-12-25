@@ -18,12 +18,12 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Projects | Read explicit project collections; create requested initiatives and task drafts without starting them |
 | Tasks | Inspect recent titles, status and timestamps |
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
-| Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget (at most half for all wakes), quiet time, one turn at a time per conversation, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#von-lumen-gesetzte-wecken-01122026)) |
-| Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads and thinks, its run acts: nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. Called several times in one step, the subtasks run side by side. A subtask has the sources the person gave the conversation. The run waits like for a Yes and continues in its own session with only the answer texts (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
-| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation, in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-eigener-rechner)), with a headless browser as an ordinary program ([Browser](../deploy/code-execution.md#browser)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it is Lumen's own computer with its own folder, not the project's folder (that follows with B2 of the Code turn). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#am-rechner-der-person) |
-| Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file; each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#neues-in-drive)), her computer by the rules of `lumen_computer_run` (see [Dateien wandern](../deploy/code-execution.md#dateien-wandern)) |
+| Wecken | `lumen_wake` sets, changes and ends a later start of the run itself in its own conversation (at a time, on a rhythm, on an event, once a computer of the person is back or once a command no longer runs), without a per-Wecken approval; budget (at most half for all wakes), quiet time, one turn at a time per conversation, chain rule, a limit of 20 and an idle stop hold for every Wecken (see [Code & Automation](code-automation.md#wake-ups-set-by-lumen-2026-12-01)) |
+| Subtasks | `lumen_subtask` hands a bounded piece of reading, research or thinking to a subtask: an ordinary task of the same person with its own conversation and session, her rights to read and the one limit rule of every run. A subtask reads, calculates and thinks, its run acts: it runs commands on Lumen's computer (also the browser) in the folder of the run's conversation; nobody watches it, so it changes nothing, and it proposes, drafts, reminds, notifies, remembers, wakes and starts nothing (`parent_only` in the contract, below); changing and telling the person is the run's, with the subtask's result. Called several times in one step, the subtasks run side by side. A subtask has the sources the person gave the conversation. The run waits like for a Yes and continues in its own session with only the answer texts (see [continuity](agent-continuity.md#subtasks-stage-4-2-december-2026-several-side-by-side-8-december-2026)) |
+| Computer | `lumen_computer_run`, `lumen_computer_status` and `lumen_computer_stop`: Lumen's own shell on the Server, one folder per conversation and one per person that stays (`~/.lumen-keep`), in the sandbox of the code runtime (see [Lumen's computer](../deploy/code-execution.md#lumens-own-computer)), with a headless browser as an ordinary program ([Browser](../deploy/code-execution.md#browser)). No single yes; internet over HTTPS, none in a run nobody watches that has read private and foreign content. Not in project conversations others read or for members. In a Code turn it works in the project folder; `~/.lumen-keep` is there too (not on an SSH target). With `computer` (a desktop id from `lumen_devices_list`) the same three tools run in that desktop's own session instead; once a run nobody watches has read foreign content, its first command there asks the person for one yes for that run: [Lumen at your computer](../deploy/code-execution.md#on-the-persons-computer) |
+| Files between places | `lumen_files_transfer` copies a file byte for byte from Drive, a mail attachment or a computer to Drive or a computer (Lumen's own or the person's desktop), up to 256 MiB, never replacing a file; each end asks for its own right, a write into Drive in a conversation the person watches or, without a yes, in her own routines and wakes ([Neues in Drive](acts.md#new-items-in-drive)), her computer by the rules of `lumen_computer_run` (see [Moving files](../deploy/code-execution.md#moving-files)) |
 | System/storage | Server CPU counters/RAM, private storage usage |
-| Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a bookmark without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 bookmarks, writes the one sentence on a bookmark and names the Infrastructure system a bookmark stands for (the page then shows its Messwerte); deleting from the trash for good is the person's own on the page. A run nobody watches only writes sentences. See [Lesezeichen](apps.md#lesezeichen) |
+| Bookmarks | `lumen_bookmarks_read` reads the person's start page and asks the addresses then (all for the administration account, else only at approved service targets; one `GET` without a login: answers or not, and the page's title as foreign text; a bookmark without a logo is also asked for the service's own icon); `lumen_bookmarks_save` creates, changes or trashes up to 50 bookmarks, writes the one sentence on a bookmark and names the Infrastructure system a bookmark stands for (the page then shows its Messwerte); deleting from the trash for good is the person's own on the page. A run nobody watches only writes sentences. See [Lesezeichen](apps.md#bookmarks) |
 | Devices | Discover allowed desktops, Wake-on-LAN through an already configured relay. Maintenance and diagnostics stay with the person's buttons under Devices |
 | Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
@@ -41,9 +41,12 @@ whether the person watches its run or not), so the rule of every unwatched run a
 person's data directly away from it (`acts::offered`, `effect` `changes`). `parent_only` keeps from it what still has an
 effect in a run nobody watches: every proposal, draft and plan for the person (`effect` `proposes`),
 records and set-ups (`records`, `sets_up`), memory, notices and reminders, a wake, and everything that starts another run,
-an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`); also the one note tool that
-the Infrastructure app allows an unwatched run (`lumen_notes_create`). The contract test pins both halves: a tool that
-writes is `parent_only` or has `effect` `changes` and no `records_in`; a reading tool is never `parent_only`. Every tool
+an order or a job (`lumen_code_start`, `lumen_media_*`, `lumen_desktop_*`, `lumen_subtask`); also the one note tool an
+unwatched run keeps because a new draft in the Infrastructure app's collection is a record of the app (`lumen_notes_create`,
+`records_in`). The contract test pins both halves: a tool that
+writes is `parent_only` or has `effect` `changes` and no `records_in`, except `lumen_computer_run` and
+`lumen_computer_stop`: what they do stays in Lumen's computer, the run itself needs no permission for it, and the
+network rule of an unwatched run holds. A reading tool is never `parent_only`. Every tool
 of the contract states it as a boolean; `tool_contract::parent_only` is the one reader, `subtask::allowed` (called from
 `Tools::permitted`) the one place that meets it with the task. There is no list of tools per kind of run. Remote services
 (Remote-MCP, also to a program on the person's computer, and Vault-MCP) do not pass through the contract: in an unwatched run only calls declared
@@ -91,7 +94,8 @@ response, abort and ephemeral-session deletion; cancelled setup never submits
 source text or records unused token counters. A run of a task has no time limit:
 one rule for every run (`LIMITS` in `rust/src/taskexec_engine.rs`) ends it after
 ten minutes without model output or a tool step, after 500 model steps or after
-5 million tokens, each with its own message on the task, and the person may stop
+5 million tokens (what a step reads again from the model service's cache counts a
+tenth), each with its own message on the task, and the person may stop
 it at any moment. The image analysis of a tool call and the test requests of the
 provider setup (connection, image model) belong to no task; they go through
 `taskexec_engine::ask` and end by the same rule and by the caller's own guard, with
@@ -193,6 +197,8 @@ list of what was found and no comparison of answers in the server (migration 267
 the model's decision, with `lumen_notification_send`: in a run nobody watches the notice is
 proactive, so her switch for what Lumen tells her unasked ("also to the phone", where she chose no mode
 for the kind) and her quiet time hold for every proactive notice alike (`notification_delivery::publish_in`).
+What a run she asked from her phone tells her itself answers that question and is not proactive: it goes to
+the phone unless she chose otherwise for the kind, after her quiet time.
 So that a recurring run does not tell the same
 twice, `lumen_routine_history` shows it the last 30
 runs of its routine (without an id: its own; older ones are not shown): the answer of each and what
@@ -224,14 +230,14 @@ run (`Tools` in `rust/src/tool_dispatch.rs`, stage `werkzeugkatalog-20261201`):
    levels per area, delegated services. A tool the rights exclude is neither offered nor run, in
    every run alike.
 2. **Whether the person watches** (`tasks.watched`, written once when the task is created,
-   [Lumen handelt](acts.md)): she started it herself in a signed-in session and sees it run. Every other
+   [Lumen acts](acts.md)): she started it herself in a signed-in session and sees it run. Every other
    way a task begins (a routine, a schedule, an event, a webhook, a threshold, a paired device without a
    person, such as a program holding the device token) leaves it unwatched, and so does a tool call that a
    program makes through the device token outside any task (`/mcp/`); the conversation of the
    desktop application, and the tasks of an app session of it, are watched only through its own second key
-   of the device, which the task route and the ticket of an app session take ([Lumen handelt](acts.md)); the
+   of the device, which the task route and the ticket of an app session take ([Lumen acts](acts.md)); the
    table of all ways is `tests/test_run_origins.py`. `tasks.initiator_id`
-   says who started it: where that is not the person whose rights the run uses (a member who asks in
+   says who started it: where that is not the person whose rights the run uses (a member who starts a run with a button in
    someone's shared Bestand), the run gets only the tools of the shared context.
 3. **Whether the run has read foreign content** (the outflow guard below).
 
@@ -263,7 +269,7 @@ declares in the contract what it needs and what it may do:
   person's own. A project conversation is read by others, so only these tools are offered to it and
   answer in it; the public web reaches as far as the project's saved context says (`permitted` and
   the tool itself: search only in a research task, reading also the project's own web links).
-- Services handed to a task (`service_refs`, [Dienstzugänge](service-access.md)): a task with services is
+- Services handed to a task (`service_refs`, [Service access](service-access.md)): a task with services is
   an ordinary run (`rust/src/service_tool.rs`). `lumen_service_read` lists the services with their fixed
   operations and carries out one reading operation (GET); `lumen_service_propose` stores one change as a
   request in `service_calls` that stands before anything is sent. The run waits for the person's yes
@@ -315,7 +321,7 @@ a paired client without a running task. They can call its read-only
 subset with `lumen_server_read`. Mutating requests use the durable assistant task
 path and its activity history; MCP cannot impersonate another user or select another account.
 A tool call through this access belongs to no task and nobody watches it (since 02.12.2026,
-`access::Database::reader_tool`, [Lumen handelt](acts.md#der-gekoppelte-mcp-zugang-außerhalb-eines-auftrags-02122026)):
+`access::Database::reader_tool`, [Lumen acts](acts.md#the-paired-mcp-access-outside-a-task-02122026)):
 `acts::offered` judges it as it judges a run nobody watches, so a tool that changes at once is refused
 with the way out (a conversation on the Server, or `lumen_server_submit`), a preparation stays while
 its area is not „nur lesen“, and reading stays. The table of all 79 tools is in `docs/acts.md`.
@@ -460,13 +466,13 @@ A conversation has read foreign content once one of these holds for one of its t
 The person's own computer asks something narrower when nobody watches (`outflow::foreign_here`): a
 tool may state `own_if` (`"computer"`: its answer from her computer is not foreign there; `"store"`:
 the server checks at read time that all of it is hers and marks the receipt). Rules and gaps:
-[Am Rechner der Person](../deploy/code-execution.md#am-rechner-der-person). Nothing above changes
+[On the person's computer](../deploy/code-execution.md#on-the-persons-computer). Nothing above changes
 by it.
 
 What the person wrote herself (`outflow::WORDS`) is less than the text of her tasks. None of it is
 hers in a woken turn, a subtask, a task Lumen began on its own without a routine (`tasks.asked`:
-buttons and schedules of the Infrastructure app, an event of a system, a Störfall), a handed mail or
-notice and a Code tool started on a to-do. Where the maker of a task
+the windows of a Dauerfreigabe, an event of a system, a Störfall, a member's button in the Infrastructure app), a handed
+mail or notice and a Code tool started on a to-do. Where the maker of a task
 knows which words are hers, it says so (`engine_trace.words`): her answer to a notice, what she
 typed into the field of a button. Of a routine an event started only the routine's text is hers.
 What she writes in a later message of the same conversation is hers as in any message.
@@ -541,7 +547,7 @@ there stood only what the person or a clean run had written. Now the mark sits o
   owner (a project: until stage 2 it stays strict, for the mark does not know the writer, and the
   owner is not the only one who writes there); once set, no writer takes it back:
   not an edit by the person, not a restore of an older version or from the trash, not her yes
-  (`proposals`, `acts`), not the undoing of a change. Only what she writes anew (a new note) is
+  (`proposals`, `acts`), not the taking back of a change. Only what she writes anew (a new note) is
   hers. An older version keeps the mark it had. Existing rows keep their stored content. Reads also use the project owner and existing
   chat and Inbox records to identify material taken from others.
 - The writer declares itself with `set_config('lumen.origin', …, true)`, local to its
@@ -674,6 +680,8 @@ The relative `/?app=reader&file=<id>` route opens the existing Lumen Reader
 Neither URL contains credentials or reads file contents into the model. The
 current session and file permissions are checked again when opening it; a task
 attachment is not needed to open or read a currently permitted Drive document.
+With `path` instead of `id` it shows a PNG or JPG from [Lumen's computer](../deploy/code-execution.md#looking-at-pictures),
+with the rights of the computer.
 `lumen_files_read` uses the same bounded document reader as explicit context:
 PDF/Office location labels and source hashes, up to 60,000 extracted characters.
 The native MCP catalogue exposes the same tool. Discovery is not a permission grant;

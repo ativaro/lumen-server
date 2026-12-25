@@ -16,8 +16,7 @@ use crate::{
 };
 
 fn hide_photos(session: &Session) -> bool {
-    matches!(session.device, Device::Mobile(_))
-        && !session.capabilities.iter().any(|c| c == "photos")
+    session.device.phone_like() && !session.capabilities.iter().any(|c| c == "photos")
 }
 
 pub(crate) fn boolean(value: Option<&String>) -> Result<bool, ApiError> {
@@ -70,7 +69,7 @@ pub(crate) async fn folder_rows(
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"SELECT (to_jsonb(d)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object(
         'can_write',coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false) OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true)),
         'count',(SELECT count(*) FROM files f WHERE f.folder_id=d.id AND f.purpose='user' AND f.current AND NOT f.trashed))
-        FROM file_folders d WHERE NOT trashed AND (NOT $1 OR NOT lumen_photo_contains(d.data_owner,d.id))
+        FROM file_folders d WHERE NOT trashed AND (NOT $1 OR (d.id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE)
         AND ($2::text[] IS NULL OR d.data_owner=ANY(ARRAY(SELECT unnest($2::text[])::lumen_data_owner))) ORDER BY name,id"#)
         .bind(hidden).bind(owners).fetch_all(request.connection()).await?;
     Ok(json!(rows.into_iter().map(public_row).collect::<Vec<_>>()))
@@ -134,7 +133,7 @@ pub(crate) async fn files(
         FROM files f WHERE ($1::uuid IS NULL OR data_owner=ROW($1,$2)::lumen_data_owner) AND purpose='user' AND current AND trashed=$3
         AND ($4::text IS NULL OR name=$4) AND ($5::uuid IS NULL OR folder_id=$5)
         AND (NOT $6 OR folder_id IS NOT DISTINCT FROM $5::uuid)
-        AND (NOT $7 OR NOT lumen_photo_contains(f.data_owner,f.folder_id)) ORDER BY updated DESC LIMIT 1000"#)
+        AND (NOT $7 OR (f.folder_id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE) ORDER BY updated DESC LIMIT 1000"#)
         .bind(owner).bind(project).bind(trash).bind(name).bind(folder).bind(destination).bind(hidden).fetch_all(request.connection()).await?;
     request.commit().await?;
     Ok(Json(json!(
@@ -215,7 +214,7 @@ pub(crate) async fn destinations(
     let rows:Vec<SqlJson<Value>>=sqlx::query_scalar(r#"SELECT (to_jsonb(d)-'data_owner'-'owner_user_id'-'owner_project_id') || jsonb_build_object('can_write',true)
         FROM file_folders d WHERE NOT trashed AND lumen_drive_folder_write(data_owner,id)
         AND ($1::uuid IS NULL OR data_owner=ROW($1,$2)::lumen_data_owner)
-        AND (NOT $3 OR NOT lumen_photo_contains(data_owner,id)) ORDER BY name,id"#)
+        AND (NOT $3 OR (id=ANY(ARRAY(SELECT lumen_photo_folders()))) IS NOT TRUE) ORDER BY name,id"#)
         .bind(scope.map(|s|s.0)).bind(scope.and_then(|s|s.1)).bind(hidden).fetch_all(request.connection()).await?;
     request.commit().await?;
     Ok(Json(json!(

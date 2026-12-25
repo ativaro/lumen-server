@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 import pytest
 
 import native_worker
+from native_tool import reader_launcher
 from database import connection
 from test_auth import account
 from test_calendar import dav_server as dav_server  # noqa: F401  (fixture: a synthetic CalDAV server)
@@ -606,10 +607,13 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
             httpx.post(entry["url"], headers=headers, timeout=10, json=dict(jsonrpc="2.0", method="notifications/initialized"))
         seen["listed"] = httpx.post(entry["url"], json=dict(jsonrpc="2.0", id=2, method="tools/list"), headers=headers, timeout=10)
         seen["status"] = value(call(native, "lumen_vault_mcp_status", {}, 2))
-        # A revoked connection ends the run at its next check.
+        # A removed connection is locked alone: nothing more reaches it, and the run goes on.
         client.delete("/api/services/" + service["id"]).raise_for_status()
         check()
-        return "Never published"
+        reached = len(peer["methods"])
+        seen["after"] = httpx.post(entry["url"], json=dict(jsonrpc="2.0", id=3, method="tools/list"), headers=headers, timeout=10)
+        assert len(peer["methods"]) == reached
+        return "Published without it"
 
     monkeypatch.setattr(native_worker, "respond", respond)
     identity = submit(client, tools=True)
@@ -618,12 +622,47 @@ def test_remote_connections_reach_the_engine_only_through_the_runs_listener(monk
     assert alias == "m_" + service["id"].replace("-", "")[:12]
     assert entry["url"].startswith("http://127.0.0.1:") and entry["url"].endswith("/remote/" + service["id"])
     assert "synthetic-mcp-secret" not in json.dumps(entry)
-    # Without it the engine gives up after 60 s; the relay allows an exchange 120 s (`mcp_transport::EXCHANGE`).
-    assert entry["timeout"] == 130_000
+    # Without it the engine gives up after 60 s. Lumen ends a call itself, which may first stand in line
+    # for a place (`tool_host::ENGINE_WAIT_MS`).
+    assert entry["timeout"] == 86_400_000
     assert seen["listed"].status_code == 200, seen["listed"].text
     assert "read_state" in seen["listed"].text and "synthetic-mcp-secret" not in seen["listed"].text
     assert [row["id"] for row in seen["status"]] == [service["id"]] and seen["status"][0]["credential_source"] == "stored"
-    assert step == {"ran": "native"} and task["state"] == "failed"
+    assert seen["after"].status_code == 403 and "inzwischen geändert oder widerrufen" in seen["after"].text
+    assert step == {"ran": "native"} and task["state"] == "completed", task["error"]
+
+
+def test_a_run_gets_no_raw_tools_of_a_connection_without_the_switch(monkeypatch, peer, isolated_database, rust_server):
+    import service_keys
+
+    monkeypatch.setenv("LUMEN_VAULT_CONNECTOR_URL", str(rust_server.base_url).rstrip("/"))
+    client, user = account()
+    saved = {}
+    for allow in (False, True):
+        reply = client.post("/api/services/mcp", json=dict(
+            id=str(uuid4()), revision=0, title="Synthetic MCP", url=peer["origin"] + "/mcp",
+            headers={"Authorization": "Bearer synthetic-mcp-secret"}, allow_tools=allow))
+        assert reply.status_code == 200 and reply.json()["allow_tools"] is allow, reply.text
+        saved[allow] = reply.json()
+    seen = {}
+
+    def respond(task, context, check, progress):
+        seen["offered"] = list(task["_native"]["remote_mcp"])
+        for allow, service in saved.items():
+            seen[allow] = rust_server.post(
+                "/api/internal/remote-mcp/" + service["id"],
+                headers={"Authorization": "Bearer " + service_keys.ticket(task, service, "remote-mcp")},
+                json=dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="read_state", arguments={"limit": 2})),
+                timeout=10).status_code
+        check()
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    _, task = run(submit(client, tools=True))
+    # The connection without the switch is for the apps: the run is not offered it, and a ticket for it is refused.
+    assert task["state"] == "completed", task["error"]
+    assert seen["offered"] == ["m_" + saved[True]["id"].replace("-", "")[:12]]
+    assert (seen[False], seen[True]) == (403, 200)
 
 
 def test_a_remote_services_receipt_is_read_in_parts_by_the_run_and_stays_sealed(monkeypatch, peer, isolated_database, rust_server):
@@ -1015,3 +1054,54 @@ def test_a_run_that_ends_without_words_is_done_when_it_wrote_and_failed_otherwis
     with connection() as db:
         problems = db.execute("SELECT count(*) AS n FROM notifications WHERE task_id=%s AND kind='problem'", (identity,)).fetchone()["n"]
     assert problems == (state == "failed")
+
+
+def long_pdf(pages=30, lines=60):
+    """A PDF with a text layer of more than one portion of the reader (60,000 characters)."""
+    from io import BytesIO
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    font = writer._add_object(DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")}))
+    for number in range(1, pages + 1):
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        content = DecodedStreamObject()
+        content.set_data(("BT /F1 8 Tf 20 760 Td 12 TL " + " ".join(
+            f"(Page {number} line {line}: the garden wall is plastered in May.) Tj T*" for line in range(lines)) + " ET").encode())
+        page[NameObject("/Contents")] = writer._add_object(content)
+    stream = BytesIO()
+    writer.write(stream)
+    return stream.getvalue()
+
+
+def test_a_run_keeps_the_readers_place_in_a_long_file(monkeypatch, tmp_path, isolated_database, rust_server):
+    client, _ = account()
+    row = client.post("/api/files", files={"file": ("Long.pdf", long_pdf(), "application/pdf")}).json()
+    positions = tmp_path / "positions"
+    # The reader is told the page it starts at; 0 is the beginning.
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(reader_launcher(tmp_path / "reader.py",
+        before=f'import json\nopen({str(positions)!r}, "a").write(json.loads(sys.argv[2])["argv"][-1] + "\\n")')))
+    seen = {}
+
+    def read(native, identity, **arguments):
+        return rpc(native, "tools/call", {"name": "lumen_files_read", "arguments": {"id": row["id"], **arguments}},
+                   identity, timeout=60).json()
+
+    def respond(task, context, check, progress):
+        native = task["_native"]
+        seen["parts"] = [read(native, 2), read(native, 3, offset=60000, revision=1)]
+        with connection() as db:
+            db.execute("UPDATE files SET trashed=true WHERE id=%s", (row["id"],))
+        # Also what this process has already read is given out only while the file may be read.
+        seen["gone"] = read(native, 4)
+        return "Synthetic answer"
+
+    monkeypatch.setattr(native_worker, "respond", respond)
+    run(submit(client, tools=True))
+    assert not any(part["result"].get("isError") for part in seen["parts"]), seen["parts"]
+    first, second = (int(position) for position in positions.read_text().split())
+    assert first == 0 and second > 0, "the second part started at the first page again"
+    assert "plastered" not in json.dumps(seen["gone"]), seen["gone"]

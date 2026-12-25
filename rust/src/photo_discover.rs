@@ -1,12 +1,12 @@
 //! Person and motif corrections serialize with analysis publication on the existing owner lock.
 use crate::{
-    access::{Database, Device, Error, RequestTransaction, Scope},
+    access::{Database, Error, RequestTransaction, Scope},
     api::{ApiError, invalid},
     drive::public_row,
     drive_edit,
     file_upload::{self, Owner},
     photo_albums,
-    photo_catalog::{CATEGORIES, ELIGIBLE, mimes, original},
+    photo_catalog::{CATEGORIES, LISTED, mimes, original},
 };
 use axum::{
     Json,
@@ -67,7 +67,7 @@ pub(crate) async fn overview(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let sql = include_str!("photo_overview.sql")
@@ -117,7 +117,7 @@ pub(crate) async fn read(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     if let Some(id) = uri.path().strip_prefix("/api/photos/discover/photo/") {
@@ -146,7 +146,7 @@ pub(crate) async fn read(
     };
     // Only the shared compiled eligibility expression is interpolated; filters remain bound.
     let sql = format!(
-        "SELECT jsonb_build_object('id',p.id,'name',p.name,'revision',p.revision,'can_write',lumen_data_role(p.data_owner) IN ('manager','editor'),'count',count(DISTINCT f.id),'cover_id',(array_agg(f.id ORDER BY f.created DESC,f.id DESC,x.id))[1],'box',(array_agg(to_jsonb(x.box) ORDER BY f.created DESC,f.id DESC,x.id))[1]) FROM photo_people p JOIN photo_faces x ON x.person_id=p.id JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND {ELIGIBLE} AND ($2::text IS NULL OR p.data_owner=$2::text::lumen_data_owner) AND ($3::uuid IS NULL OR p.id>$3) GROUP BY p.id ORDER BY p.id LIMIT 61"
+        "SELECT jsonb_build_object('id',p.id,'name',p.name,'revision',p.revision,'can_write',lumen_data_role(p.data_owner) IN ('manager','editor'),'count',count(DISTINCT f.id),'cover_id',(array_agg(f.id ORDER BY f.created DESC,f.id DESC,x.id))[1],'box',(array_agg(to_jsonb(x.box) ORDER BY f.created DESC,f.id DESC,x.id))[1]) FROM photo_people p JOIN photo_faces x ON x.person_id=p.id JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND {LISTED} AND ($2::text IS NULL OR p.data_owner=$2::text::lumen_data_owner) AND ($3::uuid IS NULL OR p.id>$3) GROUP BY p.id ORDER BY p.id LIMIT 61"
     );
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())
@@ -174,7 +174,7 @@ pub(crate) async fn edit(
     let headers = request.headers().clone();
     let method = request.method().clone();
     let access = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(access.session.device, Device::Mobile(_)) {
+    if access.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     access.commit().await?;
@@ -194,7 +194,7 @@ pub(crate) async fn edit(
     let body: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     let revision = drive_edit::revision(&body)?;
     let mut tx = db.begin(&headers, &method, Scope::Area("photos")).await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let result = if uri.path().contains("/people/") {

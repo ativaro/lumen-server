@@ -13,8 +13,29 @@ use sqlx::types::Json as SqlJson;
 use std::time::Duration;
 use uuid::Uuid;
 
-// Leave database capacity for the authority check after network I/O.
+// A read inside an open transaction keeps a database connection while a provider answers and takes one of these, so
+// that a silent provider leaves the pool the rest. A plain mail or calendar read keeps none and takes none; mail
+// changes have their own bound.
 pub(crate) static PROVIDER_IO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+tokio::task_local! {
+    /// Set for the run of one tool (`tool::execute_with`). Most tools end after 20 s (`tool_dispatch::mode`): a read
+    /// in one waits half of that for a busy mailbox, so that the run hears that it is busy.
+    pub(crate) static IN_TOOL_RUN: ();
+}
+
+/// Lumen's own limits, not the provider's: the mailbox is being read, or every place is taken. Nothing was asked.
+const RUNNING: ApiError = ApiError(
+    StatusCode::TOO_MANY_REQUESTS,
+    "Eine Postfachanfrage läuft bereits.",
+);
+const CROWDED: ApiError = ApiError(
+    StatusCode::SERVICE_UNAVAILABLE,
+    "Die Postfächer sind gerade ausgelastet. Bitte erneut versuchen.",
+);
+
+pub(crate) fn own_limit(error: &ApiError) -> bool {
+    error.1 == RUNNING.1 || error.1 == CROWDED.1
+}
 
 pub(crate) async fn account(
     tx: &mut RequestTransaction,
@@ -46,6 +67,7 @@ pub(crate) async fn account(
         "imap_target",
         "smtp_target",
         "address",
+        "service_id",
     ]
     .iter()
     .any(|key| cfg[key] != row[key])
@@ -54,6 +76,12 @@ pub(crate) async fn account(
             StatusCode::CONFLICT,
             "Die Zuordnung dieses Mailkontos ist ungültig.",
         ));
+    }
+    if crate::inbox_bridge::is_managed(&row) {
+        crate::inbox_bridge::binding(&row)?;
+    }
+    if cfg.get("bridge") != row["preferences"].get("bridge") {
+        return Err(crate::inbox_bridge::MANAGED);
     }
     if cfg["auth_provider"].as_str().unwrap_or("") != row["auth_provider"].as_str().unwrap_or("") {
         return Err(ApiError(
@@ -69,6 +97,9 @@ pub(crate) async fn state(
     id: Uuid,
 ) -> Result<(Value, Value, Value), ApiError> {
     let (row, cfg) = account(tx, id, false).await?;
+    if crate::mail_google::connection(&row).is_some() {
+        return Ok((row, cfg, Value::Null));
+    }
     let target = row["imap_target"]
         .as_str()
         .and_then(|s| s.parse::<Uuid>().ok())
@@ -106,8 +137,11 @@ pub(crate) enum Read {
     Search(crate::inbox_search::Search),
     Scan(crate::mail_transport::HeaderScan),
     Message(crate::mail_transport::MessagePage),
+    /// The whole conversation of one mail, asked only of a mailbox a connection carries.
+    Thread(crate::mail_transport::MessagePage),
+    /// The look Lumen takes on its own, asked only of a mailbox a connection carries.
+    Recent(crate::mail_google::Recent),
     Messages(Vec<crate::mail_transport::MessagePage>),
-    Change(crate::mail_transport::Change),
     Attachment(crate::mail_transport::AttachmentPage),
 }
 
@@ -133,6 +167,12 @@ pub(crate) enum Principal<'a> {
     ),
     /// A background reader acting as the account itself.
     Actor(Uuid),
+    /// An actor whose caller keeps a transaction open while this is read: it waits only a few seconds for its turn,
+    /// since an open transaction may only idle for 15 seconds.
+    Held(Uuid),
+    /// The background sync acting as the account itself (`crate::due_work`): it holds the mailbox's place already
+    /// and bounds how many it reads at once.
+    Sync(Uuid),
     /// A task-bound or paired tool call; every transaction proves its receipt and grant again.
     Tool(&'a [u8]),
     /// A paired device with its bearer token; every transaction proves its `inbox` grant again.
@@ -185,8 +225,27 @@ impl Principal<'_> {
                 call.finish().await?;
                 Ok(db.mcp_actor(actor).await?)
             }
-            Self::Actor(actor) => Ok(db.mcp_actor(*actor).await?),
+            Self::Actor(actor) | Self::Held(actor) | Self::Sync(actor) => {
+                Ok(db.mcp_actor(*actor).await?)
+            }
         }
+    }
+}
+
+/// The turn of one read of a mailbox: its provider place, the guard, and the account as it stood when both were taken.
+pub(crate) struct Turn {
+    _slot: Option<tokio::sync::SemaphorePermit<'static>>,
+    _guard: Option<crate::access::ReadGuard>,
+    actor: Uuid,
+    row: Value,
+    cfg: Value,
+    target: Value,
+}
+
+impl Turn {
+    /// The person and her connection, where a connection carries this mailbox.
+    pub(crate) fn connected(&self) -> Option<(Uuid, Uuid)> {
+        crate::mail_google::connection(&self.row).map(|service| (self.actor, service))
     }
 }
 
@@ -196,83 +255,221 @@ pub(crate) async fn request_as(
     id: Uuid,
     operation: Read,
 ) -> Result<(RequestTransaction, Value, Value), ApiError> {
-    let tx = principal.begin(db).await?;
-    let actor = tx.session.id;
-    tx.commit().await?;
     let channel = if matches!(&operation, Read::Attachment(_)) {
         "mail-attachment"
     } else {
         "mail"
     };
-    // One mailbox request per person at a time. What they ask for in the app waits its turn behind the background
-    // sync or their previous click, as long as one read may take; tools, jobs and a second download hear it at once.
-    let waits =
-        channel == "mail" && matches!(principal, Principal::Inbox(_) | Principal::InboxProject(..));
-    let until = tokio::time::Instant::now() + Duration::from_secs(if waits { 30 } else { 0 });
-    let (_slot, _guard, row, cfg, target) = loop {
-        let slot = tokio::time::timeout(Duration::from_secs(5), PROVIDER_IO.acquire())
-            .await
-            .map_err(|_| {
-                ApiError(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Die Postfächer sind gerade ausgelastet. Bitte erneut versuchen.",
-                )
-            })?
-            .map_err(|_| invalid())?;
+    let turn = turn(db, principal, id, channel).await?;
+    request_in(db, principal, id, operation, &turn).await
+}
+
+/// Waits for the turn with nothing held. A caller that keeps a transaction across the read takes it first.
+pub(crate) async fn turn(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    channel: &str,
+) -> Result<Turn, ApiError> {
+    let tx = principal.begin(db).await?;
+    let actor = tx.session.id;
+    tx.commit().await?;
+    // One request per mailbox at a time, and one download per person. A read waits its turn behind the background
+    // sync or an earlier read, as long as one read may take: from the app, a device, a tool or a job alike. A second
+    // download hears it at once. The sync holds the mailbox's place itself and reads within its own bound.
+    let place = if channel == "mail" { id } else { actor };
+    let sync = matches!(principal, Principal::Sync(_));
+    let seconds = match principal {
+        Principal::Held(_) => 5,
+        _ if channel == "mail" && !sync => {
+            if IN_TOOL_RUN.try_with(|_| ()).is_ok() {
+                10
+            } else {
+                30
+            }
+        }
+        _ => 0,
+    };
+    let until = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        let slot = if !matches!(principal, Principal::Held(_)) {
+            None
+        } else {
+            let slot = tokio::time::timeout(Duration::from_secs(5), PROVIDER_IO.acquire())
+                .await
+                .map_err(|_| CROWDED)?
+                .map_err(|_| invalid())?;
+            Some(slot)
+        };
         let mut tx = principal.begin(db).await?;
         let (row, cfg, target) = state(&mut tx, id).await?;
+        if crate::account_sign_in::moved(&row) {
+            return Err(crate::account_sign_in::MOVED);
+        }
         tx.commit().await?;
-        if let Some(guard) = db.source_read_guard(channel, actor).await? {
-            break (slot, guard, row, cfg, target);
+        let guard = if sync {
+            None
+        } else {
+            db.source_read_guard(channel, place).await?
+        };
+        if sync || guard.is_some() {
+            return Ok(Turn {
+                _slot: slot,
+                _guard: guard,
+                actor,
+                row,
+                cfg,
+                target,
+            });
         }
         if tokio::time::Instant::now() >= until {
-            return Err(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Eine Postfachanfrage läuft bereits.",
-            ));
+            return Err(RUNNING);
         }
         drop(slot);
         tokio::time::sleep(Duration::from_millis(200)).await;
-    };
-    let provider = cfg["auth_provider"].as_str().unwrap_or("");
-    let password = if provider.is_empty() {
-        cfg["password"].as_str().ok_or_else(invalid)?.to_owned()
-    } else {
-        let mut tx = principal.begin(db).await?;
-        let (current, _, current_target) = state(&mut tx, id).await?;
-        if current["config_cipher"] != row["config_cipher"] || current_target != target {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
-            ));
-        }
-        let token = crate::mail_oauth::access_token(&mut tx, id, provider, &target).await?;
-        tx.commit().await?;
-        token
-    };
-    let username = cfg["username"].as_str().ok_or_else(invalid)?;
-    let mut held = if matches!(&operation, Read::Change(_)) {
-        Some(principal.begin(db).await?)
-    } else {
-        None
-    };
-    if let Some(tx) = held.as_mut() {
-        let (current, _, current_target) = state(tx, id).await?;
-        if current["config_cipher"] != row["config_cipher"] || current_target != target {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
-            ));
-        }
     }
+}
+
+/// The password or token of the account of this turn, read with nothing left open.
+async fn secret(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    turn: &Turn,
+) -> Result<String, ApiError> {
+    let Turn {
+        actor,
+        row,
+        cfg,
+        target,
+        ..
+    } = turn;
+    let provider = cfg["auth_provider"].as_str().unwrap_or("");
+    if provider.is_empty() {
+        // A password the server turned down is not sent again until she gives a new one or checks the connection.
+        let mut tx = Principal::Actor(*actor).begin(db).await?;
+        crate::account_sign_in::check(&mut tx, crate::mail_oauth::Store::Mail, id).await?;
+        tx.commit().await?;
+        return Ok(cfg["password"].as_str().ok_or_else(invalid)?.to_owned());
+    }
+    // As the account's owner, whom the turn has proven: the principal's own check follows, before the token is used.
+    let owner = Principal::Actor(*actor);
+    crate::mail_oauth::renew(db, owner, crate::mail_oauth::Store::Mail, id).await?;
+    let mut tx = principal.begin(db).await?;
+    let (current, _, current_target) = state(&mut tx, id).await?;
+    if current["config_cipher"] != row["config_cipher"] || current_target != *target {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
+        ));
+    }
+    let token = crate::mail_oauth::access_token(&mut tx, id, provider, target).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// The mail server turned the password down: the account is marked. Not one over the local Proton bridge, which
+/// refuses too while it is signed out or starting.
+async fn refused(db: &Database, id: Uuid, turn: &Turn, error: ApiError) -> ApiError {
+    if !crate::account_sign_in::is_ended(&error) {
+        return error;
+    }
+    if !turn.row["preferences"]["bridge"].is_null() {
+        return ApiError(
+            StatusCode::BAD_GATEWAY,
+            "Das Postfach konnte nicht gelesen werden. Prüfe Anmeldedaten, TLS und Erreichbarkeit.",
+        );
+    }
+    crate::account_sign_in::ended(
+        db,
+        turn.actor,
+        crate::mail_oauth::Store::Mail,
+        id,
+        turn.row["config_cipher"].as_str().unwrap_or_default(),
+    )
+    .await;
+    error
+}
+
+/// The signed-in session of one change. Signing in waits for the server with nothing held.
+pub(crate) async fn sign_in(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    turn: &Turn,
+) -> Result<crate::mail_transport::Mailbox, ApiError> {
+    let password = secret(db, principal, id, turn).await?;
+    let username = turn.cfg["username"].as_str().ok_or_else(invalid)?;
+    let oauth = !turn.cfg["auth_provider"].as_str().unwrap_or("").is_empty();
+    match crate::mail_transport::sign_in(&turn.target, username, &password, oauth).await {
+        Ok(session) => Ok(session),
+        Err(error) => Err(refused(db, id, turn, error).await),
+    }
+}
+
+/// The change in that session. The account stays as it was signed in to until the caller commits.
+pub(crate) async fn change_in(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    turn: &Turn,
+    session: crate::mail_transport::Mailbox,
+    change: crate::mail_transport::Change,
+) -> Result<(RequestTransaction, Value), ApiError> {
+    let mut tx = principal.begin(db).await?;
+    let (current, _, current_target) = state(&mut tx, id).await?;
+    if current["config_cipher"] != turn.row["config_cipher"] || current_target != turn.target {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Die Kontoanbindung wurde geändert. Bitte erneut laden.",
+        ));
+    }
+    let result = crate::mail_transport::change(session, change).await?;
+    Ok((tx, result))
+}
+
+/// `request_as` in a turn already taken.
+pub(crate) async fn request_in(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    operation: Read,
+    turn: &Turn,
+) -> Result<(RequestTransaction, Value, Value), ApiError> {
+    match read_in(db, principal, id, operation, turn).await {
+        Ok(read) => Ok(read),
+        Err(error) => Err(refused(db, id, turn, error).await),
+    }
+}
+
+async fn read_in(
+    db: &Database,
+    principal: Principal<'_>,
+    id: Uuid,
+    operation: Read,
+    turn: &Turn,
+) -> Result<(RequestTransaction, Value, Value), ApiError> {
+    // A connection carries this mailbox: Gmail answers in the same shapes.
+    if let Some(service) = crate::mail_google::connection(&turn.row) {
+        return crate::mail_google::read(
+            db, principal, id, operation, &turn.row, turn.actor, service,
+        )
+        .await;
+    }
+    let password = secret(db, principal, id, turn).await?;
+    let Turn {
+        row, cfg, target, ..
+    } = turn;
+    let provider = cfg["auth_provider"].as_str().unwrap_or("");
+    let username = cfg["username"].as_str().ok_or_else(invalid)?;
     let result = match operation {
         Read::Folders => {
-            crate::mail_transport::folders(&target, username, &password, !provider.is_empty())
+            crate::mail_transport::folders(target, username, &password, !provider.is_empty())
                 .await?
         }
         Read::Search(options) => {
             crate::mail_transport::search(
-                &target,
+                target,
                 username,
                 &password,
                 !provider.is_empty(),
@@ -281,18 +478,18 @@ pub(crate) async fn request_as(
             .await?
         }
         Read::Scan(options) => {
-            crate::mail_transport::scan(&target, username, &password, !provider.is_empty(), options)
+            crate::mail_transport::scan(target, username, &password, !provider.is_empty(), options)
                 .await?
         }
         Read::Headers(page) => {
-            crate::mail_transport::headers(&target, username, &password, !provider.is_empty(), page)
+            crate::mail_transport::headers(target, username, &password, !provider.is_empty(), page)
                 .await?
         }
         Read::Attachment(page) => {
             let check = || async {
                 let mut tx = principal.begin(db).await?;
                 let (current, _, current_target) = state(&mut tx, id).await?;
-                if current["config_cipher"] != row["config_cipher"] || current_target != target {
+                if current["config_cipher"] != row["config_cipher"] || current_target != *target {
                     return Err(ApiError(
                         StatusCode::CONFLICT,
                         "Die Kontoanbindung wurde geändert.",
@@ -302,7 +499,7 @@ pub(crate) async fn request_as(
                 Ok(())
             };
             crate::mail_transport::attachment(
-                &target,
+                target,
                 username,
                 &password,
                 !provider.is_empty(),
@@ -311,17 +508,15 @@ pub(crate) async fn request_as(
             )
             .await?
         }
-        Read::Change(value) => {
-            crate::mail_transport::change(&target, username, &password, !provider.is_empty(), value)
-                .await?
-        }
         Read::Message(page) => {
-            crate::mail_transport::message(&target, username, &password, !provider.is_empty(), page)
+            crate::mail_transport::message(target, username, &password, !provider.is_empty(), page)
                 .await?
         }
+        // Lumen links the conversation of an IMAP mail from its own records; its new mail the sync sees by number.
+        Read::Thread(_) | Read::Recent(_) => return Err(invalid()),
         Read::Messages(pages) => Value::Array(
             crate::mail_transport::messages(
-                &target,
+                target,
                 username,
                 &password,
                 !provider.is_empty(),
@@ -330,12 +525,9 @@ pub(crate) async fn request_as(
             .await?,
         ),
     };
-    let mut tx = match held {
-        Some(tx) => tx,
-        None => principal.begin(db).await?,
-    };
+    let mut tx = principal.begin(db).await?;
     let (current, _, current_target) = state(&mut tx, id).await?;
-    if current["config_cipher"] != row["config_cipher"] || current_target != target {
+    if current["config_cipher"] != row["config_cipher"] || current_target != *target {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Die Kontoanbindung wurde geändert. Bitte erneut laden.",

@@ -113,6 +113,28 @@ def test_signed_package_names_its_release_and_takes_every_lumen_image_from_one_r
     assert (payload["version"], payload["sequence"], payload["images"]) == ("1.2", 3, images)
 
 
+def test_bridge_contract_travels_with_the_signed_images(tmp_path):
+    import base64
+    key, _ = throwaway_keys(tmp_path)
+    images = {r: f"registry.test/lumen/{r}@sha256:" + "b" * 64 for r in (*ROLES, "proton_mail", "proton_dav")}
+    options = dict(version="2", sequence=2, schema=1, expires=2**33, notes="", signing_key=key)
+    pair = {r: dict(protocol=1, storage=1, version="3.1") for r in ("proton_mail", "proton_dav")}
+    signed = m.sign(images, "c" * 40, **options, bridges=pair)
+    result = m.pack(tmp_path / "managed", images, "c" * 40, signed)
+    with tarfile.open(result["archive"]) as archive:
+        env = archive.extractfile("lumen-server/images.env").read().decode()
+        assert archive.extractfile("lumen-server/docs/inbox-bridges.md").read()
+        assert json.loads(archive.extractfile("lumen-server/installed-release.json").read()) == json.loads(signed)
+    assert json.loads(base64.b64decode(json.loads(signed)["payload"]))["bridges"] == pair
+    for role in pair:
+        assert f"LUMEN_{role.upper()}_IMAGE={images[role]}" in env
+    for contract in (None, {}, dict(pair, proton_dav=dict(pair["proton_dav"], protocol=2))):
+        with pytest.raises(ValueError):
+            m.sign(images, "c" * 40, **options, bridges=contract)
+    with pytest.raises(ValueError):
+        m.sign({r: v for r, v in images.items() if r != "proton_mail"}, "c" * 40, **options, bridges=pair)
+
+
 def throwaway_keys(folder):
     """An Ed25519 key pair for one test: (private, public) files; never a key of a release."""
     import subprocess
@@ -130,7 +152,7 @@ def source_repo(folder):
     import subprocess
     root, repo = Path(__file__).resolve().parents[1], folder / "tree"
     names = ["deploy/container/" + n for n in ("compose.yaml", "lumen", "updates", "README.md")]
-    names += ["docs/server-updates.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
+    names += ["docs/server-updates.md", "docs/inbox-bridges.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/SOURCE.txt", "licenses/SOURCE-OFFER.txt"]
     names += [str(path.relative_to(root)) for part in ("updater", "updater-tools") for path in (root / "licenses" / part).rglob("*") if path.is_file()]
     for name in names:
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
@@ -168,6 +190,25 @@ def read_package(output):
     files = package_files(output)
     payload = json.loads(base64.b64decode(json.loads(files["installed-release.json"])["payload"]))
     return files, payload["images"]
+
+
+def test_bridge_release_uses_the_normal_package_command(tmp_path, monkeypatch):
+    import base64
+    repo, head = source_repo(tmp_path)
+    monkeypatch.setattr(m, "ROOT", repo)
+    monkeypatch.setattr(m, "image_revision", lambda image: head)
+    command = sign_command(tmp_path, tmp_path / "out", m.REGISTRY)
+    source = tmp_path / "bridges.json"
+    components = {role: dict(image=f"{m.REGISTRY}/{role}@sha256:" + "a" * 64,
+                             storage=1, protocol=1, version="3.1") for role in ("proton_mail", "proton_dav")}
+    source.write_text(json.dumps(components))
+    m.main(command + ["--bridges-file", str(source)])
+    files, signed = read_package(tmp_path / "out")
+    payload = json.loads(base64.b64decode(json.loads(files["installed-release.json"])["payload"]))
+    for role, item in components.items():
+        assert signed[role] == item.pop("image")
+        assert payload["bridges"][role] == item
+    assert payload["revision"] == head
 
 
 def test_the_signing_way_needs_the_backup_image_and_names_the_database_copy_of_the_registry(tmp_path, monkeypatch):
@@ -475,8 +516,8 @@ def test_the_api_image_brings_the_settings_an_update_installs():
     final = (root / "deploy/Dockerfile").read_text().rsplit("\nFROM ", 1)[1]
     assert "\nCOPY deploy/container/compose.yaml /app/compose.yaml\n" in final
     assert '"/app/compose.yaml"' in (root / "updater/src/runtime.rs").read_text()
-    # The one source: the update service has no copy of its own.
-    assert "compose.yaml" not in (root / "deploy/Dockerfile.updater").read_text()
+    # The one source: the update service has no copy of its own; only its tests read the file while it is built.
+    assert "compose.yaml" not in (root / "deploy/Dockerfile.updater").read_text().rsplit("\nFROM ", 1)[1]
     # The update service derives no `.env` values: a variable a later version adds needs a default.
     # What `container-install prepare` writes into every `.env`, and the images of images.env.
     installed = {"DB_PASSWORD", "SECRET_KEY", "SETUP_TOKEN", "ORIGIN", "PORT", "BIND", "TLS", "INSTALL_ROOT",
@@ -498,15 +539,13 @@ STORAGE_ADMIN = [('GET','/api/storage'),('POST','/api/storage/targets'),('GET','
 @pytest.mark.skipif(not __import__('os').getenv('LUMEN_CADDY_TEST_IMAGE'),reason='Explicit pinned gateway image required')
 @pytest.mark.parametrize("group", ["projects", "conversations", "inbox-read", "contacts-tasks", "code-library", "backups-admin", "assistant-tools", "vault", "identity", "audio", "devices", "drive-photos", "devices2"])
 def test_native_routes_reach_gateway(tmp_path, group):
-    import os
     import re
-    import socket
     import subprocess
     import threading
-    import time
     from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
     from uuid import uuid4
     import httpx
+    from caddy_gateway import start
     root=Path(__file__).resolve().parents[1]
     # R24: Python registers nothing; the groups below list the retired routes that must reach the native owner.
     routes=[]
@@ -514,14 +553,14 @@ def test_native_routes_reach_gateway(tmp_path, group):
         # inbox-calendar: every retired Python Inbox/Calendar handler, the Inbox chat included, goes native.
         assert routes==[],routes
         retired={
-            'GET':'''/api/inbox/chat /api/inbox/chat/tools /api/calendar/accounts /api/calendar/accounts/{identity}/calendars /api/calendar/accounts/{identity}/events /api/calendar/accounts/{identity}/settings /api/calendar/local /api/calendar/local/{identity}/events /api/calendar/local/{identity}/events/{event_id} /api/calendar/local/{identity}/shares /api/calendar/local/{identity}/trash /api/calendar/overview /api/calendar/proposals /api/calendar/view/{identity}/events /api/calendar/view/{identity}/events/{event_id} /api/inbox/accounts /api/inbox/accounts/{identity}/contacts /api/inbox/accounts/{identity}/folders /api/inbox/accounts/{identity}/messages /api/inbox/accounts/{identity}/messages/{uid} /api/inbox/accounts/{identity}/messages/{uid}/attachments/{part} /api/inbox/accounts/{identity}/search /api/inbox/accounts/{identity}/settings /api/inbox/accounts/{identity}/sync /api/inbox/contacts /api/inbox/contacts/discovered /api/inbox/contacts/{identity:uuid} /api/inbox/destinations /api/inbox/drafts /api/inbox/drafts/{identity} /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/drive /api/inbox/drive/{file_id}/link /api/inbox/labels /api/inbox/message-actions/{identity} /api/inbox/messages/{identity} /api/inbox/messages/{identity}/analyses /api/inbox/messages/{identity}/compose /api/inbox/messages/{identity}/images/{index} /api/inbox/messages/{identity}/reference /api/inbox/messages/{identity}/thread /api/inbox/oauth/callback/{provider} /api/inbox/oauth/flows/{identity} /api/inbox/oauth/launch/{ticket} /api/inbox/oauth/providers /api/inbox/oauth/ready /api/inbox/oauth/returned /api/inbox/organized /api/inbox/preferences /api/inbox/preferences/calendar /api/inbox/projects /api/inbox/recipients /api/inbox/targets /api/inbox/tasks /api/inbox/tasks/{identity} /api/inbox/tasks/{identity}/content''',
-            'POST':'''/api/inbox/chat /api/inbox/chat/{identity}/save /api/inbox/chat/{identity}/undo /api/calendar/accounts /api/calendar/accounts/{identity}/check /api/calendar/accounts/{identity}/sync /api/calendar/availability /api/calendar/invitations/preview /api/calendar/local /api/calendar/local/{identity}/events /api/calendar/local/{identity}/events/{event_id}/invitation /api/calendar/local/{identity}/events/{event_id}/proposals /api/calendar/local/{identity}/events/{event_id}/restore /api/calendar/local/{identity}/events/{event_id}/undo /api/calendar/local/{identity}/invitations /api/calendar/local/{identity}/membership /api/calendar/local/{identity}/proposals /api/calendar/local/{identity}/shares /api/calendar/proposals /api/calendar/proposals/{identity}/approve /api/calendar/proposals/{identity}/decline /api/calendar/search /api/calendar/view/{identity}/proposals /api/inbox/accounts /api/inbox/accounts/{identity}/check /api/inbox/accounts/{identity}/contacts/sync /api/inbox/accounts/{identity}/sync /api/inbox/contacts /api/inbox/contacts/{identity}/restore /api/inbox/drafts /api/inbox/drafts/{identity}/approve /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/drafts/{identity}/cancel /api/inbox/drafts/{identity}/decline /api/inbox/drafts/{identity}/drive-attachments/{file_id} /api/inbox/drafts/{identity}/restore /api/inbox/drafts/{identity}/source-attachments/{part} /api/inbox/messages/actions /api/inbox/messages/{identity}/analyses /api/inbox/messages/{identity}/attachments/{part}/copy /api/inbox/messages/{identity}/handoff /api/inbox/oauth/flows/{identity}/cancel /api/inbox/oauth/flows/{identity}/confirm /api/inbox/oauth/{provider}/start /api/inbox/targets /api/inbox/tasks''',
+            'GET':'''/api/inbox/chat /api/inbox/chat/tools /api/calendar/accounts /api/calendar/accounts/{identity}/calendars /api/calendar/accounts/{identity}/events /api/calendar/accounts/{identity}/settings /api/calendar/local /api/calendar/local/{identity}/events /api/calendar/local/{identity}/events/{event_id} /api/calendar/local/{identity}/shares /api/calendar/local/{identity}/trash /api/calendar/overview /api/calendar/proposals /api/calendar/view/{identity}/events /api/calendar/view/{identity}/events/{event_id} /api/inbox/accounts /api/inbox/accounts/{identity}/folders /api/inbox/accounts/{identity}/messages /api/inbox/accounts/{identity}/messages/{uid} /api/inbox/accounts/{identity}/messages/{uid}/attachments/{part} /api/inbox/accounts/{identity}/search /api/inbox/accounts/{identity}/settings /api/inbox/accounts/{identity}/sync /api/inbox/contacts /api/inbox/contacts/discovered /api/inbox/contacts/{identity:uuid} /api/inbox/destinations /api/inbox/drafts /api/inbox/drafts/{identity} /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/drive /api/inbox/drive/{file_id}/link /api/inbox/labels /api/inbox/message-actions/{identity} /api/inbox/messages/{identity} /api/inbox/messages/{identity}/analyses /api/inbox/messages/{identity}/compose /api/inbox/messages/{identity}/images/{index} /api/inbox/messages/{identity}/reference /api/inbox/messages/{identity}/thread /api/inbox/oauth/callback/{provider} /api/inbox/oauth/flows/{identity} /api/inbox/oauth/launch/{ticket} /api/inbox/oauth/providers /api/inbox/oauth/ready /api/inbox/oauth/returned /api/inbox/organized /api/inbox/preferences /api/inbox/preferences/calendar /api/inbox/projects /api/inbox/recipients /api/inbox/targets /api/inbox/tasks /api/inbox/tasks/{identity} /api/inbox/tasks/{identity}/content''',
+            'POST':'''/api/inbox/chat /api/inbox/chat/{identity}/save /api/inbox/chat/{identity}/undo /api/calendar/accounts /api/calendar/accounts/{identity}/check /api/calendar/accounts/{identity}/sync /api/calendar/availability /api/calendar/invitations/preview /api/calendar/local /api/calendar/local/{identity}/events /api/calendar/local/{identity}/events/{event_id}/invitation /api/calendar/local/{identity}/events/{event_id}/proposals /api/calendar/local/{identity}/events/{event_id}/restore /api/calendar/local/{identity}/events/{event_id}/undo /api/calendar/local/{identity}/invitations /api/calendar/local/{identity}/membership /api/calendar/local/{identity}/proposals /api/calendar/local/{identity}/shares /api/calendar/proposals /api/calendar/proposals/{identity}/approve /api/calendar/proposals/{identity}/decline /api/calendar/search /api/calendar/view/{identity}/proposals /api/inbox/accounts /api/inbox/accounts/{identity}/check /api/inbox/accounts/{identity}/sync /api/inbox/contacts /api/inbox/contacts/{identity}/restore /api/inbox/drafts /api/inbox/drafts/{identity}/approve /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/drafts/{identity}/cancel /api/inbox/drafts/{identity}/decline /api/inbox/drafts/{identity}/drive-attachments/{file_id} /api/inbox/drafts/{identity}/restore /api/inbox/drafts/{identity}/source-attachments/{part} /api/inbox/messages/actions /api/inbox/messages/{identity}/analyses /api/inbox/messages/{identity}/attachments/{part}/copy /api/inbox/messages/{identity}/handoff /api/inbox/oauth/flows/{identity}/cancel /api/inbox/oauth/flows/{identity}/confirm /api/inbox/oauth/{provider}/start /api/inbox/targets /api/inbox/tasks''',
             'PUT':'''/api/calendar/local/{identity} /api/calendar/local/{identity}/events/{event_id} /api/calendar/local/{identity}/shares/{grant_id} /api/inbox/contacts/{identity} /api/inbox/drafts/{identity} /api/inbox/preferences /api/inbox/tasks/{identity}''',
             'PATCH':'''/api/calendar/accounts/{identity}/settings /api/calendar/local/{identity}/events/{event_id}/occurrence /api/inbox/accounts/{identity}/settings /api/inbox/messages/{identity} /api/inbox/preferences/calendar /api/inbox/tasks/{identity}''',
-            'DELETE':'''/api/calendar/accounts/{identity} /api/calendar/local/{identity}/events/{event_id} /api/calendar/local/{identity}/shares/{grant_id} /api/inbox/accounts/{identity} /api/inbox/accounts/{identity}/contacts /api/inbox/contacts/{identity} /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/targets/{identity}''',
+            'DELETE':'''/api/calendar/accounts/{identity} /api/calendar/local/{identity}/events/{event_id} /api/calendar/local/{identity}/shares/{grant_id} /api/inbox/accounts/{identity} /api/inbox/contacts/{identity} /api/inbox/drafts/{identity}/attachments/{attachment_id} /api/inbox/targets/{identity}''',
         }
         routes=[(method,path) for method,paths in retired.items() for path in paths.split()]
-        assert len(routes)==123
+        assert len(routes)==120
     elif group=='contacts-tasks':
         assert routes==[]  # inbox-calendar: contacts and Inbox tasks are part of the retired list above.
         routes=[('POST','/api/inbox/tasks/{identity}/automation')]  # Python handler retired in R20.
@@ -754,11 +793,8 @@ def test_native_routes_reach_gateway(tmp_path, group):
             def log_message(self,*args):pass
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler);server.marker=label.encode();servers.append(server)
         threading.Thread(target=server.serve_forever,daemon=True).start()
-    with socket.socket() as port:
-        port.bind(('127.0.0.1',0));number=port.getsockname()[1]
-    # The packaged gateway as the web starter fills it in for a local HTTP origin.
-    cfg=((root/'deploy/Caddyfile').read_text().replace('{$LUMEN_WEB_ADDRESS}',f'http://127.0.0.1:{number}')
-         .replace(' {$LUMEN_WEB_TLS}\n','').replace('{$LUMEN_PROXY_SCHEME}','http')
+    # The packaged gateway as the web starter fills it in for a local HTTP origin (the port is the one of caddy_gateway.start).
+    cfg=((root/'deploy/Caddyfile').read_text().replace(' {$LUMEN_WEB_TLS}\n','').replace('{$LUMEN_PROXY_SCHEME}','http')
          .replace('{$LUMEN_API_UPSTREAM:lumen-proxy-api:8090}','lumen-proxy-api:8090'))
     # R24: no gateway rule reaches the retired Python API any more; previews and the API both go native.
     assert 'lumen-proxy-api:8000' not in cfg and cfg.count('reverse_proxy lumen-proxy-api:8090')==2 and cfg.count('reverse_proxy')==3  # the third: LiveKit
@@ -767,20 +803,12 @@ def test_native_routes_reach_gateway(tmp_path, group):
     name='lumen-r12-gateway-'+uuid4().hex[:10]
     try:
         with (tmp_path/'gateway.log').open('wb') as log:
-            process=subprocess.Popen(['docker','run','--rm','-i','--name',name,'--network','host','--read-only','--tmpfs','/tmp:rw,size=32m','-e','XDG_DATA_HOME=/tmp/caddy','--entrypoint','caddy',os.environ['LUMEN_CADDY_TEST_IMAGE'],'run','--config','/dev/stdin','--adapter','caddyfile'],stdin=subprocess.PIPE,stdout=log,stderr=log)
-            process.stdin.write(cfg.encode());process.stdin.close()
+            number=start(name,lambda port:cfg.replace('{$LUMEN_WEB_ADDRESS}',f'http://127.0.0.1:{port}'),log)
             with httpx.Client(base_url=f'http://127.0.0.1:{number}',trust_env=False,timeout=3) as client:
-                deadline=time.monotonic()+10
-                while True:
-                    assert process.poll() is None,'Gateway exited'
-                    try:
-                        client.get('/api/status');break
-                    except httpx.ConnectError:
-                        assert time.monotonic()<deadline;time.sleep(.02)
                 for method,path in routes:
                     path=re.sub(r'\{[^}]+\}',str(uuid4()),path)
                     assert client.request(method,path).text=='native',(method,path)
-                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/security','native'),('GET','/api/security/totp/start','native'),('GET','/bridge/apps/session-ticket','native'),('GET','/api/devices','native'),('GET','/bridge/me','native'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','native'),('POST','/api/inbox/chat','native'),('GET','/api/inbox/chat/tools','native'),('GET','/api/inbox/accounts/'+str(uuid4())+'/contacts','native'),('POST','/api/inbox/drafts','native')]:
+                for method,path,expected in [('GET','/api/services/mcp','native'),('POST','/api/services/mcp','native'),('POST','/api/internal/source-proposal','native'),('POST','/api/services/mcp/'+str(uuid4())+'/oauth','native'),('GET','/api/status','native'),('POST','/api/security','native'),('GET','/api/security/totp/start','native'),('GET','/bridge/apps/session-ticket','native'),('GET','/api/devices','native'),('GET','/bridge/me','native'),('GET','/api/tasks/'+str(uuid4())+'/proposals','native'),('GET','/api/tasks/'+str(uuid4())+'/tools','native'),('POST','/api/inbox/targets','native'),('POST','/api/inbox/chat','native'),('GET','/api/inbox/chat/tools','native'),('GET','/api/inbox/contacts','native'),('POST','/api/inbox/drafts','native')]:
                     assert client.request(method,path).text==expected,(method,path)
                 # code-targets: operator build targets (R20c).
                 for method,path in [('GET','/api/code-build-targets'),('POST','/api/code-build-targets'),

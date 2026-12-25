@@ -40,12 +40,16 @@ def test_every_app_and_settings_section_of_the_interface_is_described():
     about = contract["lumen_about"]
     assert about["native"] and not about["writes"] and not about["private"]
     for entry in ABOUT["news"]:
-        # One English text per entry, no second language beside it; the Updates page shows the same list.
-        assert set(entry) == {"date", "stage", "text"}, entry["stage"]
+        # `text` is English; newer entries carry the same in German as `de`. The Updates page and „Über Lumen“ show the list.
+        assert set(entry) - {"de"} == {"date", "stage", "text"}, entry["stage"]
         assert re.fullmatch(r"\d{4}-\d\d-\d\d", entry["date"]) and entry["stage"] and 1 <= entry["text"].count(".") <= 3
+        assert "de" not in entry or 1 <= entry["de"].count(".") <= 3, entry["stage"]
         # A German entry (say from a merged branch) shows here; quoted German interface labels are allowed.
         assert not re.search(r"(?i)\b(und|nicht|ist|du|jetzt|wenn|kann|für|dein\w*)\b", re.sub("„[^“]*“", "", entry["text"])), entry["stage"]
     assert len({entry["stage"] for entry in ABOUT["news"]}) == len(ABOUT["news"])  # the page keys its list by stage
+    # From stufe2-20261223 on every new entry is written in both languages: no gap from the newest one down.
+    german = [("de" in entry) for entry in ABOUT["news"]]
+    assert sum(german) >= 10 and german == sorted(german, reverse=True)
 
 
 def test_the_chat_entry_claims_only_what_already_holds():
@@ -116,7 +120,7 @@ def test_sections_come_from_the_real_sources_for_the_caller_only(isolated_databa
     titles = [row["title"] for row in section(task, "settings")["sections"]]
     assert "Gedächtnis und Lernen" in titles and "Serverupdates" not in titles  # no administrator
     version = section(task, "version")
-    assert version["installed"]["stage"] == ABOUT["news"][0]["stage"] and version["news"][0] == ABOUT["news"][0]
+    assert version["installed"]["stage"] == ABOUT["news"][0]["stage"] and version["news"][0] == {key: ABOUT["news"][0][key] for key in ("date", "stage", "text")}  # Lumen reads the English list
     assert version["license"] == "AGPL-3.0"
     assert section(task, "limits")["limits"] == ABOUT["limits"]
 

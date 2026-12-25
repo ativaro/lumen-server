@@ -3,8 +3,10 @@ RUN apk add --no-cache musl-dev
 WORKDIR /build
 COPY updater/Cargo.toml updater/Cargo.lock ./
 COPY updater/src ./src
-# The two programs of the package, which the service writes to the host when it renews itself.
-COPY deploy/container/lumen deploy/container/updates /deploy/container/
+COPY rust/src/update_window.rs rust/src/bridge_versions.rs /rust/src/
+# The two programs of the package, which the service writes to the host when it renews itself, and the settings that the
+# tests read.
+COPY deploy/container/lumen deploy/container/updates deploy/container/compose.yaml /deploy/container/
 RUN cargo test --locked && cargo build --locked --release
 
 FROM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS docker

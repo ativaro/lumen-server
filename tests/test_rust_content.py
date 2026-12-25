@@ -393,12 +393,12 @@ def test_pdf_disconnect_releases_global_slot_and_spool(ready, request):
         chunks = response.iter_bytes(4096)
         assert next(chunks)
         with connection() as db:
-            held = [db.execute('SELECT pg_try_advisory_xact_lock(%s) ok', (key,)).fetchone()['ok'] for key in (86249067, 86249068)]
+            held = [db.execute('SELECT pg_try_advisory_xact_lock(%s) ok', (key,)).fetchone()['ok'] for key in (86249070, 86249071)]
             assert sorted(held) == [False, True]
     deadline = time.monotonic()+3
     while True:
         with connection() as db:
-            available = [db.execute('SELECT pg_try_advisory_xact_lock(%s) ok', (key,)).fetchone()['ok'] for key in (86249067, 86249068)]
+            available = [db.execute('SELECT pg_try_advisory_xact_lock(%s) ok', (key,)).fetchone()['ok'] for key in (86249070, 86249071)]
         if all(available):
             break
         assert time.monotonic()<deadline, 'PDF reader slot survived disconnection'

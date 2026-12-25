@@ -8,8 +8,8 @@ complete source code of the version that is running here, free of charge:
 
 Source:    https://github.com/ativaro/lumen-server
 
-Which version runs here: the administrators of this server see its revision under
-Settings > Administration > Server updates. Take the source code of that revision. If this server runs a
+Which version runs here: everyone signed in sees its revision under Settings > About
+Lumen, where the release build named it. Take the source code of that revision. If this server runs a
 changed version, its operator offers the source code of that version in the same
 way (AGPL section 13); ask the operator if you cannot find it.
 

@@ -41,7 +41,7 @@ export function toolNode(value:{id:string;kind:string;archived:boolean;title:str
 export function newRoutine():SentencePlan{
  const start=makeNode('manual'),action=makeNode('ai'),today=new Date();
  const date=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
- start.config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'weekly',time:'08:30',date,days:[0,1,2,3,4],month_day:1,minutes:60}}});
+ start.config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,clock:{kind:'weekly',time:'08:30',date,days:[0,1,2,3,4],month_day:1,minutes:60}}});
  action.config='Fasse den eingegebenen Text zusammen.';
  return {version:3,nodes:[start,action,makeNode('notify')]};
 }

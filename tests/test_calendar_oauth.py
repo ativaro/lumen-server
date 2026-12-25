@@ -7,7 +7,7 @@ from test_auth import account
 from test_inbox_oauth import provider as provider, finish_callback
 
 
-def begin_calendar(client, state, name="google", identity=None):
+def begin_calendar(client, state, name="microsoft", identity=None):
     result = client.post(
         "/api/inbox/oauth/" + name + "/start", json=dict(purpose="calendar", calendar_id=identity)
     )
@@ -25,7 +25,7 @@ def begin_calendar(client, state, name="google", identity=None):
 def test_mail_scope_cannot_satisfy_calendar_consent(provider):
     client, _ = account()
     flow, browser, params = begin_calendar(client, provider)
-    provider["token_changes"] = {"scope": "openid email https://mail.google.com/"}
-    finish_callback(browser, params)
+    provider["token_changes"] = {"scope": "openid email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"}
+    finish_callback(browser, params, "microsoft")
     assert client.get("/api/inbox/oauth/flows/" + flow["id"]).json()["state"] == "failed"
     assert client.get("/api/calendar/accounts").json() == []

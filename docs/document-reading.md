@@ -1,56 +1,61 @@
-# Quellen mit Lumen lesen
+# Reading sources with Lumen
 
-Lumen liest zugängliche Drive-Dateien über `lumen_files_read` und Quellen im
-Projektgespräch über `lumen_project_source_read`. Bereits zugängliche Dateien
-müssen nicht nochmals angehängt werden. Projektgespräche bleiben auf die aktuell
-zulässigen Projektquellen begrenzt; Verknüpfungen erteilen keine Dateirechte.
+Lumen reads accessible Drive files through `lumen_files_read` and sources in a
+project conversation through `lumen_project_source_read`. Files that are already
+accessible do not have to be attached again. Project conversations remain limited
+to the currently permitted project sources; links grant no file rights.
 
-Unterstützt sind PDF, DOCX/DOCM, XLSX/XLSM, PPTX/PPTM, ODT/ODS/ODP,
-UTF-8-Text/Markdown/CSV/JSON und Rasterbilder einschließlich JPEG/PNG und der
-vorhandenen HEIF/JXL-Konvertierung. Alte binäre DOC/XLS/PPT-Dateien benötigen
-einen zusätzlichen isolierten Konverter, der nicht Teil dieses Lesers ist.
+Supported are PDF, DOCX/DOCM, XLSX/XLSM, PPTX/PPTM, ODT/ODS/ODP,
+UTF-8 text/Markdown/CSV/JSON and raster images including JPEG/PNG and the
+existing HEIF/JXL conversion. Old binary DOC/XLS/PPT files need
+an additional isolated converter that is not part of this reader.
 
-PDFium liest PDF-Text und stellt Seiten dar. Bei fehlender oder unbrauchbarer
-Textebene wird Tesseract lokal mit Deutsch/Englisch verwendet. Word-Tabellen,
-Kopf-/Fußbereiche, gespeicherte Excelwerte und Formeln sowie eingebetteter
-Bildtext werden gelesen. Makros und externe Verknüpfungen werden nicht ausgeführt;
-Formelergebnisse werden nicht neu berechnet. OCR kann Zeichen verwechseln.
+PDFium reads PDF text and renders pages. If the text layer is missing or unusable,
+Tesseract is used locally with German/English. Word tables,
+header/footer areas, stored Excel values and formulas as well as embedded
+text in images are read. Macros and external links are not executed;
+formula results are not recalculated. OCR can confuse characters.
 
-Jeder Abschnitt enthält `text`, `blocks` mit Methode/Position, `coverage` und
-`next_offset`. Für vollständige Antworten bis `next_offset=null` weiterlesen,
-jeweils mit derselben Revision. Lange Notizen und frühere Gesprächsbeiträge
-lassen sich ebenfalls abschnittsweise lesen. Ein veränderter oder entzogener
-Stand wird abgelehnt. Frühere KI-Antworten bleiben als solche gekennzeichnet.
+Every section contains `text`, `blocks` with method/position, `coverage` and
+`next_offset`. For complete answers, keep reading until `next_offset=null`,
+each time with the same revision. Long notes and earlier conversation entries
+can also be read section by section. A changed or revoked
+state is rejected. Earlier AI answers stay marked as such.
 
-Mit `page=1` bzw. einer anderen PDF-Seite, `offset=0` und derselben Revision
-liefern die bestehenden Werkzeuge zusätzlich einen echten MCP-Bildblock.
-Rasterbilder haben Seite 1. Das konfigurierte Modell muss Bilder annehmen können.
-Der Dokumenten-Skill erläutert Qualitätsprüfung, Belege und Fehlerdiagnosen.
-Es wird dafür kein neuer Cloud-Dienst eingerichtet.
+With `page=1` or another PDF page, `offset=0` and the same revision, the
+existing tools additionally return a real MCP image block.
+Raster images have page 1. The configured model must be able to accept images.
+`lumen_files_read` with `path` instead of `id` shows, in the same way, a PNG or JPG from
+[Lumen's computer](../deploy/code-execution.md#looking-at-pictures).
+The document skill explains quality checking, evidence and error diagnosis.
+No new cloud service is set up for this.
 
-Gelesene Abschnitte liegen in einem flüchtigen, auf 32 MiB und 128 Einträge
-begrenzten RAM-Cache. Der Schlüssel bindet Eigentümer, Datei, Version und
-Inhaltshash. Rechte und Version werden auch bei Cachetreffern erneut geprüft.
-PDF-Fortsetzungen beginnen bei der passenden Seite; OCR liefert nach längerer
-Verarbeitung eine fortsetzbare Portion. Ein Neustart verwirft den Cache.
-Es gibt dafür keine neue Datenbanktabelle oder dauerhaft wachsende Ablage.
+Sections that have been read are kept in a volatile RAM cache limited to 32 MiB and 128 entries.
+The key binds owner, file, version and
+content hash, and for the tools for files, project sources and Code material also
+the reading person. Rights and version are checked again even on cache hits.
+PDF continuations start at the matching page; after longer
+processing, OCR returns a portion that can be continued. A restart discards the cache.
+There is no new database table or permanently growing store for this.
 
-Parser laufen ohne Netzwerk und Dienstschlüssel in der bestehenden
-Landlock-/Seccomp-Grenze. Höchstens zwei Parser arbeiten je API-Prozess gleichzeitig.
-Pro Aufruf sind Ausgabe, Arbeitsspeicher, CPU und Laufzeit begrenzt. Ressourcen-
-oder Parserfehler sind keine Behauptung, dass eine Datei beschädigt sei.
-Bei fehlender Isolation wird kein ungeschützter Ersatzprozess gestartet.
+Parsers run without network and service keys inside the existing
+Landlock/seccomp boundary. At most two parsers read at the same time, for the whole
+server. If somebody is waiting, a long PDF read gives up its place between two pages
+and then continues reading at the same point in the same call.
+Output, memory, CPU and run time are limited per call. Resource
+or parser errors are not a claim that a file is damaged.
+If isolation is missing, no unprotected replacement process is started.
 
-Originaldateien werden nicht verändert. Der Reader erzeugt dadurch keine neue
-durchsuchbare PDF-Datei und keine layoutgetreue Übersetzung. Der Browser-Reader
-behält seine eigenen Anzeigegrenzen; dieser Vertrag beschreibt die KI-Werkzeuge.
+Original files are not changed. The reader does not create a new
+searchable PDF file from them and no layout-faithful translation. The browser reader
+keeps its own display limits; this contract describes the AI tools.
 
-### Bildvorschau und Bildverständnis
+### Image preview and image understanding
 
-Die Drive-Vorschau zeigt HEIC/HEIF und weitere Rasterformate über denselben geschützten Decoder wie das Quellenwerkzeug. Eine fehlende OCR-Textebene verhindert die Bildansicht nicht. Das Original bleibt unverändert.
+The Drive preview shows HEIC/HEIF and other raster formats through the same protected decoder as the source tool. A missing OCR text layer does not prevent viewing the image. The original stays unchanged.
 
-Unter Einstellungen → KI und Modelle → Bildverständnis lassen sich Anbieter, Zugang und Bildmodell unabhängig vom Gesprächsmodell prüfen und speichern. Der normale OpenCode-Provideradapter übernimmt die Bildanfrage; eine eigene OpenAI-kompatible Adresse (`https://`, im eigenen Netz auch `http://`) muss wie bei der Gesprächsanbindung von der Serververwaltung freigegeben sein. Auf Wunsch wird der aktuelle Gesprächszugang ausdrücklich als eigener Bildzugang übernommen. Spätere Änderungen des Gesprächszugangs ändern diesen Bildzugang nicht. Leere Schlüsselfelder behalten ausschließlich den gespeicherten Schlüssel derselben Anbieter-/Adresskombination. Die Schlüssel bleiben in der bestehenden verschlüsselten Konfiguration und werden nicht an die Oberfläche zurückgegeben.
+Under Settings → AI and models → Image understanding, provider, access and image model can be checked and saved independently of the conversation model. The normal OpenCode provider adapter handles the image request; your own OpenAI-compatible address (`https://`, in your own network also `http://`) must be approved by the server administration, as for the conversation connection. On request, the current conversation access is explicitly taken over as a separate image access. Later changes to the conversation access do not change this image access. Empty key fields keep only the stored key of the same provider/address combination. The keys stay in the existing encrypted configuration and are not returned to the interface.
 
-Die Prüfung nutzt ausschließlich ein künstliches Testbild. Erst ein aufgerufenes Bildwerkzeug überträgt eine begrenzte JPEG-Seitenansicht an den gewählten Bildanbieter. Das Gesprächsmodell bleibt aktiv; lokale OCR benötigt keinen Bildanbieter. Das Ergebnis ist als abgeleitete Analyse gekennzeichnet; Originalquelle, Version und Rechte werden vor und nach der Auswertung geprüft. Eine Änderung/Widerruf des Bildzugangs während der Anfrage verhindert die Ausgabe. In Projektgesprächen gilt derselbe Weg ausschließlich für Projektquellen. Die kurzlebige Bildsitzung hat keine Werkzeuge oder MCP-Zugänge und wird anschließend gelöscht.
+The check uses only an artificial test image. Only an invoked image tool transmits a limited JPEG page view to the chosen image provider. The conversation model stays active; local OCR needs no image provider. The result is marked as derived analysis; original source, version and rights are checked before and after the evaluation. A change or revocation of the image access during the request prevents the output. In project conversations, the same path applies only to project sources. The short-lived image session has no tools or MCP access and is deleted afterwards.
 
-Bestehende gespeicherte `vision_model`-Auswahlen werden ausschließlich in `vision.image_config` als eigener Bildzugang gelesen und bei der nächsten bewussten Anbindungsänderung im neuen Feld gespeichert. Keine Schema- oder Bestandsmigration, keine Änderung persönlicher Modellauswahlen. Der Eintrag kann unabhängig ausgeschaltet werden. Protokoll: [OpenCode Messages](https://opencode.ai/docs/server/#messages), [Provideradapter](https://opencode.ai/docs/providers/).
+Existing saved `vision_model` selections are read only in `vision.image_config` as a separate image access and are saved in the new field at the next deliberate change of the connection. No schema or data migration, no change to personal model selections. The entry can be switched off independently. Protocol: [OpenCode Messages](https://opencode.ai/docs/server/#messages), [provider adapter](https://opencode.ai/docs/providers/).

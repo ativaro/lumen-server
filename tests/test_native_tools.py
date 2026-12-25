@@ -231,7 +231,7 @@ def test_a_run_that_was_handed_foreign_content_is_guarded_from_its_first_step(is
     # An old Infrastructure run without origin evidence may already have received the list of systems.
     app = running_task(user)
     with connection() as db:
-        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id,kind) VALUES(%s,%s,'ask')", (app["id"], user["id"]))
+        db.execute("INSERT INTO infrastructure_tasks(task_id,user_id) VALUES(%s,%s)", (app["id"], user["id"]))
     assert guarded(app) and guarded(running_task(user, conversation_id=app["conversation_id"]))
     # A run an event from outside started: while its row stays.
     routine, _, _ = _external(client, kind="assistant", prompt="Schalte bei offener Tür das Flurlicht ein.")

@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
 };
@@ -46,6 +46,13 @@ struct Phase {
     code: Option<String>,
     issuer: Option<String>,
     require_issuer: bool,
+    /// The person's own client is in play or needed: the answer carries the redirect address.
+    own: bool,
+    /// The rights this sign-in chooses among, and the ones chosen (`None`: all of them).
+    offered: Vec<String>,
+    chosen: Option<Vec<String>>,
+    /// Her connections whose own client signs in at the same place: offered for this one.
+    reuse: Vec<Value>,
 }
 struct Flow {
     db: Database,
@@ -53,6 +60,13 @@ struct Flow {
     user: Uuid,
     session: String,
     revision: i64,
+    /// Identifier and secret the person just typed or took over from another connection; kept in memory until
+    /// the sign-in succeeds.
+    typed: Option<(String, String)>,
+    /// Where a client taken over was made: it is sent nowhere else.
+    taken_from: Option<String>,
+    /// The rights the person just chose.
+    picked: Option<Vec<String>>,
     nonce: String,
     deadline: Instant,
     cancelled: AtomicBool,
@@ -78,7 +92,6 @@ impl Flow {
             || cfg["oauth"] != true
             || cfg["vault_ref"].is_object()
             || cfg["enabled"] != true
-            || cfg["allow_tools"] != true
         {
             return Err(tokens::denied());
         }
@@ -124,7 +137,8 @@ impl Flow {
             unavailable,
         ))
     }
-    async fn json(self: &Arc<Self>, url: &str, body: Value) -> Result<Value, ApiError> {
+    /// `None`: the service refuses to sign up Lumen (or has no such address at all).
+    async fn register(self: &Arc<Self>, url: &str, body: Value) -> Result<Option<Value>, ApiError> {
         let mut headers = HeaderMap::new();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         let reply = self
@@ -135,10 +149,13 @@ impl Flow {
                 Some(body.to_string().into_bytes()),
             )
             .await?;
-        if ![StatusCode::OK, StatusCode::CREATED].contains(&reply.status) {
+        if reply.status.is_server_error() || reply.status == StatusCode::TOO_MANY_REQUESTS {
             return Err(tokens::denied());
         }
-        crate::mcp_frames::json(&reply.body).map_err(|_| tokens::denied())
+        Ok([StatusCode::OK, StatusCode::CREATED]
+            .contains(&reply.status)
+            .then(|| crate::mcp_frames::json(&reply.body).ok())
+            .flatten())
     }
     async fn verify(self: &Arc<Self>, cfg: &Value, token: &str) -> Result<(), ApiError> {
         let mut headers = HeaderMap::new();
@@ -163,14 +180,42 @@ impl Flow {
             crate::mcp_client::Client::new(credential, Arc::new(Mutex::new(Default::default())));
         client.initialize().await
     }
-    async fn run(self: &Arc<Self>) -> Result<(), ApiError> {
+    /// Her other connections with a client of her own for this sign-in: a name to show, never the client.
+    async fn reusable(&self, issuer: &str) -> Result<Vec<Value>, ApiError> {
+        let (mut tx, _, _) = self.current().await?;
+        let rows: Vec<sqlx::types::Json<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND NOT revoked AND id<>$1 ORDER BY created LIMIT 50")
+            .bind(self.id)
+            .fetch_all(tx.connection())
+            .await?;
+        tx.commit().await?;
+        let mut seen = std::collections::HashSet::new();
+        let mut found = Vec::new();
+        for sqlx::types::Json(row) in rows {
+            // An unreadable entry is no offer.
+            let Ok(cfg) = crate::service_config::config(&row) else {
+                continue;
+            };
+            let client = &cfg["oauth_data"]["client"];
+            if client["own"] == true
+                && client["issuer"] == issuer
+                && seen.insert(client["client_id"].clone().to_string())
+            {
+                found.push(json!({"id":row["id"],"title":row["title"]}));
+            }
+        }
+        Ok(found)
+    }
+    /// The status the flow ends with.
+    async fn run(self: &Arc<Self>) -> Result<&'static str, ApiError> {
         let (tx, _, mut cfg) = self.current().await?;
         tx.commit().await?;
-        if cfg["oauth_data"]["tokens"].is_object() {
+        // A new client or other rights need her consent again: the saved sign-in does not serve then.
+        if self.typed.is_none() && self.picked.is_none() && cfg["oauth_data"]["tokens"].is_object()
+        {
             if let Ok(token) = tokens::ensure(self.id, || self.current(), self.clone()).await
                 && self.verify(&cfg, &token).await.is_ok()
             {
-                return Ok(());
+                return Ok("ready");
             }
             let (tx, _, current) = self.current().await?;
             cfg = current;
@@ -204,10 +249,16 @@ impl Flow {
                 )
                 .await?;
         }
-        if ![StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&reply.status) {
+        // Some services answer the handshake without a login and ask for it only at a tool call.
+        let open = reply.status.is_success();
+        if !open && ![StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&reply.status) {
             return Err(tokens::denied());
         }
-        let challenge = protocol::challenge(&reply.headers)?;
+        let challenge = if open {
+            Default::default()
+        } else {
+            protocol::challenge(&reply.headers)?
+        };
         if reply.status == StatusCode::FORBIDDEN
             && challenge.get("error").map(String::as_str) != Some("insufficient_scope")
         {
@@ -241,7 +292,8 @@ impl Flow {
                 break;
             }
         }
-        if resource.is_null() && resource_unavailable {
+        // Then only the service's own metadata says that it is protected.
+        if resource.is_null() && (resource_unavailable || open) {
             return Err(tokens::denied());
         }
         let expected = server.clone().unwrap_or(protocol::origin(url)?);
@@ -251,7 +303,7 @@ impl Flow {
             let (value, unavailable) = self.document(&candidate).await?;
             metadata_unavailable |= unavailable;
             if let Some(value) = value {
-                protocol::issuer(&value, &expected, server.is_none())?;
+                protocol::issuer(&value, &expected)?;
                 metadata = value;
                 break;
             }
@@ -259,31 +311,94 @@ impl Flow {
         if (server.is_some() || metadata_unavailable) && metadata.is_null() {
             return Err(tokens::denied());
         }
-        let scope = protocol::scopes(
+        let named = protocol::scopes(
             challenge.get("scope").map(String::as_str),
             &resource,
             &metadata,
         )?;
+        // What the connection says it needs, and of that what she chose, goes before what the service names.
+        let needed = protocol::rights(&cfg["scopes"]);
+        let offered = protocol::offered(needed.as_deref(), named.as_deref());
+        let chosen = self
+            .picked
+            .clone()
+            .or_else(|| protocol::rights(&cfg["oauth_data"]["chosen"]))
+            .map(|mut list| {
+                list.retain(|name| offered.contains(name));
+                list
+            });
+        // Nothing left of a choice is not „everything“.
+        if chosen.as_ref().is_some_and(Vec::is_empty) {
+            return Err(tokens::denied());
+        }
+        let chosen = chosen.filter(|list| offered.iter().any(|name| !list.contains(name)));
+        let scope = match chosen.clone().or(needed) {
+            None => named,
+            Some(mut list) => {
+                if named
+                    .as_deref()
+                    .is_some_and(|v| v.split(' ').any(|s| s == "offline_access"))
+                    && !list.iter().any(|s| s == "offline_access")
+                {
+                    list.push("offline_access".into());
+                }
+                protocol::scopes(Some(&list.join(" ")), &resource, &metadata)?
+            }
+        };
         let base = protocol::origin(url)?;
         let registration_url = metadata["registration_endpoint"]
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{base}/register"));
-        let redirect = format!(
-            "{}/api/services/mcp/oauth/callback",
-            self.db.origin().trim_end_matches('/')
-        );
+        let redirect = redirect_uri(&self.db);
         let issuer = metadata["issuer"].as_str().unwrap_or(&expected);
-        let client = if cfg["oauth_data"]["client"]["issuer"] == issuer {
-            protocol::registration(&cfg["oauth_data"]["client"], issuer, &redirect)?
+        if self
+            .taken_from
+            .as_deref()
+            .is_some_and(|from| from != issuer)
+        {
+            return Err(tokens::denied());
+        }
+        let saved = &cfg["oauth_data"]["client"];
+        let saved = (saved["issuer"] == issuer).then_some(saved);
+        let own = self.typed.is_some() || saved.is_some_and(|client| client["own"] == true);
+        {
+            let mut phase = lock(&self.phase);
+            phase.own = own;
+            phase.issuer = Some(issuer.to_owned());
+            phase.offered = offered;
+            phase.chosen = chosen.clone();
+        }
+        let client = if let Some((id, secret)) = &self.typed {
+            protocol::own_client(id, secret, &metadata, issuer, &redirect)?
+        } else if let Some(saved) = saved {
+            let mut client = protocol::registration(saved, issuer, &redirect)?;
+            if own {
+                client["own"] = json!(true);
+            }
+            client
         } else {
             let mut request = json!({"client_name":"Lumen","redirect_uris":[redirect],"token_endpoint_auth_method":"none","grant_types":["authorization_code","refresh_token"],"response_types":["code"]});
             if let Some(scope) = &scope {
                 request["scope"] = json!(scope);
             }
-            let value = self.json(&registration_url, request).await?;
-            protocol::registration(&value, issuer, &redirect)?
+            match self.register(&registration_url, request).await? {
+                Some(value) => protocol::registration(&value, issuer, &redirect)?,
+                // A service that describes its sign-in takes a client the person creates there.
+                None if !metadata.is_null() => {
+                    let reuse = self.reusable(issuer).await?;
+                    let mut phase = lock(&self.phase);
+                    phase.own = true;
+                    phase.reuse = reuse;
+                    return Ok("client_required");
+                }
+                None => return Err(tokens::denied()),
+            }
         };
+        if self.typed.is_some() {
+            let reuse = self.reusable(issuer).await?;
+            lock(&self.phase).reuse = reuse;
+        }
         let verifier = random()?;
         let challenge_value = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(Sha256::digest(verifier.as_bytes()));
@@ -293,6 +408,14 @@ impl Flow {
             .unwrap_or_else(|| format!("{base}/authorize"));
         let (mut tx, _, _) = self.current().await?;
         crate::service_config::approved(&mut tx, &protocol::origin(&auth_url)?).await?;
+        // A connection that carries her mailbox: the sign-in names its account, so that she does not take another one
+        // by mistake. A hint only; a connection that carries a calendar has no stored address.
+        let account: Option<String> = sqlx::query_scalar(
+            "SELECT address FROM mail_accounts WHERE service_id=$1 AND NOT revoked",
+        )
+        .bind(self.id)
+        .fetch_optional(tx.connection())
+        .await?;
         tx.commit().await?;
         let mut auth_url = reqwest::Url::parse(&auth_url).map_err(|_| tokens::denied())?;
         let reserved = [
@@ -308,7 +431,7 @@ impl Flow {
         ];
         if auth_url
             .query_pairs()
-            .any(|(key, _)| reserved.contains(&key.as_ref()))
+            .any(|(key, _)| reserved.contains(&key.as_ref()) || (own && key == "access_type"))
         {
             return Err(tokens::denied());
         }
@@ -329,11 +452,23 @@ impl Flow {
             if !resource.is_null() {
                 pairs.append_pair("resource", &resource_url);
             }
+            if let Some(account) = &account {
+                pairs.append_pair("login_hint", account);
+            }
             if let Some(scope) = &scope {
                 pairs.append_pair("scope", scope);
-                if scope.split_whitespace().any(|v| v == "offline_access") {
-                    pairs.append_pair("prompt", "consent");
-                }
+            }
+            // Without a way to renew, the sign-in would end with the first token. A service that
+            // does not know a parameter ignores it (RFC 6749 3.1); an unknown scope it may refuse.
+            if own {
+                pairs.append_pair("access_type", "offline");
+            }
+            if own
+                || scope
+                    .iter()
+                    .any(|v| v.split_whitespace().any(|v| v == "offline_access"))
+            {
+                pairs.append_pair("prompt", "consent");
             }
         }
         if auth_url.as_str().len() > 16000 {
@@ -388,6 +523,9 @@ impl Flow {
         }
         let mut fresh = cfg.clone();
         fresh["oauth_data"] = json!({"client":client,"metadata":metadata,"resource":resource,"auth_server_url":server});
+        if let Some(chosen) = chosen {
+            fresh["oauth_data"]["chosen"] = json!(chosen);
+        }
         let data = tokens::rotated(&fresh, &result)?;
         fresh["oauth_data"] = data.clone();
         let token = tokens::access(&fresh, 0)?.ok_or_else(tokens::denied)?;
@@ -402,7 +540,7 @@ impl Flow {
             return Err(tokens::denied());
         }
         tx.commit().await?;
-        Ok(())
+        Ok("ready")
     }
 }
 impl Authority for Flow {
@@ -424,12 +562,26 @@ impl Authority for Flow {
     }
 }
 
+/// The body may be empty: it names an own client (typed, or that of another connection) and the chosen rights.
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    #[serde(default)]
+    client_id: Option<String>,
+    #[serde(default)]
+    client_secret: String,
+    #[serde(default)]
+    reuse: Option<Uuid>,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+}
+
 pub(crate) async fn start(
     State(db): State<Database>,
     Path(id): Path<Uuid>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let _flow_edit = tokens::lock(id).await;
+    let headers = request.headers().clone();
     let tx = db
         .begin(&headers, &Method::POST, Scope::Area("services"))
         .await?;
@@ -441,12 +593,46 @@ pub(crate) async fn start(
     }
     let user = tx.session.id;
     tx.commit().await?;
+    // Read only now, for a proven browser session.
+    let bytes = axum::body::to_bytes(request.into_body(), 16384)
+        .await
+        .map_err(|_| invalid())?;
+    let body: Start = if bytes.is_empty() {
+        Start::default()
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?
+    };
+    if body.reuse.is_some() && body.client_id.is_some() {
+        return Err(invalid());
+    }
+    if let Some(scopes) = &body.scopes {
+        protocol::right_names(scopes)?;
+        if scopes.is_empty() {
+            return Err(invalid());
+        }
+    }
+    let mut typed = body.client_id.map(|client| {
+        (
+            client.trim().to_owned(),
+            body.client_secret.trim().to_owned(),
+        )
+    });
+    if typed.as_ref().is_some_and(|(client, secret)| {
+        !crate::mcp_frames::text(client, 4096)
+            || (!secret.is_empty() && !crate::mcp_frames::text(secret, 4096))
+    }) {
+        return Err(invalid());
+    }
+    let _flow_edit = tokens::lock(id).await;
     let mut flow = Flow {
         db,
         id,
         user,
         session: crate::access::session_hash(&headers)?,
         revision: 0,
+        typed: None,
+        taken_from: None,
+        picked: body.scopes,
         nonce: random()?,
         deadline: Instant::now() + Duration::from_secs(600),
         cancelled: AtomicBool::new(false),
@@ -458,15 +644,23 @@ pub(crate) async fn start(
     };
     let mut tx = flow.db.grant_session(&flow.session, user).await?;
     let (row, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
-    if cfg["oauth"] != true
-        || cfg["vault_ref"].is_object()
-        || cfg["enabled"] != true
-        || cfg["allow_tools"] != true
-    {
+    if cfg["oauth"] != true || cfg["vault_ref"].is_object() || cfg["enabled"] != true {
         return Err(tokens::denied());
     }
     flow.revision = row["revision"].as_i64().ok_or_else(invalid)?;
     crate::service_config::approved(&mut tx, row["origin"].as_str().ok_or_else(invalid)?).await?;
+    if let Some(other) = body.reuse {
+        // A copy of her own client, read here and never shown: removing one connection leaves the other.
+        let (_, other) = crate::mcp_grants::service(&mut tx, other, false).await?;
+        let client = &other["oauth_data"]["client"];
+        if client["own"] != true {
+            return Err(tokens::denied());
+        }
+        let text = |key: &str| client[key].as_str().unwrap_or_default().to_owned();
+        typed = Some((text("client_id"), text("client_secret")));
+        flow.taken_from = Some(text("issuer"));
+    }
+    flow.typed = typed;
     tx.commit().await?;
     let flow = Arc::new(flow);
     {
@@ -492,14 +686,24 @@ pub(crate) async fn start(
         }
     }
     tokio::spawn(async move {
-        let success = flow.run().await.is_ok();
+        let outcome = flow.run().await.unwrap_or("failed");
+        if outcome == "ready" {
+            // The apps that use this connection start again.
+            for ended in [
+                crate::calendar_google::signed_in(&flow.db, flow.user, flow.id).await,
+                crate::mail_google::signed_in(&flow.db, flow.user, flow.id).await,
+                crate::inbox_recipients::signed_in(&flow.db, flow.user, flow.id).await,
+            ] {
+                if let Err(error) = ended {
+                    crate::worker::log("sign_in.clear_failed", &error.0.as_u16().to_string());
+                }
+            }
+        }
         let mut phase = lock(&flow.phase);
         phase.status = if flow.cancelled.load(Ordering::Acquire) {
             "cancelled"
-        } else if success {
-            "ready"
         } else {
-            "failed"
+            outcome
         };
         phase.url = None;
         phase.code = None;
@@ -516,11 +720,7 @@ pub(crate) async fn status(
         .await?;
     let user = tx.session.id;
     let (row, cfg) = crate::mcp_grants::service(&mut tx, id, false).await?;
-    if cfg["oauth"] != true
-        || cfg["vault_ref"].is_object()
-        || cfg["enabled"] != true
-        || cfg["allow_tools"] != true
-    {
+    if cfg["oauth"] != true || cfg["vault_ref"].is_object() || cfg["enabled"] != true {
         return Err(tokens::denied());
     }
     tx.commit().await?;
@@ -534,9 +734,28 @@ pub(crate) async fn status(
     }
     let phase = lock(&flow.phase);
     let elapsed = flow.deadline <= Instant::now();
-    Ok(Json(
-        json!({"status":if elapsed{"expired"}else{phase.status},"url":if elapsed{None}else{phase.url.as_ref()}}),
-    ))
+    let mut value = json!({"status":if elapsed{"expired"}else{phase.status},"url":if elapsed{None}else{phase.url.as_ref()}});
+    // Also while waiting: with a mistyped identifier a service may never send the person back, and
+    // the fields have to stay reachable.
+    if phase.own {
+        value["redirect"] = json!(redirect_uri(&db));
+        if !phase.offered.is_empty() {
+            value["scopes"] = json!(phase.offered);
+            value["chosen"] = json!(phase.chosen);
+        }
+        if !phase.reuse.is_empty() {
+            value["reuse"] = json!(phase.reuse);
+            value["issuer"] = json!(phase.issuer);
+        }
+    }
+    Ok(Json(value))
+}
+/// Where the service sends the person back; an own client has to name it.
+pub(crate) fn redirect_uri(db: &Database) -> String {
+    format!(
+        "{}/api/services/mcp/oauth/callback",
+        db.origin().trim_end_matches('/')
+    )
 }
 pub(crate) async fn callback(
     State(db): State<Database>,

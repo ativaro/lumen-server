@@ -1,8 +1,8 @@
 //! Bounded local GeoNames lookup; no coordinates are sent to another service.
 use crate::{
-    access::{Database, Device, Error, Scope},
+    access::{Database, Error, Scope},
     api::{ApiError, invalid},
-    photo_catalog::{ELIGIBLE, mimes},
+    photo_catalog::{LISTED, mimes},
 };
 use axum::{
     Json,
@@ -107,7 +107,7 @@ pub(crate) async fn places(
     let mut tx = db
         .begin(&headers, &Method::GET, Scope::Area("photos"))
         .await?;
-    if matches!(tx.session.device, Device::Mobile(_)) {
+    if tx.session.device.phone_like() {
         return Err(Error::Scope.into());
     }
     let Query(params) =
@@ -117,7 +117,7 @@ pub(crate) async fn places(
         return Err(invalid());
     }
     let sql = format!(
-        "WITH located AS (SELECT f.id,p.metadata,(floor((p.metadata->>'latitude')::numeric*10)::int::text||':'||floor((p.metadata->>'longitude')::numeric*10)::int::text) AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {ELIGIBLE} AND jsonb_typeof(p.metadata->'latitude')='number' AND jsonb_typeof(p.metadata->'longitude')='number' AND (p.metadata->>'latitude')::numeric BETWEEN -90 AND 90 AND (p.metadata->>'longitude')::numeric BETWEEN -180 AND 180) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY id))[1]) FROM located WHERE ($2::text IS NULL OR place>$2) GROUP BY place ORDER BY place LIMIT 101"
+        "WITH located AS (SELECT f.id,p.metadata,(floor((p.metadata->>'latitude')::numeric*10)::int::text||':'||floor((p.metadata->>'longitude')::numeric*10)::int::text) AS place FROM files f JOIN photos p ON p.file_id=f.id WHERE {LISTED} AND jsonb_typeof(p.metadata->'latitude')='number' AND jsonb_typeof(p.metadata->'longitude')='number' AND (p.metadata->>'latitude')::numeric BETWEEN -90 AND 90 AND (p.metadata->>'longitude')::numeric BETWEEN -180 AND 180) SELECT jsonb_build_object('id',place,'count',count(*),'latitude',avg((metadata->>'latitude')::float),'longitude',avg((metadata->>'longitude')::float),'cover_id',(array_agg(id ORDER BY id))[1]) FROM located WHERE ($2::text IS NULL OR place>$2) GROUP BY place ORDER BY place LIMIT 101"
     );
     let mut rows = sqlx::query_scalar::<_, SqlJson<Value>>(sqlx::AssertSqlSafe(sql))
         .bind(mimes())

@@ -8,7 +8,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { api } from "./api";
-import {VisionSetup, type ImageConnection} from "./vision-setup";
+import {BesideSetup, type ImageConnection} from "./vision-setup";
 import {providers} from "./provider-options";
 import {ApprovalHint, notApproved} from "./provider-approval-hint";
 
@@ -16,6 +16,7 @@ type Connection = {
   provider: string;
   model: string;
   vision: ImageConnection;
+  fallback: ImageConnection;
   model_name: string;
   base_url: string;
   /** False once the administration withdrew the saved address: the connection no longer works. */
@@ -651,7 +652,10 @@ export function ProviderSetup({
           )}
         </small>
       </form>
-      {saved&&<VisionSetup connection={saved} admin={admin} showApproval={showApproval} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>}
+      {saved&&<>
+        <BesideSetup part="fallback" connection={saved} suggestions={models} admin={admin} showApproval={showApproval} changed={fallback=>setSaved(value=>value?{...value,fallback}:value)}/>
+        <BesideSetup part="vision" connection={saved} admin={admin} showApproval={showApproval} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>
+      </>}
     </section>
   );
 }

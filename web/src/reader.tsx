@@ -1,17 +1,17 @@
 import { DocumentContent } from "./document-content";
 import { SaveToFiles } from "./save-to-files";
 import { ContextTranslation } from "./context-translation";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, Download, FileText, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { InChat } from "./chat-links";
-import { Empty } from "./ui";
+import { Empty, later } from "./ui";
 import { viewKind, TEXT_LIMIT, type ViewFile } from "./file-view";
 import "./reader.css";
-const PDFReader = lazy(() => import("./pdf-reader"));
+const PDFReader = later(() => import("./pdf-reader"));
 
 function ImageContent({file,zoom}:{file:ViewFile;zoom:number}) {
   const direct=/^image\/(png|jpeg|webp|gif)$/.test(file.mime);

@@ -56,6 +56,8 @@ async fn database_delivery_contract() {
     let alert = env::var("LUMEN_TEST_PUSH_ALERT")
         .unwrap_or_else(|_| "Lumen: Neue Mitteilungen warten auf dich.".into());
     let absent = env::var("LUMEN_TEST_PUSH_ABSENT").ok();
+    // The chat the hint can be answered into; empty where it offers no answer.
+    let reply = env::var("LUMEN_TEST_PUSH_REPLY").unwrap_or_default();
     let db = Database::connect(
         &env::var("LUMEN_DATABASE_URL").unwrap(),
         "http://testserver",
@@ -68,7 +70,7 @@ async fn database_delivery_contract() {
         _ => 200,
     };
     let gate = Arc::new(tokio::sync::Notify::new());
-    let (mut transport, mut captured, server) = crate::push_provider::testing_transport(
+    let (transport, mut captured, server) = crate::push_provider::testing_transport(
         status,
         "{}",
         matches!(
@@ -78,9 +80,13 @@ async fn database_delivery_contract() {
         .then(|| gate.clone()),
     )
     .await;
+    let mut sender = Sender {
+        transport,
+        ..Default::default()
+    };
     if case == "cancelled" {
         {
-            let sending = notify(&db, &mut transport, user, id);
+            let sending = notify(&db, &mut sender, user, id);
             tokio::pin!(sending);
             tokio::select! { request=captured.recv()=>assert!(request.is_some()), result=&mut sending=>panic!("Sender ended before cancellation: {}",result.is_ok()) }
         }
@@ -111,7 +117,7 @@ async fn database_delivery_contract() {
             .unwrap();
         tokio::time::timeout(
             Duration::from_millis(500),
-            notify(&db, &mut transport, user, id),
+            notify(&db, &mut sender, user, id),
         )
         .await
         .expect("A busy device must defer delivery without waiting for its revocation")
@@ -138,7 +144,7 @@ async fn database_delivery_contract() {
         return;
     }
     if case.starts_with("call") {
-        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        notify(&db, &mut sender, user, id).await.ok().unwrap();
         let (headers, path, body) = captured.try_recv().unwrap();
         let payload: Value = serde_json::from_slice(&body).unwrap();
         if case == "call" {
@@ -178,7 +184,7 @@ async fn database_delivery_contract() {
     }
     if case == "badge" {
         // Every phone of the person gets the same number, and the hint is nothing but the fixed sentence.
-        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        notify(&db, &mut sender, user, id).await.ok().unwrap();
         let mut paths = Vec::new();
         for _ in 0..2 {
             let (_, path, body) = captured.try_recv().unwrap();
@@ -198,7 +204,7 @@ async fn database_delivery_contract() {
         return;
     }
     if matches!(case.as_str(), "new_revision" | "digest_new_revision") {
-        let sending = notify(&db, &mut transport, user, id);
+        let sending = notify(&db, &mut sender, user, id);
         tokio::pin!(sending);
         tokio::select! {
             request=captured.recv()=>{assert!(request.is_some());},
@@ -210,7 +216,7 @@ async fn database_delivery_contract() {
         gate.notify_one();
         sending.await.ok().unwrap();
     } else {
-        notify(&db, &mut transport, user, id).await.ok().unwrap();
+        notify(&db, &mut sender, user, id).await.ok().unwrap();
         let sent = matches!(
             case.as_str(),
             "accepted" | "digest" | "invalid" | "deferred" | "old_reminder"
@@ -222,6 +228,12 @@ async fn database_delivery_contract() {
             assert_eq!(payload["aps"]["sound"], "default");
             assert_eq!(payload["aps"]["alert"], alert);
             assert_eq!(payload["aps"]["badge"], json!(badge()));
+            assert_eq!(payload["lumen_chat"].as_str().unwrap_or_default(), reply);
+            assert_eq!(
+                payload["aps"]["category"] == "lumen_chat",
+                !reply.is_empty(),
+                "{payload}"
+            );
             let text = String::from_utf8(body).unwrap();
             assert!(!text.contains("Private"));
             assert!(absent.iter().all(|word| !text.contains(word.as_str())));
@@ -265,7 +277,7 @@ async fn database_delivery_contract() {
         assert_eq!(total, if case == "digest_new_revision" { 1 } else { 0 });
     }
     tx.commit().await.unwrap();
-    notify(&db, &mut transport, user, id).await.ok().unwrap();
+    notify(&db, &mut sender, user, id).await.ok().unwrap();
     assert!(
         captured.try_recv().is_err(),
         "A completed, invalid or backed-off send must not repeat"
@@ -478,4 +490,124 @@ async fn pending_cursor_contract() {
     assert!(db.push_candidates(next[0].0).await.unwrap().is_empty());
     assert_eq!(db.push_candidates(0).await.unwrap().len(), 20);
     db.close().await;
+}
+
+/// Her phones and browsers in the sender's own pass, driven by `tests/test_rust_web_push.py`: Apple is the stand-in
+/// transport, the browser's push service the server of LUMEN_TEST_WEB_PUSH.
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn browsers_contract() {
+    let user: Uuid = env::var("LUMEN_TEST_PUSH_USER").unwrap().parse().unwrap();
+    let id: i64 = env::var("LUMEN_TEST_PUSH_NOTICE").unwrap().parse().unwrap();
+    let case = env::var("LUMEN_TEST_PUSH_CASE").unwrap();
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let status = if case == "phone_busy" { 503 } else { 200 };
+    let alert = env::var("LUMEN_TEST_PUSH_ALERT")
+        .unwrap_or_else(|_| "Lumen: Neue Mitteilungen warten auf dich.".into());
+    let (transport, mut captured, server) =
+        crate::push_provider::testing_transport(status, "{}", None).await;
+    let mut sender = Sender {
+        transport,
+        ..Default::default()
+    };
+    // A second pass, as the next wake of the sender makes it.
+    for _ in 0..2 {
+        notify(&db, &mut sender, user, id).await.ok().unwrap();
+        sender.settle().await;
+    }
+    let mut phone = 0;
+    while let Ok((_, _, body)) = captured.try_recv() {
+        let sent: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent["aps"]["alert"], alert);
+        phone += 1;
+    }
+    let mut tx = db.mcp_actor(user).await.unwrap();
+    let pending: bool = sqlx::query_scalar("SELECT push_pending FROM notifications WHERE id=$1")
+        .bind(id)
+        .fetch_one(tx.connection())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    match case.as_str() {
+        // Somebody has it: it is done, and a failed browser does not ring the phone again.
+        "both" | "browser_fails" => assert_eq!((phone, pending), (1, false)),
+        // The phone is still owed the notice (and now left alone for a while); the browser has it.
+        "phone_busy" => assert_eq!((phone, pending), (1, true)),
+        "browser_alone_fails" => assert_eq!((phone, pending), (0, true)),
+        // What a run tells about her question goes back to the kind of device she asked it on.
+        "phone_asked" | "chosen" => assert_eq!((phone, pending), (1, false)),
+        "browser_asked" => assert_eq!((phone, pending), (0, false)),
+        other => panic!("{other}"),
+    }
+    server.abort();
+    db.close().await;
+}
+
+/// The sender's own step as its loop runs it, driven by `tests/test_rust_web_push.py`: every message the stand-in for
+/// Apple got, with the seconds after the start. With LUMEN_TEST_PUSH_NOTICES those notices one after the other.
+#[tokio::test]
+#[ignore = "Requires the existing isolated PostgreSQL runner and synthetic push fixture"]
+async fn poll_contract() {
+    let user: Uuid = env::var("LUMEN_TEST_PUSH_USER").unwrap().parse().unwrap();
+    let db = Database::connect(
+        &env::var("LUMEN_DATABASE_URL").unwrap(),
+        "http://testserver",
+    )
+    .await
+    .unwrap();
+    let (transport, mut captured, server) =
+        crate::push_provider::testing_transport(200, "{}", None).await;
+    let mut sender = Sender {
+        transport,
+        ..Default::default()
+    };
+    let started = Instant::now();
+    let watch = tokio::spawn(async move {
+        while let Some((_, _, body)) = captured.recv().await {
+            println!(
+                "APNS {:.2} {}",
+                started.elapsed().as_secs_f32(),
+                String::from_utf8_lossy(&body)
+            );
+        }
+    });
+    if let Ok(ids) = env::var("LUMEN_TEST_PUSH_NOTICES") {
+        for id in ids.split(',') {
+            notify(&db, &mut sender, user, id.parse().unwrap())
+                .await
+                .ok()
+                .unwrap();
+            sender.settle().await;
+        }
+    } else {
+        let passes = env::var("LUMEN_TEST_PUSH_PASSES").map_or(1, |v| v.parse().unwrap());
+        for _ in 0..passes {
+            sender.poll(&db).await.ok().unwrap();
+        }
+    }
+    sender.settle().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    watch.abort();
+    server.abort();
+    db.close().await;
+}
+
+#[test]
+fn a_click_on_an_update_notice_opens_the_updates_page() {
+    // The server's notice names no source; its key says where it leads. A digest still opens the list.
+    let notice = |key: &str, mode: &str| json!({"source_key":key,"origin":{},"push_mode":mode});
+    assert_eq!(
+        page(&notice("server-update:7", "push")),
+        "/?app=settings&section=updates"
+    );
+    assert_eq!(
+        page(&notice("server-update:7", "digest")),
+        "/?app=notifications"
+    );
+    assert_eq!(page(&notice("inbox:7", "push")), "/?app=notifications");
 }

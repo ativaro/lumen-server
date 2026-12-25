@@ -157,6 +157,9 @@ pub(crate) struct Jobs {
     logs: PathBuf,
     launch: Launch,
     state: Arc<Mutex<State>>,
+    /// Each job's process keeps everything it starts (`computer-command`): `stop` never kills one, that would let
+    /// what it still holds get away.
+    pub(crate) keeps: bool,
 }
 
 fn hex(bytes: usize) -> Outcome<String> {
@@ -259,6 +262,7 @@ impl Jobs {
             logs: logs.into(),
             launch,
             state: Arc::new(Mutex::new(state)),
+            keeps: false,
         })
     }
 
@@ -386,7 +390,8 @@ impl Jobs {
         Ok(identity)
     }
 
-    /// End a job: SIGTERM, SIGKILL for its whole group after five seconds, then its output is complete.
+    /// End a job: SIGTERM, after five seconds SIGKILL for its whole group (not of a keeper), then its output is
+    /// complete. Returns after a bounded time also where something stays, which `leader` and `exit` then show.
     pub(crate) fn stop(&self, identity: &str) -> Outcome<()> {
         let (group, pumping) = {
             let mut state = self.state();
@@ -401,26 +406,35 @@ impl Jobs {
             };
             (group, item.pumping.clone())
         };
+        let wait = |seconds, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(seconds);
+            while !done() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done()
+        };
         if let Some(group) = group {
             // TERM to the leader only: `code-ssh-command` uses it to stop the job on the build machine and
             // return its partial result; anything still alive after five seconds gets KILL with the group.
+            let ended = || self.exit(identity).is_some();
             let _ = kill_process(group, Signal::TERM);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while self.exit(identity).is_none() {
-                if Instant::now() > deadline {
-                    let _ = kill_process_group(group, Signal::KILL);
-                    while self.exit(identity).is_none() {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            if !wait(5, &ended) && !self.keeps {
+                let _ = kill_process_group(group, Signal::KILL);
+                wait(5, &ended);
             }
         }
-        while pumping.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait(2, &|| !pumping.load(Ordering::SeqCst));
         Ok(())
+    }
+
+    /// The process of a job that still runs.
+    pub(crate) fn leader(&self, identity: &str) -> Option<Pid> {
+        let mut state = self.state();
+        let item = state.items.get_mut(identity)?;
+        match (item.exit(), &item.process) {
+            (None, Process::Running(child)) => Some(Pid::from_child(child)),
+            _ => None,
+        }
     }
 
     fn exit(&self, identity: &str) -> Option<i32> {
@@ -518,10 +532,18 @@ impl Jobs {
 
     /// End every job; used when the workload is replaced or its target is revoked.
     pub(crate) fn shutdown(&self) {
-        let identities = self.state().items.keys().cloned().collect::<Vec<_>>();
-        for identity in identities {
-            let _ = self.stop(&identity);
-        }
+        let identities = self
+            .state()
+            .items
+            .iter_mut()
+            .filter_map(|(identity, item)| (!item.finished()).then(|| identity.clone()))
+            .collect::<Vec<_>>();
+        // At once: a job that stays takes its whole time.
+        std::thread::scope(|scope| {
+            for identity in &identities {
+                scope.spawn(move || self.stop(identity));
+            }
+        });
     }
 }
 

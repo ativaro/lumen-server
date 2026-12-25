@@ -1,207 +1,209 @@
-# Verschlüsselter Tresortransport und frühere native Clients
+# Encrypted vault transport and earlier native clients
 
-**Aktueller Bedienweg:** Lumen Vault öffnet im Browser und auf dem aktuellen
-Desktop dieselbe gerätegebundene Server-App. Entschlüsselung und Bearbeitung
-finden im vertrauenswürdigen Client statt; der Servertransport speichert
-verschlüsselte KDBX-Fassungen mit Versionsprüfung. [Vault im Browser](vault-web.md)
-beschreibt den heutigen Einstieg, [Mobile-Freigabe](vault-mobile-unlock.md) den
-zusätzlichen iPhone-Weg. Gerätesicherungen haben einen [eigenen Menüpunkt](backups.md).
+**Current way of operating:** Lumen Vault opens the same device-bound server app
+in the browser and on the current desktop. Decryption and editing take place in
+the trusted client; the server transport stores encrypted KDBX versions with a
+version check. [Vault in the browser](vault-web.md) describes today's entry
+point, [mobile approval](vault-mobile-unlock.md) the additional iPhone way.
+Device backups have [a menu item of their own](backups.md).
 
-Der native Rust-/Qt-Tresor und seine unten beschriebenen Dialoge sind ein älterer
-separater Entwicklungs-/Kompatibilitätsweg. Sie sind weder Voraussetzung noch
-zusätzlicher Offline-Modus der aktuellen Desktop-App. Bestehende verschlüsselte
-Tresore und Übernahmekopien bleiben erhalten; diese Dokumentation autorisiert
-keine automatische Migration oder Löschung. Der Server erhält durch den
-Versionsabgleich weiterhin keinen Hauptschlüssel.
+The native Rust/Qt vault and its dialogs described below are an older separate
+development and compatibility path. They are neither a precondition nor an
+additional offline mode of the current desktop app. Existing encrypted vaults and
+takeover copies are kept; this documentation authorizes no automatic migration or
+deletion. Through version sync, the server still receives no master key.
 
-## Historischer nativer Abgleichvertrag vom 06.10.2026
+## Historical native sync contract of 2026-10-06
 
-Ein persönlicher KDBX-Tresor pro Serverkonto, mehrere ausdrücklich berechtigte
-Geräte. Die neue Fähigkeit `vault_sync` ist standardmäßig aus und unabhängig von
-Restic-Sicherungen. Im nativen Vault werden verschlüsselte Fassungen bewusst
-veröffentlicht oder übernommen. Keine automatische Aktivierung oder Übermittlung
-persönlicher Daten bei Installation.
+One personal KDBX vault per server account, several explicitly authorized
+devices. The new capability `vault_sync` is off by default and independent of
+Restic backups. In the native Vault, encrypted versions are published or taken
+over deliberately. No automatic activation or transmission of personal data at
+installation.
 
-Server: ausschließlich KDBX-Chiffretext, SHA256, zufällige Versionskennung,
-Vorgängerkennung und Zeitpunkt; kein Masterpasswort, keine Eintragsmetadaten und
-keine entschlüsselnde Engine. Transaktionales Schreiben mit erwartetem Kopf und
-idempotenter Uploadkennung. Bei einem Konflikt wird die konkurrierende Fassung
-aufbewahrt, aber nicht zum aktuellen Stand gemacht. Benutzertrennung durch RLS
-und frische Geräteberechtigung. Höchstens 64 MiB je Fassung, 200 Fassungen und
-512 MiB pro Konto; kein automatisches Löschen früherer Versionen.
+Server: exclusively KDBX ciphertext, SHA256, random version identifier,
+predecessor identifier and time; no master password, no entry metadata and no
+decrypting engine. Transactional writing with expected head and idempotent upload
+identifier. On a conflict, the competing version is kept but not made the current
+state. User separation through RLS and fresh device authorization. At most 64 MiB
+per version, 200 versions and 512 MiB per account; no automatic deletion of
+earlier versions.
 
-Desktop: Python transportiert nur bereits verschlüsselte Dateien. Der bestehende
-native Rust-Broker prüft Hash, Formatgrenzen, KDBX-Authentifizierung und Schlüssel,
-bevor eine Fassung lokal übernommen wird. Vorheriger lokaler Stand bleibt als
-verschlüsselte Sicherung erhalten. Bei einem neuen Desktop erfolgt die
-Entschlüsselung mit dem ursprünglichen Masterpasswort ausschließlich nativ.
-Übernommene API/MCP-Freigaben werden deaktiviert und müssen lokal erneuert werden.
-Ein Serveradmin kann den Dienst/Chiffretext löschen oder alte Fassungen anbieten;
-er erhält dadurch keine Entschlüsselungsrechte. SHA256 allein beweist keine
-Authentizität; die KDBX-Prüfung im Broker ist entscheidend. Ein erstmalig
-wiederhergestelltes Gerät besitzt keinen unabhängigen Aktualitätsnachweis.
+Desktop: Python only transports files that are already encrypted. The existing
+native Rust broker checks hash, format limits, KDBX authentication and key before
+a version is taken over locally. The previous local state is kept as an encrypted
+backup. On a new desktop, decryption with the original master password happens
+exclusively natively. Taken over API/MCP permissions are disabled and have to be
+renewed locally. A server admin can delete the service or ciphertext or offer old
+versions; this gives him no decryption rights. SHA256 alone proves no
+authenticity; the KDBX check in the broker is decisive. A device restored for the
+first time has no independent proof of being up to date.
 
-Die Oberfläche zeigt aktuellen Stand und frühere Fassungen, verlangt eine
-konkrete Bestätigung beim Ersetzen und bewahrt Konfliktfassungen. In diesem
-Schritt kann eine vollständige Fassung gewählt oder nativ **Einträge
-zusammenführen** verwendet werden. Verschlüsselter Hintergrundtransport ist opt-in vorhanden; gemeinsame native Tresore
-und Schlüsselrotation benötigen noch einen eigenen Schlüsselvertrag. Die bestehenden Prerelease-/Auditgrenzen des nativen
-Tresors werden hierdurch nicht aufgehoben. Keine neuen Kryptobibliotheken.
+The interface shows the current state and earlier versions, demands a specific
+confirmation when replacing and keeps conflict versions. In this step, a
+complete version can be chosen or **Merge entries** can be used natively.
+Encrypted background transport is available as opt-in; shared native vaults and
+key rotation still need a key contract of their own. The existing prerelease and
+audit limits of the native Vault are not lifted by this. No new crypto libraries.
 
-Abnahme: zwei synthetische native Profile, Initialübernahme, konkurrierende
-Veröffentlichung, verlorene Bestätigung, abgebrochener Upload, manipulierte Datei,
-falscher Schlüssel, fremdes Konto, Widerruf, Versionswiederherstellung und keine
-Klartextgeheimnisse in Transport/Logs/temporären Dateien.
+Acceptance: two synthetic native profiles, initial takeover, competing
+publication, lost confirmation, aborted upload, tampered file, wrong key, another
+person's account, revocation, version restore and no plaintext secrets in
+transport, logs or temporary files.
 
-## Bedienung
+## Operation
 
-1. Desktop koppeln. Im Server unter **Geräte → Fähigkeiten verwalten** ausdrücklich
-   **Verschlüsselten Tresor abgleichen** erlauben.
-2. Im entsperrten nativen **Lumen Vault → Einstellungen → Serverabgleich…**
-   Server/Konto prüfen. **Weitere Optionen → Lokale Fassung veröffentlichen** legt eine verschlüsselte
-   Serverfassung an. Noch keine Übertragung durch das bloße Öffnen des Dialogs.
-3. Auf einem neuen Desktop in der leeren Tresoransicht **Tresor von Lumen Server
-   übernehmen…** wählen. Fassung auswählen und ursprüngliches Masterpasswort lokal
-   eingeben. Bei vorhandenem Tresor zuerst lokal entsperren.
-4. **Fassung übernehmen** prüft und ersetzt bewusst den gesamten aktiven Tresor.
-   Verdrängte Dateien bleiben unter `sync-before-<SHA256>.kdbx` im privaten lokalen
-   Tresorordner; heruntergeladene Fassungen unter `sync-incoming-<UUID>.kdbx`.
-   Diese sind weiterhin verschlüsselt und benötigen das ursprüngliche Passwort.
-   Frühere Fassungen können in ein leeres natives Profil importiert werden.
-5. **Frühere Fassung entfernen…** löscht nur die konkret ausgewählte, nicht aktuelle
-   Serverfassung nach Bestätigung. Lokale Kopien und Restic-Backups bleiben bestehen.
+1. Pair the desktop. On the server, under **Devices → Manage capabilities**,
+   explicitly allow **Encrypted vault synchronization**.
+2. In the unlocked native **Lumen Vault → Settings → Server sync…**, check server
+   and account. **More options → Publish local version** creates an encrypted
+   server version. Merely opening the dialog transfers nothing yet.
+3. On a new desktop, choose **Take over vault from Lumen Server…** in the empty
+   vault view. Select a version and enter the original master password locally.
+   With an existing vault, unlock it locally first.
+4. **Take over version** checks and deliberately replaces the whole active vault.
+   Displaced files stay under `sync-before-<SHA256>.kdbx` in the private local
+   vault folder; downloaded versions under `sync-incoming-<UUID>.kdbx`.
+   These are still encrypted and need the original password.
+   Earlier versions can be imported into an empty native profile.
+5. **Remove earlier version…** deletes only the specifically selected,
+   non-current server version after confirmation. Local copies and Restic backups
+   remain.
 
-Keine stillen Wiederholungen nach Netzwerkfehlern: zuerst **Aktualisieren** und den
-Serverstand prüfen. Unterbrochene Übernahmen verändern keine ungeprüften aktiven
-Dateien; bei Fehlern nach atomarer Dateiersetzung gilt wie bisher ein unklarer
-Commit und Vault wird gesperrt. Lokale Kopien werden nicht automatisch bereinigt.
-Der bestehende Backup-Wizard schützt weiterhin aktive `vault.kdbx` und
-`previous.kdbx`; die zusätzlichen Sync-Kopien sind keine garantierten Restic-Stände.
+No silent retries after network errors: first **Refresh** and check the server
+state. Interrupted takeovers change no unchecked active files; on errors after
+atomic file replacement, as before, the commit counts as unclear and Vault is
+locked. Local copies are not cleaned up automatically.
+The existing backup wizard still protects active `vault.kdbx` and
+`previous.kdbx`; the additional sync copies are no guaranteed Restic states.
 
-Geprüft mit den nativen Vault-Verträgen (`tests/test_rust_vault*.py`) und
-nativen Rust-/Qt-Prüfungen. Das frühere Live-Skript gegen den Python-Server ist seit R26 entfernt.
+Checked with the native Vault contracts (`tests/test_rust_vault*.py`) and native
+Rust/Qt checks. The former live script against the Python server has been removed
+since R26.
 
-Stand 06.10.2026: 9 Serverprüfungen einschließlich Rechte-/Pairing-Regressionen,
-6 native Pythonprüfungen einschließlich Backup-Quellschutz, 25 Rustprüfungen
-einschließlich Parser/Referenz-/Prozesstests und beide Qt-Prüfprogramme (27 Fälle)
-bestanden. Clippy, Lizenzinventar und separater RustSec-Lauf grün; Abhängigkeiten
-unverändert. Der Dialog wurde mit synthetischen Versionsdaten gerendert geprüft.
-Der installierte Live-Test prüft ursprüngliche Übernahme, zwei Offlinefassungen,
-Upload-Wiederholung, Konflikterhalt, Rückkehr zu einer früheren Fassung und Widerruf.
+As of 2026-10-06: 9 server checks including rights and pairing regressions,
+6 native Python checks including backup source protection, 25 Rust checks
+including parser, reference and process tests and both Qt check programs (27
+cases) passed. Clippy, license inventory and a separate RustSec run green;
+dependencies unchanged. The dialog was checked rendered with synthetic version
+data.
+The installed live test checks the original takeover, two offline versions,
+upload repetition, keeping conflicts, returning to an earlier version and
+revocation.
 
-Migration 041 ist additiv. Rückbau nach Export/Erhalt benötigter Chiffretexte:
-Router/Clients deaktivieren, dann `DROP TABLE vault_versions`. Bestehende Restic-
-Repos und lokale Tresore sind unabhängig davon.
+Migration 041 is additive. Removal after exporting or keeping the required
+ciphertexts: disable routers and clients, then `DROP TABLE vault_versions`.
+Existing Restic repos and local vaults are independent of this.
 
-## Lokales Zusammenführen · 06.10.2026
+## Local merging · 2026-10-06
 
-**Vault → Einstellungen → Serverabgleich → Einträge zusammenführen** arbeitet
-im bestehenden nativen Broker. Der Serververtrag bleibt unverändert: nur
-verschlüsselte KDBX-Fassungen, keine Eintragsdaten. Neue IDs werden ergänzt;
-unterschiedliche vorhandene IDs bleiben lokal und erhalten eine entfernte Kopie
-mit `· Sync conflict` in der Eintragsliste; der Originaltitel bleibt gespeichert. Benutzerdefinierte Felder und Historie bleiben
-enthalten. Wiederholung nach erneutem Entsperren erzeugt keine identischen Kopien.
-Auslassungen löschen nichts; lokal gelöschte IDs werden als neue Konfliktkopien
-wiedergefunden. API-/MCP-Verfügbarkeit wird vollständig deaktiviert.
+**Vault → Settings → Server sync → Merge entries** works in the existing native
+broker. The server contract stays unchanged: only encrypted KDBX versions, no
+entry data. New IDs are added; differing existing IDs stay local and get a remote
+copy with `· Sync conflict` in the entry list; the original title stays stored.
+User-defined fields and history remain included. Repeating after unlocking again
+creates no identical copies.
+Omissions delete nothing; locally deleted IDs are found again as new conflict
+copies. API/MCP availability is completely disabled.
 
-Bewusst konservativ: keine Zeitstempelentscheidung oder automatische Auflösung
-auch nur einseitiger Änderungen. Bestehende Ordner-/Datenbankmetadaten bleiben lokal.
-Gleicher Tresorursprung ist erforderlich. Neue Gruppen inklusive Unterordnern,
-leerer Gruppen, Reihenfolge und Metadaten werden ergänzt. Bereits vorhandene
-Gruppen behalten ihre lokalen Eigenschaften/Positionen. Gelöschte lokale Gruppen,
-kollidierende Gruppen-/Eintragskennungen, Anhänge/eigene Symbole und überschrittene
-Profilgrenzen führen vor dem Schreiben zum Abbruch. Bestehende Dateien bleiben dabei unverändert. Benutzer
-prüfen und bereinigen Konfliktkopien mit der vorhandenen Eintragsbearbeitung.
-Das Ergebnis wird erst mit **Lokale Fassung veröffentlichen** übertragen.
+Deliberately conservative: no decision by timestamp or automatic resolution, even
+of changes on one side only. Existing folder and database metadata stay local.
+The same vault origin is required. New groups including subfolders, empty groups,
+order and metadata are added. Groups that already exist keep their local
+properties and positions. Deleted local groups, colliding group or entry
+identifiers, attachments or custom icons and exceeded profile limits lead to an
+abort before writing. Existing files stay unchanged in that case. Users check and
+clean up conflict copies with the existing entry editing.
+The result is only transferred with **Publish local version**.
 
-Zusätzlicher Rust-Test: verschlüsselte Eintragsvereinigung, erhaltene Geheimnisse,
-Verlauf, Wiederöffnung/Wiederholung, lokale Löschmarkierung und Strukturfehler.
-Qt prüft die neue Aktion, Ausblendung im leeren Tresor und folgenloses Abbrechen.
-Der Live-Test prüft zusätzlich Zusammenführen, erneutes Öffnen, Veröffentlichung
-und Übernahme des Ergebnisses durch das zweite synthetische Gerät.
+Additional Rust test: encrypted entry union, preserved secrets, history,
+reopening and repetition, local deletion marking and structure errors.
+Qt checks the new action, hiding in the empty vault and cancelling without
+effect.
+The live test additionally checks merging, reopening, publishing and takeover of
+the result by the second synthetic device.
 
-Qualifikation dieses Schritts: 26 Rust-Prüfungen (plus ein ausschließlich vom
-Elterntest gestarteter Crash-Worker), 27 Qt-Prüffälle, Clippy mit Warnungen als
-Fehler, vollständiges Lizenz-/Quellinventar und RustSec bestanden. Keine neuen
-Abhängigkeiten; die kleine MIT-Engine-Ergänzung ist mit Herkunft/Hash dokumentiert.
+Qualification of this step: 26 Rust checks (plus one crash worker started
+exclusively by the parent test), 27 Qt test cases, Clippy with warnings as
+errors, complete license and source inventory and RustSec passed. No new
+dependencies; the small MIT engine addition is documented with origin and hash.
 
-## Neue Ordner übernehmen · 06.10.2026
+## Taking over new folders · 2026-10-06
 
-Der native Abgleich ergänzt neue Ordner unter ihrem bestehenden oder zuvor
-übernommenen Elternordner. Er erhält Metadaten und Reihenfolge, auch leere Ordner.
-Bestehende lokale Ordner werden nicht verschoben/umbenannt. Lokal gelöschte
-Ordner blockieren die gesamte Zusammenführung; zur Wiederherstellung muss bewusst
-eine vollständige frühere Fassung gewählt werden. Es gibt keine stille Wiederbelebung.
-Die KDBX-Hierarchie bleibt erhalten; die native Sammlungsansicht ist weiterhin
-keine vollständige Ordnerbaum-Bearbeitung.
+The native sync adds new folders under their existing or previously taken over
+parent folder. It keeps metadata and order, including empty folders.
+Existing local folders are not moved or renamed. Locally deleted folders block
+the whole merge; to restore, a complete earlier version has to be chosen
+deliberately. There is no silent revival.
+The KDBX hierarchy is preserved; the native collection view is still no complete
+editing of the folder tree.
 
-Vor dem atomaren Ersetzen authentifiziert und parst der Broker die exakt erzeugte
-KDBX-Datei erneut. Damit werden auch kombinierte Format-/Tiefengrenzen geprüft,
-die jede Eingabedatei einzeln noch einhalten kann. Das Serverprotokoll und seine
-Berechtigungen ändern sich nicht; keine zusätzlichen Daten werden übertragen.
+Before the atomic replacement, the broker authenticates and parses the exactly
+produced KDBX file again. This also checks combined format and depth limits that
+each input file can still comply with on its own. The server protocol and its
+permissions do not change; no additional data is transferred.
 
-Prüfung: reale KDBX-Rundreise mit verschachtelten/leeren Gruppen und Metadaten,
-Reihenfolge, erneutem Öffnen, Konfliktkopien, Wiederholung, lokalen Löschmarkierungen,
-UUID-Kollisionen in beiden Richtungen und zu tiefer Vereinigung bei unverändertem
-aktivem Tresor. Der installierte HTTPS-Test verwendet zusätzlich KeePassXC zum
-Anlegen neuer Ordner auf einem synthetischen Gerät und prüft den Empfang in Lumen.
+Check: real KDBX round trip with nested and empty groups and metadata, order,
+reopening, conflict copies, repetition, local deletion markings, UUID collisions
+in both directions and too deep a union with the active vault unchanged. The
+installed HTTPS test additionally uses KeePassXC to create new folders on a
+synthetic device and checks their receipt in Lumen.
 
-Abnahme dieses Schritts: 27 Rust-Prüfungen und beide Qt-Prüfprogramme mit insgesamt
-27 Fällen bestanden; der Dialogtest wartet nun auf das abgeschlossene Einlesen
-nach dem Entsperren. Clippy, Lizenz-/Quellinventar und RustSec grün. Keine neue
-Abhängigkeit. Der installierte HTTPS-Test mit KeePassXC-Gruppen, Veröffentlichung,
-Übernahme und Widerruf ist bestanden; sein Testkonto wurde entfernt.
+Acceptance of this step: 27 Rust checks and both Qt check programs with 27 cases
+in total passed; the dialog test now waits for reading to finish after
+unlocking. Clippy, license and source inventory and RustSec green. No new
+dependency. The installed HTTPS test with KeePassXC groups, publication,
+takeover and revocation has passed; its test account was removed.
 
-## Hintergrundtransport · 06.10.2026
+## Background transport · 2026-10-06
 
-Im nativen Serverabgleich **Automatik aktivieren**, nachdem lokale und aktuelle
-Serverfassung übereinstimmen. Danach prüft der bestehende Desktop-Verbindungsdienst
-im regulären Durchlauf (30 Sekunden Pause zwischen Durchläufen). Vault muss weder
-geöffnet noch entsperrt sein. Er benötigt nur die bereits gespeicherte verschlüsselte
-KDBX-Datei und die persönliche, widerrufbare Geräteverbindung. Kein Hauptpasswort
-wird gespeichert oder an diesen Dienst weitergegeben. Das Verhalten ist standardmäßig aus.
+In the native server sync, **Enable automatic sync** after the local and current
+server versions match. After that, the existing desktop connection service checks
+in the regular cycle (30 seconds pause between cycles). Vault has to be neither
+opened nor unlocked. It only needs the already stored encrypted KDBX file and the
+personal, revocable device connection. No master password is stored or passed on
+to this service. The behavior is off by default.
 
-Lokale Änderungen werden mit erwartetem Serverstand übertragen. Vor dem Senden
-wird eine private UUID-Quittung atomar gespeichert: verlorene Antworten führen
-zuerst zur Abfrage dieser UUID, niemals zum blinden Wiederholen. Bleibt der Ausgang
-unklar, pausiert die Veröffentlichung. Ein geändertes Konto, Gerätetoken oder
-Tresorverzeichnis deaktiviert die Automatik vor einer neuen Übertragung.
+Local changes are transferred with the expected server state. Before sending, a
+private UUID receipt is stored atomically: lost responses first lead to querying
+this UUID, never to blind repetition. If the outcome stays unclear, publishing
+pauses. A changed account, device token or vault directory disables automatic
+sync before a new transfer.
 
-Neue Serverfassungen werden auch im gesperrten Zustand mit SHA256 geprüft und als
-private `sync-incoming-<UUID>.kdbx` abgelegt. Die aktive Datei bleibt erhalten;
-Authentifizierung, Übernahme und Zusammenführen erfolgen weiterhin lokal im
-Rust-Broker nach Entsperren. Bei parallelen Änderungen stoppt das Veröffentlichen,
-während weitere Serverfassungen empfangen werden können. Nach bewusster Übernahme
-bzw. Zusammenführen/Veröffentlichung kann der gemeinsame Stand erneut aktiviert werden.
-**Automatik ausschalten** funktioniert auch ohne Serververbindung. Die Oberfläche
-liest lediglich den Status; das Schließen des Fensters beendet den Dienst nicht.
-Benutzerdefinierte CLI-Verbindungsprofile synchronisieren keinen persönlichen Standardtresor.
+New server versions are also checked with SHA256 while locked and stored as
+private `sync-incoming-<UUID>.kdbx`. The active file is kept; authentication,
+takeover and merging still happen locally in the Rust broker after unlocking.
+With parallel changes, publishing stops, while further server versions can be
+received. After a deliberate takeover, or merging and publishing, the common
+state can be activated again.
+**Turn automatic sync off** also works without a server connection. The interface
+only reads the status; closing the window does not end the service.
+User-defined CLI connection profiles synchronize no personal default vault.
 
-Prüfungen: private Dateirechte/Symlinks, Standard-aus ohne Netzwerk, einmaliges
-Senden bei verlorener Antwort, unbekannter Upload, Kontowechsel, Empfang mehrerer
-Serverstände und parallele lokale Änderungen. Der installierte HTTPS-Test prüft
-zwei echte KDBX-Profile mit beendeten Brokern, Upload/Quittung, Empfang und unveränderte
-aktive Dateien bei Konflikten. Keine neue Bibliothek oder Serverberechtigung;
-Prerelease-/Auditgrenzen bleiben unverändert.
+Checks: private file rights and symlinks, off by default without network, sending
+once on a lost response, unknown upload, account switch, receiving several server
+states and parallel local changes. The installed HTTPS test checks two real KDBX
+profiles with ended brokers, upload and receipt, receiving and unchanged active
+files on conflicts. No new library or server permission; prerelease and audit
+limits stay unchanged.
 
-## Lokale Vorschau · 06.10.2026
+## Local preview · 2026-10-06
 
-**Änderungen prüfen** lädt die ausgewählte Fassung und lässt den entsperrten
-lokalen Broker neue Einträge und Konfliktkopien zählen. Authentifizierung,
-Format- und Hashprüfungen sind dieselben wie beim Zusammenführen. Die Vorschau
-ändert keine Tresorbytes und entzieht keine bestehenden Freigaben. Titel und
-Zugangsdaten bleiben auf dem Desktop. Der Dialog benennt übereinstimmende und
-abweichende Fassungen; Veröffentlichen und Entfernen liegen unter **Weitere
-Optionen**. Die vorhandenen Konfliktkopien bleiben separat bearbeitbar.
+**Review changes** loads the selected version and lets the unlocked local broker
+count new entries and conflict copies. Authentication, format and hash checks are
+the same as for merging. The preview changes no vault bytes and withdraws no
+existing permissions. Titles and credentials stay on the desktop. The dialog
+names matching and differing versions; publishing and removing are under **More
+options**. The existing conflict copies stay editable separately.
 
-## Browser-Tresor (06.10.2026)
+## Browser vault (2026-10-06)
 
-Lumen Server bietet jetzt zusätzlich eine persönliche Browseransicht auf genau
-diese KDBX-Versionen und separate gemeinsame Tresore. Bearbeitung und automatisches
-Zusammenführen erfolgen nur nach lokalem Entsperren; widersprüchliche Werte bleiben
-als Konfliktkopien erhalten. Der gesperrte Desktop-Hintergrundtransport bleibt
-unverändert. Gemeinsame Browser-Tresore sind noch kein gemeinsamer nativer Desktop-Tresor.
-Passkeys und Geräte-PIN/Face ID: [Bedienung und Grenzen](vault-web.md).
+Lumen Server now additionally offers a personal browser view on exactly these
+KDBX versions and separate shared vaults. Editing and automatic merging happen
+only after local unlocking; contradicting values are kept as conflict copies.
+The locked desktop background transport stays unchanged. Shared browser vaults
+are not yet a shared native desktop vault.
+Passkeys and device PIN/Face ID: [operation and limits](vault-web.md).
 
 
 Storage update 061: new vault ciphertext requires explicitly configured additional

@@ -6,6 +6,7 @@ services:
       POSTGRES_USER: lumen
       POSTGRES_DB: lumen
       POSTGRES_PASSWORD: ${LUMEN_DB_PASSWORD:?Generate .runtime/dev.env first}
+    command: [-c, max_connections=450]
     ports: ["127.0.0.1:18672:5432"]
     volumes: ["dev-db:/var/lib/postgresql"]
     healthcheck:

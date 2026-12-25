@@ -142,10 +142,10 @@ pub(crate) async fn reply(
 ) -> Result<Json<Value>, ApiError> {
     let task = task.parse::<Uuid>().map_err(|_| invalid())?;
     let id = id.parse::<Uuid>().map_err(|_| invalid())?;
-    let (headers, value, slot) = crate::notes::seat_input(&db, request, 8192, "tasks").await?;
+    // Only reading the answer takes a work place: the request to the service may take long.
+    let (headers, value, _) = crate::notes::seat_input(&db, request, 8192, "tasks").await?;
     let decision: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
     crate::telemetry::owned_request(async move{
-        let _slot=slot;
         let mut tx=receiver(&db,&headers).await?;
         let initial=call(&mut tx,task,id).await?;
         crate::task_read::result_area(&mut tx,task,db.origin(),"tasks").await?;
@@ -230,6 +230,7 @@ pub(crate) fn secrets(cfg: &Value) -> Result<Vec<String>, ApiError> {
         combined.clone(),
         format!("Bearer {token}"),
         format!("{prefix} {combined}"),
+        format!("{}{token}", cfg["lead"].as_str().unwrap_or_default()),
     ] {
         if secret.is_empty() {
             continue;
@@ -337,7 +338,7 @@ pub(crate) async fn send_held(
     let token = cfg["token_secret"].as_str().ok_or_else(invalid)?;
     let auth = match cfg["auth"].as_str() {
         Some("bearer") => format!("Bearer {token}"),
-        Some("api_key") => token.into(),
+        Some("api_key") => format!("{}{token}", cfg["lead"].as_str().unwrap_or_default()),
         Some("token_pair") => format!(
             "{} {}:{token}",
             cfg["prefix"].as_str().ok_or_else(invalid)?,
@@ -353,6 +354,8 @@ pub(crate) async fn send_held(
         } else {
             reqwest::redirect::Policy::none()
         })
+        // The token may travel in `Referer`: the client would otherwise set its own over it on a redirect.
+        .referer(false)
         .retry(reqwest::retry::never())
         .http1_only()
         .connect_timeout(Duration::from_secs(10))

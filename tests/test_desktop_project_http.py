@@ -5,6 +5,7 @@ import pytest
 from database import connection
 from test_auth import account
 from test_desktop_app_scopes import app_client, grant_all
+from test_desktop_seat import seat
 from test_project_collections import create
 from test_project_publish_fences import snapshot
 from test_projects import create as planned
@@ -48,6 +49,7 @@ def mutation(request, isolated_database):
         'item_archive': ('PATCH', planning + '/' + initiative['id'] + '/archive', {'revision': initiative['revision'], 'archived': True}),
     }
     client = app_client(native, user, device, 'projects')
+    seat(device['id'])  # as the window of the desktop application gets it; adding a member needs her key
     return owner, user, device, native, client, project, note, person, initiative, cases[operation], operation
 
 

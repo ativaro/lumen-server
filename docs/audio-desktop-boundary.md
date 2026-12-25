@@ -1,205 +1,205 @@
-# Lumen Audio Studio: gebundene Desktop-App
+# Lumen Audio Studio: bound desktop app
 
-Dieser Vertrag beschreibt die implementierten Servergrenzen der Audio-App
-und die getrennten Nachweise vom **21.10.2026**. Aktuelle Desktop-Starter öffnen
-diese gemeinsame Server-App. Die Aussage „noch kein Installationsbeleg“ unten
-gehört zum damaligen Prüfstand und ersetzt keinen späteren Releasebeleg.
-Mikrofonhardware und konkrete Modellinferenz müssen weiterhin gesondert geprüft werden.
+This contract describes the implemented server limits of the audio app and the
+separate evidence of **2026-10-21**. Current desktop launchers open this common
+server app. The statement “no installation record yet” below belongs to the state
+of checks of that time and replaces no later release record. Microphone hardware
+and concrete model inference still have to be checked separately.
 
-## Quellvertrag und Abnahme vom 21.10.2026
+## Source contract and acceptance of 2026-10-21
 
-Quellstand 21.10.2026. Noch kein Installations- oder Produktionsbeleg.
+Source state 2026-10-21. No installation or production record yet.
 
-- Die eigene App-Anmeldung heißt `audio`, nutzt `media` und öffnet `?app=media&presentation=desktop`.
-  Sie gibt keine allgemeinen Files-/Tasks-, Verwaltungs- oder anderen App-Routen frei.
-- Aufnehmen/Dateiauswahl verwenden dieselbe Server-Media-Ansicht. Native Mikrofonberechtigung
-  und Dateiauswahl gehören zum getrennt geprüften Host. Kein Modell wird automatisch installiert.
-- Der rohe Upload unter `/api/media/recordings` bleibt bei 64 MiB, verwendet den vorhandenen
-  globalen Uploadslot, das schon konfigurierte separate Processingvolume (`LUMEN_COMPOSE_SCRATCH`)
-  und Files-Publikationsjournal. Kein Systemdisk-Fallback. Die Cookie-/Gerätefreigabe wird
-  vor und nach den tatsächlichen Schreibschritten geprüft. IDs dienen dem begrenzten Replay.
-- Aufnahme-Metadaten und Range-Inhalte werden nur über typisierte Media-Routen gelesen.
-  Tatsächliche Drive-/Photos-/Artifact-Freigaben gelten weiterhin.
-- Audio-Aufträge laufen über vorhandene Producer/Worker. Ihre unveränderlichen Receipts
-  binden Originalgerät, Freigaberevision, Eingaben und Aufnahmeversion. Sie dürfen nach
-  Schließen/Abmelden weiterlaufen; widerrufene oder geänderte Rechte verhindern Verarbeitung
-  und Veröffentlichung. Ausgewählte Live-Quellen behalten Freigabe- und Versionsprüfungen.
-- Ergebnisse/Abbruch erscheinen im bestehenden Detaildialog innerhalb Audio Studio.
-  Die normale Browser-Navigation bleibt erhalten. Abgelaufene einzelne Quellen machen
-  nicht die gesamte eingebettete Aufgabenliste unbenutzbar.
-- `lumen_media_transcribe` und `lumen_media_speak` nutzen dieselben
-  Producer und Grants. Der normale `lumen-audio`-Skill ist discoverable; Lernskills bleiben
-  unverändert. Die Tools starten weder Mikrofon noch Wiedergabe und warten nicht auf ein
-  weiteres Modell, während sie selbst den Worker belegen.
-- Native Entwurfs-Hooks akzeptieren ausschließlich gebundene Text-/Kontextdaten und
-  Aufnahme-UUIDs, niemals lokale Pfade, URLs oder Tokens. Sie starten keine Verarbeitung.
-  Aktive Aufnahmen, abgelehnte Übernahme und neuere Eingaben bleiben erhalten.
+- The app's own sign-in is called `audio`, uses `media` and opens `?app=media&presentation=desktop`.
+  It releases no general Files/Tasks, administration or other app routes.
+- Recording/file selection use the same server media view. Native microphone permission
+  and file selection belong to the separately checked host. No model is installed automatically.
+- The raw upload under `/api/media/recordings` stays at 64 MiB, uses the existing
+  global upload slot, the already configured separate processing volume (`LUMEN_COMPOSE_SCRATCH`)
+  and the Files publication journal. No system disk fallback. The cookie/device share is
+  checked before and after the actual write steps. IDs serve the limited replay.
+- Recording metadata and range content are only read through typed media routes.
+  Actual Drive/Photos/Artifact shares continue to apply.
+- Audio tasks run through existing producers/workers. Their immutable receipts
+  bind original device, share revision, inputs and recording version. They may continue after
+  closing/signing out; revoked or changed rights prevent processing
+  and publication. Selected live sources keep share and version checks.
+- Results/cancel appear in the existing detail dialog inside Audio Studio.
+  Normal browser navigation is kept. Individual expired sources do not
+  make the whole embedded task list unusable.
+- `lumen_media_transcribe` and `lumen_media_speak` use the same
+  producers and grants. The normal `lumen-audio` skill is discoverable; learning skills stay
+  unchanged. The tools start neither microphone nor playback and do not wait for a
+  further model while they themselves occupy the worker.
+- Native draft hooks accept exclusively bound text/context data and
+  recording UUIDs, never local paths, URLs or tokens. They start no processing.
+  Active recordings, rejected takeover and newer input are kept.
 
-Gezielte Gegenprüfung: echte PostgreSQL-/Storage-/Worker-/HTTP-MCP-Tests mit synthetischen
-Konten und zwei Dateisystemen; bestehende Desktop-Session-/Mobile-Audio-Verträge; Browserweg
-mit gemockten API-Antworten für Upload, Vorbereitung, Ergebnis/Polling und Entwurfserhalt.
-Vier Themes und schmale Ansicht verwenden die bestehenden Panorama-Abstände/Bausteine.
-Keine Aussage über echte Inferenz, Hardware-Mikrofon oder installierten nativen Host.
+Targeted cross-check: real PostgreSQL/storage/worker/HTTP-MCP tests with synthetic
+accounts and two file systems; existing desktop session/mobile audio contracts; browser path
+with mocked API responses for upload, preparation, result/polling and draft preservation.
+Four themes and narrow view use the existing Panorama spacing/building blocks.
+No statement about real inference, hardware microphone or installed native host.
 
-Audio-Inhalte werden unter `/api/media/records` pro Konto gespeichert. Die API liefert
-stabile IDs, exaktes Create-Replay, Revision-CAS, Papierkorb und Wiederherstellen; Speichern
-startet keinen LLM-Auftrag. Titel/Revision und Payload-Pointer sind kleine SQL-Metadaten,
-Text und ContextRefs liegen als geprüfte unveränderliche JSON-Fassung auf dem eingerichteten,
-budgetierten `app_data`-Store. Ein fehlender/voller Store wird nicht lokal ersetzt.
+Audio content is stored per account under `/api/media/records`. The API provides
+stable IDs, exact create replay, revision CAS, trash and restore; saving
+starts no LLM task. Title/revision and payload pointer are small SQL metadata,
+text and ContextRefs lie as a checked immutable JSON version on the configured,
+budgeted `app_data` store. A missing/full store is not replaced locally.
 
-`GET /api/media/sources/{id}?kind=note|file|conversation` liefert für eine explizit ausgewählte
-Identität nur aktuelle grantgeprüfte ContextRef-Metadaten. Der Native Host kann damit einen
-bekannten Note-ID auf dessen tatsächliche Revision auflösen. Keine allgemeine Documents-Route
-oder implizite Inhaltsfreigabe wird geöffnet. Quellen-Titel in einem gespeicherten Entwurf
-sind Metadaten; bei tatsächlicher Skripterstellung gelten die aktuellen Source-/AI-Freigaben.
+`GET /api/media/sources/{id}?kind=note|file|conversation` returns for an explicitly selected
+identity only current grant-checked ContextRef metadata. The native host can thereby resolve a
+known note ID to its actual revision. No general Documents route
+or implicit release of content is opened. Source titles in a saved draft
+are metadata; for actual script creation the current source/AI shares apply.
 
-Der Web-Editor kann gespeicherte Inhalte laden, ändern, wieder öffnen und aus dem Papierkorb
-wiederherstellen. `?app=media&record=UUID` und die gebundene Native-Referenz `app=media`
-öffnen denselben Inhalt. Der getrennte Native-Capture-Schnitt muss diese persistente API
-verwenden; ein bloßer JS-Entwurf ersetzt keinen gespeicherten Agenda-/Radio-Bestand.
+The web editor can load, change and reopen saved content and restore it from the trash.
+`?app=media&record=UUID` and the bound native reference `app=media`
+open the same content. The separate native capture cut has to use this persistent API;
+a mere JS draft replaces no saved agenda/radio data.
 
-Grenze: für diese Audio-Devicewege gelten `media` und `tasks`; byte-/quellbezogene Rechte
-kommen konkret hinzu. Task-Opt-out wird nicht durch eine geliehene Browseridentität umgangen.
-Die Native-Host-Capture-/Dateiauswahl-/Mikrofon-Abnahme ist ein getrennter Installationsbeleg.
+Limit: `media` and `tasks` apply to these audio device paths; byte- and source-related rights
+are added specifically. A task opt-out is not bypassed by a borrowed browser identity.
+The native host capture/file selection/microphone acceptance is a separate installation record.
 
-## Bibliothek & Studio (21.10.2026)
+## Library & Studio (2026-10-21)
 
-Audio Studio verwendet eine gemeinsame Bibliothek links und einen Editor rechts. Die
-Tabs Text/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
-Formularblöcke. Aufnahme und Verarbeitung öffnen eigene Dialoge. Vorhandene
-Aufnahmen, gespeicherte Inhalte, Revisionen, Papierkorb und Native-Hooks bleiben
-beim selben Server-Vertrag; es gibt keine zweite Desktop-Implementierung.
+Audio Studio uses a common library on the left and an editor on the right. The
+tabs Text/Script, Result and Sources replace the form blocks that were open at
+the same time. Recording and processing open their own dialogs. Existing
+recordings, saved content, revisions, trash and native hooks stay
+with the same server contract; there is no second desktop implementation.
 
-Der Player zeigt eine echte, optional aus der gewählten Aufnahme berechnete Wellenform,
-Position und Geschwindigkeit. Die Analyse bleibt auf 15 Minuten/32 MiB begrenzt und
-blockiert keine Wiedergabe. Kein vorgetäuschtes Signal bei nicht dekodierbaren Dateien.
-Ergebnisse bleiben im Editor; laufende Aufträge werden dort abgefragt. Übernehmen eines
-Ergebnisses ersetzt vorhandenen Text nur nach Bestätigung. Speichern startet keine KI.
+The player shows a real waveform, optionally computed from the chosen recording,
+position and speed. The analysis stays limited to 15 minutes/32 MiB and
+blocks no playback. No faked signal for files that cannot be decoded.
+Results stay in the editor; running tasks are queried there. Taking over a
+result replaces existing text only after confirmation. Saving starts no AI.
 
-`GET /api/media/processing` liefert für das berechtigte Konto die lokalen ASR-Daten
-und die nutzbaren Textmodelle ohne Schlüssel. Anbieterermittlung erfolgt erst beim
-Öffnen des Dialogs und blockiert die Bibliothek nicht. Die Modellwahl gilt für neue
-Textaufträge dieser Sitzung und wird tatsächlich an den vorhandenen Producer übergeben.
-Der zusätzliche freie Nachbearbeitungsauftrag geht direkt an das LLM; keine Wortfilter
-oder anwendungsspezifische Interpretation. Modell/Prompt sind Teil des unveränderlichen
-Auftragsvertrags. Bestehende Null-Modell-Verträge behalten ihre Prüfsumme.
+`GET /api/media/processing` returns for the authorized account the local ASR data
+and the usable text models without keys. Provider discovery happens only when
+the dialog is opened and does not block the library. The model choice applies to new
+text tasks of this session and is actually passed to the existing producer.
+The additional free post-processing task goes directly to the LLM; no word filters
+or application-specific interpretation. Model/prompt are part of the immutable
+task contract. Existing contracts with a null model keep their checksum.
 
-Spracherkennung ist weiterhin lokal (whisper.cpp), Textaufbereitung verwendet die
-gewählte bestehende KI-Anbindung. Deren Inferenzort wird nicht aus dem Namen geraten.
-Cloud-ASR ist nicht implementiert und wird im Dialog ausdrücklich so bezeichnet.
-Aufnahmen aus Mobile/Drive erscheinen über die bestehende persönliche Medienbibliothek;
-ein nativer iPhone-Mikrofonrecorder oder ein neuer iOS-Build ist nicht Teil dieser Web-Änderung.
+Speech recognition is still local (whisper.cpp), text preparation uses the
+chosen existing AI connection. Its place of inference is not guessed from the name.
+Cloud ASR is not implemented and is explicitly labeled so in the dialog.
+Recordings from Mobile/Drive appear through the existing personal media library;
+a native iPhone microphone recorder or a new iOS build is not part of this web change.
 
-Verifikation: PostgreSQL/ACL-/Contract-Tests sowie Browserregression mit synthetischen
-API-Antworten für Player/Wellenform, Textmodell und Auftrag, Blankzeilen/Persistenz,
-verspätete Native-Imports, Papierkorb und Wiederherstellen. Vergleich in vier Themes
-bei 390/1440 Pixeln. Keine Behauptung einer echten Inferenz- oder Hardware-Mikrofonabnahme.
+Verification: PostgreSQL/ACL/contract tests as well as browser regression with synthetic
+API responses for player/waveform, text model and task, blank lines/persistence,
+late native imports, trash and restore. Comparison in four themes
+at 390/1440 pixels. No claim of a real inference or hardware microphone acceptance.
 
-## Gemeinsame App-Sitzung erneuern
+## Renewing the common app session
 
-`POST /bridge/apps/session-renew` benötigt die bestehende native
-Geräteauthentifizierung sowie `app` und den SHA256-Hash der bestehenden
-App-Sitzung. Es verlängert nur diese vorhandene Sitzung um 15 Minuten,
-auch nach rein zeitlichem Ablauf. Konto, Desktop-Gerät, Ursprung, App,
-aktuelle Gerätefreigabe und deren Revision müssen übereinstimmen. Nach
-Abmeldung oder Rotation ist der alte Nachweis gelöscht und nicht erneuerbar.
-Cookie und CSRF werden nicht gewechselt; laufende Editoren und bestehende
-Auftragsnachweise bleiben gebunden. Kein Geräte-Bearer gelangt an die Webseite,
-kein Fachauftrag wird wiederholt. Der gemeinsame native Host erneuert eine
-Minute vor Ablauf und verwendet denselben Weg bei „Erneut prüfen“.
+`POST /bridge/apps/session-renew` requires the existing native
+device authentication as well as `app` and the SHA256 hash of the existing
+app session. It only extends this existing session by 15 minutes,
+also after a purely time-based expiry. Account, desktop device, origin, app,
+current device share and its revision have to match. After
+signing out or rotation the old proof is deleted and cannot be renewed.
+Cookie and CSRF are not changed; running editors and existing
+task proofs stay bound. No device bearer reaches the web page,
+no specialist task is repeated. The common native host renews one
+minute before expiry and uses the same path for “Check again”.
 
-## Text mit laufender Marke (24.11.2026)
+## Text with a running marker (2026-11-24)
 
-Erste Runde nach dem freigegebenen Klick-Entwurf `lumen-audio-studio-entwurf.html`. Quellstand,
-noch nicht installiert. In der Oberfläche heißt das Ergebnis der Spracherkennung **Text**, ein
-Absatz mit Zeitmarke **Stelle**; `lumen_media_transcribe` und der Auftragstyp `transcription`
-behalten ihre technischen Namen.
+First round after the approved click mockup `lumen-audio-studio-entwurf.html`. Source state,
+not installed yet. In the interface the result of speech recognition is called **Text**, a
+paragraph with a time mark **Passage**; `lumen_media_transcribe` and the task type `transcription`
+keep their technical names.
 
-- Ein Klick auf eine Stelle spielt sie ab; der Zeit-Knopf bleibt der Weg per Tastatur. Markierter
-  Text startet nichts.
-- Die laufende Marke folgt der Wiedergabe. Der Beginn jeder Stelle stammt aus der Zeitmarke; innerhalb
-  einer Stelle rückt die Marke gleichmäßig vor, weil es keine Zeiten je Wort gibt.
-- „Korrigieren“ öffnet jede Stelle als eigenes Feld. Zeitmarken, andere Stellen und Leerzeilen
-  bleiben unverändert; eine eingetippte Zeitmarke wird entfernt. Text ohne Zeitmarken und der
-  Quelltext eines Hörstücks behalten das eine große Feld.
-- Prüfung: `web/tests/desktop-audio.browser.js` (Klick, Marke, Korrektur, altes Wort). Ansehen ohne
-  Anmeldung: `web/tests/audio-studio.html` mit erfundenen Daten und Tönen statt Sprache.
+- A click on a passage plays it; the time button remains the way by keyboard. Selected
+  text starts nothing.
+- The running marker follows playback. The start of each passage comes from the time mark; within
+  a passage the marker advances evenly, because there are no times per word.
+- “Correct” opens each passage as its own field. Time marks, other passages and blank lines
+  stay unchanged; a typed-in time mark is removed. Text without time marks and the
+  source text of an audio piece keep the one large field.
+- Check: `web/tests/desktop-audio.browser.js` (click, marker, correction, old word). View without
+  signing in: `web/tests/audio-studio.html` with invented data and tones instead of speech.
 
-## Aufnahme-Ansicht ohne Reiter (24.11.2026)
+## Recording view without tabs (2026-11-24)
 
-Zweite Runde nach dem Klick-Entwurf, nur Web. Quellstand, noch nicht installiert.
+Second round after the click mockup, web only. Source state, not installed yet.
 
-- Bibliothek: „Aufnehmen“ und „Hochladen“ stehen über der Liste. Eine Aufnahme ist eine Zeile:
-  „Aufnahme mit Text“, „Nur Ton, noch kein Text“ oder „Wird zu Text …“. Seit Runde 3 liest der
-  Auftrag die Aufnahme selbst (`media_file` ist die Aufnahme); die Seite findet ihn darüber.
-- Aufnahme: Titel direkt änderbar, Player in einer Zeile und beim Scrollen oben, darunter der Text.
-  Die Reiter Text/Ergebnis/Quellen gibt es nur noch bei „Hörstücke & Radio“. Unter 700 px wechseln
-  Liste und Aufnahme einander ab („Zur Liste“).
-- Vom Ton zum Text: „Lumen nimmt auf“ → „Speichern und zu Text machen“ / „Nur speichern“ /
-  „Verwerfen“ → „Ton gespeichert“, „Wird zu Text“ (mit dem Stand des Auftrags), „Fertig“. Der fertige
-  Text wird als Text der Aufnahme gespeichert. Ein Text ohne Zeitmarken oder über 18 000 Zeichen wird
-  nicht von allein übernommen.
-- Die Liste `GET /api/media/records` nennt nur Titel, Art, Revision und Papierkorb, nicht die Aufnahme eines Textes.
-  Die Seite liest deshalb jeden gespeicherten Text einmal je Revision und zeigt Aufnahme und Text als eine Zeile
-  (gefunden im echten Lauf auf Staging am 24.11.2026; die Testantworten verhalten sich seither wie der Server).
-  Offen: die Aufnahme als Spalte von `audio_records`, dann entfällt das einzelne Lesen.
-- Prüfung: `web/tests/desktop-audio.browser.js`; ansehen ohne Anmeldung: `web/tests/audio-studio.html`.
+- Library: “Record” and “Upload” are above the list. A recording is one row:
+  “Recording with text”, “Sound only, no text yet” or “Becoming text …”. Since round 3 the
+  task reads the recording itself (`media_file` is the recording); the page finds it through that.
+- Recording: title directly editable, player in one row and at the top when scrolling, below it the text.
+  The tabs Text/Result/Sources now exist only for “Stories & Radio”. Below 700 px
+  list and recording alternate (“Back to list”).
+- From sound to text: “Lumen is recording” → “Save and turn into text” / “Save only” /
+  “Discard” → “Sound saved”, “Becoming text” (with the status of the task), “Done”. The finished
+  text is saved as the text of the recording. A text without time marks or over 18,000 characters is
+  not taken over on its own.
+- The list `GET /api/media/records` names only title, kind, revision and trash, not the recording of a text.
+  The page therefore reads each saved text once per revision and shows recording and text as one row
+  (found in the real run on staging on 2026-11-24; the test responses have behaved like the server since).
+  Open: the recording as a column of `audio_records`, then the individual reading goes away.
+- Check: `web/tests/desktop-audio.browser.js`; view without signing in: `web/tests/audio-studio.html`.
 
-## Notiz, Projekt, Spracherkennung ohne Kopie (30.11.2026, Runde 3)
+## Note, project, speech recognition without a copy (2026-11-30, round 3)
 
-- „Zu Text machen“ übergibt die Aufnahme selbst. Der Auftrag kopiert sie geprüft in seinen privaten
-  Arbeitsordner; Mono-WAV mit 16 kHz und 16 Bit nimmt die Erkennung direkt, alles andere (WAV, MP3, OGG,
-  FLAC, WebM, MP4 bis 64 MB) wandelt FFmpeg hinter `isolate` um (offline, nur dieser Ordner, nach
-  901 Sekunden abgeschnitten, damit eine zu lange Aufnahme erkennbar bleibt). Der Ordner verschwindet
-  mit dem Lauf. Früher legte die Seite eine Kopie `… – Spracherkennung <id>.wav` im Drive ab; solche
-  vorhandenen Kopien bleiben unverändert dort und erscheinen jetzt als eigene Aufnahme.
-- „Notiz anlegen“ (`POST /api/media/records/{id}/note`, Revision, `request_id`, optional `summary`,
-  `marks`, `collection`): eine neue Notiz in Notes mit dem ganzen Text oder mit Lumens Zusammenfassung
-  (die Seite bietet dafür das Ergebnis aus „Zusammenfassen“ an: Zusammenfassung, Beschlüsse, offene Punkte als
-  Aufgabenliste; der Server nimmt jeden Text des Studios und fragt nicht, welcher Knopf ihn bestellt hat). Die erste
-  Zeile verweist auf die Aufnahme (`?app=media&record=<id>`); Zeitmarken werden auf Wunsch Links zur
-  Stelle (`&t=<Sekunden>`), sonst entfallen sie. „Link öffnen“ in Notes folgt dem Verweis. Nur im Browser
-  oder auf Mobile mit Notes-Recht, nicht in der eigenen Desktop-App-Sitzung des Audio Studios.
-- „Zum Projekt“ ordnet die Tondatei über den vorhandenen Weg der Projektquellen zu
-  (`POST`/`DELETE /api/project-collections/{id}/links`, Art `file`); die Notiz kann im Dialog Material
-  desselben Wegs werden (Art `note`). `GET /api/media/records/{id}/links` nennt die Notizen, die auf die
-  Aufnahme verweisen, und die Projekte mit ihrer Tondatei, soweit die Person sie sehen darf (RLS).
-- Stimmen: siehe Runde 4.
+- “Turn into text” hands over the recording itself. The task copies it, checked, into its private
+  working folder; recognition takes mono WAV with 16 kHz and 16 bit directly, FFmpeg converts everything
+  else (WAV, MP3, OGG, FLAC, WebM, MP4 up to 64 MB) behind `isolate` (offline, only this folder, cut off
+  after 901 seconds so that a recording that is too long stays recognizable). The folder disappears
+  with the run. Earlier the page stored a copy `… – Spracherkennung <id>.wav` in Drive; such
+  existing copies stay there unchanged and now appear as their own recording.
+- “Create note” (`POST /api/media/records/{id}/note`, revision, `request_id`, optionally `summary`,
+  `marks`, `collection`): a new note in Notes with the whole text or with Lumen's summary
+  (for this the page offers the result of “Summarize”: summary, decisions, open points as a
+  task list; the server takes any text of the studio and does not ask which button ordered it). The first
+  line refers to the recording (`?app=media&record=<id>`); time marks become links to the
+  passage if wanted (`&t=<Sekunden>`), otherwise they are dropped. “Open link” in Notes follows the reference. Only in the browser
+  or on Mobile with the Notes right, not in Audio Studio's own desktop app session.
+- “Add to project” assigns the audio file through the existing path of project sources
+  (`POST`/`DELETE /api/project-collections/{id}/links`, kind `file`); the note can become material of the
+  same path in the dialog (kind `note`). `GET /api/media/records/{id}/links` names the notes that refer to the
+  recording, and the projects with its audio file, as far as the person may see them (RLS).
+- Voices: see round 4.
 
-## Stimmen (30.11.2026, Runde 4)
+## Voices (2026-11-30, round 4)
 
-- Nach der Erkennung unterscheidet `lumen-backend speakers` (Kind hinter `isolate`: liest nur den Arbeitsordner,
-  das Modell und die ONNX-Runtime des Abbilds, 2 Threads, 2 GiB, höchstens 600 s) die Sprecher je Stelle: Kaldi-
-  Merkmale wie bei WeSpeaker, Stimm-Vektor aus `voxceleb_resnet34_LM.onnx` (WeSpeaker ResNet34-LM, CC BY 4.0, 26,5 MB,
-  `server/media_models.json`), Gruppierung je Aufnahme (Average-Linkage, Kosinus ≥ 0,5, höchstens 9 Stimmen).
-  Stellen unter 1 s übernehmen die Stimme davor; von langen Stellen zählen die mittleren 10 s.
-- Mit mindestens zwei Stimmen steht im Text `[mm:ss] **Stimme N:** …` (N nach erstem Auftreten). Eine Stimme allein
-  (Diktat) bleibt ohne Namen. Die Vektoren gibt es nur im Kindprozess; gespeichert wird nur der Text.
-- „Stimmen“ über dem Text: Probe (längste Stelle), „Namen geben“ ersetzt den Namen in allen Stellen und speichert
-  die Aufnahme; derselbe Name für zwei Stimmen legt sie zusammen; beim Korrigieren lässt sich eine Stelle einer
-  anderen Stimme geben. Kein Stimmabdruck, kein Wiedererkennen über Aufnahmen hinweg.
-- Einrichtung: `POST /api/speech/setup` lädt neben dem Sprachmodell das Stimmen-Modell (fester Commit, Größe,
-  SHA-256); eine ältere Einrichtung holt nur dieses nach. `GET /api/speech/status` und `/api/media/processing`
-  nennen `speakers`. Ohne Modell bleibt der Text ohne Stimmen; scheitert die Unterscheidung, ebenso (Serverlog
+- After recognition, `lumen-backend speakers` (child behind `isolate`: reads only the working folder,
+  the model and the ONNX runtime of the image, 2 threads, 2 GiB, at most 600 s) distinguishes the speakers per passage: Kaldi
+  features as in WeSpeaker, voice vector from `voxceleb_resnet34_LM.onnx` (WeSpeaker ResNet34-LM, CC BY 4.0, 26.5 MB,
+  `server/media_models.json`), grouping per recording (average linkage, cosine ≥ 0.5, at most 9 voices).
+  Passages under 1 s take over the voice before; of long passages the middle 10 s count.
+- With at least two voices the text reads `[mm:ss] **Stimme N:** …` (N by first appearance). A single voice
+  (dictation) stays without a name. The vectors exist only in the child process; only the text is stored.
+- “Voices” above the text: sample (longest passage), “Give a name” replaces the name in all passages and saves
+  the recording; the same name for two voices merges them; when correcting, a passage can be given to
+  another voice. No voiceprint, no recognition across recordings.
+- Setup: `POST /api/speech/setup` downloads the voice model besides the speech model (fixed commit, size,
+  SHA-256); an older setup only fetches this one later. `GET /api/speech/status` and `/api/media/processing`
+  name `speakers`. Without the model the text stays without voices; if the distinction fails, likewise (server log
   `speakers.failed`).
 
-## Zusammenfassung und Hörskript sind gewöhnliche Aufträge (08.12.2026)
+## Summary and audio script are ordinary tasks (2026-12-08)
 
-Ersetzt, was oben für Skripte eine eigene Auftragsart voraussetzt. Quellstand.
+Replaces what above assumes a task kind of its own for scripts. Source state.
 
-- `POST /api/media/script` (Anfrage unverändert) legt einen Auftrag der Art `assistant` an. Sein Auftragstext
-  kommt aus `server/audio_orders.json` je `mode` (je Name nur `text`; der Server fragt nirgends, welcher es ist); Lauf, Werkzeuge, Rechte, Gedächtnis, Lernen und das Gespräch
-  sind die jedes Auftrags. `tasks.engine_trace.audio` (`meeting`/`radio`) sagt nur, dass das Audio Studio ihn
-  angelegt hat: Der Lauf liest es nicht.
-- Auch die eigene App-Sitzung `audio` legt so einen Auftrag an. Er trägt ihr Gerät: Seine Werkzeuge gelten nach
-  den Freigaben dieses Geräts (Aufgaben plus je Werkzeug dessen Bereich), nicht nur nach „Medien“; mit dem
-  Schlüssel der Person geöffnet, gilt er als von ihr begleitet. Die Sitzung liest Auftrag, Ergebnis, Verlauf und
-  Werkzeugschritte jedes Auftrags aus dem Studio (auch aus Browser und Mobile gestarteter; nicht der
-  Fortsetzungen) und kann ihn abbrechen, aber nichts erlauben. Die Bindung an Freigaberevision und Eingaben
-  (`audio_desktop_tasks`) haben nur Spracherkennung und Vertonung.
-- Vom Text des Auftrags gelten für die Leitplanke Abfluss nur die Worte aus „Mit Lumen nacharbeiten“ als die
-  der Person; ein übergebener Text zählt wie ein Anhang als fremder Inhalt.
-- Ein Skript-Werkzeug gibt es nicht mehr: Im Gespräch schreibt Lumen Zusammenfassung oder Skript selbst.
-- `radio_script` und `meeting_summary` sind Aufträge früherer Versionen: lesbar, nichts legt sie an. Sind sie
-  beendet oder angehalten, meldet ihre Zeile `can_control: false`, sodass keine Oberfläche „Erneut ausführen“
-  anbietet.
+- `POST /api/media/script` (request unchanged) creates a task of kind `assistant`. Its task text
+  comes from `server/audio_orders.json` per `mode` (per name only `text`; the server asks nowhere which one it is); run, tools, rights, memory, learning and the conversation
+  are those of every task. `tasks.engine_trace.audio` (`meeting`/`radio`) only says that Audio Studio
+  created it: the run does not read it.
+- The app's own `audio` session also creates a task this way. It carries its device: its tools apply according to
+  the shares of this device (tasks plus, per tool, its area), not only according to “Media”; opened with the
+  person's key, it counts as accompanied by them. The session reads task, result, history and
+  tool steps of every task from the studio (also ones started from browser and Mobile; not the
+  continuations) and can cancel it, but allow nothing. The binding to share revision and inputs
+  (`audio_desktop_tasks`) exists only for speech recognition and speech synthesis.
+- Of the task's text, only the words from “Refine with Lumen” count as the person's for the outflow
+  guardrail; a handed-over text counts like an attachment as external content.
+- A script tool no longer exists: in the conversation Lumen writes summary or script itself.
+- `radio_script` and `meeting_summary` are tasks of earlier versions: readable, nothing creates them. When they
+  have ended or are paused, their row reports `can_control: false`, so that no interface offers
+  “Run again”.

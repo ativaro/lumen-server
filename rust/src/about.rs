@@ -85,7 +85,11 @@ fn settings(admin: bool) -> Value {
 }
 
 fn version() -> Value {
-    let news = ABOUT["news"].as_array().cloned().unwrap_or_default();
+    let mut news = ABOUT["news"].as_array().cloned().unwrap_or_default();
+    // The German text is for the web page; the model reads the English one and answers in the person's language.
+    for entry in &mut news {
+        entry.as_object_mut().map(|entry| entry.remove("de"));
+    }
     json!({"installed":news.first().map(|entry| json!({"stage":entry["stage"],"date":entry["date"]})),
         "license":ABOUT["license"],"news":news.into_iter().take(6).collect::<Vec<_>>()})
 }

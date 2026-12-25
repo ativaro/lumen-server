@@ -123,6 +123,7 @@ pub(crate) async fn request(
             .ok_or_else(invalid)?
     };
     Ok(Some(crate::mail_actions::Action {
+        source: None,
         operation_id: crate::code_flow::token(run, node)?,
         messages: vec![crate::mail_actions::Selection { id, revision }],
         action: if action == "important" {
@@ -134,6 +135,13 @@ pub(crate) async fn request(
     }))
 }
 pub(crate) fn reconcile(run: &mut Value, node: &Value, receipt: &Value) -> Result<(), ApiError> {
+    // A rule never trashes where Google asks her first: the step says that only she can.
+    if receipt["state"] == "rejected" && receipt["detail"] == crate::mail_google::ONLY_HER.1 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            crate::mail_google::ONLY_HER.1,
+        ));
+    }
     if receipt["id"] != crate::code_flow::token(run, node)?.to_string()
         || receipt["state"] != "accepted"
         || receipt["results"].as_array().is_none_or(|v| v.len() != 1)

@@ -282,7 +282,7 @@ async fn invite(
         let mut origin = json!({"kind": "chat", "id": chat, "meeting": meeting});
         if !set {
             // A call is meant for her: to the phone at once, unless she chose otherwise.
-            prefs = prefs.for_her();
+            prefs = prefs.for_her("message");
             let (from, until, zone) = prefs.quiet();
             let now = jiff::Timestamp::now();
             let held: bool = sqlx::query_scalar("SELECT lumen_quiet_until($1) IS NOT NULL")
@@ -320,7 +320,7 @@ pub(crate) fn entry(
     script: bool,
 ) -> Value {
     json!({"url": live.url, "token": live.pass(meeting, identity, name), "identity": identity, "meeting": meeting,
-        "ticket": live.speak_ticket(meeting, identity, name), "script": script})
+        "ticket": live.speak_ticket(meeting, identity, name), "script": script, "ports": live.ports})
 }
 
 /// The way into the room for a member of the chat. A second device of the same person takes the first one's place.
@@ -437,7 +437,7 @@ pub(crate) async fn remove(
     Path(meeting): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body, _slot) = chat::input::<Removing>(&db, request).await?;
+    let (headers, body, _) = chat::input::<Removing>(&db, request).await?;
     let (tx, _) = hosted(&db, &headers, meeting).await?;
     let live = livekit::load().ok_or(OFF)?;
     tx.commit().await?;
@@ -464,7 +464,7 @@ pub(crate) async fn mute(
     Path(meeting): Path<Uuid>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, body, _slot) = chat::input::<Muting>(&db, request).await?;
+    let (headers, body, _) = chat::input::<Muting>(&db, request).await?;
     let (tx, _) = hosted(&db, &headers, meeting).await?;
     let live = livekit::load().ok_or(OFF)?;
     tx.commit().await?;

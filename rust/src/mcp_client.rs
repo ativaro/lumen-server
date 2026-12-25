@@ -1,5 +1,5 @@
-//! MCP client for observed read-only tools and the house of „Lumen handelt“. Negotiation cannot
-//! retry or replay a tool call.
+//! MCP client for observed read-only tools, the house of „Lumen handelt“ and Lumen's apps (`service_client`).
+//! Negotiation cannot retry or replay a tool call.
 use crate::{
     api::ApiError,
     mcp_frames as frames, mcp_sessions,
@@ -121,9 +121,10 @@ impl Client {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
+        let limit = self.credential.authority.limit();
         let mut body = response.into_body().into_data_stream();
         let mut data = Vec::new();
-        let mut events = frames::Events::default();
+        let mut events = frames::Events::within(limit);
         while let Some(chunk) = body.next().await {
             let chunk = chunk.map_err(|_| unavailable())?;
             if event {
@@ -139,7 +140,7 @@ impl Client {
                     }
                 }
             } else {
-                if data.len() + chunk.len() > frames::LIMIT {
+                if data.len() + chunk.len() > limit {
                     return Err(unavailable().into());
                 }
                 data.extend_from_slice(&chunk);
@@ -151,7 +152,7 @@ impl Client {
         if event {
             return Err(unavailable().into());
         }
-        Self::result(frames::json(&data)?, id)
+        Self::result(frames::json_within(&data, limit)?, id)
     }
     fn result(value: Value, id: i64) -> Result<Value, Failure> {
         if value["jsonrpc"] != "2.0"
@@ -265,16 +266,25 @@ impl Client {
             "Der MCP-Werkzeugkatalog überschreitet das Lesebudget.",
         ))
     }
+    /// One `tools/call`: the `result` as the service sent it, or the JSON-RPC error object it answered with.
+    pub async fn invoke(
+        &mut self,
+        name: &Value,
+        arguments: Value,
+    ) -> Result<Result<Value, Value>, ApiError> {
+        let params = json!({"name":name,"arguments":arguments});
+        match self.send("tools/call", params, false).await {
+            Ok(result) => Ok(Ok(result)),
+            Err(Failure::Rpc(error)) => Ok(Err(error)),
+            Err(Failure::Transport(error)) => Err(error),
+        }
+    }
     pub async fn call(&mut self, tool: &Value, arguments: Value) -> Result<String, ApiError> {
         crate::mcp_schema::validate(&tool["inputSchema"], &arguments)?;
         let value = self
-            .send(
-                "tools/call",
-                json!({"name":tool["name"],"arguments":arguments}),
-                false,
-            )
-            .await
-            .map_err(Failure::public)?;
+            .invoke(&tool["name"], arguments)
+            .await?
+            .map_err(|_| unavailable())?;
         if value.get("isError").is_some_and(|v| v != false)
             || value.get("resultType").is_some_and(|v| v != "complete")
         {

@@ -37,6 +37,9 @@ pub(crate) fn public(row: Value, body: bool) -> Result<Value, ApiError> {
             details.get(key).cloned().unwrap_or_else(|| json!([])),
         );
     }
+    if let Some(address) = details.get("from_address") {
+        result.insert("from_address".into(), address.clone());
+    }
     result.insert("source_id".into(), details["source_id"].clone());
     result.insert(
         "sender_name".into(),
@@ -203,7 +206,9 @@ pub(crate) async fn transition(
         let row=record(&mut tx,id,true).await?;
         let allowed=if restore {row["state"]=="declined"} else if cancel {row["state"]=="queued" || row["state"]=="scheduled"} else {row["state"]=="pending"};
         if row["revision"]!=body.revision || !allowed {return Err(ApiError(StatusCode::CONFLICT,"Dieser Entwurf wurde inzwischen geändert. Bitte neu laden."));}
-        let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
+        // A question her connection still asks about this release goes with it: a late yes must not look like sending.
+        if cancel { crate::service_questions::withdraw(&mut tx, &format!("draft:{id}:{}", body.revision)).await?; }
+        let changed: SqlJson<Value>=sqlx::query_scalar("UPDATE mail_drafts SET state=$2,revision=revision+1,approved_revision=NULL,scheduled_at=CASE WHEN $3 THEN NULL ELSE scheduled_at END,detail=CASE WHEN $3 THEN '' ELSE detail END,expires=CASE WHEN $4 THEN now()+interval '24 hours' ELSE expires END WHERE id=$1 RETURNING to_jsonb(mail_drafts)")
             .bind(id).bind(if restore || cancel {"pending"} else {"declined"}).bind(cancel).bind(restore).fetch_one(tx.connection()).await?;
         let result=public(changed.0,true)?;
         tx.commit().await?;

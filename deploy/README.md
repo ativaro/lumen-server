@@ -1,124 +1,124 @@
-# Lumen Server · Installation und Betrieb
+# Lumen Server · installation and operation
 
-## Neue Containerinstallation
+## New container installation
 
-Selbst bauen: `./lumen install --build` (siehe [README](../README.md#build-from-source)).
-Ohne Bauen: der [Installationsbefehl](../README.md#install-with-one-command) lädt ein festes geprüftes Paket nach
-`/srv/lumen` und führt in die Webeinrichtung. Das Paket baut keine Quellen auf dem Zielhost.
+Build it yourself: `./lumen install --build` (see [README](../README.md#build-from-source)).
+Without building: the [installation command](../README.md#install-with-one-command) downloads a fixed, verified package to
+`/srv/lumen` and leads into the web setup. The package does not build any sources on the target host.
 
-Das Startskript `lumen` unterstützt `status`, `logs`, `stop`, `start`, `link`, `certificate` und `check`. Bei einer
-Selbstbau-Installation mit Standardpfaden beispielsweise:
+The start script `lumen` supports `status`, `logs`, `stop`, `start`, `link`, `certificate` and `check`. For a
+self-built installation with default paths, for example:
 
 ```sh
 ~/.local/share/lumen-server/lumen status
 ~/.local/share/lumen-server/lumen logs
 ```
 
-[Adressen, Zertifikate und Containerbetrieb](container/README.md) erklären
-lokales HTTPS, vorhandene Reverse-Proxys und optionale Speicherziele.
+[Addresses, certificates and container operation](container/README.md) explain
+local HTTPS, existing reverse proxies and optional storage targets.
 
-Der getrennte **Rust-Updater** verwaltet signierte private Versionen (Images und Einstellungen),
-verschlüsselte Sicherungen und den Rückweg nach fehlgeschlagenen Updates.
-[Einrichtung, Wartungsfenster und Sicherheitsgrenzen](../docs/server-updates.md).
-Gerätebackups im Menü **Sicherungen** bleiben davon getrennt und ersetzen keine
-Sicherung der Serverdaten und Schlüssel. Der Quellarchiv-Updater und seine
-separate Host-Weboberfläche wurden entfernt.
+The separate **Rust updater** manages signed private versions (images and settings),
+encrypted backups and the way back after failed updates.
+[Setup, maintenance window and security limits](../docs/server-updates.md).
+Device backups in the **Backups** menu remain separate from this and do not replace a
+backup of the server data and keys. The source archive updater and its
+separate host web interface have been removed.
 
-## Entwicklung und bestehende Quellcodeinstallationen
+## Development and existing source installations
 
-Die folgenden Schritte gelten für das geklonte Quellprojekt mit seiner `.env`
-und `compose.yaml`. `./install-source.sh` erzeugt `.env` mit Modus 0600 und baut
-und startet die Compose-Dienste. Bestehende Schlüssel und Daten werden nicht ersetzt.
+The following steps apply to the cloned source project with its `.env`
+and `compose.yaml`. `./install-source.sh` creates `.env` with mode 0600 and builds
+and starts the Compose services. Existing keys and data are not replaced.
 
-Standard ist HTTPS auf `127.0.0.1:18443`. Datenbank und Restic-Dienst haben keine
-Host-Portfreigabe; der API-Eingang ist ausschließlich über Caddy erreichbar.
-Für eine VM `--origin https://HOST:PORT --bind IP` angeben. Ohne `--email` erstellt
-Caddy eine lokale CA. Nur deren **öffentliches** Root-Zertifikat auf Clients
-vertrauen bzw. dem Connector per `--ca-file` übergeben. Niemals `root.key` verteilen.
-Bei einer öffentlichen Domain `--email` für ACME verwenden; DNS und Port 443 müssen
-passen. Ein Reverse-Proxy benötigt dieselbe kanonische `LUMEN_ORIGIN` und darf
-keinen zweiten ungeschützten API-Eingang veröffentlichen.
+The default is HTTPS on `127.0.0.1:18443`. The database and the Restic service have no
+published host port; the API entry point is reachable only through Caddy.
+For a VM, pass `--origin https://HOST:PORT --bind IP`. Without `--email`,
+Caddy creates a local CA. Trust only its **public** root certificate on clients,
+or pass it to the connector with `--ca-file`. Never distribute `root.key`.
+For a public domain, use `--email` for ACME; DNS and port 443 must
+fit. A reverse proxy needs the same canonical `LUMEN_ORIGIN` and must not
+publish a second, unprotected API entry point.
 
-## Einrichtung
+## Setup
 
-1. Webadresse öffnen, Einrichtungsschlüssel aus `.env` verwenden und erstes Konto anlegen.
-2. In Einstellungen einen zweiten Faktor einrichten; Recovery-Codes separat verwahren.
-3. KI-Anbieter und Modell einstellen. Modell-ID hat die Form `anbieter/modell`. OpenCode wird beim Imagebau gepinnt und mit SHA-256 überprüft.
-4. Weitere Benutzer einladen. Persönliche Inhalte bleiben kontogebunden; Materialien werden gezielt über Projekte und ihre Zugriffsrechte geteilt.
-5. Geräte koppeln und eine Sicherung/Restore-Probe mit Testdaten durchführen.
+1. Open the web address, use the setup key from `.env` and create the first account.
+2. Set up a second factor in Settings; keep the recovery codes separately.
+3. Set the AI provider and model. The model ID has the form `provider/model`. OpenCode is pinned during the image build and checked with SHA-256.
+4. Invite further users. Personal content stays bound to the account; materials are shared in a targeted way through projects and their access rights.
+5. Pair devices and carry out a backup/restore trial with test data.
 
-Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich freigeben: mit `LUMEN_PROVIDER_ORIGINS` (kommagetrennte reine Ursprünge, `https://…`, für ein lokales Modell im eigenen Netz auch `http://10.0.0.5:11434`) oder in der Serververwaltung unter Einstellungen → KI und Modelle → Erweitert. Eine `http://`-Adresse wird dort nur nach einem ausdrücklichen Hinweis auf die fehlende Verschlüsselung freigegeben; Loopback-, Link-Local- und Multicast-Adressen bleiben gesperrt. Keine lokalen Metadaten-/Adminadressen freigeben.
+For Ollama Cloud: provider ID `ollama-cloud`, a matching model ID `ollama-cloud/MODEL`, base URL `https://ollama.com/v1` and your own API key. The administration has to approve further compatible API origins explicitly: with `LUMEN_PROVIDER_ORIGINS` (comma-separated plain origins, `https://…`, for a local model in your own network also `http://10.0.0.5:11434`) or in the server administration under Settings → AI and models → Advanced. An `http://` address is approved there only after an explicit notice about the missing encryption; loopback, link-local and multicast addresses stay blocked. Do not approve local metadata or admin addresses.
 
-## Update-Verwaltung
+## Update management
 
-Updates bedient der Administrator unter **Einstellungen → Verwaltung → Serverupdates**.
-Der Hintergrunddienst bleibt bei einem App-Neustart aktiv.
-[Host-Befehle und einmalige Einrichtung](../docs/host-console.md).
+The administrator operates updates under **Settings → Administration → Server updates**.
+The background service stays active when the app restarts.
+[Host commands and one-time setup](../docs/host-console.md).
 
-## Quellcodeinstallation sichern und wiederherstellen
+## Backing up and restoring a source installation
 
-Compose-Volumes:
+Compose volumes:
 
-- `db-data`: Benutzer, verschlüsselte Providerkonfiguration, Notizen, Aufträge, Queue und Routinen.
-- `app-data`: Uploads und getrennte Engine-Profile.
-- `service-keys`: Schlüssel für verschlüsselte delegierte Dienstzugänge; ohne sie sind diese Zugänge nach einem Restore nicht entschlüsselbar.
-- `backups`: bereits am Client verschlüsselte Restic-Repositories.
-- `caddy-data` / `caddy-config`: TLS-Daten einschließlich gegebenenfalls privater lokaler CA.
-- `.env`: Server-Schlüssel. Ohne ursprüngliches `LUMEN_SECRET_KEY` bleiben gespeicherte Providerkonfigurationen unlesbar.
+- `db-data`: users, encrypted provider configuration, notes, tasks, queue and routines.
+- `app-data`: uploads and separate engine profiles.
+- `service-keys`: keys for encrypted delegated service connections; without them these connections cannot be decrypted after a restore.
+- `backups`: Restic repositories that are already encrypted on the client.
+- `caddy-data` / `caddy-config`: TLS data, including a private local CA where there is one.
+- `.env`: server keys. Without the original `LUMEN_SECRET_KEY`, saved provider configurations stay unreadable.
 
-Alle diese Bestandteile gehören in die **separat verschlüsselte Administratorsicherung**. Für einen konsistenten Export im Wartungsfenster alle Schreiber (`web`, `worker`, `api`, `rest`) stoppen; PostgreSQL bleibt für `pg_dump -U lumen -d lumen -Fc` verfügbar. Anschließend Volumes und `.env` sichern und die zuvor laufenden Dienste wieder starten. Nicht die aktive PostgreSQL-Datendirectory kopieren. Daten in externen Speicherzielen gehören zusätzlich in deren eigene geprüfte Sicherung; ein Export der lokalen Compose-Volumes erfasst sie nicht automatisch. Wiederherstellung zuerst auf einer getrennten Testinstanz prüfen; `.env` und privaten CA-Schlüssel nie in Tickets/Git hochladen.
+All these parts belong in the **separately encrypted administrator backup**. For a consistent export, stop all writers (`web`, `worker`, `api`, `rest`) during the maintenance window; PostgreSQL stays available for `pg_dump -U lumen -d lumen -Fc`. Then back up the volumes and `.env` and start the previously running services again. Do not copy the active PostgreSQL data directory. Data in external storage targets additionally belongs in their own verified backup; an export of the local Compose volumes does not include it automatically. Test a restore on a separate test instance first; never upload `.env` or the private CA key to tickets or Git.
 
-Normale Gerätezugänge dürfen append-only Backups anlegen und lesen, aber keine vorhandenen Blöcke/Snapshots entfernen. Retention erfordert einen gesonderten administrativen Wartungsweg mit Prüfung; nicht einfach append-only abschalten. Das Standardlimit pro Geräte-Repository beträgt 100 GiB (`LUMEN_BACKUP_QUOTA_BYTES`). Regelmäßig Host-Speicher und `docker compose ps` prüfen.
+Normal device access may create and read append-only backups, but not remove existing blocks/snapshots. Retention requires a separate administrative maintenance path with a check; do not simply switch off append-only. The default limit per device repository is 100 GiB (`LUMEN_BACKUP_QUOTA_BYTES`). Check host storage and `docker compose ps` regularly.
 
-## Fehler eingrenzen
+## Narrowing down errors
 
-Die Compose-Befehle in diesem Abschnitt gelten für den Quellcodeweg. Beim
-Containerpaket zuerst den installierten Starter mit `status` bzw. `logs` verwenden.
+The Compose commands in this section apply to the source code path. With the
+container package, first use the installed starter with `status` or `logs`.
 
-- API/Worker starten nach einem Boot nicht, weil ein externer Bind-Pfad fehlt: direkte Datenträger-Bindings durch einen dauerhaft lokalen Stamm mit optionalen Unter-Mounts ersetzen; siehe [Speicher-Einrichtung](../docs/storage.md#festplatte-smb-oder-nfs). Docker nicht vom externen Ziel abhängig machen. So bleiben Chat und Einstellungen verfügbar; nur Zugriffe auf das fehlende Speicherziel scheitern.
-- Browser meldet `ERR_CERT_AUTHORITY_INVALID` beim lokalen Server: `python3 deploy/trust_local.py` importiert dessen öffentliche CA in den Chromium-NSS-Speicher des aktuellen Benutzers; Seite neu laden, gegebenenfalls Browser neu starten. Keine Zertifikatsprüfung abschalten. Das Skript berücksichtigt den alten und neuen NSS-Pfad gemäß [Chromium-Dokumentation](https://chromium.googlesource.com/chromium/src.git/+/refs/heads/main/docs/linux/cert_management.md). Für Firefox das exportierte öffentliche CA-Zertifikat über dessen Zertifikatsverwaltung importieren.
-- UI zeigt Serverfehler: Referenz-ID mit `docker compose logs api` abgleichen. Logs enthalten Fehlertyp und ID, keine Anfragekörper oder Schlüssel.
-- Auftragsdienst nicht bereit: `docker compose ps` und `docker compose logs --tail 80 worker`. Aufträge bleiben in PostgreSQL. Nach unklar abgebrochener Ausführung erfolgt kein blindes Wiederholen.
-- Modell liefert HTTP 401/403: eigene Zugangsdaten, Anbieterfreigabe und Verfügbarkeit prüfen. Ein Eintrag im Modellkatalog beweist noch keine erfolgreiche Inferenz.
-- Backup schlägt fehl: freien Speicher/Quota, Gerätewiderruf und CA-Vertrauen prüfen. `restic check --read-data` und Restore-Probe liefern stärkere Evidenz als ein Upload-Erfolgsbericht.
+- API/worker do not start after a boot because an external bind path is missing: replace direct disk bindings with a permanently local root with optional sub-mounts; see [storage setup](../docs/storage.md#disk-smb-or-nfs). Do not make Docker depend on the external target. This way chat and settings stay available; only access to the missing storage target fails.
+- The browser reports `ERR_CERT_AUTHORITY_INVALID` for the local server: `python3 deploy/trust_local.py` imports its public CA into the Chromium NSS store of the current user; reload the page and restart the browser if necessary. Do not switch off certificate checks. The script takes the old and the new NSS path into account, following the [Chromium documentation](https://chromium.googlesource.com/chromium/src.git/+/refs/heads/main/docs/linux/cert_management.md). For Firefox, import the exported public CA certificate through its certificate manager.
+- The UI shows server errors: match the reference ID with `docker compose logs api`. The logs contain the error type and ID, no request bodies or keys.
+- Task service not ready: `docker compose ps` and `docker compose logs --tail 80 worker`. Tasks stay in PostgreSQL. After an execution that was aborted in an unclear way, there is no blind repetition.
+- The model returns HTTP 401/403: check your own credentials, the provider approval and availability. An entry in the model catalogue does not yet prove successful inference.
+- A backup fails: check free space/quota, device revocation and CA trust. `restic check --read-data` and a restore trial give stronger evidence than an upload success report.
 
-## Auftragslimits
+## Task limits
 
-`LUMEN_USER_PENDING_TASKS` begrenzt offene interaktive Aufträge je ausführendem
-Konto auf standardmäßig 20. Unabhängig davon begrenzt
-`LUMEN_TASK_SCOPE_PENDING_TASKS` Aufträge im bestehenden internen Daten- und
-Rechtebereich (`tasks.data_owner`) über alle Ausführenden auf standardmäßig 100.
-Zählung, Zuordnungen und Zugriffsrechte bleiben unverändert.
-`LUMEN_USER_TASKS_PER_HOUR` begrenzt neu angelegte interaktive Aufträge je Konto
-weiterhin auf standardmäßig 100 pro Stunde. Automatische Photos-Aufträge zählen
-nicht zu diesen interaktiven Budgets.
+`LUMEN_USER_PENDING_TASKS` limits open interactive tasks per executing
+account to 20 by default. Independently of that,
+`LUMEN_TASK_SCOPE_PENDING_TASKS` limits tasks in the existing internal data and
+rights scope (`tasks.data_owner`) across all executing accounts to 100 by default.
+Counting, assignments and access rights stay unchanged.
+`LUMEN_USER_TASKS_PER_HOUR` continues to limit newly created interactive tasks per account
+to 100 per hour by default. Automatic Photos tasks do not count
+towards these interactive budgets.
 
-`LUMEN_PHOTO_PREVIEWS=false` hält die automatische Planung von Vorschauen und
-lokaler Personen-/Motivanalyse gemeinsam an. Bereits eingeplante Aufträge dürfen
-auslaufen; vor Backup oder Migration sind zusätzlich die bestehenden Idle- und
-Drain-Prüfungen nötig. Die Hintergrundspur bleibt auf zwei offene Aufgaben,
-eine je ausführendem Konto und einen ausführenden Worker begrenzt. Fehlgeschlagene
-Analysen werden höchstens dreimal automatisch versucht, mit einer bzw. zwei
-Minuten Abstand; ein manueller neuer Versuch setzt dieses Fehlerbudget zurück.
-Manuelle Pausen und Abbrüche werden nicht automatisch aufgehoben. Eine aktivierte
-Bibliothek kann `auto_analysis` ausschalten; alte Settings-Clients ohne dieses
-Feld erhalten einen bereits gesetzten Opt-out.
+`LUMEN_PHOTO_PREVIEWS=false` pauses the automatic scheduling of previews and
+local person/subject analysis together. Tasks that are already scheduled may
+run out; before a backup or migration the existing idle and
+drain checks are also required. The background lane stays limited to two open tasks,
+one per executing account and one executing worker. Failed
+analyses are attempted automatically at most three times, with gaps of one
+and two minutes; a manual new attempt resets this error budget.
+Manual pauses and cancellations are not lifted automatically. An activated
+library can switch off `auto_analysis`; old settings clients without this
+field keep an opt-out that has already been set.
 
-## Entwicklungsumgebung und Tests
+## Development environment and tests
 
-Python 3.14 und Node 24 verwenden. Tests benötigen PostgreSQL. Eine getrennte lokale Entwicklungsinstanz läuft über `compose.dev.yaml` auf 127.0.0.1:18672. Werte für `LUMEN_DB_PASSWORD`, `LUMEN_SETUP_TOKEN`, `LUMEN_SECRET_KEY` gehören in `.runtime/dev.env` (0600), nicht in Git.
+Use Python 3.14 and Node 24. Tests need PostgreSQL. A separate local development instance runs via `compose.dev.yaml` on 127.0.0.1:18672. Values for `LUMEN_DB_PASSWORD`, `LUMEN_SETUP_TOKEN`, `LUMEN_SECRET_KEY` belong in `.runtime/dev.env` (0600), not in Git.
 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 docker compose --env-file .runtime/dev.env -f compose.dev.yaml up -d
 .venv/bin/python scripts/manage.py serve
-# weiteres Terminal:
+# another terminal:
 .venv/bin/python scripts/manage.py worker
 npm --prefix web ci
 npm --prefix web run dev
 ```
 
-Für `pytest` eine separate Datenbank `lumen_test` im Entwicklungs-PostgreSQL anlegen. `tests/conftest.py` verwendet ausschließlich diese Datenbank. Browser-Tests nutzen ein synthetisches Konto. `scripts/check_stack.py` ist absichtlich nur für eine **frische lokale** Compose-Testinstallation vorgesehen und verweigert eine bereits eingerichtete Instanz. `scripts/check_bridge.py` ergänzt den echten MCP-/Restic-Test; dessen Zugangsdaten liegen ausschließlich in `.runtime/`.
+For `pytest`, create a separate database `lumen_test` in the development PostgreSQL. `tests/conftest.py` uses only this database. Browser tests use a synthetic account. `scripts/check_stack.py` is deliberately meant only for a **fresh local** Compose test installation and refuses an instance that is already set up. `scripts/check_bridge.py` adds the real MCP/Restic test; its credentials are kept only in `.runtime/`.
 
-Updates: [geprüfter Update-Weg](../docs/updates.md) mit verschlüsselter Sicherung, neuen Volumes, Migrations-/Healthcheck und dauerhaftem Umschaltpunkt. Vor der Freigabe einer neuen Installation ist ein automatischer Rückfall möglich; nach neuen Schreibzugriffen wird niemals blind auf ältere Daten zurückgeschaltet.
+Updates: [verified update path](../docs/updates.md) with an encrypted backup, new volumes, migration/health check and a permanent switch-over point. Before a new installation is approved, an automatic fallback is possible; after new writes, it never blindly switches back to older data.

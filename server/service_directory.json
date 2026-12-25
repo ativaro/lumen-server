@@ -1,0 +1,58 @@
+{
+  "guides": {
+    "google": {
+      "https": true,
+      "targets": ["https://accounts.google.com", "https://oauth2.googleapis.com"],
+      "steps": [
+        {
+          "text": "Öffne Googles Einrichtungsseite und melde dich mit deinem Google-Konto an. Google zeigt die Seite vielleicht in deiner Sprache; die Knöpfe heißen dann sinngemäß so wie hier.",
+          "link": "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=web&isAgent=true",
+          "label": "Google-Seite öffnen"
+        },
+        { "text": "Wähle unter „Select Project“ den Punkt „Create a new project“ und gib dem Projekt einen Namen, zum Beispiel Lumen." },
+        {
+          "text": "Gib bei „Name“ einen Namen ein, zum Beispiel Lumen. Steht bei „Application type“ nicht schon „Web application“, wähle das aus. Klicke unter „Authorized redirect URIs“ auf „+ Add URI“ und füge diese Adresse ein.",
+          "copy": "redirect"
+        },
+        { "text": "Prüfe, dass bei „Use this client for an AI-powered agent“ ein Haken ist. Ohne ihn weist Google jede Anfrage ab." },
+        { "text": "Stimme der „Google API Services: User Data Policy“ zu und klicke auf „Continue“. Google richtet jetzt alles ein, das kann einen Moment dauern." },
+        { "text": "Google zeigt dir jetzt „Client ID“ und „Client Secret“. Kopiere beides in die zwei Felder hier. Das „Client Secret“ zeigt Google nur dieses eine Mal." }
+      ]
+    }
+  },
+  "entries": [
+    {
+      "id": "google-mail",
+      "title": "Google Mail",
+      "about": "Deine Google-Mails in der Inbox lesen, ordnen und schreiben.",
+      "app": "mail",
+      "connect": "Google-Konto verbinden",
+      "url": "https://gmailmcp.googleapis.com/mcp/v1",
+      "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "guide": "google"
+    },
+    {
+      "id": "google-calendar",
+      "title": "Google Kalender",
+      "about": "Deine Google-Termine im Kalender sehen und Änderungen vorschlagen lassen.",
+      "app": "calendar",
+      "connect": "Google-Konto verbinden",
+      "url": "https://calendarmcp.googleapis.com/mcp/v1self",
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.events"
+      ],
+      "guide": "google"
+    },
+    {
+      "id": "google-contacts",
+      "title": "Google Kontakte",
+      "about": "Beim Schreiben einer Mail Empfänger aus deinen Google-Kontakten vorschlagen.",
+      "app": "contacts",
+      "connect": "Google-Konto verbinden",
+      "url": "https://people.googleapis.com/mcp/v1",
+      "scopes": ["https://www.googleapis.com/auth/contacts.readonly"],
+      "guide": "google"
+    }
+  ]
+}

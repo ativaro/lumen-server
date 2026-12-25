@@ -21,12 +21,17 @@ use tokio::{
 };
 use tokio_stream::StreamExt;
 
-use crate::{access::Database, api::ApiError};
+use crate::{
+    access::{Database, DocumentPlace},
+    api::ApiError,
+};
 
 const SOURCE_LIMIT: u64 = 512 * 1024 * 1024;
 const MAX_TEXT: usize = 60000;
 const TIMEOUT: Duration = Duration::from_secs(150);
 const SLICE: Duration = Duration::from_secs(15);
+/// How long a reading keeps its place before it lends it to whoever waits: every new start opens the file again.
+const HOLD: Duration = Duration::from_secs(2);
 /// One block of the reader; a page or a text block is far smaller.
 const LINE_LIMIT: u64 = 4 * 1024 * 1024;
 const SCRATCH_PREFIX: &str = "lumen-rust-reader-";
@@ -46,6 +51,21 @@ mod scratch_tests {
                 & 0o777,
             0o700
         );
+    }
+
+    /// Each new reader clears what dead ones left, and may hold another's fresh folder for that moment.
+    #[test]
+    fn readers_that_start_at_once_do_not_refuse_each_other() {
+        let root = tempfile::tempdir().unwrap();
+        std::thread::scope(|threads| {
+            for _ in 0..8 {
+                threads.spawn(|| {
+                    for _ in 0..200 {
+                        super::scratch(root.path()).unwrap();
+                    }
+                });
+            }
+        });
     }
 }
 
@@ -101,7 +121,8 @@ pub(crate) fn scratch(root: &Path) -> std::io::Result<(tempfile::TempDir, File)>
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    flock(&lease, FlockOperation::NonBlockingLockExclusive)?;
+    // Wait: a reader that starts just now may hold the new folder for the moment it looks into it.
+    flock(&lease, FlockOperation::LockExclusive)?;
     std::fs::write(directory.path().join("lease"), b"lumen-rust-reader-v1")?;
     Ok((directory, File::from(lease)))
 }
@@ -321,7 +342,8 @@ fn view(folder: &Path, page: u32, size: &Value) -> Result<Value, &'static str> {
 
 /// Reads with `lumen-document`, the document core shared with the desktop, behind `isolate`: no
 /// network, no credentials, only its own folder writable. Its blocks arrive as JSON lines; the
-/// portion protocol (offset, budget, bookmark) stays here.
+/// portion protocol (offset, budget, bookmark) stays here. Between two pages of a PDF it lends its `place` to whoever
+/// waits for one and goes on at the next page: the caller sees one reading.
 pub(crate) async fn decode(
     mut source: File,
     format: &str,
@@ -329,6 +351,7 @@ pub(crate) async fn decode(
     page: Option<u32>,
     resume: Option<Value>,
     root: &Path,
+    place: &mut DocumentPlace,
 ) -> Result<Value, &'static str> {
     if page.is_some_and(|p| p == 0 || offset != 0 || !matches!(format, "pdf" | "image")) {
         return Err("parse_failed");
@@ -343,137 +366,175 @@ pub(crate) async fn decode(
     }
     let unavailable = |_| "parser_unavailable";
     let (scratch, _lease) = scratch(root).map_err(unavailable)?;
-    source.rewind().map_err(unavailable)?;
     let binary = program().ok_or("parser_unavailable")?;
     let (Some(binary), Some(folder)) = (binary.to_str(), scratch.path().to_str()) else {
         return Err("parser_unavailable");
     };
-    let (first, base) = resume.as_ref().map_or((0, 0), |v| {
+    let (mut first, base) = resume.as_ref().map_or((0, 0), |v| {
         (
             v["page"].as_u64().unwrap_or(0),
             v["base"].as_u64().unwrap_or(0),
         )
     });
-    let (mode, position) = match page {
-        Some(page) => ("view", page.to_string()),
-        None => ("blocks", first.to_string()),
-    };
-    let request = lumen_isolate::arguments(&json!({
-        "root": folder,
-        "binary": binary,
-        "argv": [binary, mode, format, folder, position],
-        "env": {"HOME": folder, "TMPDIR": folder, "MAGICK_TEMPORARY_PATH": folder,
-            "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
-        "parent": std::process::id(),
-        "chdir": true,
-        "limits": {"memory": 1536u64 << 20, "file": 32u64 << 20, "cpu": 120},
-        "scope": {"read_only": ["/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7"]},
-    }));
     // The reader starts behind the kernel boundary of `isolate`; tests name another launcher.
     let launcher = match std::env::var_os("LUMEN_READER_SANDBOX") {
         Some(program) => PathBuf::from(program),
         None => std::env::current_exe().map_err(unavailable)?,
     };
-    let mut child = Command::new(launcher)
-        .args(request)
-        .env_clear()
-        .stdin(source)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(unavailable)?;
-    // Text recognition and picture tools are the reader's children; none outlives this read.
-    let _group = crate::taskexec_audio::Group::of(&child);
-    let mut output = BufReader::new(child.stdout.take().ok_or("parser_unavailable")?);
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     let started = Instant::now();
+    let mut held = started;
+    // Running out of time says something about the file only for a reading that never waited for its place.
+    let mut overrun = "resource_limit";
     let mut coverage = json!({"text_extraction_performed": page.is_none() && format != "wav"});
     let mut portion = Portion::new(offset, base);
     let (mut size, mut cut, mut failure) = (Value::Null, None, None);
     let mut line = Vec::new();
+    // One reader for each time the place is held.
     loop {
-        line.clear();
-        let read = tokio::time::timeout_at(
-            deadline,
-            (&mut output).take(LINE_LIMIT).read_until(b'\n', &mut line),
-        )
-        .await
-        .map_err(|_| "resource_limit")?
-        .map_err(|_| "parse_failed")?;
-        if read == 0 {
-            break;
-        }
-        if line.last() != Some(&b'\n') {
-            return Err("parse_failed");
-        }
-        let value: Value = serde_json::from_slice(&line).map_err(|_| "parse_failed")?;
-        if let Some(name) = value["error"].as_str() {
-            failure = Some(code(name));
-            break;
-        }
-        if page.is_some() {
-            size = value;
-        } else if let Some(info) = value["info"].as_object() {
-            for (key, fact) in info {
-                coverage[key] = fact.clone();
-            }
-            if format == "pdf" {
-                coverage["pages_without_text"] = json!([]);
-                coverage["pages_unreadable"] = json!([]);
-            }
-        } else if let Some(blank) = value["blank"].as_u64().or(value["unread"].as_u64()) {
-            // A page the core could neither read nor draw is named apart from an empty one.
-            let list = if value["unread"].is_null() {
-                "pages_without_text"
-            } else {
-                "pages_unreadable"
-            };
-            coverage[list]
-                .as_array_mut()
-                .ok_or("parse_failed")?
-                .push(json!(blank));
-        } else {
-            let (Some(part), Some(method)) = (value["text"].as_str(), value["method"].as_str())
-            else {
-                return Err("parse_failed");
-            };
-            if part.contains('\0') {
-                return Err("parse_failed");
-            }
-            let location = &value["location"];
-            let at = location["page"].as_u64();
-            if let Some(base) = portion.push(part, location, method) {
-                cut = Some(at.map(|at| json!({"page": at - 1, "base": base})));
+        let (mode, position) = match page {
+            Some(page) => ("view", page.to_string()),
+            None => ("blocks", first.to_string()),
+        };
+        let request = lumen_isolate::arguments(&json!({
+            "root": folder,
+            "binary": binary,
+            "argv": [binary, mode, format, folder, position],
+            // One thread for Tesseract: two readings run side by side on the two CPUs of a pod.
+            "env": {"HOME": folder, "TMPDIR": folder, "MAGICK_TEMPORARY_PATH": folder,
+                "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "OMP_THREAD_LIMIT": "1"},
+            "parent": std::process::id(),
+            "chdir": true,
+            "limits": {"memory": 1536u64 << 20, "file": 32u64 << 20, "cpu": 120},
+            "scope": {"read_only": ["/etc/fonts", "/etc/ImageMagick-6", "/etc/ImageMagick-7"]},
+        }));
+        source.rewind().map_err(unavailable)?;
+        let mut child = Command::new(&launcher)
+            .args(request)
+            .env_clear()
+            .stdin(source.try_clone().map_err(unavailable)?)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(unavailable)?;
+        // Text recognition and picture tools are the reader's children; none outlives this read.
+        let group = crate::taskexec_audio::Group::of(&child);
+        let mut output = BufReader::new(child.stdout.take().ok_or("parser_unavailable")?);
+        // The page after which somebody else is waiting for the place.
+        let mut lend = None;
+        loop {
+            line.clear();
+            let read = tokio::time::timeout_at(
+                deadline,
+                (&mut output).take(LINE_LIMIT).read_until(b'\n', &mut line),
+            )
+            .await
+            .map_err(|_| overrun)?
+            .map_err(|_| "parse_failed")?;
+            if read == 0 {
                 break;
             }
-            // A long PDF is read in slices of time: the bookmark continues with the next page.
-            if let Some(at) = at
-                && portion.used > 0
-                && started.elapsed() >= SLICE
+            if line.last() != Some(&b'\n') {
+                return Err("parse_failed");
+            }
+            let value: Value = serde_json::from_slice(&line).map_err(|_| "parse_failed")?;
+            // The page this line is the last word about.
+            let mut done = None;
+            if let Some(name) = value["error"].as_str() {
+                failure = Some(code(name));
+                break;
+            }
+            if page.is_some() {
+                size = value;
+            } else if let Some(info) = value["info"].as_object() {
+                for (key, fact) in info {
+                    coverage[key] = fact.clone();
+                }
+                // Each new start says it again; what was noted before stays.
+                if format == "pdf" && coverage["pages_without_text"].is_null() {
+                    coverage["pages_without_text"] = json!([]);
+                    coverage["pages_unreadable"] = json!([]);
+                }
+            } else if let Some(blank) = value["blank"].as_u64().or(value["unread"].as_u64()) {
+                // A page the core could neither read nor draw is named apart from an empty one.
+                let list = if value["unread"].is_null() {
+                    "pages_without_text"
+                } else {
+                    "pages_unreadable"
+                };
+                coverage[list]
+                    .as_array_mut()
+                    .ok_or("parse_failed")?
+                    .push(json!(blank));
+                done = Some(blank);
+            } else {
+                let (Some(part), Some(method)) = (value["text"].as_str(), value["method"].as_str())
+                else {
+                    return Err("parse_failed");
+                };
+                if part.contains('\0') {
+                    return Err("parse_failed");
+                }
+                let location = &value["location"];
+                done = location["page"].as_u64();
+                if let Some(base) = portion.push(part, location, method) {
+                    cut = Some(done.map(|at| json!({"page": at - 1, "base": base})));
+                    break;
+                }
+            }
+            if let Some(at) = done
+                && format == "pdf"
                 && coverage["pages"].as_u64().is_some_and(|pages| at < pages)
             {
-                cut = Some(Some(json!({"page": at, "base": portion.next()})));
-                break;
+                // A long PDF is read in slices of time: the bookmark continues with the next page.
+                if portion.used > 0 && started.elapsed() >= SLICE {
+                    cut = Some(Some(json!({"page": at, "base": portion.next()})));
+                    break;
+                }
+                if held.elapsed() >= HOLD && place.wanted().await {
+                    lend = Some(at);
+                    break;
+                }
             }
         }
-    }
-    if cut.is_none() {
-        let status = tokio::time::timeout_at(deadline, child.wait())
-            .await
-            .map_err(|_| "resource_limit")?
-            .map_err(unavailable)?;
-        if let Some(failure) = failure {
-            return Err(failure);
+        let Some(at) = lend else {
+            if cut.is_none() {
+                let status = tokio::time::timeout_at(deadline, child.wait())
+                    .await
+                    .map_err(|_| overrun)?
+                    .map_err(unavailable)?;
+                if let Some(failure) = failure {
+                    return Err(failure);
+                }
+                match status.code() {
+                    Some(0) => {}
+                    None => return Err("resource_limit"),
+                    // The launcher could not set up the kernel boundary or start the reader.
+                    Some(126) => return Err("isolation_unavailable"),
+                    Some(_) => return Err("parse_failed"),
+                }
+            }
+            break;
+        };
+        // The reader is gone before the place is: only who holds one has a reader.
+        drop(group);
+        child.kill().await.map_err(unavailable)?;
+        // With something to hand back, wait only for the rest of the slice; else as long as the call may take.
+        let wait = if portion.used > 0 {
+            SLICE.saturating_sub(started.elapsed())
+        } else {
+            deadline.saturating_duration_since(tokio::time::Instant::now())
+        };
+        if !place.lend(wait).await {
+            if portion.used == 0 {
+                return Err("busy");
+            }
+            cut = Some(Some(json!({"page": at, "base": portion.next()})));
+            break;
         }
-        match status.code() {
-            Some(0) => {}
-            None => return Err("resource_limit"),
-            // The launcher could not set up the kernel boundary or start the reader.
-            Some(126) => return Err("isolation_unavailable"),
-            Some(_) => return Err("parse_failed"),
-        }
+        (first, held, overrun) = (at, Instant::now(), "busy");
     }
     if let Some(page) = page {
         return view(scratch.path(), page, &size);
@@ -509,12 +570,15 @@ pub(crate) async fn read(
     let Query(input) =
         Query::<Input>::try_from_uri(request.uri()).map_err(|_| crate::api::invalid())?;
     let format = format(&input.format)?.to_owned();
-    let slot = database.pdf_read_slot().await?.ok_or({
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Der Dokumentleser ist beschäftigt. Bitte den Leseaufruf gleich erneut versuchen.",
-        )
-    })?;
+    let mut place = database
+        .reading_place(input.offset > 0, crate::waiting::WAIT)
+        .await?
+        .ok_or({
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Der Dokumentleser ist beschäftigt. Bitte den Leseaufruf gleich erneut versuchen.",
+            )
+        })?;
     let source = tokio::task::spawn_blocking(crate::file_content::scratch_file)
         .await
         .map_err(|_| crate::access::Error::Database)??;
@@ -539,7 +603,7 @@ pub(crate) async fn read(
             if space.f_bavail.saturating_mul(space.f_frsize)
                 < 256 * 1024 * 1024 + chunk.len() as u64
             {
-                return Err(crate::file_storage::DAMAGED);
+                return Err(crate::file_copy::STORAGE);
             }
             target
                 .write_all(&chunk)
@@ -573,8 +637,8 @@ pub(crate) async fn read(
             "Der Verarbeitungsbereich ist nicht erreichbar.",
         )
     })?);
-    let parsed = decode(source, &format, input.offset, None, None, &root).await;
-    drop(slot);
+    let parsed = decode(source, &format, input.offset, None, None, &root, &mut place).await;
+    drop(place);
     database
         .begin_device(&headers, "drive")
         .await?
@@ -590,11 +654,13 @@ pub(crate) async fn read(
             Json(result).into_response()
         }
         Err(code) => {
-            let mut response =
-                ApiError(StatusCode::UNPROCESSABLE_ENTITY, detail(code)).into_response();
-            response
-                .headers_mut()
-                .insert("x-lumen-document-error", HeaderValue::from_static(code));
+            let (error, code) = crate::document_source::Error::reading(code).told();
+            let mut response = error.into_response();
+            if let Some(code) = code {
+                response
+                    .headers_mut()
+                    .insert("x-lumen-document-error", HeaderValue::from_static(code));
+            }
             response
         }
     })

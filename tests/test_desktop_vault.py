@@ -8,6 +8,7 @@ from database import connection
 from test_auth import account
 from test_desktop_app_scopes import app_ticket
 from test_desktop_app_session import paired, web, EXCHANGE
+from test_desktop_seat import seat
 import native_worker
 from rust_tool_fixture import running
 
@@ -114,6 +115,9 @@ def test_shared_reader_cannot_edit_or_manage_members(vault):
     vault.client.post(root + '/versions/' + version + '?epoch=1', content=BLOB).raise_for_status()
     owner, user, device, native = paired()
     reader = connect(owner, user, device, native)
+    # As the windows of the desktop application get their sessions: letting someone in needs her key.
+    seat(vault.device['id'])
+    seat(device['id'])
     vault.client.post(root + '/members', json={'email': user['email'], 'role': 'reader'}).raise_for_status()
     assert reader.get(root + '/versions/' + version + '/content').content == BLOB
     assert reader.post(root + '/versions/' + str(uuid4()) + '?epoch=1', content=BLOB).status_code == 403

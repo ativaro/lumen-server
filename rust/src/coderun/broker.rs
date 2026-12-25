@@ -2,6 +2,7 @@
 //! SSH target, the sandboxed engine reaches it only through a loopback port and its own token.
 use super::{
     Failure, Outcome,
+    projects::unlock_project,
     targets::{Registry, arguments},
     workload::{Jobs, Launch},
 };
@@ -75,6 +76,7 @@ impl Broker {
         let (target, build) = (identity.clone(), mode == "build");
         // The HOME of the project's commands there, beside its files so that caches stay out of them.
         let home = project.join("home");
+        let keeps = target.is_empty();
         let launch: Launch = Box::new(move |command, cwd, environment| {
             if !build {
                 return Err(value("External commands require build mode"));
@@ -119,14 +121,16 @@ impl Broker {
             .ok()
             .and_then(|bytes| bytes.parse().ok())
             .unwrap_or(16777216);
-        let jobs = Arc::new(Jobs::new(
+        let mut jobs = Jobs::new(
             working,
             mode,
             &project.join("jobs").join(mode),
             budget,
             policy,
             launch,
-        )?);
+        )?;
+        jobs.keeps = keeps;
+        let jobs = Arc::new(jobs);
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let broker = Arc::new(Self {
@@ -297,7 +301,14 @@ async fn guarded(
     if !bool::from(subtle::ConstantTimeEq::ct_eq(given, expected.as_bytes())) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match tokio::task::spawn_blocking(move || work(&broker)).await {
+    let used = move || {
+        // The engine comes here past the runtime's own entry: a command may have shut the folders meanwhile.
+        if let Some(root) = broker.project.ancestors().nth(2) {
+            unlock_project(root, &broker.project);
+        }
+        work(&broker)
+    };
+    match tokio::task::spawn_blocking(used).await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(failure)) => refusal(failure),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -377,4 +388,64 @@ async fn stop(
             .status(&identity, offset(&query)?, query.contains_key("status"))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        os::unix::fs::PermissionsExt,
+    };
+
+    #[test]
+    fn a_shut_code_root_stops_no_command_of_an_engine() {
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let root = tempfile::tempdir().expect("code root");
+        let project = root.path().join("person").join("entry");
+        let working = project.join("working");
+        std::fs::create_dir_all(&working).expect("project");
+        let broker = Broker::serve(
+            runtime.handle(),
+            Arc::new(Registry::new(Some(root.path()), "token")),
+            &project,
+            &working,
+            json!({"ports":{"PORT":1},"connect":[]}),
+            "build",
+            "secret".into(),
+            String::new(),
+        )
+        .expect("broker");
+        // Also the folders the service uses inside the project, from the innermost on.
+        for used in ["working", "jobs/build", "jobs", ""] {
+            let path = if used.is_empty() {
+                root.path().to_path_buf()
+            } else {
+                project.join(used)
+            };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).expect("shut");
+        }
+        // As the engine asks. The command itself is this test program with a name that selects nothing.
+        let body = json!({"command":"zzz-nothing","directory":working}).to_string();
+        let mut engine = TcpStream::connect(("127.0.0.1", broker.port)).expect("connect");
+        write!(
+            engine,
+            "POST /jobs HTTP/1.1\r\nhost: broker\r\nauthorization: Bearer secret\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .expect("ask");
+        let mut reply = String::new();
+        engine.read_to_string(&mut reply).expect("reply");
+        // Whatever stayed shut, so that the folder can be removed.
+        for used in ["", "jobs", "jobs/build", "working"] {
+            let path = if used.is_empty() {
+                root.path().to_path_buf()
+            } else {
+                project.join(used)
+            };
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("open");
+        }
+        broker.terminate();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    }
 }

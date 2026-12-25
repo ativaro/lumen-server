@@ -20,11 +20,28 @@ impl From<sqlx::Error> for Error {
     }
 }
 
+/// The next job, as `procrastinate_fetch_job_v2` picks it, and one rule more: of the jobs that name their person in the
+/// lock (`person:<id>:<task>:<generation>`, `worker::clock`) no person has more than `$3` in work. The next place goes to another.
+const FETCH: &str = "WITH candidate AS (
+    SELECT jobs.id FROM procrastinate_jobs AS jobs
+     WHERE jobs.status='todo' AND jobs.queue_name=$1 AND (jobs.scheduled_at IS NULL OR jobs.scheduled_at<=now())
+       AND NOT EXISTS(SELECT 1 FROM procrastinate_jobs AS other
+             WHERE jobs.lock IS NOT NULL AND other.lock=jobs.lock
+               AND (other.status='doing' OR (other.status='todo'
+                    AND (other.priority>jobs.priority OR (other.priority=jobs.priority AND other.id<jobs.id)))))
+       AND (jobs.lock IS NULL OR jobs.lock NOT LIKE 'person:%' OR (SELECT count(*) FROM procrastinate_jobs AS held
+             WHERE held.status='doing' AND held.lock LIKE left(jobs.lock,44)||'%') < $3)
+     ORDER BY jobs.priority DESC, jobs.id ASC LIMIT 1
+     FOR UPDATE OF jobs SKIP LOCKED)
+UPDATE procrastinate_jobs AS job SET status='doing', worker_id=$2 FROM candidate WHERE job.id=candidate.id
+RETURNING job.id, job.task_name, job.attempts, job.args";
+
 pub struct Queue {
     pool: PgPool,
     name: String,
     tasks: Vec<String>,
     worker: i64,
+    share: i64,
 }
 
 #[derive(Debug)]
@@ -89,7 +106,8 @@ impl Queue {
             .application_name("lumen-rust-queue");
         let pool = PgPoolOptions::new()
             .max_connections(connections.clamp(2, 6))
-            .acquire_timeout(Duration::from_secs(2))
+            // Like the worker's own pool: a job whose end is not written down keeps its lock until the worker restarts.
+            .acquire_timeout(Duration::from_secs(30))
             .after_connect(|connection, _| Box::pin(async move {
                 sqlx::raw_sql("SET statement_timeout='3s'; SET lock_timeout='2s'; SET idle_in_transaction_session_timeout='5s'")
                     .execute(connection).await?;
@@ -104,7 +122,14 @@ impl Queue {
             name: name.into(),
             tasks: tasks.iter().map(|&t| t.into()).collect(),
             worker,
+            share: i64::MAX,
         })
+    }
+
+    /// The most jobs of one person this claimer lets into work (`FETCH`).
+    pub fn per_person(mut self, share: usize) -> Self {
+        self.share = i64::try_from(share).unwrap_or(i64::MAX);
+        self
     }
 
     pub async fn heartbeat(&self) -> Result<(), Error> {
@@ -135,11 +160,16 @@ impl Queue {
     pub async fn claim(&self) -> Result<Option<Claim>, Error> {
         let mut transaction = self.pool.begin().await?;
         self.worker_lock(&mut transaction).await?;
-        let row = sqlx::query("SELECT id,task_name,attempts,args FROM procrastinate_fetch_job_v2(ARRAY[$1]::varchar[],$2)")
-            .bind(&self.name).bind(self.worker).fetch_one(&mut *transaction).await?;
-        let Some(id) = row.try_get::<Option<i64>, _>("id")? else {
+        let Some(row) = sqlx::query(FETCH)
+            .bind(&self.name)
+            .bind(self.worker)
+            .bind(self.share)
+            .fetch_optional(&mut *transaction)
+            .await?
+        else {
             return Ok(None);
         };
+        let id: i64 = row.try_get("id")?;
         let task: String = row.try_get("task_name")?;
         if !self.tasks.contains(&task) {
             return Err(Error::UnsupportedTask);

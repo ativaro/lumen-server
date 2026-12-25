@@ -1,104 +1,105 @@
-# Engine-Kontexte
+# Engine contexts
 
-Quellstand für OpenCode 2.4.6. Die installierte Version ist getrennt zu prüfen.
+Source state for OpenCode 2.4.6. The installed version has to be checked separately.
 
-Seit 04.11.2026 sind anonyme OpenCode-Inferenzen und deren automatische Modellwahl
-deaktiviert. Eingerichtete Zugänge, OpenCode mit eigenem Schlüssel und explizite
-freigegebene Anbieteradressen bleiben erhalten. Das ändert keine gespeicherten
-Verbindungsdaten. Engine-, Skill- und Plugin-Metadaten benötigen keine KI-Anbindung;
-Die Rust-Tests in `rust/src/engine_process.rs` prüfen den Engine-Start mit einem
-synthetischen Starter und sind kein Inferenznachweis. Echte Modellläufe prüft die Release-Abnahme auf
-Staging mit dem synthetischen Simulator-Konto.
+Since 2026-11-04, anonymous OpenCode inference and its automatic model selection are
+disabled. Set-up access, OpenCode with your own key and explicitly
+approved provider addresses are kept. This changes no stored
+connection data. Engine, skill and plugin metadata need no AI connection;
+The Rust tests in `rust/src/engine_process.rs` check the engine start with a
+synthetic starter and are no proof of inference. Real model runs are checked by the release acceptance on
+staging with the synthetic simulator account.
 
-Für einen Werkzeugauftrag legt `rust/src/engine_process.rs` das Profil
-`LUMEN_DATA/engines/<konto>/account/runtime/run-<auftrag>` mit Modus 0700 an.
-Es ist die einzige Schreibwurzel der Engine. Beim Start werden `config/`,
-`engine-plugins/` und `tmp/` neu angelegt. Einrichtungsproben erhalten eigene temporäre Profile. Die Konfiguration lässt nur die
-gewählte Anbindung zu. Lumen liefert den Einstieg für LumenContinuity im
-Profil mit. Der Start benötigt weder eine SDK-Installation noch einen Paketabruf.
+For a tool task, `rust/src/engine_process.rs` creates the profile
+`LUMEN_DATA/engines/<account>/account/runtime/run-<task>` with mode 0700.
+It is the engine's only write root. At start, `config/`,
+`engine-plugins/` and `tmp/` are created anew. Setup probes get their own temporary profiles. The configuration allows only the
+chosen connection. Lumen ships the entry point for LumenContinuity in the
+profile. The start needs neither an SDK installation nor a package download.
 
-Die Engine arbeitet mit `OPENCODE_DB=:memory:`. Für das Fortsetzen sichert
-der Server die Sitzung verschlüsselt in `sealed-<auftrag>` neben dem Profil,
-außerhalb der Schreibwurzel der Engine. Maßgeblich ist die beim Auftrag
-bestätigte Sicherung (`rust/src/taskexec_engine/checkpoint.rs`). Fehlt sie
-beim Fortsetzen oder lässt sie sich nicht verifizieren, endet der Versuch.
-Ein Neustart mit leerer Historie könnte eine Änderung wiederholen.
+The engine works with `OPENCODE_DB=:memory:`. To be able to continue,
+the server saves the session encrypted in `sealed-<task>` next to the profile,
+outside the engine's write root. The save confirmed with the task is
+authoritative (`rust/src/taskexec_engine/checkpoint.rs`). If it is missing
+on continuation or cannot be verified, the attempt ends.
+A restart with an empty history could repeat a change.
 
-Der Worker erhält wartende Profile und Sicherungen. `worker --once engines`
-räumt Reste beendeter oder entfernter Aufträge auf. Ausgenommen bleiben
-`queued`, `running`, `waiting_approval` und `pause_requested`.
-Die Behandlung unterbrochener Werkzeuge steht in
-[Gesprächsverlauf und Ausführungsbelege](agent-continuity.md).
+The worker keeps waiting profiles and saves. `worker --once engines`
+clears away leftovers of finished or removed tasks. `queued`, `running`,
+`waiting_approval` and `pause_requested` are exempt.
+The handling of interrupted tools is described in
+[conversation history and execution receipts](agent-continuity.md).
 
-Ein frischer, einthreadiger
-Launcher aktiviert vor `exec` Landlock und libseccomp. Keine Fallback-Ausführung
-mit weitergehenden Rechten. Voraussetzung: x86_64/aarch64, Landlock ABI ≥ 6
-(Schnittstelle wird direkt geprüft, nicht aus der Kernel-Versionsnummer geraten) und libseccomp.so.2. Ältere Kernel können
-Vault, Files und deterministische Berichte nutzen; KI-Aufträge melden den fehlenden
-Sandbox-Support. Docker-Einstellungen bleiben ohne zusätzliche Capabilities.
+A fresh, single-threaded
+launcher activates Landlock and libseccomp before `exec`. No fallback execution
+with broader rights. Requirement: x86_64/aarch64, Landlock ABI ≥ 6
+(the interface is checked directly, not guessed from the kernel version number) and libseccomp.so.2. Older kernels can
+use Vault, Files and deterministic reports; AI tasks report the missing
+sandbox support. Docker settings stay without additional capabilities.
 
-Lesend erlaubt: Systemprogramme/Bibliotheken, CA-Zertifikate, DNS-Konfiguration,
-eigene Prozessinformationen und benötigte öffentliche CPU-/Speicherparameter.
-Schreibend: ausschließlich das eigene Engine-Profil. Symlink-Ziele unterliegen
-denselben Grenzen. Andere Profile, Serverdateien, PostgreSQL-Zugangsdaten und
-fremde Prozessumgebungen bleiben unlesbar. Metadatenänderungen, Ptrace, SysV IPC
-und io_uring sind über seccomp gesperrt. Signale bleiben innerhalb des Engine-Prozesses und seiner Kinder. Standard- und Offline-Pfade sperren Unix-Sockets und Socketpaare über seccomp vollständig, einschließlich hochgesetzter Argumentbits; beim Start werden keine solchen Deskriptoren geerbt. Damit bleiben auch auf ABI 6–8 Unix-Dateisockets unerreichbar. ABI ≥9 vermittelt sie zusätzlich in Landlock.
+Allowed for reading: system programs and libraries, CA certificates, DNS configuration,
+its own process information and the public CPU/memory parameters it needs.
+For writing: only its own engine profile. Symlink targets are subject to the
+same limits. Other profiles, server files, PostgreSQL credentials and
+other processes' environments stay unreadable. Metadata changes, ptrace, SysV IPC
+and io_uring are blocked by seccomp. Signals stay within the engine process and its children. The standard and offline paths block Unix sockets and socket pairs completely through seccomp, including raised argument bits; no such descriptors are inherited at start. This way Unix file sockets stay unreachable on ABI 6–8 too. ABI ≥9 additionally mediates them in Landlock.
 
-Der explizite [native Gedächtnispfad](native-memory.md) erlaubt bereits ab ABI ≥6
-ausschließlich verbundene `AF_UNIX/SOCK_STREAM`-Paare für OpenCodes interne
-Skill-Unterprozesse, optional mit CLOEXEC/NONBLOCK. Normale Unix-Sockets sowie
-Datagramm-/SEQPACKET-Paare bleiben gesperrt. Dies ersetzt die frühere breite
-Socketpaar-Freigabe, die ABI ≥9 benötigte. Die Zustands- und Gegenstellenprüfungen
-sind in `tests/test_native_pipes.py` dokumentiert; die historische Talos-Abnahme
-steht unter [Server-Lernen](memory/learning.md).
+The explicit [native memory path](native-memory.md) already allows, from ABI ≥6 on,
+only connected `AF_UNIX/SOCK_STREAM` pairs for OpenCode's internal
+skill subprocesses, optionally with CLOEXEC/NONBLOCK. Normal Unix sockets and
+datagram/SEQPACKET pairs stay blocked. This replaces the earlier broad
+socket pair permission, which needed ABI ≥9. The state and peer checks
+are documented in `tests/test_native_pipes.py`; the historical Talos acceptance
+is under [server learning](memory/learning.md).
 
-TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53, dazu der eine Port einer von der Serververwaltung freigegebenen eigenen Anbieteradresse (`http://10.0.0.5:11434` → 11434; Landlock begrenzt nach Port, nicht nach Adresse), außer die Engine läuft über das Modell-Relais des Auftrags. Andere Engine-,
-API- und Datenbankports sind gesperrt. ABI ≥ 10 begrenzt zusätzlich UDP auf DNS.
-Im nativen Gedächtnispfad ist zusätzlich ausschließlich der diesem Lauf zugewiesene
-MCP-Port erreichbar; der Dienst prüft einen kurzlebigen, auftragsgebundenen Zugang.
-Dies ist keine Domain-Allowlist: HTTPS-Ziele bleiben erreichbar. Landlock verbirgt
-keine Dateimetadaten durch `stat`; daraus folgt keine Erlaubnis zum Lesen.
-OpenCodes Berechtigungen beginnen mit `* = deny`. Normale Aufträge können
-Lumen-Fachwerkzeuge über den serverseitigen Broker nutzen. Im nativen Pfad sind der konkrete Lumen-Skill und der auftragsgebundene
-MCP-Katalog freigegeben. Beliebige Shell-/Dateisystemwerkzeuge bleiben gesperrt;
-Auftrags-, Geräte- und Quellenrechte werden im Server geprüft. Höchstens vier Prozesse
-je API-/Worker-Prozess, in einem Worker mit mehr als vier Auftragsplätzen
-(`LUMEN_JOB_CONCURRENCY`) so viele wie Plätze; beim nächsten Zugriff werden zehn Minuten ungenutzte
-Instanzen beendet. Container begrenzen CPU, Speicher und PID-Anzahl.
+TCP: its own listen port; outgoing HTTPS port 443 and DNS 53, plus the one port of a provider address of your own approved by the server administration (`http://10.0.0.5:11434` → 11434; Landlock limits by port, not by address), unless the engine runs through the task's model relay. Other engine,
+API and database ports are blocked. ABI ≥ 10 additionally limits UDP to DNS.
+In the native memory path, additionally only the MCP port assigned to this run
+is reachable; the service checks a short-lived access bound to the task.
+This is not a domain allowlist: HTTPS targets stay reachable. Landlock does not hide
+file metadata through `stat`; that gives no permission to read.
+OpenCode's permissions start with `* = deny`. Normal tasks can use
+Lumen domain tools through the server-side broker. In the native path, the specific Lumen skill and the task-bound
+MCP catalogue are permitted. Arbitrary shell and file system tools stay blocked;
+task, device and source rights are checked in the server. At most four processes
+per API/worker process, in a worker with more than four task slots
+(from its memory or `LUMEN_JOB_CONCURRENCY`) as many as there are slots, and in the task run
+at most two per CPU start at the same time; at the next access, instances unused for ten minutes
+are ended. Containers limit CPU, memory and PID count.
 
-Start und bestätigter Prozessabbau warten außerhalb der gemeinsamen
-Verwaltungssperre. Startende und noch nicht beendete Prozesse belegen weiterhin
-einen der vier Plätze; derselbe Prozessschlüssel startet höchstens einmal.
-`engine_trace.timing_ms` enthält Inhalts-freie Phasenzeiten des Antwortpfads.
+Start and confirmed process teardown wait outside the shared
+administration lock. Starting processes and processes that have not yet ended still occupy
+one of the four slots; the same process key starts at most once.
+`engine_trace.timing_ms` contains content-free phase times of the answer path.
 
-Starter ist `lumen-backend isolate` (`rust/isolate`): Landlock, seccomp, Ressourcengrenzen und Bindung an den
-startenden Prozess, danach wird er zum Zielprogramm. `server/sandbox.py` folgt denselben Regeln, wird nicht mehr
-ausgeliefert und dient nur noch den Tests als Vergleich.
+The starter is `lumen-backend isolate` (`rust/isolate`): Landlock, seccomp, resource limits and binding to the
+starting process, after that it becomes the target program. `server/sandbox.py` follows the same rules, is no longer
+shipped and only serves the tests as a comparison.
 
-Prüfwege: `pytest tests/test_rust_isolate.py tests/test_sandbox.py tests/test_native_pipes.py` führt reale
-Kernel-Negativtests in einem Kindprozess durch, dieselben Szenarien hinter beiden Startern; die Rust-Tests in
-`rust/src/engine_process.rs` starten die Engine mit eigenem Profil und prüfen Aufräumen und Prozessende. Kein echter
-Benutzerkontext, keine Provider-Anfrage. Live-Inferenz wird separat geprüft.
+Check paths: `pytest tests/test_rust_isolate.py tests/test_sandbox.py tests/test_native_pipes.py` runs real
+kernel negative tests in a child process, the same scenarios behind both starters; the Rust tests in
+`rust/src/engine_process.rs` start the engine with its own profile and check cleanup and process end. No real
+user context, no provider request. Live inference is checked separately.
 
-Quelle: [Linux Landlock UAPI](https://docs.kernel.org/userspace-api/landlock.html).
-libseccomp bleibt eine unveränderte Systembibliothek unter LGPL-2.1; deren Lizenz
-und Quellen werden durch das Debian-Basissystem bereitgestellt.
+Source: [Linux Landlock UAPI](https://docs.kernel.org/userspace-api/landlock.html).
+libseccomp remains an unchanged system library under LGPL-2.1; its licence
+and sources are provided by the Debian base system.
 
-Historischer VM-Nachweis: Eine frische Ubuntu-26.04-VM (Kernel 7.0.0-34) meldete ABI 8. Dies ist keine erneute Abnahme des aktuellen Account-Kandidaten. [libseccomp-Regelvergleich](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html).
+Historical VM evidence: a fresh Ubuntu 26.04 VM (kernel 7.0.0-34) reported ABI 8. This is not a renewed acceptance of the current account candidate. [libseccomp rule comparison](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html).
 
-## Fähigkeiten anzeigen
+## Showing capabilities
 
-Unter Einstellungen → Fähigkeiten und Erweiterungen steht eine nur lesende Übersicht
-von MCP-Verbindungen, zusätzlichen Plugins und Skills. `GET /api/engine/extensions`
-verwendet die vorhandene Kontenidentität; private Dienstzugänge behalten ihre
-Geräteprüfung. Endpunkte, Authentifizierungsheader, Plugin-Optionen und vollständige
-Engine-Konfigurationen werden nicht veröffentlicht. Die bestehenden Skills des
-nativen Lumen-Pfads stammen aus dessen tatsächlicher Skill-Liste. Von OpenCode
-mitgelieferte, aber dort nicht erlaubte Skills sind ausdrücklich so markiert.
+Under Settings → Capabilities and extensions there is a read-only overview
+of MCP connections, additional plugins and skills. `GET /api/engine/extensions`
+uses the existing account identity; private service connections keep their
+device check. Endpoints, authentication headers, plugin options and complete
+engine configurations are not published. The existing skills of the
+native Lumen path come from its actual skill list. Skills that ship with OpenCode
+but are not permitted there are explicitly marked as such.
 
-Die gewöhnliche isolierte Einrichtungslaufzeit liefert Plugin- und weitere
-Skill-Metadaten, ohne einen Modellauftrag oder eine delegierte Dienstverbindung
-anzulegen. „Eingerichtet“ bedeutet keine live geprüfte oder pauschale
-Werkzeugfreigabe. Bei einem Auslesefehler bleibt die Plugin-Liste unbekannt,
-statt eine falsche leere Liste zu behaupten. Die Übersicht ändert weder
-Konfiguration noch Rechte und bietet keine Installation an.
+The ordinary isolated setup runtime provides plugin and further
+skill metadata without creating a model task or a delegated service connection.
+“Configured” does not mean a live check or a blanket
+permission for tools. On a read error, the plugin list stays unknown
+instead of claiming a false empty list. The overview changes neither
+configuration nor rights and offers no installation.

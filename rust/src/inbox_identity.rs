@@ -107,16 +107,6 @@ pub(crate) fn verify(
         return Err(invalid());
     }
     let (mail, subject) = match provider {
-        "google" => {
-            if !matches!(
-                text(&claims, "iss")?,
-                "accounts.google.com" | "https://accounts.google.com"
-            ) || claims["email_verified"] != true
-            {
-                return Err(invalid());
-            }
-            (text(&claims, "email")?, subject.to_owned())
-        }
         "microsoft" => {
             let tid = text(&claims, "tid")?
                 .parse::<uuid::Uuid>()

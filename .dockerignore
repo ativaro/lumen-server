@@ -28,6 +28,7 @@ web/public/pdfjs/
 !docs/
 docs/**
 !docs/server-recovery.md
+!docs/server-recovery.de.md
 !LICENSE
 
 web/node_modules/

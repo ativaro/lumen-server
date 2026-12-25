@@ -50,4 +50,8 @@ when the user requests a revision, using current files and real tool results.
   the Code window, not automatic saves. A note, task or app is saved only after the
   user confirms it in the Lumen UI; never report an unconfirmed offer as saved.
 
-Für PR-Feedback verwende `lumen_code_git` mit `pr_inspect`, dem gewählten Git-Anbieter und dem Zielbranch. Lies die echte Prozessausgabe. Ein vorhandener offener PR wird durch weitere geprüfte Commits auf demselben Arbeitsbranch fortgeführt. Push und PR-Erstellung bestätigt der Nutzer im Git-Bereich; behauptete oder erfundene PR-Links sind kein Ergebnis.
+For PR feedback use `lumen_code_git` with `pr_inspect`, the chosen Git provider
+and the target branch. Read the real process output. An existing open PR is
+continued by further reviewed commits on the same work branch. The user confirms
+the push and the PR creation in the Git view; claimed or invented PR links are
+no result.

@@ -53,6 +53,11 @@ pub(crate) async fn overview(
     };
     let mut tx = begin(&db, &headers, &Method::GET).await?;
     let items = overview_in(&mut tx, archived).await?;
+    // An open calendar asks for this every 30 seconds and reads no events while nothing changes: it still looks at
+    // what it has read last (`calendar_sync_candidate`).
+    sqlx::query("UPDATE calendar_external_ranges SET requested_at=now() WHERE user_id=lumen_uid() AND requested_at>now()-interval '3 minutes' AND requested_at<now()-interval '1 minute'")
+        .execute(tx.connection())
+        .await?;
     tx.commit().await?;
     Ok(Json(json!(items)))
 }
@@ -310,6 +315,7 @@ pub(crate) async fn invite(
     role(&body.role, body.revision)?;
     crate::inbox_identity::address(&body.email)?;
     let mut tx = begin(&db, &headers, &Method::POST).await?;
+    crate::task_approvals::needs_key(&mut tx).await?;
     let row = guard(&mut tx, id, Access::Owner, false).await?;
     if row["revision"] != body.revision {
         return Err(CHANGED);
@@ -364,6 +370,7 @@ pub(crate) async fn edit_share(
 ) -> Result<Json<Value>, ApiError> {
     role(&body.role, body.revision)?;
     let mut tx = begin(&db, &headers, &Method::PUT).await?;
+    crate::task_approvals::needs_key(&mut tx).await?;
     guard(&mut tx, id, Access::Owner, false).await?;
     let row: SqlJson<Value> = sqlx::query_scalar("UPDATE inbox_calendar_members SET role=$3,revision=revision+1,updated=now() WHERE id=$1 AND calendar_id=$2 AND revision=$4 RETURNING to_jsonb(inbox_calendar_members)")
         .bind(grant).bind(id).bind(body.role).bind(body.revision).fetch_optional(tx.connection()).await?.ok_or(SHARE_CHANGED)?;

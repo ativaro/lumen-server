@@ -7,6 +7,8 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgPoolOpt
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+use crate::database_budget::{API_POOL, HELPER_POOL, RUNS, WORKER_POOL, WRITER_PLACES, WRITERS};
+
 // backups-admin
 mod backups_admin;
 pub(crate) use backups_admin::{BackupStore, CatalogueFilter, Principal, Report, Snapshot, Target};
@@ -39,6 +41,7 @@ mod routine_jobs;
 mod share;
 mod tool;
 pub(crate) use tool::{ToolCall, Yes, confirmation_authority};
+pub(crate) use worker::StepLock;
 mod transfer;
 mod upload;
 // vault: privileged Vault storage metadata
@@ -124,6 +127,25 @@ pub enum Device {
     Paired(Uuid),
 }
 
+impl Device {
+    /// A window of one app of her desktop, which holds that app's area and nothing else. The chat window is none of
+    /// these: it holds what its device holds, as her phone does, and passes where her phone passes.
+    pub(crate) fn app_window(&self) -> Option<(Uuid, &str)> {
+        match self {
+            Self::Desktop { id, app } if app != "chat" => Some((*id, app)),
+            _ => None,
+        }
+    }
+
+    /// Her phone, or the chat window of her desktop: it holds what its device holds and passes where her phone
+    /// passes, never further. Whatever keeps the phone out asks this, not `Mobile` alone
+    /// (`tests/test_chat_window_like_phone.py`).
+    pub(crate) fn phone_like(&self) -> bool {
+        matches!(self, Self::Mobile(_))
+            || matches!(self, Self::Desktop { app, .. } if app == "chat")
+    }
+}
+
 pub struct Session {
     pub id: Uuid,
     pub name: String,
@@ -139,16 +161,6 @@ pub struct Session {
 pub enum Scope<'a> {
     Profile,
     Area(&'a str),
-    /// As `Area`, and the chat window of a desktop whose device holds the right. That window is the session of the chat app
-    /// alone (`desktop_area`, and `/api/me` says `chat`): what it shows of her own runs in a chat (the changes Lumen holds
-    /// for her yes) it answers with the right its device holds, as her phone does with its own. Only a route that says
-    /// `Held` takes the device's right; the device is read at each request, so a right taken away ends it at once.
-    /// A deliberate, small transitional special case of the session class of the chat window, not a way of running anything:
-    /// the installed desktop closes the window as soon as `/api/me` says more than `chat`. Its whole extent is this variant,
-    /// the arm `app == "chat"` below, `acts::begin_steps` (the steps, her yes, her way back, `seen`, the wake after her answer)
-    /// with the `Held` of `acts::decide` and of `acts_house::begin`, and the `drive` check of `file_upload::mobile_lock`. It
-    /// ends, with no rest, once every desktop carries the rights of its device in the session: `Held` then becomes `Area`.
-    Held(&'a str),
     /// The file reader applies its object-specific Mobile/Inbox grant before returning data.
     File {
         inbox_copy: bool,
@@ -419,12 +431,78 @@ pub struct Database {
     pool: PgPool,
     origin: String,
     storage_url: String,
+    steps: std::sync::Arc<tokio::sync::Mutex<worker::Steps>>,
     upload_slots: std::sync::Arc<tokio::sync::Semaphore>,
     live: std::sync::Arc<std::sync::OnceLock<crate::events::Live>>,
+    reads: std::sync::Arc<tokio::sync::Mutex<Reads>>,
 }
 
-pub(crate) struct PdfReadSlot {
-    _transaction: Transaction<'static, Postgres>,
+/// Two places each for what needs the decoder or scratch room on the whole server: reading what is in a document, which
+/// may take minutes, and handing out or copying a file, which is short. Neither waits behind the other.
+const READING: [i64; 2] = [86249067, 86249068];
+const COPYING: [i64; 2] = [86249070, 86249071];
+/// Shared by a newcomer who just looked for a place to read and found none: who reads at length sees it and lends hers.
+const WANTED: i64 = 86249072;
+/// Longer than the pause between two looks: whoever waits takes a place just given up before its holder looks again.
+const LEND: Duration = Duration::from_millis(200);
+
+/// Who of this process waits for one of them stands in line, in the order of arrival (`tokio`'s mutex is fair), and only
+/// the one in front asks the database. Each kind has a line of its own, so that none holds up another.
+// a line per process; between processes a freed place goes to whoever looks first. A line kept in the database
+// if somebody still starves.
+static READERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static GOING_ON: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static COPIERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// One of those places, held until it is dropped.
+pub(crate) struct DocumentPlace {
+    database: Database,
+    /// As `read_in_line`.
+    first_only: bool,
+    /// `None` only while the place is lent.
+    transaction: Option<Transaction<'static, Postgres>>,
+}
+
+impl DocumentPlace {
+    /// Whether somebody stands in line for a place to read, in this process or another.
+    pub(crate) async fn wanted(&mut self) -> bool {
+        let Some(transaction) = &mut self.transaction else {
+            return false;
+        };
+        // Twice: between two looks the one in front shows nothing for a moment.
+        for _ in 0..2 {
+            let seen = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid::bigint=$1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))")
+                .bind(WANTED)
+                .fetch_one(&mut **transaction)
+                .await;
+            if seen.unwrap_or(false) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
+    /// Gives the place to whoever waits for one and takes one again within `wait`. `false`: none came free in time,
+    /// and this one holds none.
+    pub(crate) async fn lend(&mut self, wait: Duration) -> bool {
+        if let Some(transaction) = self.transaction.take()
+            && transaction.rollback().await.is_err()
+        {
+            return false;
+        }
+        tokio::time::sleep(LEND).await;
+        let again = self
+            .database
+            .read_in_line(self.first_only, wait.saturating_sub(LEND));
+        match again.await {
+            Ok(Some(place)) => {
+                *self = place;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 // A cancelled BEGIN may reach PostgreSQL before SQLx records its depth; clear it in the same reset round trip.
@@ -446,6 +524,66 @@ enum PairedCredential {
     DeviceOrSeat,
     McpDevice,
     McpProgram,
+}
+
+pub(crate) struct SourcePlaces(PgConnection);
+
+/// A half-open connection answers nothing: without a bound it would hold up every read behind the one lock.
+async fn answered<T>(query: impl Future<Output = Result<T, sqlx::Error>>) -> Result<T, Error> {
+    match tokio::time::timeout(Duration::from_secs(5), query).await {
+        Ok(answer) => Ok(answer?),
+        Err(_) => Err(Error::Database),
+    }
+}
+
+impl SourcePlaces {
+    pub(crate) async fn take(&mut self, source: &str, id: Uuid) -> Result<bool, Error> {
+        answered(
+            sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1,0))")
+                .bind(format!("{source}-read:{id}"))
+                .fetch_one(&mut self.0),
+        )
+        .await
+    }
+
+    pub(crate) async fn free(&mut self, source: &str, id: Uuid) -> Result<(), Error> {
+        answered(
+            sqlx::query("SELECT pg_advisory_unlock(hashtextextended($1,0))")
+                .bind(format!("{source}-read:{id}"))
+                .execute(&mut self.0),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+/// The read locks of this process: the connection that holds them and what they are.
+#[derive(Default)]
+struct Reads {
+    places: Option<SourcePlaces>,
+    held: std::collections::HashSet<(String, Uuid)>,
+}
+
+/// Lets go of its lock when dropped, also when the request it belongs to is given up.
+pub(crate) struct ReadGuard {
+    reads: std::sync::Arc<tokio::sync::Mutex<Reads>>,
+    key: (String, Uuid),
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        let reads = self.reads.clone();
+        let (source, id) = std::mem::take(&mut self.key);
+        tokio::spawn(async move {
+            let mut reads = reads.lock().await;
+            reads.held.remove(&(source.clone(), id));
+            if let Some(places) = reads.places.as_mut()
+                && places.free(&source, id).await.is_err()
+            {
+                reads.places = None;
+            }
+        });
+    }
 }
 
 impl Database {
@@ -521,22 +659,91 @@ impl Database {
         Ok(row)
     }
 
-    pub(crate) async fn pdf_read_slot(&self) -> Result<Option<PdfReadSlot>, Error> {
-        let mut tx = self.transaction().await?;
-        for key in [86249067_i64, 86249068_i64] {
-            if sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
-                .bind(key)
-                .fetch_one(&mut *tx)
+    /// A place to read what is in a document: at once, or as soon as one is free within `wait`. A run and the job that
+    /// `goes_on` with a long file only ever take the first, so that their long readings leave the other one free. Who
+    /// starts anew, and a person or a program on her device (`waiting::WAIT`) also to read on, takes the second first,
+    /// else whichever is free. Whoever reads at length lends the place between two pages to a newcomer who waits
+    /// (`DocumentPlace::lend`).
+    pub(crate) async fn reading_place(
+        &self,
+        goes_on: bool,
+        wait: Duration,
+    ) -> Result<Option<DocumentPlace>, Error> {
+        self.read_in_line(goes_on && wait != crate::waiting::WAIT, wait)
+            .await
+    }
+    /// `first_only`: a run or the job that goes on. It shows nothing while it waits: two such readings would else
+    /// keep taking the place from each other.
+    async fn read_in_line(
+        &self,
+        first_only: bool,
+        wait: Duration,
+    ) -> Result<Option<DocumentPlace>, Error> {
+        let place = if first_only {
+            self.document_place(&READING[..1], None, &GOING_ON, wait)
                 .await?
-            {
-                // The bounded PDF response owns this slot, including time spent waiting on its reader.
-                sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+        } else {
+            self.document_place(&[READING[1], READING[0]], Some(WANTED), &READERS, wait)
+                .await?
+        };
+        Ok(place.map(|place| DocumentPlace {
+            first_only,
+            ..place
+        }))
+    }
+    /// A place to hand out, copy or check a file, as `reading_place`.
+    pub(crate) async fn copying_place(
+        &self,
+        wait: Duration,
+    ) -> Result<Option<DocumentPlace>, Error> {
+        self.document_place(&COPYING, None, &COPIERS, wait).await
+    }
+    /// Who stands behind in line holds no database connection; the one in front holds one for each look and, where the
+    /// holders lend (`wanted`), the pause after it. Callers that will open a transaction take their place first.
+    async fn document_place(
+        &self,
+        keys: &[i64],
+        wanted: Option<i64>,
+        line: &tokio::sync::Mutex<()>,
+        wait: Duration,
+    ) -> Result<Option<DocumentPlace>, Error> {
+        // One wait for the line and the place together. A free line is taken also when there is no time to wait.
+        let until = tokio::time::Instant::now() + wait;
+        let Ok(_front) = tokio::time::timeout_at(until, line.lock()).await else {
+            return Ok(None);
+        };
+        loop {
+            let mut tx = self.transaction().await?;
+            for &key in keys {
+                if sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock($1)")
+                    .bind(key)
+                    .fetch_one(&mut *tx)
+                    .await?
+                {
+                    // The holder owns this place also while it waits on its reader or on the page.
+                    sqlx::query("SET LOCAL idle_in_transaction_session_timeout=0")
+                        .execute(&mut *tx)
+                        .await?;
+                    return Ok(Some(DocumentPlace {
+                        database: self.clone(),
+                        first_only: false,
+                        transaction: Some(tx),
+                    }));
+                }
+            }
+            if tokio::time::Instant::now() >= until {
+                return Ok(None);
+            }
+            if let Some(key) = wanted {
+                sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+                    .bind(key)
                     .execute(&mut *tx)
                     .await?;
-                return Ok(Some(PdfReadSlot { _transaction: tx }));
             }
+            // Often: only the one in front looks, and a freed place stands empty until it does.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            tx.rollback().await?;
         }
-        Ok(None)
     }
     pub(crate) fn origin(&self) -> &str {
         &self.origin
@@ -706,14 +913,26 @@ impl Database {
             .get_or_init(|| crate::events::Live::start(self.clone()))
     }
 
+    /// The pool of a helper process and of a health check (`database_budget`).
     pub async fn connect(url: &str, origin: &str) -> Result<Self, Error> {
-        Self::connect_with_limit(url, origin, 8).await
+        Self::connect_with(url, origin, HELPER_POOL, Duration::from_secs(2)).await
     }
 
     /// The API server's pool: requests queue for at most 2 s, so eight connections shed load at about ten
-    /// parallel list reads. fixed 24 of Postgres' 100; a setting once one cluster hosts several.
+    /// parallel list reads. fixed; a setting once one cluster hosts several.
     pub async fn connect_server(url: &str, origin: &str) -> Result<Self, Error> {
-        Self::connect_with_limit(url, origin, 24).await
+        let database = Self::connect_with(url, origin, API_POOL, Duration::from_secs(2)).await?;
+        // Only now: the API tries again until it has a connection.
+        WRITER_PLACES.add_permits(WRITERS - 1);
+        Ok(database)
+    }
+
+    /// The worker's pool: a connection for each of its runs and eight for everything else. What works in the background
+    /// waits for one; giving up after the API's 2 s failed the runs of a busy moment.
+    pub async fn connect_worker(url: &str, origin: &str, runs: usize) -> Result<Self, Error> {
+        WRITER_PLACES.add_permits(WRITERS - 1);
+        let runs = u32::try_from(runs).map_or(RUNS, |runs| runs.min(RUNS));
+        Self::connect_with(url, origin, WORKER_POOL + runs, Duration::from_secs(30)).await
     }
 
     async fn transaction(&self) -> Result<Transaction<'static, Postgres>, Error> {
@@ -731,18 +950,57 @@ impl Database {
         Ok(Transaction::begin(connection?, statement).await?)
     }
 
+    /// One reader at a time: of a mail or calendar account, or of what belongs to a person (`id`). The lock has the
+    /// name the background sync takes (`source_places`), and all readers of this process share one connection for
+    /// theirs, so that no read keeps a pooled one while a provider answers.
     pub(crate) async fn source_read_guard(
         &self,
         source: &str,
-        actor: Uuid,
-    ) -> Result<Option<Transaction<'static, Postgres>>, Error> {
-        let mut tx = self.transaction().await?;
-        let acquired: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-                .bind(format!("{source}-read:{actor}"))
-                .fetch_one(&mut *tx)
-                .await?;
-        Ok(acquired.then_some(tx))
+        id: Uuid,
+    ) -> Result<Option<ReadGuard>, Error> {
+        let (database, source) = (self.clone(), source.to_owned());
+        // A task of its own: a caller that goes away does not stop the take halfway, and a guard nobody picks up
+        // frees itself.
+        tokio::spawn(async move { database.take_read((source, id)).await })
+            .await
+            .map_err(|_| Error::Database)?
+    }
+
+    async fn take_read(&self, key: (String, Uuid)) -> Result<Option<ReadGuard>, Error> {
+        let mut reads = self.reads.lock().await;
+        // A session is granted its own lock again: what this process holds it has to know itself.
+        if reads.held.contains(&key) {
+            return Ok(None);
+        }
+        let taken = match reads.places.as_mut() {
+            Some(places) => places.take(&key.0, key.1).await.ok(),
+            None => None,
+        };
+        let taken = match taken {
+            Some(taken) => taken,
+            // No connection yet, or a lost one, whose locks the server has let go of: a new one.
+            None => {
+                let mut places = self.source_places().await?;
+                let taken = places.take(&key.0, key.1).await?;
+                reads.places = Some(places);
+                taken
+            }
+        };
+        if !taken {
+            return Ok(None);
+        }
+        reads.held.insert(key.clone());
+        Ok(Some(ReadGuard {
+            reads: self.reads.clone(),
+            key,
+        }))
+    }
+
+    /// The places the background sync holds while it reads a mail or calendar server, under the names
+    /// `source_read_guard` takes: session locks of one connection of its own, so that no read keeps a pooled
+    /// transaction open while it waits. Dropping it closes the connection and with it every place.
+    pub(crate) async fn source_places(&self) -> Result<SourcePlaces, Error> {
+        Ok(SourcePlaces(self.pool.acquire().await?.detach()))
     }
 
     /// Finish only an already claimed calendar effect after its browser disconnects.
@@ -775,20 +1033,26 @@ impl Database {
         Ok(())
     }
 
-    async fn connect_with_limit(url: &str, origin: &str, limit: u32) -> Result<Self, Error> {
+    async fn connect_with(
+        url: &str,
+        origin: &str,
+        limit: u32,
+        patience: Duration,
+    ) -> Result<Self, Error> {
         let options = sqlx::postgres::PgConnectOptions::from_str(url)?;
         // Debug builds report each statement to the round-trip counter; release builds stay silent.
         #[cfg(not(debug_assertions))]
         let options = sqlx::ConnectOptions::disable_statement_logging(options);
         let pool = PgPoolOptions::new()
             .max_connections(limit)
-            .acquire_timeout(Duration::from_secs(2))
+            .acquire_timeout(patience)
             .after_connect(|connection, _| Box::pin(crate::telemetry::uncounted(async move {
                 reset(connection).await?;
                 // A guest's role that existed before migration 360 must be as narrow as the one it creates.
                 let safe: bool = sqlx::query_scalar("SELECT NOT (rolsuper OR rolbypassrls OR rolcanlogin) AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relowner=r.oid AND n.nspname='public') AND NOT EXISTS (SELECT 1 FROM pg_roles g WHERE g.rolname='lumen_guest' AND (g.rolsuper OR g.rolbypassrls OR g.rolcanlogin OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member=g.oid))) FROM pg_roles r WHERE rolname='lumen_app'")
                     .fetch_one(connection).await?;
                 if !safe {
+                    eprintln!("lumen-backend: lumen_app must be a non-owner RLS role");
                     return Err(sqlx::Error::Protocol("lumen_app must be a non-owner RLS role".into()));
                 }
                 Ok(())
@@ -805,8 +1069,10 @@ impl Database {
             pool,
             origin: origin.to_owned(),
             storage_url: url.to_owned(),
+            steps: worker::Steps::new(url),
             upload_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             live: Default::default(),
+            reads: Default::default(),
         };
         let _ = PROCESS.set(database.clone());
         Ok(database)
@@ -1030,7 +1296,7 @@ impl Database {
         // row marked FOR SHARE keeps the subquery from being flattened). A browser session takes
         // no further fences and is scoped to its user in this same statement; device sessions
         // are scoped after their fences below.
-        let row = sqlx::query("SELECT l.id,l.name,l.email,l.admin,l.csrf,l.device_id,CASE WHEN l.device_id IS NULL AND l.expires>clock_timestamp() THEN set_config('lumen.user_id',l.id::text,true)||set_config('role','lumen_app',true)||set_config('lumen.origin','person',true) END AS scoped FROM (SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s) l")
+        let row = sqlx::query("SELECT l.id,l.name,l.email,l.admin,l.csrf,l.device_id,CASE WHEN l.device_id IS NULL AND l.expires>clock_timestamp() THEN set_config('lumen.user_id',l.id::text,true)||set_config('role','lumen_app',true)||set_config('lumen.origin','person',true)||set_config('lumen.session',$1,true) END AS scoped FROM (SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,s.expires FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires>clock_timestamp() AND u.active FOR SHARE OF u,s) l")
             .bind(hash).fetch_optional(&mut *tx).await?.ok_or(Error::Login)?;
         let browser_scoped = row.try_get::<Option<String>, _>("scoped")?.is_some();
         let csrf: String = row.try_get("csrf")?;
@@ -1051,8 +1317,6 @@ impl Database {
         // An app session of a desktop issued with the person's own key of it (`auth_desktop::ticket`): its mark,
         // judged by her last confirmation of that desktop at each use, not when the session was issued.
         let mut seated = None;
-        // What the device of a chat window holds, for the routes that say `Scope::Held`.
-        let mut held: Vec<String> = Vec::new();
         // Fail closed: a browser session whose clock check failed after the lock is not scoped.
         if device_id.is_none() && !browser_scoped {
             return Err(Error::Login);
@@ -1086,21 +1350,25 @@ impl Database {
                             return Err(Error::DeviceCapability);
                         }
                     }
+                    // An app window holds its app's area alone; the chat window what its device holds, as her phone does
+                    // (`Device::app_window`). What only a desktop's own program may do (`wake`, `approvals`, `manage` …) is
+                    // no area: no phone holds it, and the page signs out when it differs from the areas of its stream.
                     if app == "chat" {
-                        held = std::mem::take(&mut session.capabilities);
+                        session
+                            .capabilities
+                            .retain(|value| AREAS.contains(&value.as_str()));
+                    } else {
+                        session.capabilities = vec![area.to_owned()];
                     }
-                    session.capabilities = vec![area.to_owned()];
                     session.device = Device::Desktop { id: device_id, app };
                 }
                 _ => return Err(Error::Device),
             }
         }
-        if let Scope::Area(area) | Scope::Held(area) = scope
+        if let Scope::Area(area) = scope
             && (!AREAS.contains(&area)
                 || (session.device != Device::Browser
-                    && !session.capabilities.iter().any(|value| value == area)
-                    && !(matches!(scope, Scope::Held(_))
-                        && held.iter().any(|value| value == area))))
+                    && !session.capabilities.iter().any(|value| value == area)))
         {
             return Err(Error::Scope);
         }

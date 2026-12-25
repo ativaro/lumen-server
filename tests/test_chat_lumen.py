@@ -5,23 +5,33 @@ Asking is an ordinary task of the asking person. Where her question stands in th
 """
 import json
 import re
+import subprocess
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from psycopg.types.json import Json
 
 import native_worker
 import tool_dispatch
 from database import connection
+from document_fixtures import pdf
+from native_tool import reader_launcher
 from native_worker import execute, running_task
 from test_auth import account
-from test_chat import CHATS, drive, group, ok, send, show, texts
+from test_chat import CHATS, drive, group, last, ok, send, show, texts
+from test_inbox_tasks import inbox_target  # noqa: F401 (fixture)
 from test_run_continuity import folder, keep
 from test_rust_api import rust_server as rust_server
 from test_rust_mcp_watch import peer as peer  # noqa: F401  (fixture: a synthetic TLS MCP peer)
 from test_rust_subtask import relay
 from test_taskexec_tools import call, value
+from test_vault_remote_unlock import mobile
 
 PERSONAL = ("lumen_inbox_read", "lumen_files_search", "lumen_tasks_list")
 
@@ -120,6 +130,18 @@ def test_asking_lumen_is_an_ordinary_task_of_the_asking_person(people):
         assert db.execute("SELECT count(*) AS n FROM chat_runs").fetchone()["n"] == 0
 
 
+def test_a_run_waiting_for_the_provider_says_so_in_her_chat_column(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(asks(anna, chat, "@Lumen leg es ab"))
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='queued',engine_trace=%s WHERE actor_id=%s",
+                   (Json(dict(provider=dict(state="waiting", message="Grenze erreicht"))), anna.id))
+    run = show(anna, chat)["runs"][0]
+    # Only that it waits, so that her yes can be given: what the provider wrote stays in the run's own view.
+    assert run["state"] == "queued" and run["engine_trace"] == dict(provider=dict(state="waiting"))
+
+
 def test_where_others_read_along_lumen_reaches_only_what_they_share(people):
     anna, ben, cleo = people
     chat = group(anna, ben)
@@ -210,7 +232,7 @@ def test_nothing_is_sent_without_her_yes(people):
 
 
 @pytest.mark.parametrize("answer,step", [
-    ("allowed", None), ("declined", "declined"), ("waiting", "proposed"), ("expired", "declined"), ("changed", "failed"),
+    ("allowed", None), ("declined", "declined"), ("waiting", "proposed"), ("expired", "expired"), ("changed", "failed"),
     ("unreachable", "failed")])
 def test_the_steps_of_a_run_count_a_plan_by_her_answer_and_not_by_the_receipt_that_asked(people, answer, step):
     """A plan (a message, a mark, an invitation) returns at once: its receipt says `completed` the moment it asks. The page of
@@ -271,7 +293,7 @@ def test_the_run_waits_for_her_yes_and_hears_how_it_went(people, monkeypatch, tm
 
 @pytest.mark.parametrize("says", [True, False])
 def test_what_follows_her_answer_is_what_the_plan_says_and_the_server_knows_no_kind_of_plan(people, monkeypatch, tmp_path, says):
-    """Stufe „planfelder“: The Mitteilung while the run waits (`notice`) and what the run hears of her yes (`outcome`) are read
+    """Stage „planfelder“: The Mitteilung while the run waits (`notice`) and what the run hears of her yes (`outcome`) are read
     from the plan: other words in the plan are what is said, and `{more}` and `{until}` are filled in by the server. A plan that
     says nothing (a row from before) announces nothing and tells the run nothing, and breaks nothing: the page still knows that
     the message was sent, from the chat itself."""
@@ -456,3 +478,801 @@ def test_where_others_read_along_no_connected_service_of_hers_is_reached(people,
     ok(asks(anna, chat, "@Lumen und jetzt?"))
     execute(str(turns(anna)[-1]["id"]))
     assert seen[-1] == (0, 403), "with a guest along: neither offered nor called"
+
+
+def replies(who, chat, words, key=None, **more):
+    """An answer typed outside the chat page, as the iPhone sends it from a hint: the server reads whether it asks Lumen."""
+    return who.client.post(f"{CHATS}/{chat}/messages",
+                           json=dict(text=words, reply_to=None, key=key or str(uuid.uuid4()), ask_alone=True) | more)
+
+
+def test_a_reply_from_outside_the_page_asks_lumen_by_the_pages_rule(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    words = ["@Lumen wann?", "Frag (@LUMEN)!", "Ben, @lumen, bitte", "a@lumen.de", "@Lumenkraft", "@lumen-x",
+             "_@lumen", "@lumen_", "ö@lumen", "Lumen, wann?"]
+    source = (Path(__file__).resolve().parents[1] / "web/src/chat-lumen.tsx").read_text(encoding="utf-8")
+    rule = re.search(r"asksLumen = \(text: string\) => /(.+)/iu\.test\(text\)", source).group(1)
+    script = "const [rule, words] = process.argv.slice(1).map(x => JSON.parse(x));" \
+             "console.log(JSON.stringify(words.map(w => new RegExp(rule, 'iu').test(w))))"
+    page = json.loads(subprocess.run(["node", "-e", script, json.dumps(rule), json.dumps(words)],
+                                     capture_output=True, text=True, check=True).stdout)
+    assert True in page and False in page
+    assert ["task" in ok(replies(anna, chat, text)) for text in words] == page
+    # The text under her words is written in both places: what the page stops saying, the server must stop saying too.
+    assert 'fill("Gefragt im Chat „{0}“ (Chat-Kennung {1}).", title, chat)' in source
+    assert '"Die Antwort sehe nur ich."' in source
+
+
+def test_a_reply_that_asks_lumen_is_a_question_to_herself(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    ok(send(ben, chat, "Kommst du?"))
+    before = texts(ben, chat)
+    key = str(uuid.uuid4())
+    first = ok(replies(anna, chat, "@Lumen wann ist Abfahrt?", key))
+    assert list(first) == ["task"] and ok(replies(anna, chat, "@Lumen wann ist Abfahrt?", key)) == first
+    task, = turns(anna)
+    assert (str(task["id"]), str(task["chat_id"]), task["message_id"], task["parent_id"]) == (first["task"], chat, None, None)
+    assert task["prompt"] == (f"@Lumen wann ist Abfahrt?\n\n(Gefragt im Chat „Gartenhaus“ (Chat-Kennung {chat}). "
+                              "Die Antwort sehe nur ich.)")
+    assert task["title"] == "@Lumen wann ist Abfahrt?"
+    # Nobody else is told, and answering it has read the chat.
+    assert texts(ben, chat) == before and show(ben, chat)["runs"] == []
+    with connection() as db:
+        assert db.execute("SELECT read=(SELECT max(seq) FROM chat_messages WHERE chat_id=%s) AS read FROM chat_members "
+                          "WHERE chat_id=%s AND user_id=%s", (chat, chat, anna.id)).fetchone()["read"]
+
+    # Her conversation from this chat goes on as in the page: not while it runs, then from the newest.
+    second = ok(replies(anna, chat, "@Lumen und zurück?"))["task"]
+    assert {str(row["id"]): row for row in turns(anna)}[second]["parent_id"] is None
+    finished(second)
+    third = ok(replies(anna, chat, "@Lumen und morgen?"))["task"]
+    assert str({str(row["id"]): row for row in turns(anna)}[third]["parent_id"]) == second
+
+    # One to one the chat goes by the other person's name, and the text under her words is in her language.
+    private = ok(anna.client.post(CHATS, json=dict(person=ben.id)))["id"]
+    with connection() as db:
+        db.execute("INSERT INTO sync_preferences(user_id,profile) VALUES(%s,'{\"language\":\"en\"}')", (anna.id,))
+    there = ok(replies(anna, private, "@Lumen what did he want?"))["task"]
+    assert {str(row["id"]): row for row in turns(anna)}[there]["prompt"] == (
+        f"@Lumen what did he want?\n\n(Asked in the chat “Ben” (chat ID {private}). Only I see the answer.)")
+
+    # Only words are a question: what carries something or quotes is refused and not dropped.
+    quoted = show(anna, chat)["messages"][-1]["id"]
+    assert replies(anna, chat, "@Lumen und das?", reply_to=quoted).status_code == 422
+
+
+def test_a_phone_without_the_right_to_ask_writes_and_does_not_ask(people):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    phone = SimpleNamespace(client=mobile(anna.account))
+    with connection() as db:
+        db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'tasks') WHERE user_id=%s AND kind='mobile'",
+                   (anna.id,))
+    before = texts(ben, chat)
+    assert replies(phone, chat, "@Lumen wann?").status_code == 403
+    assert texts(ben, chat) == before and turns(anna) == []
+    ok(replies(phone, chat, "Ja, bis gleich"))
+    assert texts(ben, chat)[-1] == "Ja, bis gleich"
+
+
+@pytest.mark.parametrize("areas", [("chat",), ("chat", "tasks")], ids=["without tasks", "with tasks"])
+def test_the_right_to_ask_holds_for_a_chat_window_of_a_desktop_too(people, areas):
+    # Here and not on top: that file takes its helpers from this one.
+    from test_chat_devices import desktop_of
+    from test_desktop_app_scopes import app_client
+    _, user, device, native, carl = desktop_of("Carl", areas)
+    window = SimpleNamespace(client=app_client(native, user, device, "chat"))
+    chat = group(carl, people[1])
+    answer = replies(window, chat, "@Lumen wann?")
+    if "tasks" in areas:
+        assert list(ok(answer)) == ["task"] and len(turns(carl)) == 1
+    else:
+        assert answer.status_code == 403 and turns(carl) == []
+    assert "@Lumen wann?" not in texts(carl, chat)
+
+
+def asked(who, chat, words):
+    """Her run for a question to @Lumen that stands in the chat."""
+    ok(asks(who, chat, words))
+    return claimed(turns(who)[-1]["id"])
+
+
+def lent(task, chat):
+    """The messages of the chat that name something one may read, as `(number, references)`."""
+    rows = tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat))["messages"]
+    return [(row["number"], row["readable"]) for row in rows if "readable" in row]
+
+
+def lock_for_lumen(who, title, chat, read=True):
+    note = ok(who.client.post("/api/documents", json=dict(
+        kind="note", title=title, body="Nur dort", ai_allowed=False, operation_id=str(uuid.uuid4()))))
+    ok(who.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="Schau " + title, reply_to=None, key=str(uuid.uuid4()), links=[dict(kind="note", id=note["id"], read=read)])))
+    return note
+
+
+def test_lumen_reads_what_is_let_be_read_and_a_note_locked_for_lumen_in_that_chat_only(people):
+    anna, ben, _ = people
+    chat, other = group(anna, ben), group(ben, anna, name="Küche")
+    lock_for_lumen(anna, "Gesperrt", chat)
+    lock_for_lumen(anna, "Nur ein Verweis", chat, read=False)
+
+    # Asked in this chat, the others reading along or for oneself: named with number and place, and read.
+    here = asked(ben, chat, "@Lumen was steht da?")
+    [(number, references)] = lent(here, chat)
+    assert references == [dict(item=1, kind="note", title="Gesperrt")]
+    got = tool_dispatch.invoke(here, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    assert (got["title"], got["text"], got["kind"], got["number"], got["item"]) == ("Gesperrt", "Nur dort", "note", number, 1)
+    assert lent(claimed(ok(asks_alone(ben, chat, "Was steht da?"))["task"]), chat) == [(number, references)]
+
+    # The lock stands everywhere else: an ordinary run of the same person, and one that started in another chat.
+    for task in (running_task(ben.account, tools_enabled=True), claimed(ok(asks_alone(ben, other, "Was steht da?"))["task"])):
+        assert lent(task, chat) == []
+        said = str(tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat)))
+        assert "Nur dort" not in said and "Gesperrt" not in said.replace("Schau Gesperrt", "")
+        refused(task, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    # A place without its number names nothing, nor does a number or a place that holds nothing. A number alone is the
+    # thread of that message (`test_chat_threads.py`).
+    for arguments in (dict(chat=chat, item=1), dict(chat=chat, number=number, item=2),
+                      dict(chat=chat, number=number + 1, item=1)):
+        refused(here, "lumen_chat_read", arguments)
+
+    # A note Lumen may read anyway is read from any run of who may read it there.
+    open_note = ok(anna.client.post("/api/documents", json=dict(
+        kind="note", title="Offen", body="Für alle", ai_allowed=True, operation_id=str(uuid.uuid4()))))
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind="note", id=open_note["id"], read=True)])))
+    elsewhere = running_task(ben.account, tools_enabled=True)
+    [(second, references)] = lent(elsewhere, chat)
+    assert references == [dict(item=1, kind="note", title="Offen")]
+    assert tool_dispatch.invoke(elsewhere, "lumen_chat_read", dict(chat=chat, number=second, item=1))["text"] == "Für alle"
+
+
+def test_lumen_reads_every_kind_that_is_let_be_read(inbox_target, people):
+    from test_chat_guests import invite  # these modules import this one
+    from test_chat_links import READABLE, readable
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    wanted, links = [], []
+    for kind in READABLE:
+        thing, title, words, fields, _ = readable(anna, kind)
+        ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+            text="", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind=kind, id=thing["id"], read=True)])))
+        links.append(dict(kind=kind, id=thing["id"], read=True))
+        wanted.append((kind, title, words, fields))
+    here = asked(ben, chat, "@Lumen was steht da?")
+    rows = lent(here, chat)
+    assert [references for _, references in rows] == [[dict(item=1, kind=kind, title=title)] for kind, title, _, _ in wanted]
+    for (number, _), (kind, title, words, fields) in zip(rows, wanted):
+        got = tool_dispatch.invoke(here, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+        assert (got["kind"], got["title"], got["number"], got["item"]) == (kind, title, number, 1), got
+        assert all(word in got["text"] for word in words), got
+        assert fields.items() <= got["fields"].items(), got
+
+    # Somebody reads along who does not see them, one who joined later and then a guest: nothing of any kind.
+    secrets = [word for _, title, words, _ in wanted for word in (title, *words)]
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    visited = group(anna, ben, name="Mit Gast")
+    invite(anna, visited)
+    for link in links:
+        ok(anna.client.post(f"{CHATS}/{visited}/messages", json=dict(
+            text="", reply_to=None, key=str(uuid.uuid4()), links=[link])))
+    for where in (chat, visited):
+        there = asked(ben, where, "@Lumen und jetzt?")
+        assert lent(there, where) == []
+        said = tool_dispatch.invoke(there, "lumen_chat_read", dict(chat=where))
+        said = json.dumps(said, ensure_ascii=False)
+        assert not [word for word in secrets if word in said], said
+        numbers = [number for number, _ in rows] if where == chat else [
+            row["number"] for row in tool_dispatch.invoke(there, "lumen_chat_read", dict(chat=where))["messages"]]
+        for number in numbers:
+            refused(there, "lumen_chat_read", dict(chat=where, number=number, item=1))
+
+
+def test_lumen_reads_nothing_lent_that_somebody_reading_along_does_not_see(people):
+    from test_chat_guests import invite  # that module imports this one
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    lock_for_lumen(anna, "Vorher", chat)
+    early = asked(ben, chat, "@Lumen was steht da?")
+    [(number, _)] = lent(early, chat)
+    refused(early, "lumen_chat_read", dict(chat=chat, number=number, item=1, offset=1))  # a note comes whole
+    # Somebody joined: the answer stands where they read, so nothing from before them.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    after = asked(ben, chat, "@Lumen und jetzt?")
+    assert lent(after, chat) == []
+    refused(after, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    # A guest reads along: neither content nor title.
+    guests = group(anna, ben, name="Mit Gast")
+    lock_for_lumen(anna, "Intern", guests)
+    invite(anna, guests)
+    lock_for_lumen(anna, "Danach", guests)
+    public = asked(ben, guests, "@Lumen was steht da?")
+    assert lent(public, guests) == []
+    everything = str(tool_dispatch.invoke(public, "lumen_chat_read", dict(chat=guests)))
+    assert "Nur dort" not in everything
+    number = [row["number"] for row in tool_dispatch.invoke(public, "lumen_chat_read", dict(chat=guests))["messages"]
+              if row.get("text") == "Schau Danach"][0]
+    refused(public, "lumen_chat_read", dict(chat=guests, number=number, item=1))
+
+
+def test_lumen_reads_a_lent_file_and_says_what_it_could_not_read(people):
+    from test_chat_links import end, lend  # that module imports this one
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    offer = drive(anna, "Angebot.txt", b"Dach: 12000 Euro")
+    data = drive(anna, "Daten.bin", bytes(range(256)), "application/octet-stream")
+    long = drive(anna, "Lang.txt", "".join(f"Zeile {n:06} mit Text\n" for n in range(25000)).encode())
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="Schau", reply_to=None, key=str(uuid.uuid4()),
+        links=[lend("file", offer), lend("file", data), lend("file", long)])))
+    run = claimed(ok(asks_alone(ben, chat, "Was kostet das Dach?"))["task"])
+    [(number, references)] = lent(run, chat)
+    assert [(row["item"], row["kind"], row["title"]) for row in references] == [
+        (1, "file", "Angebot.txt"), (2, "file", "Daten.bin"), (3, "file", "Lang.txt")]
+
+    def said(item, **more):
+        return tool_dispatch.invoke(run, "lumen_chat_read", dict(chat=chat, number=number, item=item, **more))
+
+    got = said(2)
+    assert "contents have not been read" in got["text"] and "Daten.bin" in got["text"], got
+    # A long file comes as Drive's files are read: one portion of the reader per call, on with `offset`, to its end.
+    got = said(3)
+    parts = [got["text"]]
+    while got["next_offset"] is not None:
+        got = said(3, offset=got["next_offset"])
+        parts.append(got["text"])
+    assert len(parts) > 6 and "".join(parts) == "".join(f"Zeile {n:06} mit Text\n" for n in range(25000))
+    # An offset goes on with one file that is read: not with a listing, not where nothing was read.
+    refused(run, "lumen_chat_read", dict(chat=chat, offset=1))
+    refused(run, "lumen_chat_read", dict(chat=chat, number=number, item=2, offset=1))
+    got = said(1)
+    assert (got["title"], got["text"], got["fields"], got["next_offset"]) == (
+        "Angebot.txt", "Dach: 12000 Euro", dict(mime="text/plain", size=16, updated=got["updated"]), None)
+    # What a run read of it is read again until she ends it.
+    receipt = receipt_of(run, "lumen_chat_read")
+    finished(run["id"])
+    later = running_task(ben.account, tools_enabled=True)
+    assert "12000 Euro" in again(later, run["conversation_id"], receipt)
+    ok(end(anna, chat, last(anna, chat)["id"], offer, "file"))
+    assert "12000 Euro" not in again(running_task(ben.account, tools_enabled=True), run["conversation_id"], receipt)
+
+
+def test_a_file_replaced_while_lumen_reads_it_is_told_by_the_version_that_was_read(people, monkeypatch, tmp_path):
+    held, go = tmp_path / "held", tmp_path / "go"
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(reader_launcher(tmp_path / "held-reader.py", before="import time\n"
+        f"open({str(held)!r}, 'w').close()\n"
+        f"while not os.path.exists({str(go)!r}): time.sleep(.02)")))
+    from test_chat_links import lend  # that module imports this one
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    plan = drive(anna, "Plan.txt", b"Alte Fassung")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="Schau", reply_to=None, key=str(uuid.uuid4()), links=[lend("file", plan)])))
+    run = claimed(ok(asks_alone(ben, chat, "Was steht darin?"))["task"])
+    [(number, _)] = lent(run, chat)
+
+    def said():
+        return tool_dispatch.invoke(run, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        call = pool.submit(said)
+        try:
+            deadline = time.monotonic() + 15
+            while not held.exists():
+                assert time.monotonic() < deadline and not call.done(), "the reading did not start"
+                time.sleep(.02)
+            ok(anna.client.post("/api/files", data=dict(replaces=plan["id"]),
+                                files={"file": ("Plan.txt", b"Neue Fassung", "text/plain")}))
+        finally:
+            go.touch()
+        old = call.result(30)
+    # The words are the old ones, the card is the new one: `fields.updated` says which the words are.
+    assert old["text"] == "Alte Fassung" and old["fields"]["updated"] != old["updated"], old
+    new = said()
+    assert new["text"] == "Neue Fassung" and new["fields"]["updated"] == new["updated"] != old["fields"]["updated"], new
+
+
+def test_a_later_portion_without_its_bookmark_says_to_start_over(people, monkeypatch, tmp_path):
+    lost = tmp_path / "lost"
+    # The reader that runs out of its time, as it does when a long PDF is read from its first page again.
+    monkeypatch.setenv("LUMEN_READER_SANDBOX", str(reader_launcher(
+        tmp_path / "slow-reader.py", before=f"if os.path.exists({str(lost)!r}): os.kill(os.getpid(), 9)")))
+    from test_chat_links import lend  # that module imports this one
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    scan = drive(anna, "Akte.pdf", pdf(), "application/pdf")
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="Schau", reply_to=None, key=str(uuid.uuid4()), links=[lend("file", scan)])))
+    run = claimed(ok(asks_alone(ben, chat, "Was steht darin?"))["task"])
+    [(number, _)] = lent(run, chat)
+    lost.touch()
+    said = refused(run, "lumen_chat_read", dict(chat=chat, number=number, item=1, offset=1))
+    assert "offset 0" in said, said
+
+
+def attached(who, chat, file, read=True, voice=None, links=()):
+    """A message with a file of her own, as a page sends it that showed who reads it."""
+    body = dict(text="", reply_to=None, key=str(uuid.uuid4()), file=file["id"], voice=voice, links=list(links))
+    ok(who.client.post(f"{CHATS}/{chat}/messages", json=body | (dict(read=True) if read else {})))
+    return last(who, chat)
+
+
+def access(who, chat, message, method="POST"):
+    return who.client.request(method, f"{CHATS}/{chat}/messages/{message}/access",
+                              json=dict(kind="attachment", id=message))
+
+
+def files_of(task, chat):
+    """What a run may read of the messages, as `{number: [(item, kind, title)]}`."""
+    return {number: [(row["item"], row["kind"], row["title"]) for row in references]
+            for number, references in lent(task, chat)}
+
+
+def test_lumen_reads_an_attached_file_its_sender_lets_be_read(people):
+    from test_chat import news, withdraw  # this module imports others of its names above
+    anna, ben, cleo = people
+    chat, other = group(anna, ben), group(ben, cleo, name="Küche")
+    offer = drive(anna, "Angebot.txt", b"Dach: 12000 Euro")
+    silent = attached(anna, chat, drive(anna, "Still.txt", b"Nicht fuer Lumen"), read=False)
+    sent = attached(anna, chat, offer)
+    voice = attached(anna, chat, drive(anna, "Ton.wav", b"RIFF0000WAVE", "audio/wav"), voice=3)
+    notes = [ok(anna.client.post("/api/documents", json=dict(
+        kind="note", title=f"Notiz {n}", body="x", ai_allowed=True, operation_id=str(uuid.uuid4()))))
+        for n in range(10)]
+    full = attached(anna, chat, drive(anna, "Voll.txt", b"Alles voll"),
+                    links=[dict(kind="note", id=note["id"], read=True) for note in notes])
+    # A newer version in Drive after sending: the chat got the one that was sent, and so does Lumen.
+    ok(anna.client.post("/api/files", data=dict(replaces=offer["id"]),
+                        files={"file": ("Angebot.txt", b"Dach: 99999 Euro", "text/plain")}))
+    run = claimed(ok(asks_alone(ben, chat, "Was kostet das Dach?"))["task"])
+    seen = files_of(run, chat)
+    assert seen[sent["seq"]] == [(11, "file", "Angebot.txt")]
+    assert silent["seq"] not in seen and voice["seq"] not in seen
+    assert [row[0] for row in seen[full["seq"]]] == list(range(1, 12)) and seen[full["seq"]][-1] == (11, "file", "Voll.txt")
+
+    def said(task, message, item=11):
+        return tool_dispatch.invoke(task, "lumen_chat_read", dict(chat=chat, number=message["seq"], item=item))
+
+    got = said(run, sent)
+    # The version that was sent, by its own date, not the newer one in Drive.
+    with connection() as db:
+        then = db.execute("SELECT updated FROM files WHERE id=%s", (offer["id"],)).fetchone()["updated"]
+    assert datetime.fromisoformat(got["fields"].pop("updated")) == then
+    assert (got["kind"], got["title"], got["text"], got["fields"]) == (
+        "file", "Angebot.txt", "Dach: 12000 Euro", dict(mime="text/plain", size=16))
+    receipt = receipt_of(run, "lumen_chat_read")
+    assert said(run, full)["text"] == "Alles voll"
+    for message in (silent, voice):
+        refused(run, "lumen_chat_read", dict(chat=chat, number=message["seq"], item=11))
+    # Nothing but `lumen_chat_read` gives its words.
+    assert ben.client.get(f"{CHATS}/{chat}/messages/{sent['id']}/things/attachment/{offer['id']}").status_code == 404
+    # A run whose answer others read in another chat reads nothing of it.
+    elsewhere = asked(ben, other, "@Lumen und dort?")
+    refused(elsewhere, "lumen_chat_read", dict(chat=chat, number=sent["seq"], item=11))
+    finished(run["id"])
+
+    # What was sent without the sentence is read once she lets it be read, and only she can.
+    assert access(ben, chat, silent["id"]).status_code == 404
+    assert access(anna, chat, voice["id"]).status_code == 404
+    before = last(anna, chat)["seq"]
+    ok(access(anna, chat, silent["id"]))
+    assert [row["file"]["read"] for row in news(ben, chat, before)["changed"] if row["id"] == silent["id"]] == [True]
+    second = claimed(ok(asks_alone(ben, chat, "Nochmal."))["task"])
+    assert said(second, silent)["text"] == "Nicht fuer Lumen"
+    assert "Nicht fuer Lumen" in again(second, second["conversation_id"], receipt_of(second, "lumen_chat_read"))
+    held = receipt_of(second, "lumen_chat_read")
+    finished(second["id"])
+    assert access(ben, chat, silent["id"], "DELETE").status_code == 404
+    ok(access(anna, chat, silent["id"], "DELETE"))
+    third = claimed(ok(asks_alone(ben, chat, "Jetzt?"))["task"])
+    assert silent["seq"] not in files_of(third, chat)
+    refused(third, "lumen_chat_read", dict(chat=chat, number=silent["seq"], item=11))
+    assert "Nicht fuer Lumen" not in again(third, second["conversation_id"], held)
+
+    # Taken back or in her trash it is gone. A run that had read it cannot go on then, so fresh ones ask.
+    held_then = claimed(ok(asks_alone(ben, chat, "Und das Angebot?"))["task"])
+    assert "12000 Euro" in again(held_then, run["conversation_id"], receipt)
+    ok(withdraw(anna, chat, sent["id"]))
+    trashed = drive(anna, "Weg.txt", b"Weg damit")
+    gone = attached(anna, chat, trashed)
+    ok(anna.client.patch(f"/api/files/{trashed['id']}", json=dict(name="Weg.txt", revision=trashed["revision"], trashed=True)))
+    after = claimed(ok(asks_alone(ben, chat, "Noch da?"))["task"])
+    assert not {sent["seq"], gone["seq"]} & set(files_of(after, chat))
+    for message in (sent, gone):
+        refused(after, "lumen_chat_read", dict(chat=chat, number=message["seq"], item=11))
+    assert "12000 Euro" not in again(after, run["conversation_id"], receipt)
+
+
+def test_an_attached_file_is_not_read_past_a_late_joiner_or_a_guest_and_goes_on_only_with_the_sentence(people):
+    from test_chat_guests import invite  # that module imports this one
+    anna, ben, cleo = people
+    chat = group(anna, ben)
+    plan = drive(anna, "Plan.txt", b"Der Plan")
+    sent = attached(anna, chat, plan)
+
+    def forward(to, read):
+        ok(anna.client.post(f"{CHATS}/{chat}/messages/{sent['id']}/forward",
+                            json=dict(to=to, key=str(uuid.uuid4())) | (dict(read=True) if read else {})))
+        return last(anna, to)
+
+    open_one, closed = group(anna, cleo, name="Offen"), group(anna, cleo, name="Zu")
+    copy, mute = forward(open_one, True), forward(closed, False)
+    there = claimed(ok(asks_alone(cleo, open_one, "Was steht da?"))["task"])
+    # Her own Drive has that name already: the copy carries another one.
+    assert files_of(there, open_one) == {copy["seq"]: [(11, "file", copy["file"]["name"])]}
+    assert tool_dispatch.invoke(there, "lumen_chat_read", dict(chat=open_one, number=copy["seq"], item=11))["text"] == "Der Plan"
+    quiet = claimed(ok(asks_alone(cleo, closed, "Was steht da?"))["task"])
+    assert files_of(quiet, closed) == {}
+    refused(quiet, "lumen_chat_read", dict(chat=closed, number=mute["seq"], item=11))
+    # Somebody joined: the answer stands where they read, so nothing from before them.
+    ok(anna.client.post(f"{CHATS}/{chat}/members", json=dict(people=[cleo.id])))
+    late = asked(ben, chat, "@Lumen und jetzt?")
+    assert files_of(late, chat) == {}
+    refused(late, "lumen_chat_read", dict(chat=chat, number=sent["seq"], item=11))
+    # A guest reads along: Lumen reads nothing of it.
+    guests = group(anna, ben, name="Mit Gast")
+    invite(anna, guests)
+    shown = attached(anna, guests, plan)
+    public = asked(ben, guests, "@Lumen was steht da?")
+    assert files_of(public, guests) == {}
+    refused(public, "lumen_chat_read", dict(chat=guests, number=shown["seq"], item=11))
+    # Asked „Nur ich“, the answer is hers alone and no guest reads it: she reads it, as she reads a reference there.
+    private = claimed(ok(asks_alone(ben, guests, "Was steht da?"))["task"])
+    assert files_of(private, guests) == {shown["seq"]: [(11, "file", "Plan.txt")]}
+
+
+def receipt_of(task, name):
+    with connection() as db:
+        return str(db.execute("SELECT id FROM assistant_tool_calls WHERE task_id=%s AND name=%s "
+                              "ORDER BY created DESC,id DESC LIMIT 1", (task["id"], name)).fetchone()["id"])
+
+
+def again(task, conversation, receipt):
+    """What `task` gets when it reads that receipt of an earlier conversation, as one text; a refusal as its words."""
+    try:
+        got = tool_dispatch.invoke(task, "lumen_conversation_read",
+                                   dict(view="call", conversation=str(conversation), id=receipt))
+    except HTTPException as error:
+        return str(error.detail)
+    return json.dumps(got, ensure_ascii=False)
+
+
+def test_what_a_run_read_and_who_can_read_it_again_later(people):
+    from test_chat import last
+    from test_chat_links import end  # that module imports this one
+    anna, ben, cleo = people
+    chat, other = group(anna, ben), group(ben, cleo, name="Küche")
+    secret = "KENNWORT-DACH-4711"
+    body = "".join(f"Zeile {n}: {'x' * 60}\n" for n in range(400)) + secret
+    plan = ok(anna.client.post("/api/documents", json=dict(
+        kind="note", title="Geheimplan", body=body, ai_allowed=False, operation_id=str(uuid.uuid4()))))
+    ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+        text="Schau", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind="note", id=plan["id"], read=True)])))
+    message = last(ben, chat)["id"]
+
+    # The asking run reads on in its own cut result and goes on working, though the note is none of his.
+    first = claimed(ok(asks_alone(ben, chat, "Was steht da?"))["task"])
+    [(number, _)] = lent(first, chat)
+    got = tool_dispatch.execute(first, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    assert got["truncated"] and secret not in got["text"]
+    text, offset = got["text"], got["offset"]
+    while offset is not None:
+        part = tool_dispatch.invoke(first, "lumen_conversation_read", dict(view="call", id=got["call"], offset=offset))
+        text, offset = text + part["text"], part["next_offset"]
+    assert secret in text and lent(first, chat)
+    conversation, receipt = first["conversation_id"], got["call"]
+    finished(first["id"])
+
+    # Every other run of his, ordinary or asked from another chat, reads nothing of it while it is still let be read.
+    for task in (running_task(ben.account, tools_enabled=True),
+                 claimed(ok(asks_alone(ben, other, "Was stand da?"))["task"])):
+        assert "Zeile" not in again(task, conversation, receipt)
+        for arguments in (dict(view="search", query="Was steht da"),
+                          dict(view="calls", conversation=str(conversation))):
+            try:
+                said = json.dumps(tool_dispatch.invoke(task, "lumen_conversation_read", arguments), ensure_ascii=False)
+            except HTTPException as error:
+                said = str(error.detail)
+            assert not [word for word in ("Zeile", secret, "Geheimplan", receipt) if word in said], said
+
+    # A second question from the same chat may read it; what it got that way is judged the same, at any remove.
+    second = claimed(ok(asks_alone(ben, chat, "Lies nochmal."))["task"])
+    assert "Zeile 0" in again(second, conversation, receipt)
+    chained = receipt_of(second, "lumen_conversation_read")
+    finished(second["id"])
+    third = claimed(ok(asks_alone(ben, chat, "Und du?"))["task"])
+    assert "Zeile 0" in again(third, second["conversation_id"], chained)
+    finished(third["id"])
+    assert "Zeile" not in again(running_task(ben.account, tools_enabled=True), second["conversation_id"], chained)
+
+    # Where others read along, no other conversation of his is opened, in this chat or in one with somebody else.
+    def openly():
+        for where in (chat, other):
+            public = asked(ben, where, "@Lumen was stand da?")
+            for arguments in (dict(view="search", query="Was steht da"),
+                              dict(view="calls", conversation=str(conversation)),
+                              dict(view="call", conversation=str(conversation), id=receipt)):
+                try:
+                    got = json.dumps(tool_dispatch.invoke(public, "lumen_conversation_read", arguments),
+                                     ensure_ascii=False)
+                except HTTPException as error:
+                    got = str(error.detail)
+                assert "Zeile" not in got and secret not in got, got
+            finished(public["id"])
+
+    openly()
+    # After the ending nobody gets it: no later question from this chat, not her following one, no ordinary run.
+    ok(end(anna, chat, message, plan))
+    openly()
+    for task in (running_task(ben.account, tools_enabled=True),
+                 claimed(ok(asks_alone(ben, chat, "Nochmal?"))["task"]),
+                 claimed(ok(asks_after(ben, chat, "Weiter?", str(first["id"])))["task"])):
+        for where, what in ((conversation, receipt), (second["conversation_id"], chained)):
+            assert "Zeile" not in again(task, where, what)
+
+
+def test_what_lumen_read_of_any_kind_is_read_again_until_it_ends(inbox_target, people):
+    from test_chat import last
+    from test_chat_links import READABLE, end, readable  # that module imports this one
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    for kind in READABLE:
+        thing, _, words, _, _ = readable(anna, kind)
+        ok(anna.client.post(f"{CHATS}/{chat}/messages", json=dict(
+            text="", reply_to=None, key=str(uuid.uuid4()), links=[dict(kind=kind, id=thing["id"], read=True)])))
+        message = last(ben, chat)["id"]
+        run = claimed(ok(asks_alone(ben, chat, "Was steht da?"))["task"])
+        number = lent(run, chat)[-1][0]
+        tool_dispatch.invoke(run, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+        receipt = receipt_of(run, "lumen_chat_read")
+        finished(run["id"])
+        # Not closed to Lumen: another run reads it again as it could read it afresh, and only so long.
+        assert words[0] in again(running_task(ben.account, tools_enabled=True), run["conversation_id"], receipt), kind
+        ok(end(anna, chat, message, thing, kind))
+        assert words[0] not in again(running_task(ben.account, tools_enabled=True), run["conversation_id"], receipt), kind
+
+
+def answered(identity, result):
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result=%s,lease_until=NULL WHERE id=%s", (result, identity))
+
+
+def said_to(identity, words):
+    """What she adds while the run works (`task_control::say`), once the model has read it."""
+    with connection() as db:
+        db.execute("UPDATE tasks SET said=said||jsonb_build_array(jsonb_build_object('key',%s::text,'text',%s::text,"
+                   "'at',clock_timestamp(),'read',true)) WHERE id=%s", (str(uuid.uuid4()), words, identity))
+
+
+def test_a_sent_conversation_is_read_as_far_as_it_went_when_she_sent_it(people):
+    from test_chat import last, listed
+    from test_chat_links import lend, links, post, read, ref
+    anna, ben, cleo = people
+    home, there = group(anna, ben), group(ben, cleo, name="Küche")
+    first = claimed(ok(asks_alone(ben, home, "Wie planen wir das Dach?"))["task"])
+    answered(first["id"], "So planen wir das Dach.")
+    thing = dict(id=str(first["conversation_id"]))
+    # She sends it while a turn of it runs: that turn belongs to it, its answer too.
+    running = claimed(ok(asks_after(ben, home, "Und die Gauben?", str(first["id"])))["task"])
+    said_to(running["id"], "VORHER: auch die Rinne.")
+    ok(post(ben, home, lend("conversation", thing)))
+    message = last(ben, home)["id"]
+    ok(post(ben, home, ref("conversation", thing)))
+    old = last(ben, home)["id"]
+    said_to(running["id"], "SPAET-Zuruf")
+    answered(running["id"], "Zwei Gauben.")
+    second = claimed(ok(asks_after(ben, home, "SPAET-Frage, nur ich", str(running["id"])))["task"])
+    answered(second["id"], "SPAET-Antwort")
+    # A wake writes there later: a turn like any other.
+    running_task(ben.account, conversation_id=first["conversation_id"], parent_id=second["id"], state="completed",
+                 title="SPAET-Wecker", result="SPAET-gemeldet", engine_trace=Json(dict(woken=True)))
+
+    def seen(who, chat, message):
+        got = ok(read(who, chat, message, thing, "conversation"))
+        card = links(who, chat, message)[0]
+        assert card["title"] == got["title"]
+        return got["title"], got["text"]
+
+    title, text = seen(anna, home, message)
+    assert title == "Und die Gauben?"
+    for words in ("> Wie planen wir das Dach?", "So planen wir das Dach.", "> Und die Gauben?", "VORHER", "Zwei Gauben."):
+        assert words in text, text
+    assert "SPAET" not in text + json.dumps([show(anna, home), listed(anna)], ensure_ascii=False)
+    # Her Lumen reads what she reads, in the list of the chat and the thing itself.
+    here = asked(anna, home, "@Lumen was steht da?")
+    [(number, [reference])] = lent(here, home)
+    assert reference["title"] == "Und die Gauben?"
+    got = tool_dispatch.invoke(here, "lumen_chat_read", dict(chat=home, number=number, item=1))
+    assert "SPAET" not in json.dumps(got) and "Zwei Gauben." in got["text"]
+    # The sender sees her conversation whole, in her own app.
+    assert links(ben, home, message)[0]["title"] == "SPAET-Wecker"
+
+    # Forwarded, it goes no further than in the message she passes on: what she asked for herself since stays hers.
+    ok(ben.client.post(f"{CHATS}/{home}/messages/{message}/forward", json=dict(to=there, key=str(uuid.uuid4()), read=True)))
+    forwarded = last(cleo, there)["id"]
+    running_task(ben.account, conversation_id=first["conversation_id"], state="completed", title="DANACH?",
+                 result="DANACH.")
+    title, text = seen(cleo, there, forwarded)
+    assert title == "Und die Gauben?" and "Zwei Gauben." in text and "SPAET" not in text and "DANACH" not in text
+    assert seen(anna, home, message)[0] == "Und die Gauben?"
+    # „Hier lesen lassen“ under an older message shows it as it was with that message.
+    ok(ben.client.post(f"{CHATS}/{home}/messages/{old}/access", json=ref("conversation", thing)))
+    title, text = seen(anna, home, old)
+    assert title == "Und die Gauben?" and "SPAET" not in text
+    # Sent once more, the same chat holds it twice, each as far as it went.
+    ok(post(ben, home, lend("conversation", thing)))
+    again_ = last(ben, home)["id"]
+    assert seen(anna, home, again_)[0] == "DANACH?" and seen(anna, home, message)[0] == "Und die Gauben?"
+
+
+def follows(who, chat, after=None):
+    """Her next question to herself and the turn it goes on from."""
+    response = asks_after(who, chat, "Und?", after) if after else asks_alone(who, chat, "Was steht im Plan?")
+    task = ok(response)["task"]
+    parent = next(row["parent_id"] for row in turns(who) if str(row["id"]) == task)
+    return task, str(parent) if parent else None
+
+
+def next_question(who, chat, way, after):
+    """Her next question to herself: from the page, or an answer from a hint of the iPhone, which goes on from her
+    newest such turn here by itself."""
+    if way == "page":
+        return follows(who, chat, after)
+    task = ok(replies(who, chat, "@Lumen und jetzt?"))["task"]
+    parent = next(row["parent_id"] for row in turns(who) if str(row["id"]) == task)
+    return task, str(parent) if parent else None
+
+
+@pytest.mark.parametrize("way", ["page", "reply"])
+def test_a_question_to_herself_goes_on_after_a_run_that_used_her_memory(people, way):
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    memory = ok(ben.client.post("/api/documents", json=dict(
+        kind="memory", title="Büro", body="Dachgeschoss", confirmed=True, operation_id=str(uuid.uuid4()))))
+    first = claimed(follows(ben, chat)[0])
+    tool_dispatch.invoke(first, "lumen_memory_read", dict(id=memory["id"]))
+    answered(first["id"], "Gelesen.")
+    assert next_question(ben, chat, way, str(first["id"]))[1] == str(first["id"])
+
+
+@pytest.mark.parametrize("way", ["page", "reply"])
+def test_a_question_to_herself_begins_anew_once_her_conversation_cannot_go_on(people, way):
+    from test_chat import last
+    from test_chat_links import end, lend, post
+    anna, ben, _ = people
+    chat = group(anna, ben)
+    plan = ok(anna.client.post("/api/documents", json=dict(
+        kind="note", title="Geheimplan", body="ROT", ai_allowed=False, operation_id=str(uuid.uuid4()))))
+    ok(post(anna, chat, lend("note", plan)))
+    message = last(ben, chat)["id"]
+
+    # A turn that asked a connected service: only the running task can ask whether that still stands, so this is
+    # no reason to begin anew, and what stands behind it is judged all the same.
+    def looked(identity):
+        task = claimed(identity)
+        [(number, _)] = lent(task, chat)
+        return task, number
+
+    def service(identity):
+        with connection() as db:
+            assert db.execute("UPDATE assistant_tool_calls SET source_revisions=source_revisions||"
+                              "'{\"_remote_mcp\":{}}' WHERE id=(SELECT id FROM assistant_tool_calls WHERE task_id=%s "
+                              "ORDER BY created,id LIMIT 1)", (identity,)).rowcount == 1
+
+    first, number = looked(follows(ben, chat)[0])
+    service(first["id"])
+    answered(first["id"], "Nachgesehen.")
+    second, parent = follows(ben, chat, str(first["id"]))
+    assert parent == str(first["id"])
+    answered(second, "Weiter.")
+
+    third, number = looked(follows(ben, chat)[0])
+    tool_dispatch.invoke(third, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    service(third["id"])
+    answered(third["id"], "Da steht ROT.")
+    fourth, parent = follows(ben, chat, str(third["id"]))
+    assert parent == str(third["id"])
+    answered(fourth, "Mai.")
+    ok(end(anna, chat, message, plan))
+
+    fifth, parent = next_question(ben, chat, way, fourth)
+    assert parent is None
+    answered(fifth, "Neu.")
+    # The new one goes on like any.
+    assert next_question(ben, chat, way, fifth)[1] == fifth
+
+
+@pytest.mark.parametrize("device", ["chat window", "phone"])
+def test_a_question_to_herself_from_a_device_still_goes_on(people, device):
+    from test_chat_devices import desktop_of  # that module imports this one
+    from test_desktop_app_scopes import app_client
+    _, ben, _ = people
+    if device == "chat window":
+        _, user, seat, native, carl = desktop_of("Carl", ("chat", "tasks"))
+        who, asker = carl, SimpleNamespace(client=app_client(native, user, seat, "chat"), id=carl.id)
+    else:
+        who, asker = ben, SimpleNamespace(client=mobile(ben.account), id=ben.id)
+    anna = person("Anna")
+    chat = group(anna, who)
+    lock_for_lumen(anna, "Dachplan", chat)
+    first = claimed(follows(asker, chat)[0])
+    [(number, _)] = lent(first, chat)
+    tool_dispatch.invoke(first, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+    answered(first["id"], "Gelesen.")
+    assert follows(asker, chat, str(first["id"]))[1] == str(first["id"])
+
+
+@pytest.mark.parametrize("change", ["locked", "deleted", "ended", "rewritten"])
+def test_what_a_subtask_read_is_a_source_of_the_answer_above_it(people, monkeypatch, tmp_path, change):
+    from test_chat import last
+    from test_chat_links import end, lend, post
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    monkeypatch.setattr(native_worker, "run", lambda task, context, check, progress: "Weiter.")
+    anna, ben, _ = people
+    chat, secret = group(anna, ben), "KENNWORT-DACH-4711"
+    plan = ok((anna if change == "ended" else ben).client.post("/api/documents", json=dict(
+        kind="note", title="Plan", body=secret, ai_allowed=change != "ended", operation_id=str(uuid.uuid4()))))
+    if change == "ended":
+        ok(post(anna, chat, lend("note", plan)))
+        message = last(ben, chat)["id"]
+    first = ok(asks_alone(ben, chat, "Lass das einen Teil lesen."))["task"]
+    with connection() as db:
+        db.execute("UPDATE tasks SET generation=1,watched=true WHERE id=%s", (first,))
+    first = claimed(first)
+    tool_dispatch.invoke(first, "lumen_subtask", dict(titel="Lies", auftrag="Lies die Notiz."))
+    with connection() as db:
+        part = claimed(db.execute("SELECT id FROM tasks WHERE delegated_by=%s", (first["id"],)).fetchone()["id"])
+    if change == "ended":
+        [(number, _)] = lent(part, chat)
+        read = tool_dispatch.invoke(part, "lumen_chat_read", dict(chat=chat, number=number, item=1))
+        assert read["text"] == secret
+    else:
+        assert secret in str(tool_dispatch.invoke(part, "lumen_notes_read", dict(id=plan["id"])))
+    answered(part["id"], f"In der Notiz steht {secret}.")
+    answered(first["id"], f"Der Teil meldet {secret}.")
+
+    def another():
+        # What is closed to Lumen and lent in a chat is read by runs asked from that chat only.
+        if change == "ended":
+            return claimed(ok(asks_alone(ben, chat, "Was stand da?"))["task"])
+        return running_task(ben.account, tools_enabled=True)
+
+    def turn(task=None):
+        task = task or another()
+        try:
+            got = json.dumps(tool_dispatch.invoke(task, "lumen_conversation_read", dict(
+                view="turn", conversation=str(first["conversation_id"]), id=str(first["id"]))))
+        except HTTPException as error:
+            got = str(error.detail)
+        return task, got
+
+    if change == "ended":
+        assert secret not in turn(running_task(ben.account, tools_enabled=True))[1]
+    reading, got = turn()
+    assert secret in got
+    receipt = receipt_of(reading, "lumen_conversation_read")
+    finished(reading["id"])
+
+    if change == "ended":
+        ok(end(anna, chat, message, plan))
+    elif change == "rewritten":
+        # A later wording ends nothing: a subtask's reading never held its run to one version.
+        ok(ben.client.patch(f"/api/documents/{plan['id']}", json=dict(revision=1, title="Plan", body="Neu")))
+    else:
+        with connection() as db:
+            db.execute(f"UPDATE documents SET {'ai_allowed=false' if change == 'locked' else 'deleted=true'} "
+                       "WHERE id=%s", (plan["id"],))
+    stays = change == "rewritten"
+    # The answer above the subtask, and what another run had read of it before: both go, or both stay.
+    assert (secret in turn()[1]) is stays
+    assert (secret in again(another(), reading["conversation_id"], receipt)) is stays
+    # Her next question goes on only from an answer that still stands, and its run is judged the same.
+    following, parent = follows(ben, chat, str(first["id"]))
+    assert parent == (str(first["id"]) if stays else None)
+    execute(following)
+    with connection() as db:
+        row = db.execute("SELECT state,error FROM tasks WHERE id=%s", (following,)).fetchone()
+    assert row["state"] == "completed", row

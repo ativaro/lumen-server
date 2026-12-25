@@ -56,8 +56,9 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
     void Promise.all([acts, asked]).then(() => { if (live) setRead(state); });
     return () => { live = false; };
   }, [task, from, state, round]);
-  // While the run works, more may join the card: her yes waits until it has all, read as of where the run stands.
-  const collected = read === state && ["waiting_approval", "completed", "failed", "cancelled", "interrupted"].includes(state);
+  // While the run works, more may join the card: her yes waits until it has all, read as of where the run stands. A run
+  // that waits for the model provider (`waiting_provider`) adds none for up to hours, and the server takes her yes then.
+  const collected = read === state && ["waiting_approval", "waiting_provider", "completed", "failed", "cancelled", "interrupted"].includes(state);
   const proposed = steps.filter(step => step.can_decide), done = steps.filter(step => step.state === "done"), undoable = done.filter(step => step.can_undo !== false);
   // What cannot be taken back has no button: it says so, and the one button names only what it takes back.
   const final = done.filter(step => step.can_undo === false), titles = (rows: Act[]) => rows.map(stepTitle).join(" · ");
@@ -76,7 +77,7 @@ export function TaskSteps({ task, from, state, waiting, children }: { task: stri
   ]);
   return <>
     {error && <p role="alert" className="error">{error}</p>}
-    {barred && !!waiting && <p role="status">{tr("Wartet auf dein Ja im Browser oder am Handy")}</p>}
+    {barred && !!waiting && <p role="status">{tr("Wartet auf deine Erlaubnis im Browser oder am Handy")}</p>}
     {proposed.length ? <article className="panel approval-card">
       <h3>{tr("Soll ich das tun?")}</h3>
       <ul>

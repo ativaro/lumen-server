@@ -1,12 +1,12 @@
-import {useEffect,useRef,useState,lazy,Suspense} from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import {ArrowLeft,ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 import { InChat } from "./chat-links";
-import {Empty} from './ui';
+import { Empty, later } from './ui';
 import type {InboxScope} from './inbox-chat';
 import type {InboxMessage} from './inbox-mail';
-const InboxTaskAutomation=lazy(()=>import('./inbox-task-automation').then(m=>({default:m.InboxTaskAutomation})));
+const InboxTaskAutomation=later(()=>import('./inbox-task-automation').then(m=>({default:m.InboxTaskAutomation})));
 type InboxTask = {id:string;operation_id:string;title:string;due:string|null;done:boolean;trashed:boolean;state:'pending'|'ready';revision:number;source_id:string|null};
 const emptyTask = () => ({operation_id:crypto.randomUUID(),title:'',body:'',due:'',source_id:null as string|null});
 

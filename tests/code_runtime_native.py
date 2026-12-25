@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
 from types import SimpleNamespace
@@ -11,8 +12,15 @@ import httpx
 
 
 @contextmanager
-def runtime(root, *, port=8033, engine=True, env=None):
-    """`lumen-backend code-runtime` over `root`; the runtime capability comes from the test's environment."""
+def runtime(root, *, port=None, engine=True, env=None):
+    """`lumen-backend code-runtime` over `root`; the runtime capability comes from the test's environment.
+
+    Without `port` it takes a free one, as test processes run side by side; a test that goes through the API then
+    names `client.base_url` in LUMEN_CODE_RUNTIME_URL."""
+    if port is None:
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
     token = os.environ["LUMEN_CODE_RUNTIME_TOKEN"]
     settings = dict(PATH=os.environ["PATH"], LUMEN_CODE_ROOT=str(root), LUMEN_CODE_RUNTIME_TOKEN=token,
                     LUMEN_CODE_RUNTIME_PORT=str(port))

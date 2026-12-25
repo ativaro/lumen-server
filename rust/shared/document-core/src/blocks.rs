@@ -239,7 +239,9 @@ fn normalise(source: &mut dyn Read, scratch: &Path, target: &Path, most: &str) -
 fn recognise(scratch: &Path) -> Outcome<String> {
     let picture = scratch.join("ocr.png");
     let mut command = tool("tesseract")?;
-    command.arg(&picture).env("OMP_THREAD_LIMIT", "2");
+    // A caller that reads several files at once on few cores sets one thread each.
+    let threads = std::env::var_os("OMP_THREAD_LIMIT").unwrap_or_else(|| "2".into());
+    command.arg(&picture).env("OMP_THREAD_LIMIT", threads);
     let read = run(command.args(["stdout", "-l", "deu+eng", "--psm", "3"]), 45);
     let _ = std::fs::remove_file(picture);
     let text = String::from_utf8(read?).map_err(|error| error.to_string())?;
@@ -568,11 +570,65 @@ fn repeated(node: Node, name: &str, most: u64) -> Result<u64, String> {
         .ok_or_else(|| "Ungültige Wiederholung in der Tabelle.".into())
 }
 
+/// The shared strings of a workbook, by their number.
+pub(crate) fn shared_strings(document: &roxmltree::Document) -> Vec<String> {
+    outermost(document.root(), &["si"])
+        .into_iter()
+        .map(|row| runs(row, &["t"]).concat())
+        .collect()
+}
+
+/// A cell of an `.xlsx` sheet as `blocks` writes it: the saved value and the formula. Saved values
+/// only: formulas and workbook links are never worked out.
+pub(crate) fn sheet_cell(cell: Node, strings: &[String]) -> Result<String, String> {
+    let values = runs(cell, &["v", "t"]);
+    let mut value = values.join(" ");
+    if let (Some("s"), Some(first)) = (cell.attribute("t"), values.first()) {
+        let index = first.trim().parse::<usize>().ok();
+        value = index
+            .and_then(|index| strings.get(index))
+            .ok_or_else(|| "Ungültiger Textverweis in der Tabelle.".to_string())?
+            .clone();
+    }
+    let formulas: Vec<String> = cell
+        .children()
+        .filter(|n| named(*n, &["f"]))
+        .map(own)
+        .collect();
+    if !formulas.is_empty() {
+        let formulas = formulas.join(" ");
+        value = match value.is_empty() {
+            true => format!("[formula; no saved value] {formulas}"),
+            false => format!("{value} [saved value; formula: {formulas}]"),
+        };
+    }
+    Ok(value)
+}
+
+/// A cell of an `.ods` sheet as `blocks` writes it.
+pub(crate) fn table_cell(cell: Node) -> String {
+    let paragraphs = cell.children().filter(|p| named(*p, &["p"]));
+    let mut value = paragraphs.map(inner).collect::<Vec<_>>().join(" ");
+    if value.is_empty() {
+        value = attribute(cell, "value")
+            .or_else(|| attribute(cell, "date-value"))
+            .unwrap_or_default();
+    }
+    if let Some(formula) = attribute(cell, "formula").filter(|f| !f.is_empty()) {
+        value += &format!(" [formula: {formula}]");
+    }
+    value
+}
+
 /// The text of an Office file, one line per paragraph, table row, cell or slide paragraph, each
 /// naming its place. The server's former Python reader is the specification, down to the numbering.
 // a part is parsed into a tree as the reading view does; a streaming reader if sheets
 // near the 64 MiB entry limit matter.
-fn office(pack: &Pack, format: &str, emit: &mut dyn FnMut(String) -> Outcome<()>) -> Outcome<()> {
+pub(crate) fn office(
+    pack: &Pack,
+    format: &str,
+    emit: &mut dyn FnMut(String) -> Outcome<()>,
+) -> Outcome<()> {
     match format {
         "odp" => {
             let text = part(pack, "content.xml")?;
@@ -620,16 +676,7 @@ fn office(pack: &Pack, format: &str, emit: &mut dyn FnMut(String) -> Outcome<()>
                         continue;
                     }
                     let count = repeated(cell, "number-columns-repeated", 16384)?;
-                    let paragraphs = cell.children().filter(|p| named(*p, &["p"]));
-                    let mut value = paragraphs.map(inner).collect::<Vec<_>>().join(" ");
-                    if value.is_empty() {
-                        value = attribute(cell, "value")
-                            .or_else(|| attribute(cell, "date-value"))
-                            .unwrap_or_default();
-                    }
-                    if let Some(formula) = attribute(cell, "formula").filter(|f| !f.is_empty()) {
-                        value += &format!(" [formula: {formula}]");
-                    }
+                    let value = table_cell(cell);
                     if !value.is_empty() {
                         let note = match repeats > 1 || count > 1 {
                             true => format!(" [repeated rows={repeats}, columns={count}]"),
@@ -686,12 +733,7 @@ fn office(pack: &Pack, format: &str, emit: &mut dyn FnMut(String) -> Outcome<()>
             let mut strings = Vec::new();
             if pack.names.contains("xl/sharedStrings.xml") {
                 let text = part(pack, "xl/sharedStrings.xml")?;
-                let document = parse(&text)?;
-                let rows = outermost(document.root(), &["si"]);
-                strings = rows
-                    .into_iter()
-                    .map(|row| runs(row, &["t"]).concat())
-                    .collect();
+                strings = shared_strings(&parse(&text)?);
             }
             let links = relationships(pack, "xl/_rels/workbook.xml.rels", "xl")?;
             let workbook = part(pack, "xl/workbook.xml")?;
@@ -700,28 +742,7 @@ fn office(pack: &Pack, format: &str, emit: &mut dyn FnMut(String) -> Outcome<()>
                 let text = part(pack, linked(&links, sheet)?)?;
                 let document = parse(&text)?;
                 for cell in outermost(document.root(), &["c"]) {
-                    let values = runs(cell, &["v", "t"]);
-                    let mut value = values.join(" ");
-                    if let (Some("s"), Some(first)) = (cell.attribute("t"), values.first()) {
-                        let index = first.trim().parse::<usize>().ok();
-                        value = index
-                            .and_then(|index| strings.get(index))
-                            .ok_or_else(|| "Ungültiger Textverweis in der Tabelle.".to_string())?
-                            .clone();
-                    }
-                    // Saved values only: formulas and workbook links are never worked out.
-                    let formulas: Vec<String> = cell
-                        .children()
-                        .filter(|n| named(*n, &["f"]))
-                        .map(own)
-                        .collect();
-                    if !formulas.is_empty() {
-                        let formulas = formulas.join(" ");
-                        value = match value.is_empty() {
-                            true => format!("[formula; no saved value] {formulas}"),
-                            false => format!("{value} [saved value; formula: {formulas}]"),
-                        };
-                    }
+                    let value = sheet_cell(cell, &strings)?;
                     if !value.is_empty() {
                         let name = sheet.attribute("name").unwrap_or("");
                         let place = cell.attribute("r").unwrap_or("?");

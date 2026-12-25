@@ -16,7 +16,7 @@ type App = "chat" | "note" | "memory" | "file" | "mail" | "event" | "project" | 
 const apps: [App, string, string][] = [["chat", "Chat & Meet", "chat"], ["note", "Notes", "wissen"], ["memory", "Gedächtnis", "mark"], ["file", "Drive", "drive"], ["mail", "E-Mail", "inbox"], ["event", "Kalender", "inbox"], ["project", "Projekte", "workbench"], ["task", "Aufgaben", "mark"]];
 /** Each resource hit keeps its kind and parent IDs so its existing detail route opens exactly that item. */
 type Hit = {
-  id: string; text: string;
+  id: string; text: string; found?: Inside;
   chat: string; sender: string; lumen: boolean; file: { name: string } | null; voice: number | null; created: string;
   group: boolean; name: string; icon: string; peer: string | null; link?: Card;
   title: string; updated: string; kind?: Card["kind"] | "task"; project_id?: string; calendar_id?: string; calendar?: string;
@@ -36,6 +36,13 @@ function range(time: string, since: string, until: string): [string?, string?] {
   };
   if (time === "range") return [since ? day(new Date(since + "T00:00")) : undefined, until ? day(new Date(until + "T00:00"), 1) : undefined];
   return [time ? day(new Date(), -Number(time)) : undefined, undefined];
+}
+/** A thing a chat message lets be read that holds the words, and where (`rust/src/chat_links.rs`, `found`). */
+export type Inside = { title: string; text?: string; page?: number };
+/** Its name, the page and the passage, in the search over all apps and under the search of one chat (chat-find.tsx). */
+export function Passage({ found, words, named = true }: { found: Inside; words: string[]; named?: boolean }) {
+  const head = [named ? found.title : "", found.page ? `${tr("Seite")} ${found.page}` : ""].filter(Boolean).join(" · ");
+  return <><FileText size={16} aria-hidden="true" /><span className="sx-line">{marked(head, words)}{head && found.text ? ": " : ""}{marked(found.text ?? "", words)}</span></>;
 }
 function marked(text: string, words: string[]) {
   if (!words.length) return text;
@@ -158,7 +165,9 @@ export function Search({ me }: { me: string }) {
       <Face group={hit.group} icon={hit.icon} person={hit.peer ?? undefined} name={title} />
       <span className="sx-text"><span><b>{title}</b><small>{stamp(hit.created)}</small></span>
         <span className="sx-line">{sender}: {marked(line || file, words)}</span>
-        {line && file && <span><FileText size={16} aria-hidden="true" /><span className="sx-line">{marked(file, words)}</span></span>}
+        {line && file && file !== hit.found?.title && <span><FileText size={16} aria-hidden="true" /><span className="sx-line">{marked(file, words)}</span></span>}
+        {/* The file's name stands above already where the message is nothing but that file. */}
+        {hit.found && <span><Passage found={hit.found} words={words} named={!!line || hit.found.title !== file} /></span>}
       </span>
     </>;
   }

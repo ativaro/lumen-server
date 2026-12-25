@@ -1,6 +1,6 @@
 // Guests of a group (rust/src/chat_guests.rs): somebody without an account who reads from the day of the invitation
 // on. Their page (/gast#key), the same view for the members, and the invitation.
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Download, FileText, SendHorizontal, Video } from "lucide-react";
 import { api } from "./api";
 import { ago, clock, tint } from "./chat-face";
@@ -9,9 +9,10 @@ import { Modal } from "./chat-make";
 import { Words } from "./chat-words-view";
 import { dated, locale, tr } from "./i18n";
 import { Loading } from "./loading";
+import { later } from "./ui";
 import "./chat.css";
 
-const MeetingRoom = lazy(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
+const MeetingRoom = later(() => import("./meeting").then(module => ({ default: module.MeetingRoom })));
 
 type Shown = {
   id: string; seq: number; from: string; guest?: boolean; own?: boolean; lumen?: boolean; text: string; created: string;
@@ -63,7 +64,10 @@ export function GuestChat({ guestKey }: { guestKey: string }) {
   const [view, setView] = useState<View>();
   const [dead, setDead] = useState(false);
   const [error, setError] = useState("");
-  const [text, setText] = useState("");
+  // What a guest is writing stays over a reload of this tab: nothing else keeps it. The key's first part names the guest.
+  const draft = "lumen-guest-draft:" + guestKey.split(".")[0];
+  const [text, setText] = useState(() => { try { return sessionStorage.getItem(draft) ?? ""; } catch { return ""; } });
+  useEffect(() => { try { sessionStorage.setItem(draft, text); } catch { /* no storage: the words stay in the page only */ } }, [draft, text]);
   const [busy, setBusy] = useState(false);
   const [meeting, setMeeting] = useState(false);
   const pending = useRef<{ text: string; id: string }>(undefined);

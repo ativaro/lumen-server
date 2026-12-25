@@ -290,7 +290,7 @@ pub(crate) async fn start(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         16000,
@@ -623,7 +623,7 @@ pub(crate) async fn advance(
 ) -> Result<Json<Value>, ApiError> {
     let uri = request.uri().clone();
     let method = request.method().clone();
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         16000,
@@ -641,7 +641,6 @@ pub(crate) async fn advance(
         return Err(invalid());
     }
     crate::telemetry::owned_request(async move {
-        let _slot = _slot;
         let mut tx = project_collections::begin(&db, &headers, &method, &uri).await?;
         let (collection, todo, _, mut proof) =
             entry(&mut tx, project, id, body.action != "cancel").await?;

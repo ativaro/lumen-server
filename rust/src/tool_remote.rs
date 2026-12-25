@@ -1,7 +1,7 @@
-//! taskexec: personal remote MCP connections of one task run. The task's authority and each
-//! connection's current revision, context and target are proven when the run starts and at
-//! every check; credentials and protocol state stay with the native relay, which the run
-//! reaches only through its signed, task-bound ticket.
+//! taskexec: personal remote MCP connections of one task run. They are chosen when the run starts;
+//! the native relay proves each exchange with a service by itself (`mcp_tasks::authorize`), so a
+//! change locks that service alone. Credentials and protocol state stay with the relay, which the
+//! run reaches only through its signed, task-bound ticket.
 use crate::{
     access::{Database, RequestTransaction},
     api::{ApiError, invalid},
@@ -16,15 +16,6 @@ use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
 const LIMIT: usize = 16;
-const CHANGED: ApiError = ApiError(
-    StatusCode::CONFLICT,
-    "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.",
-);
-const MAPPING: ApiError = ApiError(StatusCode::CONFLICT, "Ungültige Remote-MCP-Zuordnung.");
-/// The `timeout` of a connection's engine entry, in milliseconds. Without one the engine gives up on a tool after
-/// the 60 seconds of its MCP SDK. The relay ends an exchange itself after `EXCHANGE`; the engine waits a little
-/// longer, so that it hears that answer.
-const ENGINE_WAIT: u64 = (crate::mcp_transport::EXCHANGE.as_secs() + 10) * 1000;
 
 /// The task run a connection is used by.
 #[derive(Clone, Copy)]
@@ -38,8 +29,6 @@ pub(crate) struct Run {
 pub(crate) struct Remote {
     /// Engine entries by alias; their URLs point at the run's own listener once it is bound.
     pub entries: Map<String, Value>,
-    /// `{id, revision, origin}` of every entry, rechecked while the run lasts.
-    pub refs: Vec<Value>,
     /// Listener relays by connection id.
     pub relays: BTreeMap<String, Relay>,
 }
@@ -185,9 +174,18 @@ pub(crate) async fn checked(row: &Value, cfg: &Value) -> Result<(), ApiError> {
         .map(|_| ())
 }
 
+/// The person's connections that carry a mailbox or a calendar. No run has their raw tools, neither as a connection nor
+/// as the house: beside Lumen's own mail and calendar tools they would send, delete and invite past the person.
+pub(crate) async fn carriers(tx: &mut RequestTransaction) -> Result<Vec<Uuid>, ApiError> {
+    Ok(sqlx::query_scalar("SELECT service_id FROM mail_accounts WHERE service_id IS NOT NULL AND NOT revoked UNION SELECT service_id FROM calendar_accounts WHERE service_id IS NOT NULL AND NOT revoked")
+        .fetch_all(tx.connection()).await?)
+}
+
+/// The person's connections as a run may have them: none of the `carriers`.
 async fn rows(tx: &mut RequestTransaction, id: Option<Uuid>) -> Result<Vec<Value>, ApiError> {
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND ($1::uuid IS NULL AND NOT revoked OR id=$1) ORDER BY id FOR SHARE")
-        .bind(id).fetch_all(tx.connection()).await?;
+    let carried = carriers(tx).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(s)||jsonb_build_object('data_owner',lumen_data_key(s.data_owner)) FROM service_access s WHERE user_id=lumen_uid() AND ($1::uuid IS NULL AND NOT revoked OR id=$1) AND id<>ALL($2) ORDER BY id FOR SHARE")
+        .bind(id).bind(carried).fetch_all(tx.connection()).await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
@@ -207,14 +205,24 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
         };
     let rows = rows(&mut tx, None).await?;
     let owner = personal(&tx);
-    // A run of the Infrastructure app is offered its systems and no other connection.
-    let systems = crate::infrastructure::connections(&mut tx, run.task).await?;
+    // A run that gets only what belongs to a shared Bestand is offered its systems and no other connection.
+    let systems = crate::infrastructure::bestand_connections(&mut tx, run.task).await?;
     let computers = crate::mcp_desktop::desktops_of(&mut tx, &rows).await?;
+    // The connections this run has called, each at the state it was called in.
+    let used: Vec<(String, i64)> = sqlx::query_as("SELECT DISTINCT source_revisions#>>'{_remote_mcp,id}',(source_revisions#>>'{_remote_mcp,revision}')::bigint FROM assistant_tool_calls WHERE task_id=$1 AND jsonb_exists(source_revisions,'_remote_mcp')")
+        .bind(run.task)
+        .fetch_all(tx.connection())
+        .await?;
     tx.commit().await?;
     let mut remote = Remote::default();
     for row in rows {
         let cfg = service_config::config(&row)?;
-        if !service_config::mcp(&cfg) || cfg["enabled"] != true || !context_allowed(&cfg, &scope) {
+        // A connection without the switch serves the person's apps alone (`service_client`).
+        if !service_config::mcp(&cfg)
+            || cfg["enabled"] != true
+            || cfg["allow_tools"] != true
+            || !context_allowed(&cfg, &scope)
+        {
             continue;
         }
         // A program of a computer that is no longer connected to this account is not offered; the
@@ -225,6 +233,13 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
             continue;
         }
         let id = row["id"].as_str().ok_or_else(invalid)?;
+        // One that changed since this run called it is locked for this run; its other tools go on.
+        if used
+            .iter()
+            .any(|(used, revision)| used == id && row["revision"].as_i64() != Some(*revision))
+        {
+            continue;
+        }
         if systems
             .as_ref()
             .is_some_and(|systems| !systems.iter().any(|system| system.to_string() == id))
@@ -265,69 +280,16 @@ pub(crate) async fn configuration(db: &Database, run: Run) -> Result<Remote, Api
             .insert(id.to_owned(), relay(run, &reference, kind)?);
         remote.entries.insert(
             alias(id),
-            json!({"type":"remote","url":format!("{kind}:{id}"),"headers":{},"enabled":true,"oauth":false,"timeout":ENGINE_WAIT}),
+            json!({"type":"remote","url":format!("{kind}:{id}"),"headers":{},"enabled":true,"oauth":false,"timeout":crate::tool_host::ENGINE_WAIT_MS}),
         );
-        remote.refs.push(reference);
     }
-    if remote.refs.len() > LIMIT {
+    if remote.entries.len() > LIMIT {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "Zu viele aktive Remote-MCP-Verbindungen.",
         ));
     }
     Ok(remote)
-}
-
-/// Every offered connection is unchanged, still allowed for this context and, for Vault
-/// references, still granted.
-pub(crate) async fn check(db: &Database, run: Run, refs: &[Value]) -> Result<(), ApiError> {
-    if refs.len() > LIMIT {
-        return Err(MAPPING);
-    }
-    if refs.is_empty() {
-        return Ok(());
-    }
-    let mut tx = db.mcp_actor(run.actor).await?;
-    let scope = crate::mcp_tasks::authority(db, &mut tx, run.task, run.generation, false).await?;
-    let owner = personal(&tx);
-    let mut delegated = Vec::new();
-    for reference in refs {
-        let id: Uuid = reference["id"]
-            .as_str()
-            .and_then(|id| id.parse().ok())
-            .ok_or(MAPPING)?;
-        let row = rows(&mut tx, Some(id)).await?.pop().ok_or(CHANGED)?;
-        if row["data_owner"] != owner
-            || row["revision"] != reference["revision"]
-            || row["origin"] != reference["origin"]
-        {
-            return Err(CHANGED);
-        }
-        let cfg = service_config::config(&row)?;
-        if !context_allowed(&cfg, &scope) {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Dieser Dienst ist für das aktuelle Projekt nicht mehr freigegeben.",
-            ));
-        }
-        checked(&row, &cfg).await?;
-        if cfg["vault_ref"].is_object() {
-            delegated.push(reference);
-        }
-    }
-    tx.commit().await?;
-    for reference in delegated {
-        if grant(run, reference, "vault-mcp")
-            .await
-            .is_none_or(|expires| expires.is_empty())
-        {
-            return Err(ApiError(
-                StatusCode::CONFLICT,
-                "Die Vault-Sitzungsfreigabe wurde beendet.",
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// `lumen_vault_mcp_status`: owned connection labels, public origins and the current
@@ -357,6 +319,7 @@ pub(crate) async fn status(db: &Database, run: Run) -> Result<Value, ApiError> {
     Ok(json!(values))
 }
 
+#[cfg(debug_assertions)]
 const DENIED: ApiError = ApiError(
     StatusCode::FORBIDDEN,
     "Dieser MCP-Ausführungsbeleg ist nicht freigegeben.",
@@ -364,6 +327,7 @@ const DENIED: ApiError = ApiError(
 
 /// The connection a remote call's receipt names (`{id, revision, origin}`), once the receipt is
 /// well formed and belongs to this run's person. `meta` is its `_remote_mcp` entry.
+#[cfg(debug_assertions)]
 pub(crate) fn reference(run: Run, meta: &Value, actor: &Value) -> Result<Value, ApiError> {
     let meta = meta.as_object().ok_or(DENIED)?;
     let keys = [
@@ -387,6 +351,7 @@ pub(crate) fn reference(run: Run, meta: &Value, actor: &Value) -> Result<Value, 
 
 /// Whether the current run still holds the grant a remote call was made under: the connection
 /// is unchanged, still allowed for this context and still accepted by the relay.
+#[cfg(debug_assertions)]
 pub(crate) async fn permits(db: &Database, run: Run, reference: &Value) -> Result<(), ApiError> {
     let id: Uuid = reference["id"]
         .as_str()

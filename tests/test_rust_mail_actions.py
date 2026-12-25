@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import base64
+import time
 import pytest
 from database import connection
 from test_rust_api import rust_server as rust_server,auth
@@ -91,3 +92,51 @@ def test_concurrent_mail_changes_leave_database_capacity(imap_server,rust_server
     with ThreadPoolExecutor(max_workers=10) as pool:results=list(pool.map(change,work))
     assert all(r.status_code==200 and r.json()['state']=='accepted' for r in results),[(r.status_code,r.text) for r in results]
     assert imap_server['changes']==10
+
+
+def read_it(rust,client,message):
+    return rust.post('/api/inbox/messages/actions',headers=auth(client),json={'operation_id':str(uuid4()),'action':'read','messages':[{'id':message['reference_id'],'revision':message['reference_revision']}]},timeout=60)
+
+
+@pytest.mark.parametrize('failure',['sign_in','select'])
+def test_a_change_that_never_reached_the_mailbox_is_not_unclear(imap_server,rust_server,monkeypatch,tmp_path,failure):
+    owner,user,cfg,message=selected(imap_server,rust_server,monkeypatch,tmp_path)
+    if failure=='sign_in':imap_server['reject']=True
+    else:imap_server['refuse']=[b'SELECT']
+    response=read_it(rust_server,owner,message);assert response.status_code==200,response.text
+    assert response.json()['state']=='rejected',response.json()
+    assert imap_server.get('changes',0)==0
+
+
+def test_a_refused_flag_change_is_not_reported_as_done(imap_server,rust_server,monkeypatch,tmp_path):
+    owner,user,cfg,message=selected(imap_server,rust_server,monkeypatch,tmp_path)
+    imap_server['refuse']=[b'STORE']
+    response=read_it(rust_server,owner,message);assert response.status_code==200,response.text
+    assert response.json()['state']=='uncertain',response.json()
+    assert imap_server.get('changes',0)==0
+
+
+def test_two_people_at_a_server_that_is_slow_to_answer_hold_nobody_else_up(imap_server,rust_server,monkeypatch,tmp_path):
+    from test_auth import account
+    owner,user,cfg,message=selected(imap_server,rust_server,monkeypatch,tmp_path)
+    stuck=[]
+    for _ in range(2):
+        client,_=account();body={**cfg,'id':str(uuid4())}
+        client.post('/api/inbox/accounts',json=body).raise_for_status()
+        response=rust_server.get('/api/inbox/accounts/'+body['id']+'/messages',headers=auth(client));response.raise_for_status()
+        stuck.append((client,response.json()['messages'][0]))
+    signed_in=imap_server['verbs'].count(b'LOGIN')
+    imap_server['login_delay']=8
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        waiting=[pool.submit(read_it,rust_server,client,value) for client,value in stuck]
+        deadline=time.monotonic()+20
+        while imap_server['verbs'].count(b'LOGIN')<signed_in+2 and time.monotonic()<deadline:time.sleep(.05)
+        time.sleep(.5)  # both are signing in now, and nothing is left open for it
+        imap_server['login_delay']=0
+        with connection() as db:
+            assert db.execute("SELECT count(*) n FROM pg_stat_activity WHERE datname=current_database() AND state='idle in transaction'").fetchone()['n']==0
+        began=time.monotonic()
+        response=read_it(rust_server,owner,message)
+        assert response.status_code==200 and response.json()['state']=='accepted',response.text
+        assert time.monotonic()-began<4
+        assert [f.result().json()['state'] for f in waiting]==['accepted','accepted']

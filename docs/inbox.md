@@ -1,403 +1,459 @@
 # Lumen Inbox
 
-Die gemeinsame Panorama-Oberfläche bietet Post, Kalender, persönliche Aufgaben,
-Kontakte, Regeln, Konten und Einstellungen. Desktop und Mobile verwenden dieselben
-Serverdaten und Fachfunktionen. Änderungen in dieser Quelle sind erst nach der
-zugehörigen Installationsabnahme auf einem Server verfügbar.
+The shared Panorama interface offers mail, calendar, personal tasks,
+contacts, rules, accounts and settings. Desktop and mobile use the same
+server data and business functions. Changes in this source are available on a server only after the
+corresponding installation acceptance.
 
-## Aufbau (Entwurf vom 21.11.2026)
+For [Proton Mail, Calendar and Contacts](inbox-bridges.md) there is an
+experimental setup path. The connection test and the
+switch to a new Bridge version are described there too.
 
-Post, Kalender, Aufgaben und Kontakte stehen als Umschalter neben dem Titel.
-Regeln, Konten, Einstellungen und „Offline lesen“ liegen im Menü „Einrichten“.
-Links stehen in der Post nur „Neue Nachricht“, vier Ordner (Posteingang,
-Entwürfe, Gesendet, Archiv), „Weitere Ordner“ mit den sieben übrigen und das
-Mailkonto. Suche, Filter, Abgleichstand und das Listen-Menü (Aktualisieren,
-Tastenkürzel, Mailordner, Label, gespeicherte Suchen) gehören zur Liste. Die
-Sammelaktionen erscheinen, sobald eine Mail angehakt ist. Auf breiten Ansichten
-bleibt die Liste neben der geöffneten Mail; unter 1000 Pixeln ist eine Ansicht
-zur Zeit zu sehen, mit „Nachrichten“ als Rückweg.
+## Layout (design of 21.11.2026)
 
-Betreff, Absender, Aktionen und Mail teilen eine mittige Spalte von höchstens
-1040 Pixeln (seit 24.11.2026; vorher 760). Eine Mail mit fester Breite, etwa ein
-Newsletter mit 600 Pixeln, wird vergrößert, bis sie die Spalte füllt, höchstens
-1,5-fach und nie so weit, dass etwas abgeschnitten würde. Eine Mail ohne feste
-Breite und eine Textmail lesen sich in ihrer eigenen Größe mit höchstens rund
-820 Pixeln Zeilenlänge. Ist die Mail breiter als die Spalte, wird sie wie bisher
-verkleinert. Vorne stehen „Antworten“ (daneben „Allen antworten“ und
-„Weiterleiten“), „Mit Lumen besprechen“, Archivieren, Papierkorb und
-„Später / Nachfassen“; alles Weitere steht im Menü „Mehr“. Ausgeblendete und
-fehlgeschlagene Bilder behalten ihren Platz als ruhige Fläche; „Bilder laden“
-steht über der Mail, ein fehlgeschlagenes Bild bietet „Erneut laden“.
+Mail, Calendar, Tasks and Contacts are switches beside the title.
+Rules, Accounts, Settings and “Read offline” are in the menu “Set up”.
+On the left, mail shows only “New message”, four folders (Inbox,
+Drafts, Sent, Archive), “More folders” with the other seven and the
+mail account. Search, filters, sync state and the list menu (refresh,
+keyboard shortcuts, mail folder, labels, saved searches) belong to the list. The
+bulk actions appear as soon as a mail is ticked. On wide views
+the list stays beside the opened mail; below 1000 pixels one view
+at a time is visible, with “Messages” as the way back.
 
-„Immer so machen …“ im Menü „Mehr“ nimmt einen Satz entgegen, lässt Lumen
-daraus eine Regel entwerfen (derselbe Vorschlagsweg wie „Mit Lumen anpassen“)
-und speichert sie pausiert mit dem Absender und dieser Mail als Beispiel.
-Getestet und eingeschaltet wird sie anschließend in der geöffneten Regel.
+Subject, sender, actions and mail share a central column of at most
+1040 pixels (since 24.11.2026; 760 before). A mail with a fixed width, such as a
+newsletter of 600 pixels, is enlarged until it fills the column, at most
+1.5-fold and never so far that anything would be cut off. A mail without a fixed
+width and a text mail read at their own size with a line length of at most around
+820 pixels. If the mail is wider than the column, it is shrunk as
+before. In front are “Reply” (beside it “Reply all” and
+“Forward”), “Discuss with Lumen”, archiving, trash and
+“Snooze / Follow up”; everything else is in the menu “More”. Hidden and
+failed images keep their place as a quiet area; “Load images”
+stands above the mail, a failed image offers “Reload”.
 
-Unter den Aktionen nennt die geöffnete Mail, was an ihr hängt
-(`GET /api/inbox/messages/{id}/links`, nur eigene Zeilen, sonst 404): die Regel,
-die für diese Mail gelaufen ist (ohne Testläufe), mit Weg zu ihrem Verlauf, und
-unter „Verknüpft“ die aus der Mail angelegten Aufgaben, Termine, Notizen,
-Projektverweise, Projektaufgaben, Gespräche und abgelegten Anhänge. Übergaben
-werden aus ihren Belegen gelesen; ein später gelöschtes Ziel bleibt deshalb als
-Verweis stehen. Geräte ohne Code-Recht sehen die Verweise ohne die Regelzeile.
+“Always do this …” in the menu “More” takes one sentence, lets Lumen
+draft a rule from it (the same proposal path as “Adjust with Lumen”)
+and saves it paused with the sender and this mail as an example.
+It is then tested and switched on in the opened rule.
 
-## Öffnen ohne Wartezeit (24.11.2026)
+Under the actions the opened mail names what hangs on it
+(`GET /api/inbox/messages/{id}/links`, only your own rows, otherwise 404): the rule
+that ran for this mail (without test runs), with a way to its history, and
+under “Linked” the tasks, appointments, notes,
+project links, project tasks, conversations and filed attachments made from the mail. Handovers
+are read from their receipts; a target deleted later therefore stays
+as a link. Devices without the Code right see the links without the rule line.
 
-Jeder Abruf beim Mailserver kostet Verbindung, Anmeldung und Ordnerwahl, auf
-Prod gemessen rund 1,2 Sekunden. Die Liste holt deshalb die Mails, die als
-Nächstes geöffnet werden dürften (ab der offenen Mail abwärts, sonst vom Anfang
-der Liste, bis 25 Stück), im Hintergrund voraus: je fünf in einer
-Mailserver-Sitzung über `GET /api/inbox/messages/ahead?ids=…` (höchstens acht
-Verweise eines Ordners, Rechte wie beim Einzelabruf, nichts wird als gelesen
-markiert). Sie liegen nur im Arbeitsspeicher der geöffneten Seite (höchstens 64
-Mails und 16 MB, wie bisher); es gibt keinen neuen Speicher auf dem Server.
-Eine so vorgehaltene Mail erscheint beim Klick sofort, ihr Zustand (Labels,
-Wiedervorlage) wird danach vom Server nachgezogen. „Als gelesen markieren“ läuft
-nach dem Anzeigen und hält die Mail nicht mehr auf. Alles, was das Postfach
-anspricht, läuft im Browser in einer Reihe, Nutzeraktionen vor dem Vorausholen.
-Bilder einer Mail warten am Server auf einen der vier Abrufplätze (bis 20
-Sekunden), statt beim fünften gleichzeitigen Abruf sofort abgelehnt zu werden.
+## Opening without waiting (24.11.2026)
 
-Seit 30.11.2026 kommen die ersten fünf Mails einer frisch geöffneten Liste
-gleich mit ihr: `GET /api/inbox/accounts/{id}/messages?…&ahead=5` liest in
-derselben Mailserver-Sitzung ihre Struktur in einem Befehl und ihre Textteile in
-einem Befehl je Art von Mail (meist einer) und gibt sie unter `ahead` als
-vollständige Mails zurück, wie der Einzelabruf. Grenzen: höchstens fünf Mails,
-2 MB Text und 2 Sekunden; Anhänge werden nicht gelesen, `BODY.PEEK` markiert
-nichts als gelesen, und was nicht passt, holt der Browser wie oben voraus. Eine
-während des Öffnens eintreffende Mail rückt über den Abgleich in die Liste und
-wird ebenso vorausgeholt. Bisher brauchten die fünf eine zweite Sitzung nach der
-Liste: Im Test mit nachgestellter Anmeldung (1 s, 40 ms je Befehl) sind sie nach
-1,5 statt 3,6 Sekunden lesbar; die Liste erscheint dafür 0,16 Sekunden später.
+Every fetch from the mail server costs connection, sign-in and folder selection, around
+1.2 seconds measured on production. The list therefore fetches in the background, in advance, the mails that
+are likely to be opened next (from the open mail downwards, otherwise from the start
+of the list, up to 25): five at a time in one
+mail server session through `GET /api/inbox/messages/ahead?ids=…` (at most eight
+references of one folder, rights as for the single fetch, nothing is marked
+as read). They lie only in the memory of the opened page (at most 64
+mails and 16 MB, as before); there is no new storage on the server.
+A mail held this way appears at once on the click, its state (labels,
+follow-up) is then brought up to date from the server. “Mark as read” runs
+after display and no longer delays the mail. Everything that addresses the mailbox
+runs in the browser in one queue, user actions before fetching in advance.
+Images of a mail wait on the server for one of the four fetch places (up to 20
+seconds) instead of being rejected at once on the fifth simultaneous fetch.
 
-## Im Gespräch
+Since 30.11.2026 the first five mails of a freshly opened list come
+along with it: `GET /api/inbox/accounts/{id}/messages?…&ahead=5` reads in
+the same mail server session their structure in one command and their text parts in
+one command per kind of mail (usually one) and returns them under `ahead` as
+complete mails, like the single fetch. Limits: at most five mails,
+2 MB of text and 2 seconds; attachments are not read, `BODY.PEEK` marks
+nothing as read, and what does not fit, the browser fetches in advance as above. A
+mail arriving while opening moves into the list through the sync and
+is fetched in advance in the same way. Until now the five needed a second session after the
+list: in the test with a simulated sign-in (1 s, 40 ms per command) they are readable after
+1.5 instead of 3.6 seconds; in return the list appears 0.16 seconds later.
 
-„Mit Lumen besprechen“ an der geöffneten Mail (in den übrigen Bereichen „Mit
-Lumen“ im Kopf) öffnet das zunächst ausgeblendete Gespräch. Auf breiten Ansichten
-steht es rechts neben dem geöffneten Inhalt, auf Höhe seines Anfangs.
-Ausblenden erhält Gespräch und ungespeicherte Eingaben. Auf schmalen
-Ansichten wechseln „Inhalt“ und „Lumen“ zwischen den beiden Flächen. Das
-aufgeklappte Aktionsmenü verschiebt weder den „Mehr“-Knopf noch den Mailtext.
-Es bietet „In Notes speichern“, „Zum Projekt hinzufügen“, „Aufgabe erstellen“,
-„Termin erstellen“ und „Projektaufgabe erstellen“ über die vorhandenen
-Weitergaben. Notes übernimmt die Mail als Kopie, das Projekt erhält einen
-privaten Link zum Original. Die Aktionen im Lumen-Gespräch beziehen sich dagegen
-auf dessen Ergebnis.
+## In conversation
 
-Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden
-denselben Gesprächsbaustein. Gespeicherte ausgewählte Inhalte werden serverseitig
-unter den aktuellen Rechten aufgelöst; noch nicht gespeicherte Eingaben und
-Kontopasswörter werden nicht an das Modell übergeben. Der Gesprächsverlauf bleibt
-dem jeweiligen Inhalt zugeordnet. Er verwendet normale persönliche
-Assistant-Aufträge mit Tools/Skills, Streaming und den bestehenden Freigaben.
-Gerätesitzungen benötigen sowohl Inbox- als auch Auftragsrechte. Worker prüfen
-ursprüngliche Gerätefreigaben und aktuelle Quellen unter RLS erneut. Die internen
-Inbox-Kontextkopien können nicht über öffentliche Kontextparameter gefälscht werden.
-Sie werden intern vererbt und nicht als zusätzliche öffentliche Anhangsart
-ausgegeben. Bestehende native Chats können das Gespräch mit ihrem gewohnten
-Anhangsvertrag fortsetzen; der Quellenverweis führt zurück zu Inbox.
-Es gibt kein neues Datenmodell und keine Umschreibung vorhandener Daten.
-Die abgeschlossene private Kontextkopie bleibt im Verlauf lesbar und ausblendbar,
-wenn das Original entfernt wird. Jede erneute Ausführung prüft die Quelle erneut;
-die aktuellen Inbox-/Auftragsrechte des lesenden Geräts bleiben Voraussetzung.
+“Discuss with Lumen” on the opened mail (in the other areas “With
+Lumen” in the header) opens the conversation, hidden at first. On wide views
+it stands to the right of the opened content, level with its start.
+Hiding keeps the conversation and unsaved input. On narrow
+views “Content” and “Lumen” switch between the two surfaces. The
+expanded action menu moves neither the “More” button nor the mail text.
+It offers “Save in Notes”, “Add to project”, “Create task”,
+“Create event” and “Create project task” through the existing
+handovers. Notes takes over the mail as a copy, the project receives a
+private link to the original. The actions in the Lumen conversation, by contrast, refer
+to its result.
 
-„In Notes“ speichert die bearbeitbare Antwort mit Quellenverweis und zunächst
-ausgeschaltetem Lumen-Zugriff. „Projekt zuordnen“ verknüpft den Originalinhalt;
-es verleiht Projektmitgliedern keinen Postfachzugriff. Beide Schritte sind
-zurücknehmbar; Notes verwendet den bestehenden Papierkorb. „Werkzeug“ bietet
-die tatsächlich gespeicherten Code-Werkzeuge an. Lumen liest die ausgewählte
-Fassung mit `lumen_tool_read` und verwendet ihre Anleitung im selben Gespräch,
-ohne einen zweiten Modellauftrag zu starten. Änderungen am Werkzeug und
-entzogene Code-Rechte werden abgewiesen. Anhänge sind über
-`lumen_inbox_attachment_read` im gemeinsamen isolierten Dokumentleser zugänglich.
+Mail, Calendar, Tasks, Contacts, Rules, Accounts and Settings use
+the same conversation building block. Saved selected content is resolved on the server side
+under the current rights; not yet saved input and
+account passwords are not passed to the model. The conversation history stays
+assigned to the respective content. It uses normal personal
+Assistant tasks with tools and skills, streaming and the existing permissions.
+Device sessions need both Inbox and task rights. Workers check
+original device permissions and current sources under RLS again. The internal
+Inbox context copies cannot be forged through public context parameters.
+They are inherited internally and not output as an additional public attachment
+kind. Existing native chats can continue the conversation with their usual
+attachment contract; the source link leads back to Inbox.
+There is no new data model and no rewriting of existing data.
+The finished private context copy stays readable and hideable in the history
+when the original is removed. Every new execution checks the source again;
+the current Inbox and task rights of the reading device remain a precondition.
 
-## Schreiben und Antworten
+“To Notes” saves the editable answer with a source link and, at first,
+with Lumen access switched off. “Assign project” links the original content;
+it grants project members no mailbox access. Both steps can be
+taken back; Notes uses the existing trash. “Tool” offers
+the actually stored Code tools. Lumen reads the chosen
+version with `lumen_tool_read` and uses its instruction in the same conversation,
+without starting a second model task. Changes to the tool and
+withdrawn Code rights are rejected. Attachments are accessible through
+`lumen_inbox_attachment_read` in the shared isolated document reader.
 
-Antworten öffnen direkt unter der Originalmail; das Original bleibt aufklappbar.
-Neue Nachrichten haben einen ruhigen Schreibplatz. Beide verwenden denselben
-Editor mit Fett/Kursiv, Anhängen, Cc/Bcc und direktem **Senden**. Der separate
-Schritt „Speichern und prüfen“ entfällt. „Senden“ gibt genau die angezeigte,
-zuletzt gespeicherte Revision einschließlich Empfängern, Konto und Anhängen frei.
+## Writing and replying
 
-Eingaben werden nach kurzer Schreibpause automatisch gespeichert, auch mit noch
-unvollständigen Empfängern. Unvollständige Adressen blockieren den Versand.
-Schließen behält den Entwurf. Bei Speicherfehlern bleiben Eingaben sichtbar und
-Quellenwechsel gesperrt; bestätigte Speicherung überschreibt keine inzwischen
-weitergeschriebenen Zeichen. Wiederholungen nach verlorenen Antworten verwenden
-dieselbe ID und Revision. Konkurrierende Änderungen werden abgewiesen.
+Replies open directly under the original mail; the original stays expandable.
+New messages have a quiet writing place. Both use the same
+editor with bold and italic, attachments, Cc/Bcc and direct **Send**. The separate
+step “Save and review” is gone. “Send” releases exactly the displayed,
+last saved revision including recipients, account and attachments.
 
-Direkter Versand erhält ein echtes Fenster von acht Sekunden zum Zurücknehmen; erst
-danach darf der Worker senden. „Später senden“ bleibt optional. Der Entwurf im
-Papierkorb behält Text und Anhänge und lässt sich wiederherstellen. Bereits
-begonnener oder unklarer Versand wird nicht automatisch erneut ausgelöst.
+Input is saved automatically after a short pause in writing, even with still
+incomplete recipients. Incomplete addresses block sending.
+Closing keeps the draft. On save errors the input stays visible and
+switching source stays locked; a confirmed save overwrites no characters
+typed in the meantime. Repeats after lost answers use
+the same ID and revision. Competing changes are rejected.
 
-Lumen ist zuschaltbar. Beim Schreiben liest der normale Assistant-Auftrag die
-aktuell gespeicherte Entwurfsfassung; laufende Eingaben werden davor gespeichert.
-Bcc-Adressen gehen nicht in diesen Gesprächskontext. Ein Ergebnis wird erst mit
-„In Nachricht übernehmen“ in den Editor kopiert. Es sendet keine Mail. Beim
-Lesen öffnet „Als Antwort bearbeiten“ denselben Inline-Editor. Kurzanalysen bleiben
-rechts unter „Frühere Kurzanalysen“ erhalten. Serverbestätigung bedeutet Annahme
-durch den Mailserver, keine bestätigte Zustellung beim Empfänger.
+Direct sending gets a real window of eight seconds to take back; only
+then may the worker send. “Send later” stays optional. The draft in the
+trash keeps text and attachments and can be restored. A sending already
+begun or unclear is not triggered again automatically.
 
-## Mailkonto einrichten
+Lumen can be switched on. While writing, the normal Assistant task reads the
+currently saved draft version; input in progress is saved before that.
+Bcc addresses do not go into this conversation context. A result is copied into the editor only with
+“Use in message”. It sends no mail. When
+reading, “Edit as reply” opens the same inline editor. Quick analyses remain
+on the right under “Earlier quick analyses”. Server confirmation means acceptance
+by the mail server, not a confirmed delivery to the recipient.
 
-Unter Konten → Konto hinzufügen beginnt die Einrichtung mit der E-Mail-Adresse.
-Bluewin, Infomaniak, iCloud und Gmail haben dokumentierte TLS-Vorgaben; bekannte
-Adressdomains werden erkannt. Für eigene Domains lässt sich der Anbieter wählen.
-Kontoname und Benutzername entsprechen zunächst der Adresse. Abweichende Angaben
-und eigene Serverports stehen unter Weitere Einstellungen. Bei einem anderen
-Anbieter können Administratoren die Server direkt im selben Ablauf angeben;
-Nichtadministratoren verwenden ausschliesslich bereits freigegebene Ziele.
-Beim ausdrücklichen Verbinden werden fehlende Ziele nur mit Administratorrechten
-über den bestehenden Freigabeweg eingerichtet. Empfang und SMTP-Anmeldung werden
-geprüft, ohne eine Nachricht zu senden. Bei Prüfungsfehlern bleibt das gespeicherte
-Konto unter Verwalten korrigierbar. Zugangsdaten werden nicht im Browser gespeichert.
+## Setting up a mail account
 
-Google/Microsoft verwenden die vorhandene OAuth-Registrierung, wenn sie eingerichtet
-ist. Im normalen Browser öffnet der erste Anmeldeklick den Anbieter; danach bleibt
-eine ausdrückliche Bestätigung des erkannten Kontos. Der Kontoname ist optional.
-Die direkte Anmeldung bleibt auch ohne fertige Registrierung sichtbar und erklärt
-die einmalige Servereinrichtung; es gibt keinen automatischen Wechsel zur
-Passworteingabe. Ein Google-App-Passwort ist nur als ausdrücklich gewählte
-Alternative möglich, sofern der Google-Account es unterstützt. Microsoft/Outlook hat keinen Basic-Auth-Ersatzweg.
-Eine fehlende Anbieterregistrierung muss weiterhin vom Serverbetreiber eingerichtet
-werden; diese Änderung registriert keine externe Anwendung und hinterlegt keine
-neuen Client-Secrets. Nach erfolgreicher Anbieteranmeldung öffnet der Browser direkt
-**Inbox → Konten** zur Bestätigung der erkannten Adresse. Am Desktop oder Handy
-wechselt man vom externen Browser in das ursprüngliche Lumen-Fenster zurück.
-Dort sind offene Bestätigungen auch nach dem Neuladen unter **Konten** sichtbar.
-Nur die Lumen-Sitzung, in der die Anmeldung gestartet wurde, kann sie anzeigen
-oder abschließen. Die Frist beträgt zehn Minuten ab Start.
+Under Accounts → Add account the setup begins with the e-mail address.
+Bluewin, Infomaniak and iCloud have documented TLS specifications; known
+address domains are recognised. For your own domains the provider can be chosen.
+Account name and user name at first equal the address. Differing details
+and own server ports are under More settings. With another
+provider, administrators can state the servers directly in the same flow;
+non-administrators use only targets already released.
+On explicit connecting, missing targets are set up only with administrator rights
+through the existing release path. Receiving and SMTP sign-in are
+checked without sending a message. On check errors the saved
+account stays correctable under Manage. Credentials are not stored in the browser.
 
-Verbindungseinstellungen, Signatur und Spezialordner bestehender Konten sind
-eingeklappt. Bestehende Werte und Zugangsdaten werden dadurch nicht verändert.
+Google has only one way, the [service access](#gmail-through-a-service-access): no sign-in of
+Lumen's own and no app password. Microsoft uses the existing OAuth registration if
+it is set up. In the normal browser the first sign-in click opens the provider; after it remains
+an explicit confirmation of the recognised account. The account name is optional.
+The direct sign-in stays visible even without a finished registration and explains
+the one-time server setup; there is no automatic switch to
+password entry. Microsoft/Outlook has no Basic Auth fallback.
+A missing provider registration still has to be set up by the server operator;
+this change registers no external application and stores no
+new client secrets. After a successful provider sign-in the browser opens
+**Inbox → Accounts** directly for confirming the recognised address. On the desktop or phone
+you switch from the external browser back into the original Lumen window.
+There, open confirmations are visible under **Accounts** even after reloading.
+Only the Lumen session in which the sign-in was started can show or
+finish them. The deadline is ten minutes from the start.
 
-Anbieterdokumentation, geprüft am 29.10.2026:
+Connection settings, signature and special folders of existing accounts are
+collapsed. Existing values and credentials are not changed by this.
+
+Provider documentation, checked on 29.10.2026:
 [Swisscom](https://www.swisscom.ch/de/privatkunden/hilfe/e-mail/einrichten.html),
 [Infomaniak](https://www.infomaniak.com/en/support/faq/521),
 [Apple](https://support.apple.com/102525),
-[Google](https://support.google.com/accounts/answer/185833),
 [Microsoft](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com).
 
-## Post und Versand
+If a provider ends the sign-in or the server rejects the password, Lumen reports it
+once, does not sync the account any more until the new sign-in and then carries
+on by itself. With temporary disturbances the intervals grow up to at most one hour.
 
-Eigene IMAP-/SMTP-Konten bleiben privat. Mailserver werden durch den Administrator
-mit Host, Port und TLS-Verfahren freigegeben. Gespeicherte Zugangsdaten sind an
-Konto und Besitzer gebunden und mit dem separaten Dienstschlüssel verschlüsselt;
-der Serverbetreiber kann sie entschlüsseln. Ein anderer Server oder Benutzername
-verlangt eine erneute Passworteingabe. Verbindungsprüfungen versenden keine Mail.
+### Accounts of the earlier Google sign-in
 
-Post unterstützt Anbieterordner, Suche, Auswahl/Alles auswählen, gelesen/ungelesen,
-Favoriten, Verschieben, Archiv, Spam und Papierkorb. Spezialordner werden unter
-Konten zugeordnet. Verschieben verwendet nur bestätigtes IMAP MOVE mit UIDPLUS;
-ein unklarer Vorgang wird nicht wiederholt. Ein vollständiger Ordnerabruf lädt
-höchstens 200 Ordner; Nachrichten werden seitenweise geladen. Regeln und
-Benachrichtigungen arbeiten in begrenzten Batches und behalten ihren Fortschritt.
+Mailboxes, calendars and contacts that still hang on Lumen's earlier Google sign-in are dormant:
+Lumen asks Google nothing for them any more and changes nothing of what is stored. The person
+sees this on the account and once as a notification. Released or scheduled mails on such a mailbox
+become drafts again, the notification names them. “Connect again” leads to the service access; if
+you connect the same address, old links and the signature stay usable. Rules on the old
+mailbox stay on but do nothing until they are switched to the new one.
 
-Antworten, Allen antworten und Weiterleiten erstellen einen bearbeitbaren Entwurf.
-CC/BCC, Signatur, lokale Anhänge und bewusst ausgewählte Originalanhänge erscheinen
-direkt im Editor. Automatisches Speichern versendet nichts. Die persönliche Freigabe bindet
-die angezeigte Entwurfsversion, Anhänge, das Konto und die aktuelle Gerätefreigabe.
-Sofortiger und geplanter Versand laufen über die vorhandene Hintergrundwarteschlange.
-Ein wartender Versand lässt sich bis zum Sendebeginn aufheben.
+### Gmail through a service access
 
-SMTP-Daten und Anhänge werden blockweise übertragen. Speicherbudget, tatsächlicher
-freier Speicher und das vom Mailanbieter veröffentlichte Größenlimit bleiben
-verbindlich. Eine bekannte Ablehnung vor DATA führt zur erneuten Prüfung; ein
-Verbindungsabbruch nach möglichem Sendebeginn bleibt unklar und wird niemals
-automatisch erneut gesendet. „Vom Mailserver angenommen“ bestätigt keine Zustellung.
-Der Versandverlauf in Inbox ist unabhängig vom Gesendet-Ordner des Anbieters.
-Gesendete Anhänge bleiben als private Kopien gespeichert. Entwürfe im Papierkorb
-behalten Text und Anhänge und können wiederhergestellt werden.
+A Gmail account can, instead of its own mail servers, carry a service access to Google's Gmail server
+(`https://gmailmcp.googleapis.com/mcp/v1`); the sign-in belongs to the access, the account
+only knows it. When signing in again you take the same Google account. “Connect Google account” creates it and leads through the sign-in
+([Known services](remote-mcp.md#known-services)). List, folders, search, mail and conversation come live from Google; only
+the references of the mails shown are stored. Read, star, archive, moving into a label,
+spam and trash change the mail at Google, one call per mail; Google asks before the trash
+every time, so it stays with the person. A call without a clear answer is not repeated.
+Writing, replying and forwarding work as with every mailbox, at once with
+“Take back” or later; reply and forward tell Google the number of the original mail,
+when forwarding from the same mailbox Google takes original and attachments along itself (at most
+25 MB per mail). If Google asks before sending, the mail waits until you have answered in the notification,
+and then goes out exactly once; without permission it stays a draft. If no
+clear answer came, the sending counts as unclear and is never repeated by itself. Runs get no Google tools from
+an access that carries a mailbox: they use Lumen's mail tools and
+only create drafts. You create labels in Gmail.
 
-## Anhänge auswählen und Adressen ergänzen
+New mail is noticed by the same sync as for every mailbox, here only for the inbox: a search
+`in:inbox newer_than:2d`, new is what no sync has seen yet. The first one only notes and triggers
+nothing. Notices, rules, routines and waiting tasks read what it found and do not ask Google
+again for that. After a pause Lumen searches correspondingly further back, at most 30 days;
+what goes beyond that, a notification names. Google's daily quota is tight (5,000 per application,
+one search costs 10): the interval is the chosen fetch interval, at least 5 minutes per own
+Gmail mailbox of the same application. If Google answers with “too much”, Lumen waits longer, up to one
+hour. Triggers exist only for the inbox and only as long as automatic fetching is on.
+A rule cannot put a mail into the trash, because Google asks in that case.
 
-„Anhängen“ öffnet die gemeinsame Auswahl: Dateien oder Ordner vom Gerät und
-Lumen Drive mit Ordnerbaum, Suche, Mehrfachauswahl und angezeigten ausgewählten
-Dateien. Geräteordner liefern einzelne Dateien; es wird kein ZIP erzeugt und
-kein lokaler Ordnerpfad versendet. Die native Ordnerauswahl erscheint nur, wenn
-der Browser sie unterstützt. Der normale Dateidialog bleibt immer verfügbar.
+Google does not hand out the spam folder and attachments (for that “Open in Gmail”) and hides some
+mails; Lumen names their number. A link to a mail of a removed account with the same address is looked up
+on opening by its Message-ID; the old link stays unchanged.
 
-Drive verwendet den vorhandenen paginierten Bestand. Eine Mailkopie entsteht
-serverseitig aus der gewählten, berechtigten Dateifassung mit geprüfter Größe und
-SHA-256. Sie läuft durch dieselbe verschlüsselte Anhangsablage wie lokale Uploads.
-Original, Version und Revision werden als Herkunft im privaten Entwurf erhalten;
-das Original bleibt unverändert. Die Kopie bleibt ein eigener Mail-Anhang.
-Wiederholungen derselben Auswahlkennung erzeugen keine doppelte Kopie. Ein
-Gerät benötigt zusätzlich zur Inbox-Freigabe seine bestehende Drive-Freigabe;
-fehlende Freigaben lassen sich aus der Fehlermeldung öffnen.
+## Mail and sending
 
-An, Cc und Bcc vervollständigen aus persönlichen Kontakten und bekannten Absendern
-bereits geladener Nachrichten nicht widerrufener Mailkonten. Namen und Adressen
-werden zusammengeführt; eigene Konto-Adressen, ungültige Adressen und Duplikate
-entfallen. Auswahl per Klick, Pfeiltasten und Enter; Escape schließt die Liste.
-Die Ergänzung berücksichtigt die Empfängerposition und zitierte Namen mit Komma.
-Es gibt keinen LLM-Aufruf, keinen neuen Kontakte-Import und keinen Postfachabruf
-pro Tastendruck. Noch unbekannte Absender erscheinen, sobald die zugehörigen
-Nachrichten über die normalen Inbox-Wege geladen wurden. Rechte und Fremdzugriff
-werden bei jeder Suchanfrage erneut geprüft.
+Your own IMAP/SMTP accounts stay private. Mail servers are released by the administrator
+with host, port and TLS method. Stored credentials are bound to
+account and owner and encrypted with the separate service key;
+the server operator can decrypt them. A different server or user name
+requires entering the password again. Connection checks send no mail.
 
-## Nachricht und Anhänge
+Mail supports provider folders, search, selection and select all, read and unread,
+favourites, moving, archive, spam and trash. Special folders are assigned under
+Accounts. Moving uses only confirmed IMAP MOVE with UIDPLUS;
+an unclear operation is not repeated. A complete folder fetch loads
+at most 200 folders; messages are loaded page by page. Rules and
+notifications work in limited batches and keep their progress.
 
-Header, Text und MIME-Teile werden getrennt abgerufen. Nachrichtentext ist auf einen
-sichtbar gekennzeichneten Auszug begrenzt (512 KiB kodierter MIME-Teil, maximal
-120.000 dargestellte Zeichen). Große Anhänge verhindern das Lesen der Mail nicht.
-Anhanggrößen aus der Mailstruktur sind Übertragungsgrößen einschließlich Kodierung.
-Downloads verwenden feste Blöcke, UIDVALIDITY und erneute Rechteprüfungen.
+Reply, Reply all and Forward create an editable draft.
+CC/BCC, signature, local attachments and deliberately selected original attachments appear
+directly in the editor. Automatic saving sends nothing. The personal release binds
+the displayed draft version, attachments, the account and the current device permission.
+Immediate and scheduled sending run through the existing background queue.
+A waiting sending can be cancelled until sending begins.
 
-HTML wird in einem isolierten, skriptlosen Maildokument dargestellt. Externe Bilder
-bleiben zunächst aus. Nach ausdrücklichem Laden beziehungsweise gespeichertem Opt-in
-holt ein Same-Origin-Endpunkt nur bekannte öffentliche HTTPS-Bildadressen ab.
-Keine Cookies oder privaten Netzwerkziele; bis zu drei HTTPS-Weiterleitungen werden vor jedem Abruf erneut auf öffentliche Ziele geprüft. Unterstützte Rasterbilder
-sind für diese Vorschau auf 8 MiB begrenzt.
+If Lumen cannot get through to the provider (no new access token, no signed-in
+connection to the sending server), the provider has nothing of the message yet. It then stays
+released, and Lumen tries again with growing intervals, the last time 55
+minutes after its time. After that, and in any case after one hour, it comes
+back for checking with a notification. A rejected or ended sign-in and
+everything from the sender (`MAIL FROM`) onwards lead, as above, back at once or stay unclear.
 
-Reader öffnet eine ausdrücklich erstellte Drive-Kopie im bestehenden Reader.
-Eine Projektübergabe verknüpft die Kopie; sie ändert deren Zugriffsrechte nicht.
-Die Quelle bleibt für den ursprünglichen Besitzer erreichbar. Geteilte Dateien
-verraten anderen Lesern keine private Inbox-Quellenkennung. Notes übernimmt eine
-eigene Notiz mit zunächst ausgeschaltetem Lumen-Zugriff. Projektaufgaben und
-Gespräche übernehmen bewusst bestätigten Text samt Rückweg. Ein bloßer Projektlink
-erteilt keinen Postfachzugriff. Jeder Zielbereich benötigt seine eigene
-Gerätefreigabe.
+SMTP data and attachments are transferred in blocks. Storage budget, actually
+free storage and the size limit published by the mail provider remain
+binding. A known rejection before DATA leads to a new check; a
+connection abort after sending may have begun stays unclear and is never
+automatically sent again. “Accepted by the mail server” confirms no delivery.
+The sending history in Inbox is independent of the provider's Sent folder.
+Sent attachments stay stored as private copies. Drafts in the trash
+keep text and attachments and can be restored.
 
-## Lumen, Regeln und Hinweise
+## Choosing attachments and completing addresses
 
-Frühere Kurzanalysen (Zusammenfassen, Antwort vorbereiten und Nächste Schritte)
-bleiben normale Textverarbeitungsaufträge ohne Werkzeuge. Das aktuelle „Mit Lumen“-
-Gespräch nutzt dagegen die regulären Tools/Skills. Der Auftrag enthält einen ausdrücklich
-markierten Mailauszug, keine Zugangsdaten oder automatisch geladenen Anhänge.
-Konto-, Geräte- und Opt-in-Widerruf werden vor der Ausführung und Veröffentlichung
-erneut geprüft. Ergebnisse werden als Vorschläge angezeigt; kein automatischer
-Versand und keine automatische Aufnahme ins Gedächtnis.
+“Attach” opens the shared picker: files or folders from the device and
+Lumen Drive with folder tree, search, multiple selection and shown selected
+files. Device folders deliver single files; no ZIP is created and
+no local folder path is sent. The native folder selection appears only if
+the browser supports it. The normal file dialog always stays available.
 
-Regeln unterstützen Absender, Betreff und Anhangname sowie Verschieben,
-Wichtig markieren und Wiedervorlage am nächsten Morgen. Vorschau verändert nichts.
-Aktivierung und Bearbeitung beginnen bei künftig eintreffender Post.
-Regeln laufen in festgelegter Reihenfolge; unklare Wirkungen und ein Wechsel der
-UIDVALIDITY pausieren die Verarbeitung zur Prüfung.
+Drive uses the existing paginated holdings. A mail copy arises
+on the server from the chosen, authorised file version with checked size and
+SHA-256. It runs through the same encrypted attachment storage as local uploads.
+Original, version and revision are kept as origin in the private draft;
+the original stays unchanged. The copy remains its own mail attachment.
+Repeats of the same selection ID produce no duplicate copy. A
+device needs, in addition to the Inbox permission, its existing Drive permission;
+missing permissions can be opened from the error message.
 
-Optionale Hinweise betreffen neue Post, Antworten, Wiedervorlagen und native
-Kalendererinnerungen. Die Ruhezeit von Lumen Notification verschiebt die Ausgabe, stabile Quellschlüssel
-verhindern Wiederholungen. Bestehende Zustellkategorien werden nicht umgestellt.
-Automatische Analyse ist ein eigenes Opt-in. Polling, Zeitzone, Wochenbeginn,
-Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
+To, Cc and Bcc complete from personal contacts and known senders
+of already loaded messages of mail accounts not revoked. Names and addresses
+are merged; own account addresses, invalid addresses and duplicates
+drop out. Selection by click, arrow keys and Enter; Escape closes the list.
+Completion takes into account the recipient position and quoted names with a comma.
+There is no LLM call, no new contact import and no mailbox fetch
+per keystroke. Still unknown senders appear as soon as the related
+messages were loaded through the normal Inbox paths. Rights and foreign access
+are checked again on every search request.
 
-## Grenzen und Anschluss
+## Message and attachments
 
-HTML-Mails behalten ihr Originaldesign mit Tabellen, Schriften, Farben und Bildpositionen in einem separaten, gleichursprünglichen Dokument. Der leere Rahmen `/inbox-message.html` ist skriptlos und per Sandbox/CSP isoliert; fremde Skripte, Formulare, Frames, aktive Attribute und unsichere Links werden entfernt. Nur bereits freigegebene Bildadressen erhalten Blob-URLs aus dem geschützten Serverabruf. Externe Stylesheets, Schrift-Downloads, direkte Remote-Bilder und Verbindungen aus dem Maildokument bleiben gesperrt. Lumen-Bedienelemente liegen außerhalb der Mail. Textauswahl für Compose bleibt erhalten.
-Titel, Absender und Mailrahmen beginnen links an derselben Linie. Automatisch geladene oder einzeln freigegebene Bilder bleiben ausschließlich im begrenzten RAM-Cache des offenen Kontos; beim Kontowechsel wird er geleert. Bildfehler lassen sich erneut versuchen. Feste Newsletterbreiten werden bei Bedarf auf die verfügbare Ansicht verkleinert.
-Tabellen und per Mail-CSS ausgeblendete Vorschauen behalten ihr ursprüngliches Verhalten. Mailköpfe werden in einer begrenzten
-Sammelanfrage gelesen. Bereits geladene Nachrichten werden beim Wechsel innerhalb
-des offenen Postfachs aus dem vorhandenen Arbeitsspeicher wieder angezeigt;
-Kontowechsel und entfernte Listeneinträge behalten diese Inhalte nicht zugänglich.
+Header, text and MIME parts are fetched separately. Message text is limited to a
+visibly marked excerpt (512 KiB of encoded MIME part, at most
+120,000 displayed characters). Large attachments do not prevent reading the mail.
+Attachment sizes from the mail structure are transfer sizes including encoding.
+Downloads use fixed blocks, UIDVALIDITY and renewed rights checks.
 
-Google und Microsoft bieten eine direkte Anmeldung unter Konten. Inbox öffnet den
-Systembrowser; nach der Anmeldung wird die erkannte E-Mail-Adresse in der ursprünglichen
-Inbox-Sitzung ausdrücklich bestätigt. Passwortanmeldung und CalDAV bleiben für andere
-Anbieter verfügbar. Die direkte Anmeldung verbindet zunächst das Mailkonto;
-native private/gemeinsame Lumen-Kalender sind unabhängig davon verfügbar.
-Proton benötigt eine vom Server
-erreichbare, vertrauenswürdig abgesicherte Proton Bridge; die persönliche
-Desktop-Bridge wird nicht automatisch exponiert.
+HTML is displayed in an isolated, script-less mail document. External images
+stay off at first. After explicit loading or a stored opt-in,
+a same-origin endpoint fetches only known public HTTPS image addresses.
+No cookies or private network targets; up to three HTTPS redirects are checked again for public targets before each fetch. Supported raster images
+are limited to 8 MiB for this preview.
 
-### Google-/Microsoft-Anwendung registrieren
+Reader opens an explicitly created Drive copy in the existing Reader.
+A project handover links the copy; it does not change its access rights.
+The source stays reachable for the original owner. Shared files
+reveal no private Inbox source ID to other readers. Notes takes over its
+own note with Lumen access switched off at first. Project tasks and
+conversations take over deliberately confirmed text together with the way back. A mere project link
+grants no mailbox access. Every target area needs its own
+device permission.
 
-Die Serververwaltung registriert eine vertrauliche **Web-Anwendung** beim jeweiligen
-Anbieter. Die genauen Rücksprungadressen zeigt Inbox unter „Servereinrichtung“:
-`<LUMEN_ORIGIN>/api/inbox/oauth/callback/google` und entsprechend `/microsoft`.
-Produktion und Staging benötigen jeweils ihre exakte registrierte HTTPS-Adresse.
-Client-ID und Client-Secret gehören in die geschützte Serverkonfiguration, niemals
-in Web-/Mobile-Bundles oder Git. Compose reicht folgende Werte an API und Worker weiter;
-bei Kubernetes werden sie aus einem geschützten Secret als Umgebungsvariablen eingebunden:
+## Lumen, rules and notices
 
-* `LUMEN_INBOX_GOOGLE_CLIENT_ID`, `LUMEN_INBOX_GOOGLE_CLIENT_SECRET`
+Earlier quick analyses (summarise, prepare a reply and next steps)
+remain normal text processing tasks without tools. The current “With Lumen”
+conversation, by contrast, uses the regular tools and skills. The task contains an explicitly
+marked mail excerpt, no credentials or automatically loaded attachments.
+Account, device and opt-in revocation are checked again before execution and publication.
+Results are shown as proposals; no automatic
+sending and no automatic taking into memory.
+
+Rules support sender, subject and attachment name as well as moving,
+marking as important and follow-up the next morning. A preview changes nothing.
+Activation and editing start with mail arriving in the future.
+Rules run in a fixed order; unclear effects and a change of the
+UIDVALIDITY pause processing for checking.
+
+Optional notices concern new mail, replies, follow-ups and native
+calendar reminders. The quiet time of Lumen Notification postpones the output, stable source keys
+prevent repeats. Existing delivery categories are not switched over.
+Automatic analysis is its own opt-in. Polling, time zone, start of week,
+default account and external images can be controlled under Settings.
+
+## Limits and connecting
+
+HTML mails keep their original design with tables, fonts, colours and image positions in a separate, same-origin document. The empty frame `/inbox-message.html` is script-less and isolated by sandbox and CSP; foreign scripts, forms, frames, active attributes and unsafe links are removed. Only already released image addresses get blob URLs from the protected server fetch. External stylesheets, font downloads, direct remote images and connections from the mail document stay blocked. Lumen controls lie outside the mail. Text selection for Compose is kept.
+Title, sender and mail frame begin on the left at the same line. Automatically loaded or individually released images stay exclusively in the limited RAM cache of the open account; on account change it is emptied. Image errors can be retried. Fixed newsletter widths are shrunk to the available view if needed.
+Tables and previews hidden by mail CSS keep their original behaviour. Mail headers are read in one limited
+collective request. Messages already loaded are shown again from the existing memory when switching within
+the open mailbox;
+account change and removed list entries do not keep this content accessible.
+
+Microsoft offers a direct sign-in under Accounts. Inbox opens the
+system browser; after the sign-in the recognised e-mail address is explicitly confirmed in the original
+Inbox session. Password sign-in and CalDAV stay available for other
+providers. Google is not connected here but through its own
+[service connection](#gmail-through-a-service-access). The direct sign-in first connects the mail account;
+native private and shared Lumen calendars are available independently of it.
+Proton needs a Proton Bridge reachable by the server and
+secured in a trustworthy way; the personal
+desktop Bridge is not exposed automatically.
+
+### Registering a Microsoft application
+
+The server administration registers a confidential **web application** with the respective
+provider. Inbox shows the exact redirect addresses under “Server setup”:
+`<LUMEN_ORIGIN>/api/inbox/oauth/callback/microsoft`.
+Production and staging each need their exact registered HTTPS address.
+Client ID and client secret belong in the protected server configuration, never
+in web or mobile bundles or Git. Compose passes the following values on to API and worker;
+with Kubernetes they are bound in from a protected Secret as environment variables:
+
 * `LUMEN_INBOX_MICROSOFT_CLIENT_ID`, `LUMEN_INBOX_MICROSOFT_CLIENT_SECRET`
-* `LUMEN_INBOX_MICROSOFT_TENANT`: `common` (Standard), `organizations`, `consumers`
-  oder die konkrete Tenant-UUID.
+* `LUMEN_INBOX_MICROSOFT_TENANT`: `common` (default), `organizations`, `consumers`
+  or the concrete tenant UUID.
 
-Google benötigt `openid email https://mail.google.com/` und Offline-Zugriff.
-Der Mail-Scope ist für IMAP/SMTP erforderlich und unterliegt Googles Anforderungen
-an eingeschränkte Berechtigungen und gegebenenfalls Verifizierung/Testnutzer.
-Microsoft benötigt delegiert `openid email profile offline_access`,
-`https://outlook.office.com/IMAP.AccessAsUser.All` und
-`https://outlook.office.com/SMTP.Send`. IMAP/SMTP AUTH müssen für das Postfach
-und den Tenant erlaubt sein. Ein erfolgreiches OAuth-Login ersetzt diese Anbieterfreigaben nicht.
-Lumen prüft explizit zurückgegebene Mail-Berechtigungen beim Code-Austausch und
-Token-Erneuern. Reine Identitätsfreigaben werden vor der Kontobestätigung abgewiesen;
-bei Verbindungsfehlern nennt der OAuth-Weg die Anbieter-/Postfachfreigabe statt eines App-Passworts.
+Microsoft needs, delegated, `openid email profile offline_access`,
+`https://outlook.office.com/IMAP.AccessAsUser.All` and
+`https://outlook.office.com/SMTP.Send`. IMAP and SMTP AUTH must be allowed for the mailbox
+and the tenant. A successful OAuth login does not replace these provider permissions.
+Lumen checks explicitly returned mail permissions on code exchange and
+token renewal. Pure identity permissions are rejected before account confirmation;
+on connection errors the OAuth path names the provider or mailbox permission instead of an app password.
 
-Der Server verwendet Code-Austausch mit PKCE/S256, einmaligen Zustand, signierte
-OIDC-Identität und Nonce. Der zehn Minuten gültige Vorgang ist an die ursprüngliche
-Lumen-Sitzung gebunden; ein Browser-Callback allein legt kein Konto an. Fremde
-Identitäten, andere Clients/Tenants, Wiederholungen und doppelte Kontoverbindungen
-werden abgewiesen. Zugangstokens und erneuerbare Tokens bleiben mit dem separaten
-Serverschlüssel verschlüsselt; erneuerte Tokens werden atomar ersetzt. Bei dieser Anmeldung werden keine Anbieterpasswörter
-gespeichert. Mail-Ziele sind auf die Anbieter-Server festgelegt.
-Reverse-Proxy-Zugriffslogs dürfen die Query der Callback-Adressen nicht aufzeichnen;
-die API entfernt sie vor ihrem eigenen Zugriffslog und liefert eine statische Seite
-ohne Ressourcen, Referrer oder Drittanbieter-Skripte.
+The server uses code exchange with PKCE/S256, a one-time state, a signed
+OIDC identity and a nonce. The process, valid for ten minutes, is bound to the original
+Lumen session; a browser callback alone creates no account. Foreign
+identities, other clients and tenants, repeats and duplicate account connections
+are rejected. Access tokens and refreshable tokens stay encrypted with the separate
+server key; renewed tokens are replaced atomically. No provider passwords are
+stored with this sign-in. Mail targets are fixed to the provider servers.
+Reverse proxy access logs must not record the query of the callback addresses;
+the API removes it before its own access log and delivers a static page
+without resources, referrer or third-party scripts.
 
-„Wiederverbinden“ in den Kontoeinstellungen erhält Identität, Signatur, Regeln und
-Nachrichtenbezüge. Bereits freigegebene, noch wartende Nachrichten müssen danach
-erneut geprüft werden. Entfernen löscht die lokalen Anbieter-Tokens und stoppt
-wartende Nachrichten; die Anbieterfreigabe kann zusätzlich beim Anbieter widerrufen
-werden. Ein IMAP-/Passwortkonto wird nicht stillschweigend konvertiert.
+“Sign in again” in the account settings keeps identity, signature, rules and
+message references. It stays the same account: released messages that are still
+waiting or scheduled keep release and time, open appointment proposals
+stay open. This also applies to a new password if server, address and
+user name stay the same. What no longer matched the account before must be
+checked again, and a message whose time passed during an ended
+sign-in does not go out after the fact. Removing deletes the
+local provider tokens and stops waiting messages; the provider permission can
+additionally be revoked at the provider. An IMAP or password account is not
+silently converted.
 
-Native und externe Kalender sind im [Kalendervertrag](calendar-contract.md)
-beschrieben. Private Konten, Kontakte, Einstellungen und Mailreferenzen erhalten
-RLS-Schutz. Gemeinsame Kalender benötigen eine Einladung und deren Annahme.
-Bestehende Benutzerinhalte werden durch die neuen Inbox-Migrationen nicht
-verschoben oder neu zugeordnet.
+Native and external calendars are described in the [Calendar contract](calendar-contract.md).
+Private accounts, contacts, settings and mail references get
+RLS protection. Shared calendars need an invitation and its acceptance.
+Existing user content is not moved or reassigned by the new Inbox
+migrations.
 
-Quellen: [Python IMAP](https://docs.python.org/3/library/imaplib.html),
+Sources: [Python IMAP](https://docs.python.org/3/library/imaplib.html),
 [Python SMTP](https://docs.python.org/3/library/smtplib.html),
 [IMAPClient](https://imapclient.readthedocs.io/),
-[Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server),
-[Google XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol),
-[Microsoft OAuth für IMAP/SMTP](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth),
+[Microsoft OAuth for IMAP/SMTP](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth),
 [Proton Bridge](https://proton.me/support/imap-smtp-and-pop3-setup).
 
-## Gesprächsverläufe
+## Conversation histories
 
-`GET /api/inbox/messages/{identity}/thread` verbindet bekannte Nachrichten desselben erlaubten Kontos über Message-ID, In-Reply-To und References nach RFC5322, niemals allein über Betreff. Angenommene und unklare eigene Antworten verwenden zusätzlich ihre bestehende Quellenbindung. Bereits als Anbieter-Mail vorhandene Kopien werden anhand Message-ID dedupliziert. Das Verzeichnis enthält keine Mailtexte oder Bcc-Adressen; jeder Beitrag wird beim Öffnen erneut über den kanonischen Mail-/Entwurfszugriff gelesen. Aktuell bekannte Header sind ausdrücklich als `coverage=known_headers` gekennzeichnet;100 Beiträge begrenzen die sichtbare Antwort mit `truncated`. Es gibt keine neue globale Konversationen-Datenbank oder Umschreibung bestehender Mails.
+`GET /api/inbox/messages/{identity}/thread` connects known messages of the same permitted account through Message-ID, In-Reply-To and References according to RFC5322, never through the subject alone. Accepted and unclear own replies additionally use their existing source binding. Copies already present as provider mail are deduplicated by Message-ID. The directory contains no mail texts or Bcc addresses; each contribution is read again on opening through the canonical mail or draft access. Currently known headers are explicitly marked as `coverage=known_headers`;100 contributions limit the visible answer with `truncated`. There is no new global conversations database and no rewriting of existing mails.
 
-`include_folders=true` am normalen Nachrichtenlisten-Endpunkt liefert Ordner und erste Headerseite aus derselben IMAP-Anmeldung. Der aktuelle Kontobereich hält höchstens64 Mailkörper/max16MiB im RAM sowie den vorhandenen begrenzten Bildcache. Beim erneuten Öffnen einer Cachemail werden Quellenrechte frisch geprüft. Kontowechsel/Abmelden leeren die Instanz;401/403/404 leeren Inhalt und Vorschauen. Eine benachbarte Mail wird nach einer Ruhephase ohne Gelesen-Markierung vorbereitet. Providerzugriffe bleiben serialisiert, wartende Vordergrundaktionen werden vor spekulativen Abrufen bedient. Dieser RAM-Cache ist kein Offline-Speicher.
+`include_folders=true` on the normal message list endpoint delivers folders and the first header page from the same IMAP sign-in. The current account area keeps at most64 mail bodies/max16MiB in RAM as well as the existing limited image cache. On reopening a cached mail the source rights are checked fresh. Account change or sign-out empties the instance;401/403/404 empty content and previews. A neighbouring mail is prepared after a quiet phase without a read mark. Provider accesses stay serialised, waiting foreground actions are served before speculative fetches. This RAM cache is no offline storage.
 
-Hintergrundabgleich: Der vorhandene Worker verarbeitet `lumen.inbox.sync` in einer eigenen Queue `inbox-sync`. Pro Durchlauf ein Ordnerverzeichnis oder höchstens 200 Header; keine Nachrichtentexte, Anhänge oder Versandaktionen. Ableitbare UID-/Ordnerstände liegen privat unter RLS in `inbox_sync_state` und `inbox_sync_folders`. Die Einstellung „manuell“ startet nur auf ausdrückliches Aktualisieren. Ein geöffneter Client fragt den lokalen Stand alle fünf Sekunden ab, statt erneut das Providerpostfach zu laden. Entwürfe und Leseposition bleiben erhalten. Nach Freigabeentzug werden Quellen verworfen und eigener ungespeicherter Text sichtbar gesperrt bis zur Wiederverbindung. Ordner über 100000 Nachrichten werden ausdrücklich als unvollständig markiert.
+Background sync: the existing worker processes `lumen.inbox.sync` in its own queue `inbox-sync`; the calendar sync (`lumen.calendar.sync`) runs over the same building block. A task works as long as something is due: several accounts at once, per account one portion after another (a folder directory or at most 200 headers) over a held sign-in. If a server does not answer after three seconds, it gives up its place; a faulty account or a faulty folder holds up no others. A round looks at every folder once, the inbox first; the next one starts afterwards at the set interval, but at the latest when only older mail is still being loaded or a folder permanently fails. At the same time only one request reads per mailbox; every other request (app, device, tool, task) waits its turn and gets in between two portions. No message texts, attachments or send actions. Derivable UID and folder states lie privately under RLS in `inbox_sync_state` and `inbox_sync_folders`. The setting “manual” starts only on explicit refresh. An opened client asks for the local state every five seconds instead of loading the provider mailbox again. Drafts and reading position are kept. After a permission is withdrawn, sources are discarded and your own unsaved text stays visibly locked until reconnection. Folders with over 100000 messages are explicitly marked as incomplete.
 
-`GET /api/inbox/accounts/{id}/search`: `query`, `sender`, `recipient`, `after_date` (einschließlich), `before_date` (ausschließlich), `status=any|unread|read`, `flagged`, optional `folder` und opaker `cursor`. Suche ist Anbieter-Volltext, nicht nur der bereits gecachte Bestand; maximal fünf Ordner und30 Header je Seite, Folgeseite auch bei zunächst leeren Treffern beachten. Alle Quellverweise laufen durch dieselben privaten Rechteprüfungen. Ordnerliste ist auf200 begrenzt und meldet Begrenzung.
+`GET /api/inbox/accounts/{id}/search`: `query`, `sender`, `recipient`, `after_date` (inclusive), `before_date` (exclusive), `status=any|unread|read`, `flagged`, optionally `folder` and an opaque `cursor`. Search is provider full text, not only the already cached holdings; at most five folders and30 headers per page, follow the next page even with initially empty hits. All source references run through the same private rights checks. The folder list is limited to200 and reports the limit.
 
-Schreiben: Die gemeinsame Tiptap-Werkzeugleiste unterstützt Formatierung, Listen, Zitate, sichere HTTP(S)/mailto-Links und Undo/Redo. Private Textvorlagen (max30, je6000 Zeichen) liegen in den revisionierten Inbox-Einstellungen und werden als Text an der Einfügestelle ergänzt. Die vorhandene Signatur je Konto kann dort ebenfalls eingefügt werden; vorhandener eigener Text wird dabei nicht ersetzt.
+Writing: the shared Tiptap toolbar supports formatting, lists, quotes, safe HTTP(S)/mailto links and undo and redo. Private text templates (max30, 6000 characters each) lie in the revisioned Inbox settings and are added as text at the insertion point. The existing signature per account can also be inserted there; your own existing text is not replaced in the process.
 
-Anhänge: Einfügen/Drop von Rasterbildern im Editor erzeugt private CID-Bildteile; andere Dateien landen als Anhänge. Bildgrenzen10MiB/40MP, geprüfte PNG/JPEG/GIF/WebP; Vorschauen sind kurzlebige Blob-URLs und werden beim Schließen freigegeben. Draft-HTML akzeptiert ausschließlich zum aktuellen Entwurf gehörige Bildkennungen. Der SMTP-Stream verwendet multipart/related innerhalb der HTML-Alternative und bei zusätzlichen Dateien multipart/mixed. Das Entfernen eines Bildanhangs entfernt zuerst seine Textreferenz und speichert per CAS. Drive kann als Dateikopie oder als aktueller geschützter Link eingefügt werden; Links ändern weder Rechte noch Freigaben. Andere Dateitypen bleiben herunterladbare Anhänge.
+Attachments: pasting or dropping raster images into the editor creates private CID image parts; other files land as attachments. Image limits10MiB/40MP, checked PNG/JPEG/GIF/WebP; previews are short-lived blob URLs and are released on closing. Draft HTML accepts only image IDs belonging to the current draft. The SMTP stream uses multipart/related inside the HTML alternative and multipart/mixed with additional files. Removing an image attachment first removes its text reference and saves by CAS. Drive can be inserted as a file copy or as a current protected link; links change neither rights nor shares. Other file types remain downloadable attachments.
 
-Empfänger: An/Cc/Bcc verwenden denselben Empfängerbaustein mit einzeln entfernbaren Chips; unbestätigter/ungültiger Text bleibt editierbar und wird vor Versand serverseitig geprüft. Vorschläge priorisieren Favoriten, passende Präfixe und häufige jüngere Korrespondenz; ausschließlich private Kontakte und verbundene Mailkonten. Private Gruppen (max30 mit je100 eindeutigen Adressen) werden unter Kontakte verwaltet und vor Versand in Einzeladressen aufgelöst. Gespeichert in revisionierten Inbox-Einstellungen, ohne Änderung bestehender Kontaktbestände.
+Recipients: To/Cc/Bcc use the same recipient building block with chips that can be removed one by one; unconfirmed or invalid text stays editable and is checked on the server before sending. Suggestions prioritise favourites, matching prefixes and frequent recent correspondence; exclusively private contacts and connected mail accounts. Private groups (max30 with 100 unique addresses each) are managed under Contacts and resolved into single addresses before sending. Stored in revisioned Inbox settings, without changing existing contact holdings.
 
-Kontakte (G10): Mailheader aus dem laufenden Hintergrundabgleich liefern private Korrespondenzvorschläge unter Kontakte und in der Adressvervollständigung; daraus werden keine eigenen Kontaktzeilen angelegt. Unter „Anbieter-Kontakte“ kann ein vorhandenes Google-Postfach eine eigene zusätzliche Kontakte-Lesefreigabe anfordern. Diese OAuth-Verbindung verwendet eigene verschlüsselte Token, separate Sitzungszuordnung und dieselbe verifizierte Anbieteridentität. Mailzugang, Versandfreigaben und persönliche Kontakte werden nicht verändert. Microsoft-/andere Adressbuchanbieter werden damit nicht als bereits angebunden behauptet.
+Contacts (G10): mail headers from the running background sync supply private correspondence suggestions under Contacts and in address completion; no contact rows of their own are created from them. An address book paired through the Proton Bridge is synced along and also suggested.
 
-Google-Kontakte werden über [People connections.list](https://developers.google.com/people/api/rest/v1/people.connections/list/) seitenweise nur lesend geladen; ausschließlich names/emailAddresses/phoneNumbers/organizations. Die [Google-OAuth-Dokumentation](https://developers.google.com/identity/protocols/oauth2/web-server) beschreibt die dafür getrennte Nutzereinwilligung. Die Serverregistrierung muss die People API zulassen. Ein Abgleich zeigt erst einen vollständig geladenen Snapshot; Fehler oder Pausen behalten den vorherigen vollständigen Stand. Die UI führt Seiten nacheinander aus; nach Schließen lässt sich der serverseitig gespeicherte Cursor fortsetzen. Kein behaupteter dauerhafter Provider-Adressbuch-Worker. Max10000 Personen/100 Seiten pro Snapshot, höchstens10 E-Mail-Adressen je Person. Der abgeleitete Kontaktcache hat private RLS, und die Anzeige verändert keine persönlichen Kontakte. Das Trennen entfernt nur diese neue Verbindung und ihren ableitbaren Cache; der Mailzugang bleibt erhalten. Eine echte Google-Kontakte-Freigabe ist gesonderte Nutzerabnahme, keine Behauptung aus den synthetischen OAuth-/Providerprüfungen.
+Google contacts: in the Inbox settings the person chooses one of their service connections to Google's contact service (`https://people.googleapis.com/mcp/v1`); “Connect Google account” creates it there, signs in and chooses it
+([Known services](remote-mcp.md#known-services)). On saving Lumen checks that the connection offers `search_contacts`. From three characters on, address completion (`GET /api/inbox/recipients/connected`) and `lumen_inbox_recipients` ask there live; the address field waits briefly for a typing pause and has at most one request open. Nothing of the contacts is stored. What daily quantity Google sets for contacts is not documented; therefore Lumen asks sparingly, and with an already complete address the address field does not ask there. If the sign-in ends, Lumen reports it once and does not ask until the new sign-in. The earlier download through the People API with its own sign-in no longer exists; holdings stored back then stay in the database but are no longer read. Microsoft and other address books are not connected.
 
-Labels und Suchen (G11): Persönliche Labels werden nur auf ausdrückliche Aktion an der gewählten Mail gespeichert (max20/je100 Zeichen), per privatem Quellenverweis und Revisionsprüfung. Providerabrufe überschreiben sie nicht; das ist keine Umbenennung von IMAP-Ordnern oder Provider-Labels. Die private Labelansicht findet markierte Mails über bekannte Mailordner hinweg. Gespeicherte Suchen hängen an einem eigenen verbundenen Mailkonto, enthalten validierte Suchkriterien und niemals einen flüchtigen Ergebnis-Cursor. Sie lassen sich unter Inbox-Einstellungen entfernen. Neue Tabellen oder Bestandsumschreibungen sind dafür nicht nötig.
+Labels and searches (G11): personal labels are stored only on explicit action on the chosen mail (max20/100 characters each), by private source reference and revision check. Provider fetches do not overwrite them; this is no renaming of IMAP folders or provider labels. The private label view finds marked mails across known mail folders. Saved searches hang on their own connected mail account, contain validated search criteria and never a volatile result cursor. They can be removed under Inbox settings. No new tables and no rewriting of existing data are needed for this.
 
-„Immer so machen …“ (früher „Regel aus dieser Mail“; „Bausteine selbst bearbeiten“ öffnet weiterhin den Regel-Editor) übernimmt den tatsächlichen Absender, das Konto und einen geprüften privaten Originalverweis. Die neue Vorlage startet pausiert. Die vorhandene Vorschau liest passende Mails, verändert sie aber nicht. Die neue Regelaktion „Mit Label versehen“ arbeitet nur an künftig eintreffender Post; sie erzeugt keine Provider-Schreiboperation. Der Rücklink zum Original bleibt Teil der Regel.
+“Always do this …” (formerly “Create rule from email”; “Edit the blocks yourself” still opens the rule editor) takes over the actual sender, the account and a checked private reference to the original. The new template starts paused. The existing preview reads matching mails but does not change them. The new rule action “Apply label” works only on mail arriving in the future; it produces no provider write operation. The link back to the original stays part of the rule.
 
-Lesen (G12): Vor-/Zurück-Knöpfe wechseln innerhalb der sichtbaren Ergebnisliste und laden bei Bedarf deren nächste Seite. Optional wird nach Archiv/Papierkorb zur nächsten verbleibenden Mail gewechselt (am Ende zur vorherigen). Tastenkürzel starten ausgeschaltet, sind unter Einstellungen oder der sichtbaren Tastaturhilfe aktivierbar: J/K, R/A/F, E, Entf, S, /, Esc, ?. Eingabefelder, IME-Komposition, offene Dialoge/Menüs, Modifier, gehaltene Tasten und fremd behandelte Ereignisse lösen keine Mailaktion aus. Alle Änderungen laufen über die vorhandenen geprüften Mailaktionen, einschließlich revisionsgebundener Quittungen. Navigation ist bei ungespeichertem Antworttext gesperrt.
+Reading (G12): previous and next buttons switch within the visible result list and load its next page if needed. Optionally, after archive or trash, you move to the next remaining mail (at the end to the previous one). Keyboard shortcuts start switched off and can be activated under Settings or the visible keyboard help: J/K, R/A/F, E, Del, S, /, Esc, ?. Input fields, IME composition, open dialogs and menus, modifiers, held keys and events handled elsewhere trigger no mail action. All changes run through the existing checked mail actions, including revision-bound receipts. Navigation is locked with unsaved reply text.
 
 
-## Optionaler Offlinebetrieb (G13)
+## Optional offline operation (G13)
 
-„Offline“ im Inbox-Kopf bereitet die öffentliche Oberfläche vor und aktiviert erst nach ausdrücklicher Zustimmung eine verschlüsselte lokale Kopie dieses Nutzer-/Browserprofils. Eigene Offline-Passphrase (mindestens12 Zeichen), PBKDF2-SHA256600000, AES256-GCM mit frischem Nonce und Owner/Record-AAD; Schlüssel nicht exportierbar und nur im Speicher. Anmeldedaten und API-Antworten werden nie im Service-Worker-Cache gespeichert. Dieser enthält nur den geschlossenen öffentlichen Assetgraph des Offline-Einstiegs (Umfang im jeweiligen Auslieferungsbeleg).
+“Offline” in the Inbox header prepares the public interface and activates, only after explicit consent, an encrypted local copy of this user and browser profile. Its own offline passphrase (at least12 characters), PBKDF2-SHA256600000, AES256-GCM with a fresh nonce and owner/record AAD; the key is not exportable and only in memory. Credentials and API answers are never stored in the service worker cache. It contains only the closed public asset graph of the offline entry (scope in the respective delivery record).
 
-Kalenderzeiten werden getrennt über „Zeitraum offline speichern“ ausgewählt.
-Geöffnete Mailtexte und ausgewählte Kalenderkopien gelten sieben Tage; eigene Entwürfe bleiben bis zur ausdrücklichen Entfernung erhalten.32MiB pro Nutzer verdrängen nur Lesekopien, niemals Entwürfe. Anhänge und externe Bildbytes bleiben online. Sperren und Abmelden entfernen den Schlüssel; Abmelden sperrt auch andere offene Tabs. Browser können lokale Daten verwerfen; eine Offlinekopie ersetzt keine Sicherung. Ohne Passphrase gibt es keinen Wiederherstellungs- oder Klartextfallback.
+Calendar periods are selected separately through “Save period offline”.
+Opened mail texts and selected calendar copies are valid for seven days; your own drafts stay until explicitly removed.32MiB per user displace only read copies, never drafts. Attachments and external image bytes stay online. Locking and signing out remove the key; signing out also locks other open tabs. Browsers can discard local data; an offline copy does not replace a backup. Without the passphrase there is no recovery or plaintext fallback.
 
-`/inbox-offline.html` verwendet denselben Texteditor, Empfängerbaustein und sicheren Mailreader. Abgleich prüft jedes Mal die aktuelle Anmeldung, Konto-Freigabe und exakte Serverrevision. Er speichert ausschließlich einen Entwurf, niemals eine Versandfreigabe. Konflikte erhalten lokale und Serverfassung; eine ausdrücklich angelegte reine Textkopie erhält vor dem ersten Request eine feste, wiederverwendbare ID. Formatierung, Antwortverknüpfung und Anhänge verbleiben beim Original. Unterstützter frischer Browserstart ohne Netzwerk ist geprüft; native eingebettete Profilpersistenz benötigt eine eigene Laufzeitabnahme und wird nicht aus Browserunterstützung abgeleitet.
+`/inbox-offline.html` uses the same text editor, recipient building block and safe mail reader. Sync checks the current sign-in, account permission and exact server revision every time. It stores only a draft, never a send release. Conflicts keep the local and the server version; an explicitly created plain text copy gets a fixed, reusable ID before the first request. Formatting, reply linking and attachments stay with the original. A supported fresh browser start without network is checked; native embedded profile persistence needs its own runtime acceptance and is not derived from browser support.
 
-## Gemeinsame Lumen-Werkzeuge (G14)
+## Shared Lumen tools (G14)
 
-Der öffentliche feste Skill `lumen-inbox` wird über dieselbe Skill-Entdeckung auf Server und Desktop verteilt. Die normalen privaten Werkzeuge umfassen Konten/Ordner, ordnerübergreifende Anbieter-Suche, Quellen-/Anhanglesen, verbundene Verläufe, tatsächliche Empfängervorschläge/Gruppen, Labels/organisierte Ansichten, private Organisation sowie Antwortentwürfe mit Cc/Bcc und Originalverweis. Regelvorschläge entstehen ausschließlich pausiert. Konten, OAuth-Kontaktfreigaben, lokale Offlinekopien und Versand bleiben persönliche Entscheidungen in der Oberfläche. Es wird kein Anbieter-/Themen-Sonderweg und kein zweiter Modellauftrag verwendet.
+The public fixed skill `lumen-inbox` is distributed over the same skill discovery on server and desktop. The normal private tools cover accounts and folders, cross-folder provider search, reading sources and attachments, connected histories, actual recipient suggestions and groups, labels and organised views, private organisation as well as reply drafts with Cc/Bcc and original reference. Rule proposals arise only paused. Accounts, the choice of the contact connection, local offline copies and sending remain personal decisions in the interface. No special path for providers or topics and no second model task is used.
 
-Alle Werkzeuge behalten aktuelle Geräte-/Inbox-/Gesprächsaudienzrechte; private Inbox-Inhalte gelangen nicht in freigegebene Projektgespräche. Mobile verwendet dieselben Fähigkeiten mit eigener expliziter Inbox-Freigabe. Bei Quellen-/Regeländerungen gilt derselbe CAS-Schutz wie in der Oberfläche. Aufrufserialisierung erhält ausgelassene optionale Felder, damit etwa eine Labeländerung keine bestehende Nachfass-Erinnerung löscht.
+All tools keep current device, Inbox and conversation audience rights; private Inbox content does not get into shared project conversations. Mobile uses the same capabilities with its own explicit Inbox permission. For source and rule changes the same CAS protection applies as in the interface. Call serialisation keeps omitted optional fields, so that for example a label change does not delete an existing follow-up reminder.
 
-Mailhinweise können unter Hinweise auf persönliche und wichtige Mails begrenzt werden. Die gewählte KI-Anbindung prüft neue Mailtexte und erstellt eine kurze Zusammenfassung; Werbung und Newsletter bleiben still. Die Auswahl ist ausdrücklich einzuschalten. Der Modus alle Mails liest dafür keine Mailinhalte. Ungültige KI-Ergebnisse erzeugen keine ungeprüften Mailhinweise.
+Mail notices can be limited under Notices to personal and important mails. The chosen AI connection checks new mail texts and creates a short summary; advertising and newsletters stay silent. The selection must be switched on explicitly. The all-mails mode reads no mail content for this. Invalid AI results produce no unchecked mail notices.

@@ -1,16 +1,16 @@
-// No Google account or real mailbox. Open the production client in a fresh callback tab.
+// No provider account or real mailbox. Open the production client in a fresh callback tab.
 async (page, capture) => {
   const origin=new URL(page.url()).origin;
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
-  const account={id:'71000000-0000-4000-8000-000000000001',title:'Mein Gmail',address:'fixture@example.test',auth_provider:'google',preferences:{},revision:1};
-  const flow={id:'71000000-0000-4000-8000-000000000002',provider:'google',purpose:'mail',account_id:account.id,address:account.address,state:'ready'};
+  const account={id:'71000000-0000-4000-8000-000000000001',title:'Mein Outlook',address:'fixture@example.test',auth_provider:'microsoft',preferences:{},revision:1};
+  const flow={id:'71000000-0000-4000-8000-000000000002',provider:'microsoft',purpose:'mail',account_id:account.id,address:account.address,state:'ready'};
   const errors=[],writes=[];
   let confirmed=false,authorized=true;
   page.on('pageerror',e=>errors.push(e.message));await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname,send=json=>route.fulfill({json});
     if(req.method()!=='GET')writes.push([path,req.postDataJSON()]);
-    if(path==='/api/inbox/oauth/callback/google')return route.fulfill({status:303,headers:{location:'/?app=inbox&area=accounts&oauth=review','referrer-policy':'no-referrer'}});
+    if(path==='/api/inbox/oauth/callback/microsoft')return route.fulfill({status:303,headers:{location:'/?app=inbox&area=accounts&oauth=review','referrer-policy':'no-referrer'}});
     if(path==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': test\n\n'});
     if(path==='/api/me')return send({user:{id:'test',name:'Test',email:'test@example.invalid',csrf:'synthetic',admin:true},can_create:true});
     if(path==='/api/health')return send({worker:true});
@@ -21,7 +21,7 @@ async (page, capture) => {
     if(path==='/api/inbox/oauth/flows/'+flow.id+'/confirm'){confirmed=true;return send(account);}
     return send([]);
   });
-  await page.goto(origin+'/api/inbox/oauth/callback/google?code=synthetic&state=synthetic');
+  await page.goto(origin+'/api/inbox/oauth/callback/microsoft?code=synthetic&state=synthetic');
   const button=page.getByRole('button',{name:'Verbindung erneuern',exact:true});
   await button.waitFor();if(writes.some(([p])=>p.includes('/confirm')))throw Error('Implicit confirmation');
   await page.reload();await button.waitFor();

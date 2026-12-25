@@ -44,7 +44,9 @@ pub(crate) async fn compose(
     let own = account["address"].as_str().ok_or_else(invalid)?;
     let text = |key| source.get(key).and_then(Value::as_str).unwrap_or("");
     let forward = query.mode == "forward";
-    let recipients = if forward {
+    // Google does not hand the files of its mails out; forwarding from that mailbox takes them along itself.
+    let files = forward && crate::mail_google::connection(&account).is_none();
+    let mut recipients = if forward {
         vec![]
     } else {
         crate::code_mail::recipients(
@@ -62,10 +64,21 @@ pub(crate) async fn compose(
         vec![]
     };
     cc.retain(|v| !recipients.iter().any(|r| r.eq_ignore_ascii_case(v)));
+    let from = crate::inbox_bridge::reply(
+        &account,
+        text("to"),
+        text("cc"),
+        forward,
+        &mut recipients,
+        &mut cc,
+    )?;
     let signature = account["preferences"]["signature"].as_str().unwrap_or("");
     let mut result = json!({"id":Uuid::new_v4(),"revision":0,"account_id":account["id"],"recipients":recipients,"cc":cc,"bcc":[],"source_id":id,
-        "source_attachments":if forward{source.get("attachments").cloned().unwrap_or_else(||json!([]))}else{json!([])},
+        "source_attachments":if files{source.get("attachments").cloned().unwrap_or_else(||json!([]))}else{json!([])},
         "subject":format!("{}{}",if forward{"Fwd: "}else{"Re: "},text("subject")),"body":if signature.is_empty(){String::new()}else{format!("\n\n{signature}")},"forward":forward});
+    if let Some(from) = from {
+        result["from_address"] = json!(from);
+    }
     if forward {
         result["forwarded"] = crate::mail_forward::snapshot(&source);
     }

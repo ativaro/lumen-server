@@ -5,7 +5,7 @@
 //! id is the call's receipt, so a tool that finds its retry key finds what it made. A tool with a way back hands it over
 //! with its answer (`acts::way_back`, the key `_undo`): it is kept with the step and never part of what the step shows.
 use crate::{
-    access::Database,
+    access::{Database, StepLock},
     acts_house::Principal as Who,
     api::{ApiError, invalid},
 };
@@ -14,21 +14,28 @@ use std::{future::Future, pin::Pin, time::Duration};
 use uuid::Uuid;
 
 /// The longest any tool waits (`tool_dispatch::mode`: the PDF export).
-const WAIT: Duration = Duration::from_secs(420);
+pub(crate) const WAIT: Duration = Duration::from_secs(420);
 /// What stays of the tool's answer in the step: enough to show, never the whole of a large one.
 const KEPT: usize = 32 * 1024;
 
-/// Makes a stored `tool` step whose state is already `executing` and committed, and records the outcome. The tools reach
-/// this function (`acts::hold`) and it reaches them: it states its future, which ends the circle.
+/// Makes a stored `tool` step whose state is already `executing` and committed, and records the outcome. `working` is the
+/// step's lock, taken before it was stored so. The tools reach this function (`acts::hold`) and it reaches them: it
+/// states its future, which ends the circle.
 pub(crate) fn run(
     db: &Database,
     who: Who,
     id: Uuid,
+    working: StepLock,
 ) -> Pin<Box<dyn Future<Output = Result<Value, ApiError>> + Send + '_>> {
     Box::pin(async move {
+        // Held until the outcome is written: a step that is `executing` without it was cut off (`acts::tidy`).
+        let _working = working;
         let proof = serde_json::to_vec(&json!({"act":id})).map_err(|_| invalid())?;
         let (state, result, undo, error) =
-            match tokio::time::timeout(WAIT, crate::tool::execute_with(db, &proof, false)).await {
+            match tokio::time::timeout(WAIT, crate::tool::execute_with(db, &proof, false))
+                .await
+                .map(|done| done.map_err(|error| error.told().0))
+            {
                 Ok(Ok((mut value, _))) => {
                     // Taken out before the size is judged: a large answer keeps its way back, and no answer shows it.
                     let undo = value
@@ -52,15 +59,6 @@ pub(crate) fn run(
                 // Unclear whether the tool changed something: never repeated.
                 _ => ("uncertain", json!({}), None, String::new()),
             };
-        let mut tx = crate::acts_house::begin(db, &who).await?;
-        let row = crate::acts::settle(&mut tx, id, state, &result, undo.as_ref(), &error).await?;
-        // What it made leads back to the message the run is about.
-        if state == "done"
-            && let Some(made) = undo.as_ref().map(|undo| &undo["made"])
-        {
-            crate::chat_links::made_by_step(&mut tx, id, made).await?;
-        }
-        tx.commit().await?;
-        Ok(row)
+        crate::acts::settle_outside(db, &who, id, state, &result, undo.as_ref(), &error).await
     })
 }

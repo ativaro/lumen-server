@@ -1,5 +1,5 @@
 """Isolated installed Qt backend, used by test_engine_live only."""
-# Manuell: lädt die installierte Desktop-Version; Agenten starten es nicht in Prüfläufen. Ohne Aufrufer.
+# Manual: loads the installed desktop version; not part of check runs. No caller.
 
 import json
 from pathlib import Path

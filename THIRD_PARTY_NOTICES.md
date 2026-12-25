@@ -529,6 +529,18 @@ from the PostgreSQL Global Development Group's Debian archive (PostgreSQL Licens
 Apache-2.0, `golang.org/x/sys` v0.1.0 BSD-3-Clause) and Docker's entry-point scripts. These components keep
 their own licenses; the source packages of its GPL, LGPL and MPL parts are part of the source offer above.
 
+## LiveKit server
+
+The meeting service `lumen-meet` of a Docker installation is an unchanged copy of the official image
+`livekit/livekit-server:v1.13.11` (digest pinned in `deploy/container/compose.yaml`; Apache-2.0, Copyright LiveKit, Inc.,
+https://github.com/livekit/livekit, license text in `licenses/livekit/LICENSE`). The Go modules inside its program (build
+information of the program, Go 1.27.3, BSD-3-Clause) are inventoried with their license texts in
+`licenses/livekit/manifest.json`; those it shares with Caddy or the update service stand in `licenses/caddy/manifest.json`
+and `licenses/updater-tools/manifest.json`. Five of them are MPL-2.0 and used unchanged, their source is
+https://github.com/hashicorp/go-cleanhttp (v0.5.2), https://github.com/hashicorp/go-retryablehttp (v0.7.8),
+https://github.com/hashicorp/go-version (v1.9.0) and https://github.com/hashicorp/golang-lru (v1.0.2 and v2.0.7). The source packages of the GPL, LGPL and MPL parts of its base system
+are part of the source offer above.
+
 ## Rust backend
 
 The separately built Rust foundation uses Axum 0.8.9 (MIT), Tokio 1.54.1 (MIT),

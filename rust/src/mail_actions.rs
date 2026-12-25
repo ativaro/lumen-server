@@ -2,7 +2,7 @@
 use crate::{
     access::{Database, RequestTransaction, Scope},
     api::{ApiError, invalid},
-    mail_folders::{Principal, Read},
+    mail_folders::Principal,
 };
 use axum::{
     Json,
@@ -16,7 +16,8 @@ use sqlx::types::Json as SqlJson;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-// A write retains its authority transaction while transport uses two more pool slots.
+// A change keeps its authority transaction while the server carries it out: few at a time, from the moment the
+// session is signed in.
 static MAIL_CHANGES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 #[derive(Deserialize)]
@@ -32,6 +33,9 @@ pub(crate) struct Action {
     pub messages: Vec<Selection>,
     pub action: String,
     pub destination: Option<String>,
+    /// The folder a move takes the mails out of, where a mail lies in several (Gmail's labels).
+    #[serde(default)]
+    pub source: Option<String>,
 }
 fn public(value: Value) -> Value {
     json!({"id":value["id"],"state":value["state"],"results":value["results"],"detail":value["detail"]})
@@ -55,13 +59,24 @@ fn fingerprint(body: &Action) -> Result<String, ApiError> {
     } else if body.destination.is_some() {
         return Err(invalid());
     }
+    if let Some(source) = &body.source {
+        if body.action != "move" {
+            return Err(invalid());
+        }
+        crate::mail_transport::mailbox_name(source)?;
+    }
     let mut messages = body
         .messages
         .iter()
         .map(|v| json!({"id":v.id,"revision":v.revision}))
         .collect::<Vec<_>>();
     messages.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    let request = json!({"messages":messages,"action":body.action,"destination":body.destination});
+    let mut request =
+        json!({"messages":messages,"action":body.action,"destination":body.destination});
+    // Only where it says more: the receipts written before keep their mark.
+    if let Some(source) = &body.source {
+        request["source"] = json!(source);
+    }
     let text = crate::file_upload::python_ascii(&crate::file_upload::python_json(&request));
     Ok(Sha256::digest(text.as_bytes())
         .iter()
@@ -105,27 +120,36 @@ pub(crate) async fn perform(
     body: Action,
 ) -> Result<Value, ApiError> {
     let signature = fingerprint(&body)?;
-    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), MAIL_CHANGES.acquire())
-        .await
-        .map_err(|_| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Die Postfachaktionen sind gerade ausgelastet. Bitte erneut versuchen.",
-            )
-        })?
-        .map_err(|_| invalid())?;
     let mut tx = principal.begin(db).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("mail-action:{}", body.operation_id))
         .execute(tx.connection())
         .await?;
-    if let Some(old) = cached(&mut tx, &body).await? {
-        tx.commit().await?;
-        return Ok(old);
-    }
-    let mut selection = body.messages.iter().collect::<Vec<_>>();
+    let click = matches!(principal, Principal::Inbox(_) | Principal::InboxProject(..));
+    // `pending`: Google asked her in the middle of it. With her answer the same request goes on where it stopped.
+    let (mut results, resumed) = match cached(&mut tx, &body).await? {
+        Some(old) if old["state"] == "pending" => (
+            old["results"].as_array().cloned().ok_or_else(invalid)?,
+            true,
+        ),
+        Some(old) => {
+            tx.commit().await?;
+            return Ok(old);
+        }
+        None => (Vec::new(), false),
+    };
+    let done = results
+        .iter()
+        .filter_map(|row| row["reference_id"].as_str()?.parse::<Uuid>().ok())
+        .collect::<BTreeSet<_>>();
+    let mut selection = body
+        .messages
+        .iter()
+        .filter(|v| !done.contains(&v.id))
+        .collect::<Vec<_>>();
     selection.sort_by_key(|v| v.id);
-    let mut groups = BTreeMap::<(Uuid, String, u32), Vec<Value>>::new();
+    // The last part of the key: Google takes one mail per call, so each of a Gmail mailbox goes by itself.
+    let mut groups = BTreeMap::<(Uuid, String, u32, Option<Uuid>), Vec<Value>>::new();
     for selected in selection {
         let row = reference(&mut tx, selected.id).await?;
         if row["revision"] != selected.revision {
@@ -139,7 +163,14 @@ pub(crate) async fn perform(
             .and_then(|v| v.parse::<Uuid>().ok())
             .ok_or_else(invalid)?;
         let folder = row["folder"].as_str().ok_or_else(invalid)?.to_owned();
-        if body.action == "move" && body.destination.as_deref() == Some(&folder) {
+        let gmail = crate::mail_google::carries(&mut tx, account).await?;
+        // A mail of Gmail may already lie where it goes and still leave the label it is listed under.
+        let leaves = gmail
+            && body
+                .source
+                .as_ref()
+                .is_some_and(|source| Some(source) != body.destination.as_ref());
+        if body.action == "move" && body.destination.as_deref() == Some(&folder) && !leaves {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
                 "Quell- und Zielordner sind gleich.",
@@ -150,16 +181,32 @@ pub(crate) async fn perform(
             .and_then(|v| u32::try_from(v).ok())
             .ok_or_else(invalid)?;
         groups
-            .entry((account, folder, validity))
+            .entry((account, folder, validity, gmail.then_some(selected.id)))
             .or_default()
             .push(row);
     }
-    sqlx::query("INSERT INTO inbox_mail_operations(id,owner_id,request_hash,state) VALUES($1,lumen_uid(),$2,'sending')").bind(body.operation_id).bind(signature).execute(tx.connection()).await?;
+    if resumed {
+        sqlx::query("UPDATE inbox_mail_operations SET state='sending',updated=now() WHERE id=$1")
+            .bind(body.operation_id)
+            .execute(tx.connection())
+            .await?;
+    } else {
+        sqlx::query("INSERT INTO inbox_mail_operations(id,owner_id,request_hash,state) VALUES($1,lumen_uid(),$2,'sending')").bind(body.operation_id).bind(signature).execute(tx.connection()).await?;
+    }
     tx.commit().await?;
-    let mut results = Vec::new();
-    let mut external_done = false;
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // One connection for all the mails of a Gmail mailbox.
+    let mut google = None;
     let outcome:Result<(),ApiError>=async{
-        for ((account,folder,validity),selected) in groups {
+        for ((account,folder,validity,_),selected) in groups {
+            // The mailbox's turn comes first: waiting for it holds no transaction and none of the mails, in the order
+            // the background sync takes them.
+            let turn=crate::mail_folders::turn(db,principal,account,"mail").await?;
+            // Signed in with nothing held: a server that never answers takes no place below and no transaction. A
+            // mailbox a connection carries has no session of its own.
+            let connected=turn.connected();
+            let session=match connected{None=>Some(crate::mail_folders::sign_in(db,principal,account,&turn).await?),Some(_)=>None};
+            let _place=match &session{Some(_)=>Some(tokio::time::timeout(std::time::Duration::from_secs(5),MAIL_CHANGES.acquire()).await.map_err(|_|ApiError(StatusCode::SERVICE_UNAVAILABLE,"Die Postfachaktionen sind gerade ausgelastet. Bitte erneut versuchen."))?.map_err(|_|invalid())?),None=>None};
             let mut tx=principal.begin(db).await?;
             let mut ids=Vec::new();
             for old in &selected {
@@ -168,9 +215,25 @@ pub(crate) async fn perform(
                 if row["revision"]!=old["revision"]{return Err(ApiError(StatusCode::CONFLICT,"Nachricht inzwischen geändert. Bitte neu laden."));}
                 ids.push(row["uid"].as_u64().and_then(|v|u32::try_from(v).ok()).ok_or_else(invalid)?);
             }
-            let (checked,_,response)=crate::mail_folders::request_as(db,principal,account,Read::Change(crate::mail_transport::Change {folder,validity,uids:ids,action:body.action.clone(),destination:body.destination.clone()})).await?;
-            external_done=true;
-            checked.commit().await?;
+            let change=crate::mail_transport::Change {folder,validity,uids:ids,action:body.action.clone(),destination:body.destination.clone(),asked:asked.clone()};
+            let (mut tx,response)=match session{
+                Some(session)=>{
+                    let (checked,response)=crate::mail_folders::change_in(db,principal,account,&turn,session,change).await?;
+                    checked.commit().await?;
+                    (tx,response)
+                }
+                None=>{
+                    // No transaction is open while Google answers.
+                    tx.commit().await?;
+                    let (actor,service)=connected.ok_or_else(invalid)?;
+                    if google.as_ref().is_none_or(|(known,_)|*known!=account){
+                        google=Some((account,crate::mail_google::open(db,actor,service).await?));
+                    }
+                    let (_,google)=google.as_mut().ok_or_else(invalid)?;
+                    let response=crate::mail_google::change(db,principal,google,account,change,body.source.as_deref()).await?;
+                    (principal.begin(db).await?,response)
+                }
+            };
             let mut added=Vec::new();
             for old in selected {
                 let id=old["id"].as_str().and_then(|v|v.parse::<Uuid>().ok()).ok_or_else(invalid)?;
@@ -188,7 +251,10 @@ pub(crate) async fn perform(
     }.await;
     let (state, detail) = match outcome {
         Ok(()) => ("accepted", ""),
-        Err(error) if error.0.is_client_error() && results.is_empty() && !external_done => {
+        // Google asks her first: nothing of this mail was done, and the same request goes on after her answer.
+        Err(error) if click && error.0 == crate::service_questions::ASKED.0 => ("pending", error.1),
+        // Nothing was asked of the mailbox yet: whatever failed, nothing changed.
+        Err(error) if results.is_empty() && !asked.load(std::sync::atomic::Ordering::SeqCst) => {
             ("rejected", error.1)
         }
         Err(_) => (
@@ -196,24 +262,32 @@ pub(crate) async fn perform(
             "Ausführung unklar. Bitte das Postfach neu laden; die Aktion wird nicht automatisch wiederholt.",
         ),
     };
-    let mut tx = principal.begin(db).await?;
-    let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_mail_operations SET state=$2,detail=$3,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_mail_operations)").bind(body.operation_id).bind(state).bind(detail).fetch_one(tx.connection()).await?;
-    tx.commit().await?;
+    // The mailbox is not asked again: only the call's proof and the receipt, where the database is short a moment.
+    let (principal, operation) = (&principal, body.operation_id);
+    let row = crate::acts::again(|| async move {
+        let mut tx = principal.begin(db).await?;
+        let row:SqlJson<Value>=sqlx::query_scalar("UPDATE inbox_mail_operations SET state=$2,detail=$3,updated=now() WHERE id=$1 RETURNING to_jsonb(inbox_mail_operations)").bind(operation).bind(state).bind(detail).fetch_one(tx.connection()).await?;
+        tx.commit().await?;
+        Ok(row)
+    })
+    .await?;
+    if state == "pending" {
+        return Err(crate::service_questions::ASKED);
+    }
     Ok(public(row.0))
 }
 pub(crate) async fn action(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
-    let (headers, value, _slot) =
+    let (headers, value, _) =
         crate::notes::input(&db, request, 65536, Some(Scope::Area("inbox")), "inbox").await?;
     let body = serde_json::from_value(value).map_err(|_| invalid())?;
-    crate::telemetry::owned_request(async move {
-        let _slot = _slot;
-        perform(&db, Principal::Inbox(&headers), body).await
-    })
-    .await
-    .map(Json)
+    // No task of its own: the write already runs to its end (`telemetry::owned_writes`), and the card of a question
+    // of Google stays with it (`service_questions::carry`).
+    perform(&db, Principal::Inbox(&headers), body)
+        .await
+        .map(Json)
 }
 pub(crate) async fn receipt(
     State(db): State<Database>,

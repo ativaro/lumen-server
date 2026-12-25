@@ -51,6 +51,10 @@ async (page, screenshot) => {
   steps.push({...step('a24','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_link',arguments:{project_id:'p1',revision:3,resource_kind:'mail',resource_id:'m1'},back:'project_link'}),state:'failed',error:'Projekt inzwischen geändert. Bitte neu laden.',names:mail},
     {...step('a25','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_inbox_task_create',arguments:{title:'Rechnung zahlen'},back:'task'}),state:'declined',names:{}},
     {...step('a26','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_notification_remind',arguments:{title:'Zähler ablesen',due:'2026-12-20T08:00:00Z'},back:'reminder'}),state:'uncertain',names:{}});
+  // One that ran out before she said anything: the server says so, and there is nothing left to decide.
+  steps.push({...step('a50','tasks','Änderung von Lumen',{kind:'tool',tool:'lumen_project_task_create',arguments:{title:'Zu spät'},back:'project_task'}),can_decide:false,expired:true,names:{}},
+    {...step('a51','tasks','Alter Vorschlag 4',{kind:'note',title:'Protokoll',body:'x'}),can_decide:false,expired:true});
+  const notices=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
@@ -59,7 +63,7 @@ async (page, screenshot) => {
     if(path==='/api/acts/levels'&&method==='GET')return send(levels);
     if(path==='/api/acts/levels'&&method==='PUT'){const body=request.postDataJSON();puts.push(body);
       if('autonomous' in body)levels.autonomous=body.autonomous;levels.revision++;return send(levels);}
-    if(path==='/api/notifications/feed')return send({items:[],next:null});
+    if(path==='/api/notifications/feed')return send({items:notices,next:null});
     if(path==='/api/notifications/count')return send({unread:0});
     if(path==='/api/vault/assistant/requests'||path==='/api/vault/assistant/catalogue')return send([]);
     if(path==='/api/acts')return send(toolSaid(steps));
@@ -122,6 +126,9 @@ async (page, screenshot) => {
     assert(await card.getByRole('button',{name:'Ablehnen',exact:true}).count()===1&&await card.getByRole('button',{name:'Erlauben',exact:true}).count()===0,old+' offers only to decline');
   }
   assert(await main.locator('article.watch-notice').filter({has:page.getByRole('heading',{name:'Notiz anlegen',exact:true})}).getByRole('button',{name:'Erlauben',exact:true}).count()===1,'A change of today can be allowed');
+  const late=main.locator('article.watch-notice').filter({has:page.getByText('Abgelaufen',{exact:true})});
+  assert(await late.count()===2&&await late.getByRole('button').count()===0,'A step that ran out says so and offers no button');
+  assert(!/zurücknehmen|ablehnen/i.test((await late.allInnerTexts()).join()),'Nothing was made and nothing can be decided: '+(await late.allInnerTexts()).join());
   for(const [title,text] of texts){
     const card=main.locator('article',{has:page.getByRole('heading',{name:title,exact:true})});
     await card.waitFor();
@@ -196,6 +203,15 @@ async (page, screenshot) => {
   await main.getByRole('combobox',{name:/^Verbindung/}).selectOption('h1');
   await page.waitForTimeout(200);
   assert(puts.length===4&&puts[3].house_service==='h1'&&!('levels' in puts[3]),'The house choice is its own request: '+JSON.stringify(puts[3]));
+  // „Anfrage prüfen“ on the notice of a held step leads to that step, from the notices and from „Mein Tag“ itself.
+  notices.push({id:7,kind:'decision',title:'Eine Änderung wartet auf deine Erlaubnis',body:'Kopie anlegen',task_id:null,origin:{kind:'act',id:'a18'},state_revision:1,read:false,resolved:false,archived:false,created:'2026-12-24T09:00:00Z',proactive:true,source_current:true});
+  const check=main.getByRole('button',{name:'Anfrage prüfen'}).first();
+  const arrived=()=>page.waitForFunction(()=>document.activeElement?.id==='act-a18'&&(box=>box.top>=0&&box.top<innerHeight)(document.activeElement.getBoundingClientRect()),null,{timeout:6000}).catch(()=>assert(false,'The notice does not lead to the step'));
+  await page.goto(origin+'/?app=notifications');
+  await check.click();await arrived();
+  if(screenshot){await screenshot('meldung-zum-schritt-1440');}
+  await main.page().getByRole('button',{name:'Mein Tag',exact:true}).last().click();
+  await check.click();await arrived();
   assert(errors.length===0,'No page errors: '+errors.join('; '));
   return 'ok';
 }

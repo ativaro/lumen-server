@@ -65,3 +65,18 @@ def test_reminder_uses_its_due_time_and_legacy_proactive_switch_matches_delivery
     assert owner.get('/api/notifications/delivery').json()['modes']['suggestion']=='inbox'
 
 
+
+
+def test_the_proactive_switch_leaves_standard_as_the_person_chose_it():
+    owner,_=account()
+    owner.put('/api/notifications/preferences',json={'revision':0,'proactive_push':True}).raise_for_status()
+    config=owner.get('/api/notifications/delivery').json()
+    assert config['modes']=={}
+    # Saving only the quiet time does not turn the switch into a choice of hers, ...
+    config=owner.put('/api/notifications/delivery',json={**config,'quiet_from':23}).json()
+    assert owner.get('/api/notifications/delivery').json()['modes']=={}
+    # ... and "Zeitnah" set back to "Standard" is still "Standard" after a reload. The switch stays on.
+    config=owner.put('/api/notifications/delivery',json={**config,'modes':{'suggestion':'immediate'}}).json()
+    owner.put('/api/notifications/delivery',json={**config,'modes':{}}).raise_for_status()
+    assert owner.get('/api/notifications/delivery').json()['modes']=={}
+    assert owner.get('/api/notifications/preferences').json()['proactive_push']

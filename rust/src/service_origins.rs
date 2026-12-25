@@ -114,7 +114,7 @@ pub(crate) async fn change(
         .await?
         .commit()
         .await?;
-    let (headers, value, _slot) = crate::notes::input(
+    let (headers, value, _) = crate::notes::input(
         &db,
         request,
         4096,

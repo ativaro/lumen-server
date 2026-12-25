@@ -1,5 +1,5 @@
-//! Lumen handelt: per area what Lumen may change on its own in a run without a spectator – nur
-//! lesen, mit Erlaubnis ändern, ohne Rückfrage. The change is the tool of the contract itself, held or run by the one
+//! Lumen acts: per area what Lumen may change on its own in a run without a spectator – read
+//! only, change with permission, without asking. The change is the tool of the contract itself, held or run by the one
 //! rule of every run (`offered`, `hold`): every held change is an `acts` row written before anything changes, the
 //! receipt, and a change made without asking needs a way back, so „Zurücknehmen“ restores the old state while nothing
 //! changed it since. Sending, buying and deleting are no change of an area, so no level can allow them. Content from
@@ -41,14 +41,15 @@ static PRIVATE: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 /// the memory that fits its task, which every run is given: user decision of 12.12.2026; a memory that holds foreign
 /// content, `lumen_document_foreign`, still counts), or a source handed along by
 /// the start (a routine's chosen notes) to it or to the run that handed work to it. A Code turn can read its
-/// project files directly, so it holds private context even before it calls a Lumen tool. With `her_computer` a
-/// command on the person's own computer counts too (see `exposed`).
+/// project files directly, so it holds private context even before it calls a Lumen tool. A picture on Lumen's own
+/// computer (`lumen_files_read` with a `path`) counts no more than what a command there prints (user decision of
+/// 24.12.2026). With `her_computer` a command on the person's own computer counts too (see `exposed`).
 pub(crate) async fn read_private(
     tx: &mut RequestTransaction,
     task: Uuid,
     her_computer: bool,
 ) -> Result<bool, ApiError> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (EXISTS(SELECT 1 FROM jsonb_array_elements(t.context_sources) s WHERE jsonb_exists(t.context_ids,s->>'id') OR NOT EXISTS(SELECT 1 FROM documents d WHERE d.kind='memory' AND NOT lumen_document_foreign(d) AND d.id=CASE WHEN s->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (s->>'id')::uuid END)) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp') OR $4 AND c.name=ANY($5) AND coalesce(c.arguments->>'computer','')<>''))))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks me WHERE me.id IN ($1,lumen_root($1)) AND (me.context_ids<>'[]'::jsonb OR me.attachments<>'[]'::jsonb)) OR EXISTS(SELECT 1 FROM tasks t WHERE t.id IN (SELECT lumen_family($1)) AND (EXISTS(SELECT 1 FROM jsonb_array_elements(t.context_sources) s WHERE jsonb_exists(t.context_ids,s->>'id') OR NOT EXISTS(SELECT 1 FROM documents d WHERE d.kind='memory' AND NOT lumen_document_foreign(d) AND d.id=CASE WHEN s->>'id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (s->>'id')::uuid END)) OR EXISTS(SELECT 1 FROM code_native_turns n WHERE n.task_id=t.id) OR EXISTS(SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed' AND (c.name=ANY($2) AND NOT (c.name='lumen_files_read' AND coalesce(c.arguments->>'path','')<>'') OR c.name<>ALL($3) AND NOT jsonb_exists(c.source_revisions,'_remote_mcp') OR $4 AND c.name=ANY($5) AND coalesce(c.arguments->>'computer','')<>''))))")
         .bind(task)
         .bind(&*PRIVATE)
         .bind(crate::tool_contract::names())
@@ -185,16 +186,21 @@ pub(crate) async fn instructions(
     ))
 }
 
+/// The connection chosen as her house. A removed one is none, and neither is one that carries a mailbox or a calendar
+/// (`tool_remote::carriers`); the stored choice stays as it is.
+pub(crate) async fn chosen_house(tx: &mut RequestTransaction) -> Result<Option<Uuid>, ApiError> {
+    let carried = crate::tool_remote::carriers(tx).await?;
+    Ok(sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid() AND s.id<>ALL($1)")
+        .bind(carried).fetch_optional(tx.connection()).await?)
+}
+
 /// The title of the chosen house while its connection still serves: not removed, switched on,
 /// with tools. The stored choice stays as it is; a house that no longer serves is no house.
 async fn serving_house(
     tx: &mut RequestTransaction,
     task: Uuid,
 ) -> Result<Option<String>, ApiError> {
-    let id: Option<Uuid> = sqlx::query_scalar("SELECT l.house_service FROM action_levels l JOIN service_access s ON s.id=l.house_service AND NOT s.revoked WHERE l.user_id=lumen_uid()")
-        .fetch_optional(tx.connection())
-        .await?;
-    let Some(id) = id else {
+    let Some(id) = chosen_house(tx).await? else {
         return Ok(None);
     };
     Ok(match crate::mcp_grants::service(tx, id, false).await {
@@ -279,19 +285,16 @@ pub(crate) async fn offered(
     if spec["credentials"] == true && exposed_in(tx, task).await? {
         return no(CLOSED);
     }
-    let infrastructure = match task {
-        Some(task) if spec["records_in"] == "infrastructure" => {
-            crate::infrastructure::run(tx, task).await?
-        }
-        _ => false,
-    };
+    // A tool that records in the Infrastructure app is offered to whoever has its collection: `hold` decides by where
+    // the call writes.
+    let records = task.is_some()
+        && spec["records_in"] == "infrastructure"
+        && crate::infrastructure_guides::records(tx, None, None).await?;
     match (
         crate::tool_contract::effect(spec, watched),
         spec["area"].as_str(),
     ) {
-        // Inside a run of the Infrastructure app the tool's only target is the app's own collection
-        // (`note_scope`): a record of the app, not a change of the person's own material.
-        (Some("changes"), _) if infrastructure => Ok(()),
+        (Some("changes"), _) if records => Ok(()),
         (Some("changes"), _) => {
             if task.is_none() {
                 return no(OUTSIDE_TASK);
@@ -309,24 +312,14 @@ pub(crate) async fn offered(
     }
 }
 
+/// The steps (the list, her yes, „Zurücknehmen“) and the levels. Every change over a desktop takes her own key
+/// (`task_approvals::needs_key`), as every yes over a desktop does.
 async fn begin(
     db: &Database,
     headers: &HeaderMap,
     method: &Method,
 ) -> Result<RequestTransaction, ApiError> {
-    Ok(db.begin(headers, method, Scope::Area("tasks")).await?)
-}
-
-/// The steps themselves (the list, her yes, „Zurücknehmen“): also in the chat window of a desktop whose device holds `tasks`
-/// (`Scope::Held`), where they stand under the message of the run. Her yes and her way back come over a desktop only with
-/// her own key (`task_approvals::needs_key`), as every yes over a desktop does. The levels stay hers in the browser and on
-/// the phone (`begin`).
-async fn begin_steps(
-    db: &Database,
-    headers: &HeaderMap,
-    method: &Method,
-) -> Result<RequestTransaction, ApiError> {
-    let mut tx = db.begin(headers, method, Scope::Held("tasks")).await?;
+    let mut tx = db.begin(headers, method, Scope::Area("tasks")).await?;
     if method != Method::GET {
         crate::task_approvals::needs_key(&mut tx).await?;
     }
@@ -337,11 +330,13 @@ async fn begin_steps(
 /// be the house.
 pub(crate) async fn levels_value(tx: &mut RequestTransaction) -> Result<Value, ApiError> {
     let row = stored(tx).await?;
+    let carried = crate::tool_remote::carriers(tx).await?;
     let houses = crate::mcp_connections::metadata(tx)
         .await?
         .into_iter()
         // A house is a service under an address, not one of a program or a computer.
         .filter(|c| c["enabled"] == true && c["allow_tools"] == true && c["program"].is_null())
+        .filter(|c| !carried.iter().any(|id| c["id"] == json!(id)))
         .map(|c| json!({"id":c["id"],"title":c["title"]}))
         .collect::<Vec<_>>();
     // A house whose connection was removed or switched off is no house any more.
@@ -394,8 +389,7 @@ pub(crate) async fn levels_save(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, _slot) =
-        crate::notes::input(&db, request, 4096, Some(Scope::Area("tasks")), "tasks").await?;
+    let (headers, value, _slot) = step_input(&db, request, 4096).await?;
     let body: Change = serde_json::from_value(value).map_err(|_| invalid())?;
     let mut tx = begin(&db, &headers, &method).await?;
     let mut row = stored(&mut tx).await?;
@@ -422,10 +416,11 @@ pub(crate) async fn levels_save(
             if cfg["enabled"] != true
                 || cfg["allow_tools"] != true
                 || cfg["kind"] == crate::mcp_desktop::KIND
+                || crate::tool_remote::carriers(&mut tx).await?.contains(&id)
             {
                 return Err(ApiError(
                     StatusCode::CONFLICT,
-                    "Diese Verbindung ist aus, bietet keine Werkzeuge an oder ist ein Programm auf deinem Rechner.",
+                    "Diese Verbindung ist aus, bietet keine Werkzeuge an, trägt ein Postfach oder einen Kalender oder ist ein Programm auf deinem Rechner.",
                 ));
             }
         }
@@ -702,22 +697,25 @@ pub(crate) async fn hold(
     if watched && !foreign {
         return Ok(None);
     }
-    let infrastructure = crate::infrastructure::run(&mut call.request, task).await?;
-    let mut run = false;
-    let mut wait = Wait::Foreign;
-    if watched {
-        // A run of the Infrastructure app writes only into the app's own collection (`offered`).
-        if infrastructure {
+    let spec = crate::tool_contract::get(&call.name)?;
+    // A new note in the Infrastructure app's collection is the app's record, in every run: it takes effect nowhere until
+    // she approves it there. Elsewhere it is a note like any other, and a run that may not write there is refused here.
+    if spec["records_in"] == "infrastructure" {
+        let collection = call.arguments["collection"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        crate::infrastructure_guides::note_scope(call, Some(&collection), None).await?;
+        if crate::infrastructure_guides::records(&mut call.request, Some(&collection), None).await?
+        {
             return Ok(None);
         }
-    } else {
-        let spec = crate::tool_contract::get(&call.name)?;
-        // What stays with the tool: what is no change of the contract's, the app's own records, and what she saved for
-        // this automation step.
-        if spec["effect"] != "changes"
-            || infrastructure && spec["records_in"] == "infrastructure"
-            || saved(&mut call.request, task).await?
-        {
+    }
+    let mut run = false;
+    let mut wait = Wait::Foreign;
+    if !watched {
+        // What stays with the tool: what is no change of the contract's, and what she saved for this automation step.
+        if spec["effect"] != "changes" || saved(&mut call.request, task).await? {
             return Ok(None);
         }
         // The owner's decision of 09.12.2026: her own routines and wakes add new files and folders to her Drive as they
@@ -764,6 +762,8 @@ pub(crate) async fn hold(
         if let Some(known) = act(&mut call.request, operation, false).await? {
             return Ok(Some(ran(&known)));
         }
+        // Locked before it is stored as being made (`tidy`).
+        let working = db.step_lock(operation).await?.ok_or_else(invalid)?;
         propose(
             &mut call.request,
             operation,
@@ -777,12 +777,12 @@ pub(crate) async fn hold(
         let actor = call.request.session.id;
         let open = std::mem::replace(&mut call.request, db.mcp_actor(actor).await?);
         open.commit().await?;
-        let row = crate::acts_tool::run(db, crate::acts_house::Principal::Actor(actor), operation)
-            .await?;
+        let who = crate::acts_house::Principal::Actor(actor);
+        let row = crate::acts_tool::run(db, who, operation, working).await?;
         return Ok(Some(ran(&row)));
     }
-    // The same change asked for twice waits once.
-    let known: Option<Uuid> = sqlx::query_scalar("SELECT id FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND state='proposed' AND step=$2 LIMIT 1")
+    // The same change asked for twice waits once, as long as the first can still be allowed.
+    let known: Option<Uuid> = sqlx::query_scalar("SELECT id FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND kind='tool' AND state='proposed' AND step=$2 AND expires>clock_timestamp() LIMIT 1")
         .bind(turn)
         .bind(SqlJson(&input.step))
         .fetch_optional(call.request.connection())
@@ -880,19 +880,25 @@ pub(crate) async fn quiet_of(
 
 /// What she has not answered yet of a wake's quiet time gives way to what is asked anew.
 pub(crate) async fn withdraw(tx: &mut RequestTransaction, wake: Uuid) -> Result<(), ApiError> {
-    sqlx::query("UPDATE acts SET state='declined',decided=now() WHERE user_id=lumen_uid() AND kind='quiet' AND state='proposed' AND step->>'wake'=$1")
+    let turns: Vec<Option<Uuid>> = sqlx::query_scalar("UPDATE acts SET state='declined',decided=now() WHERE user_id=lumen_uid() AND kind='quiet' AND state='proposed' AND step->>'wake'=$1 RETURNING task_id")
         .bind(wake.to_string())
-        .execute(tx.connection())
+        .fetch_all(tx.connection())
         .await?;
+    for turn in turns {
+        over(tx, turn).await?;
+    }
     Ok(())
 }
 
 /// The end of a wake ends its quiet time, and withdraws one she has not allowed yet.
 pub(crate) async fn lift(tx: &mut RequestTransaction, wake: Uuid) -> Result<(), ApiError> {
-    sqlx::query("UPDATE acts SET state=CASE state WHEN 'done' THEN 'undone' ELSE 'declined' END,decided=coalesce(decided,now()),undone=CASE state WHEN 'done' THEN now() END WHERE user_id=lumen_uid() AND kind='quiet' AND state IN ('done','proposed') AND step->>'wake'=$1")
+    let turns: Vec<Option<Uuid>> = sqlx::query_scalar("UPDATE acts SET state=CASE state WHEN 'done' THEN 'undone' ELSE 'declined' END,decided=coalesce(decided,now()),undone=CASE state WHEN 'done' THEN now() END WHERE user_id=lumen_uid() AND kind='quiet' AND state IN ('done','proposed') AND step->>'wake'=$1 RETURNING task_id")
         .bind(wake.to_string())
-        .execute(tx.connection())
+        .fetch_all(tx.connection())
         .await?;
+    for turn in turns {
+        over(tx, turn).await?;
+    }
     Ok(())
 }
 
@@ -1007,7 +1013,170 @@ pub(crate) async fn settle(
         .bind(id).bind(state).bind(SqlJson(result)).bind(undo.map(SqlJson)).bind(error)
         .fetch_one(tx.connection()).await?;
     notify(tx, &row.0).await?;
+    over(
+        tx,
+        row.0["task_id"].as_str().and_then(|turn| turn.parse().ok()),
+    )
+    .await?;
     Ok(row.0)
+}
+
+/// Asks again where the database answers that no connection is free or a row is taken for a moment (503). For what may
+/// be asked twice, the proof of a call or the storing of an outcome; never for what reaches outside.
+pub(crate) async fn again<T, F: Future<Output = Result<T, ApiError>>>(
+    mut once: impl FnMut() -> F,
+) -> Result<T, ApiError> {
+    let mut attempt = 0;
+    loop {
+        match once().await {
+            Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, _)) if attempt < 4 => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100 * attempt)).await;
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+/// `settle` for work that is done outside: its outcome, in a transaction of its own, asked `again` while whoever did the
+/// work still holds the step's lock.
+pub(crate) async fn settle_outside(
+    db: &Database,
+    who: &crate::acts_house::Principal,
+    id: Uuid,
+    state: &str,
+    result: &Value,
+    undo: Option<&Value>,
+    error: &str,
+) -> Result<Value, ApiError> {
+    again(|| async move {
+        let mut tx = crate::acts_house::begin(db, who).await?;
+        let row = settle(&mut tx, id, state, result, undo, error).await?;
+        // What it made leads back to the message the run is about.
+        if state == "done"
+            && let Some(made) = undo.map(|undo| &undo["made"])
+        {
+            crate::chat_links::made_by_step(&mut tx, id, made).await?;
+        }
+        tx.commit().await?;
+        Ok(row)
+    })
+    .await
+}
+
+/// The run's wait notice (`task-approval`) is done once no step of it is open, unless the run waits itself (a request of a
+/// service, a plan): the notice is about that then. Where the run no longer waits itself but a step still does, the notice
+/// speaks of the step. Every way a step leaves `proposed` comes here, and so does the claim of a run (`taskexec::execute`):
+/// whatever it waited for itself, a run that goes on was let go. What ends a run or a step without coming here is brought
+/// here by the clock (`tidy`). The task's row is locked
+/// first (after the step's), so two decisions, or one beside the run's end, see each other; a running call holds a key
+/// lock on it, which this one does not collide with. Where the row cannot be had, the notice stays as it is: it never
+/// undoes what was decided, nor the outcome of a step that is already made.
+pub(crate) async fn over(tx: &mut RequestTransaction, turn: Option<Uuid>) -> Result<(), ApiError> {
+    let Some(turn) = turn else { return Ok(()) };
+    sqlx::query("SAVEPOINT wait_notice")
+        .execute(tx.connection())
+        .await?;
+    let told = async {
+        let itself: Option<bool> = sqlx::query_scalar(
+            "SELECT state='waiting_approval' FROM tasks WHERE id=$1 FOR NO KEY UPDATE",
+        )
+        .bind(turn)
+        .fetch_optional(tx.connection())
+        .await?;
+        if itself == Some(false) {
+            if waits(tx, turn).await? {
+                crate::notification_delivery::held_approval(tx, turn).await?;
+            } else {
+                crate::notification_delivery::settle_approval(tx, turn).await?;
+            }
+        }
+        Ok::<_, ApiError>(())
+    }
+    .await;
+    if told.is_err() {
+        sqlx::query("ROLLBACK TO SAVEPOINT wait_notice")
+            .execute(tx.connection())
+            .await?;
+    }
+    Ok(())
+}
+
+/// The clock's part (`service_calls::lapse`): what waits for her and what her Mitteilungen say agree, whoever ended a
+/// run or a step and however, so that none of those ways has to think of them.
+pub(crate) async fn tidy(db: &Database) -> Result<(), ApiError> {
+    let mut tx = db.worker_transaction().await?;
+    // A step is stored as being made or taken back only under its lock (`Database::step_lock`). A lock lost with its
+    // connection leaves a step at work bare, so none is closed before the longest any may take, and a minute more.
+    let margin = (crate::acts_tool::WAIT + std::time::Duration::from_secs(60)).as_secs_f64();
+    let left: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT a.id,a.user_id FROM acts a JOIN users u ON u.id=a.user_id WHERE u.active AND a.state IN ('executing','undoing') AND coalesce(a.decided,a.created)<now()-make_interval(secs=>$1) ORDER BY a.created LIMIT 100")
+        .bind(margin)
+        .fetch_all(&mut *tx)
+        .await?;
+    // A step's own notice that still says it waits: it ran out of time, gave way to one asked anew or ended with its wake.
+    // The step is looked up by the id in the notice's key (`act:<id>`, `notify`), so only open notices are read; a large
+    // backlog goes in portions, each inside the database's time for one statement.
+    sqlx::query("WITH due AS (SELECT n.id FROM notifications n JOIN acts a ON a.id=CASE WHEN starts_with(n.source_key,'act:') THEN substr(n.source_key,5)::uuid END AND a.user_id=n.user_id WHERE n.kind='decision' AND NOT n.resolved AND (a.state<>'proposed' OR a.expires<=clock_timestamp()) LIMIT 1000 FOR UPDATE OF n SKIP LOCKED) UPDATE notifications n SET resolved=true,attention=false,push_pending=false FROM due WHERE n.id=due.id")
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for (id, user) in left {
+        if let Err(error) = cut_off(db, id, user).await {
+            eprintln!(
+                "{}",
+                json!({"event":"acts.cut_off_failed","act":id,"status":error.0.as_u16(),"detail":error.1})
+            );
+        }
+    }
+    // Run's notices that no longer hold: no step is open and the run does not wait itself, or they name what the run
+    // itself waited for while only a step still waits.
+    let mut tx = db.worker_transaction().await?;
+    let stale: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT n.user_id,t.id FROM notifications n JOIN tasks t ON t.id=n.task_id WHERE n.kind='decision' AND NOT n.resolved AND n.source_key='task-approval:'||t.id AND t.state<>'waiting_approval' AND (NOT EXISTS(SELECT 1 FROM acts a WHERE a.user_id=n.user_id AND a.task_id=t.id AND a.state='proposed' AND a.expires>clock_timestamp()) OR n.origin->>'kind' IS DISTINCT FROM 'task' AND t.state NOT IN ('queued','running')) LIMIT 100")
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    for (user, turn) in stale {
+        let mut tx = db.worker_actor(user).await?;
+        over(&mut tx, Some(turn)).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// A step whose program ended while it was made or taken back: it is never made again. Whether it changed anything is
+/// unclear, she is told, and the conversation goes on with that.
+async fn cut_off(db: &Database, id: Uuid, user: Uuid) -> Result<(), ApiError> {
+    // Held: somebody is at it, however long that takes.
+    let Some(_free) = db.step_lock(id).await? else {
+        return Ok(());
+    };
+    let mut tx = db.mcp_actor(user).await?;
+    let Some(row) = act(&mut tx, id, true).await? else {
+        return Ok(());
+    };
+    let state = match row["state"].as_str() {
+        Some("executing") => "uncertain",
+        Some("undoing") => "undo_failed",
+        _ => return Ok(()),
+    };
+    settle(&mut tx, id, state, &json!({}), None, "").await?;
+    tx.commit().await?;
+    if state == "uncertain"
+        && let Some(turn) = row["task_id"].as_str().and_then(|v| v.parse().ok())
+    {
+        let mut tx = db.mcp_actor(user).await?;
+        crate::wake::allowed(&mut tx, turn, db.origin()).await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
+/// Whether a step the turn holds still waits for her Erlaubnis (as the lists count it, `task_read`).
+pub(crate) async fn waits(tx: &mut RequestTransaction, turn: Uuid) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM acts WHERE user_id=lumen_uid() AND task_id=$1 AND state='proposed' AND expires>clock_timestamp())")
+        .bind(turn)
+        .fetch_one(tx.connection())
+        .await?)
 }
 
 /// The step's one notice under Heute, kept current under the same key.
@@ -1062,24 +1231,28 @@ async fn notify(tx: &mut RequestTransaction, row: &Value) -> Result<(), ApiError
             ),
         ),
     };
+    let task = row["task_id"].as_str().and_then(|v| v.parse::<Uuid>().ok());
     let prefs = delivery::settings(tx).await?;
     let id = identity(&row["id"])?;
-    delivery::publish(
-        tx,
-        Notice {
-            task_id: row["task_id"].as_str().and_then(|v| v.parse().ok()),
-            title: &title,
-            body,
-            kind,
-            key: &format!("act:{id}"),
-            origin: json!({"kind":"act","id":id,"area":row["area"],"state":row["state"],"asked":asked,"why":row["why"]}),
-            attention: kind == "decision",
-            proactive: true,
-            visible: jiff::Timestamp::now(),
-        },
-        &prefs,
-    )
-    .await?;
+    let notice = Notice {
+        task_id: task,
+        title: &title,
+        body,
+        kind,
+        key: &format!("act:{id}"),
+        origin: json!({"kind":"act","id":id,"area":row["area"],"state":row["state"],"asked":asked,"why":row["why"]}),
+        attention: kind == "decision",
+        proactive: true,
+        visible: jiff::Timestamp::now(),
+    };
+    // What waits in a run she asked from her phone or browser is said once, by the run's own notice
+    // (`notification_delivery::devices`): the step's notice stays in Lumen.
+    match task {
+        Some(task) if kind == "decision" && delivery::from_device(tx, task).await? => {
+            delivery::publish_as(tx, notice, &prefs, delivery::Mode::Inbox).await?
+        }
+        _ => delivery::publish(tx, notice, &prefs).await?,
+    };
     Ok(())
 }
 
@@ -1099,8 +1272,8 @@ pub(crate) async fn list(
     Query(page): Query<Page>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin_steps(&db, &headers, &Method::GET).await?;
-    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'-'place'||jsonb_build_object('can_undo',a.state='done' AND (a.kind='quiet' OR jsonb_exists(a.undo,'op')),'can_decide',a.state='proposed' AND a.expires>now() AND a.kind IN ('tool','quiet')) FROM (SELECT *,row_number() OVER (ORDER BY (kind='quiet' AND state='done' AND (step->>'until')::timestamptz>now()) DESC,created DESC,id) AS place FROM acts WHERE user_id=lumen_uid()) a WHERE place<=$1 OR (state='proposed' AND expires>now()) ORDER BY place")
+    let mut tx = begin(&db, &headers, &Method::GET).await?;
+    let rows: Vec<SqlJson<Value>> = sqlx::query_scalar("SELECT to_jsonb(a)-'undo'-'user_id'-'place'||jsonb_build_object('can_undo',a.state='done' AND (a.kind='quiet' OR jsonb_exists(a.undo,'op')),'can_decide',a.state='proposed' AND a.expires>now() AND a.kind IN ('tool','quiet'),'expired',a.state='proposed' AND a.expires<=now()) FROM (SELECT *,row_number() OVER (ORDER BY (kind='quiet' AND state='done' AND (step->>'until')::timestamptz>now()) DESC,created DESC,id) AS place FROM acts WHERE user_id=lumen_uid()) a WHERE place<=$1 OR (state='proposed' AND expires>now()) ORDER BY place")
         .bind(page.limit.unwrap_or(PAGE).max(1))
         .fetch_all(tx.connection()).await?;
     let mut rows: Vec<Value> = rows.into_iter().map(|r| r.0).collect();
@@ -1200,14 +1373,13 @@ struct Decision {
     allow: bool,
 }
 
-/// The body of a request about steps, read once her session is checked: the scope of the steps, which in a chat window of a
-/// desktop is the chat alone (`begin_steps`).
+/// The body of a request about steps, read once her session is checked.
 async fn step_input(
     db: &Database,
     request: Request,
     limit: usize,
 ) -> Result<(HeaderMap, Value, tokio::sync::SemaphorePermit<'static>), ApiError> {
-    crate::notes::input(db, request, limit, Some(Scope::Held("tasks")), "tasks").await
+    crate::notes::input(db, request, limit, Some(Scope::Area("tasks")), "tasks").await
 }
 
 /// The person's yes or no to a step Lumen proposed. Yes takes exactly the stored step.
@@ -1217,11 +1389,11 @@ pub(crate) async fn decide(
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, slot) = step_input(&db, request, 1024).await?;
+    // Only reading her answer takes a work place (`notes::work_slot`): there are two for all writes, and a tool may take minutes.
+    let (headers, value, _) = step_input(&db, request, 1024).await?;
     let body: Decision = serde_json::from_value(value).map_err(|_| invalid())?;
     // Her answer is hers, not the connection's (`telemetry::owned_writes`): a page that is closed, reloaded or put to sleep
     // (a locked phone) in the middle neither leaves a step `executing` nor a step whose conversation never hears of it.
-    let _slot = slot;
     answer(&db, &headers, &method, id, body).await
 }
 
@@ -1251,27 +1423,19 @@ fn card_of(ids: &[Uuid]) -> Result<(), ApiError> {
 /// What a card with several steps hears of her yes or no: one request for the steps she saw, in the order of the card. They
 /// are answered one after the other in this request, which is hers (like `decide`), so a page that is closed or put to sleep
 /// right after the tap leaves none of them open. It stops at the first step that is refused: the ones before stay answered,
-/// the rest stays on the card, as when the page sent one request after the other. Each step takes a work place for itself
-/// (`notes::work_slot`) and gives it back when it is answered, as a request of its own did: the card does not keep one of the
-/// two for as long as its tools take, and a step that gets none (503) stops the card like a refusal. The conversation hears of
-/// it once, when the last step is answered (`woken`).
+/// the rest stays on the card, as when the page sent one request after the other. Like `decide` it holds no work slot while
+/// the steps are made: only reading the body does. The conversation hears of it once, when the last step is answered (`woken`).
 pub(crate) async fn decide_card(
     State(db): State<Database>,
     request: Request,
 ) -> Result<Json<Value>, ApiError> {
     let method = request.method().clone();
-    let (headers, value, slot) = step_input(&db, request, 64 * 1024).await?;
+    let (headers, value, _) = step_input(&db, request, 64 * 1024).await?;
     let card: Card = serde_json::from_value(value).map_err(|_| invalid())?;
     card_of(&card.ids)?;
     crate::telemetry::owned_request(async move {
-        // The place that read the body is the place of the first step.
-        let mut slot = Some(slot);
         let mut answered = Vec::new();
         for id in card.ids {
-            let _slot = match slot.take() {
-                Some(held) => held,
-                None => crate::notes::work_slot().await?,
-            };
             let Json(step) =
                 answer(&db, &headers, &method, id, Decision { allow: card.allow }).await?;
             answered.push(step);
@@ -1288,7 +1452,7 @@ async fn answer(
     id: Uuid,
     body: Decision,
 ) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin_steps(db, headers, method).await?;
+    let mut tx = begin(db, headers, method).await?;
     let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
     let open: bool =
         sqlx::query_scalar("SELECT state='proposed' AND expires>now() FROM acts WHERE id=$1")
@@ -1314,6 +1478,8 @@ async fn answer(
     let result = if !body.allow {
         settle(&mut tx, id, "declined", &json!({}), None, "").await?
     } else if row["kind"] == "tool" {
+        // Locked first, as for the way back: a step whose lock cannot be had never says that it is being made (`tidy`).
+        let working = db.step_lock(id).await?.ok_or_else(invalid)?;
         sqlx::query("UPDATE acts SET state='executing' WHERE id=$1")
             .bind(id)
             .execute(tx.connection())
@@ -1323,6 +1489,7 @@ async fn answer(
             db,
             crate::acts_house::Principal::Session(headers.clone()),
             id,
+            working,
         )
         .await?;
         // Marking her notice read is housekeeping: the conversation is told once all the same, and a refusal of the database
@@ -1377,7 +1544,7 @@ pub(crate) async fn undo_card(
 }
 
 async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<Value>, ApiError> {
-    let mut tx = begin_steps(db, headers, &Method::POST).await?;
+    let mut tx = begin(db, headers, &Method::POST).await?;
     let row = act(&mut tx, id, true).await?.ok_or_else(missing)?;
     if row["state"] != "done" {
         return Err(ApiError(
@@ -1394,6 +1561,8 @@ async fn take_back(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<Json<
     };
     // The mailbox is outside the transaction: its receipt commits first, and an unclear answer stays unclear.
     if way == "mail_change" {
+        // Held until the outcome is written: a step that is `undoing` without it was cut off (`tidy`).
+        let _working = db.step_lock(id).await?.ok_or_else(invalid)?;
         sqlx::query("UPDATE acts SET state='undoing' WHERE id=$1")
             .bind(id)
             .execute(tx.connection())
@@ -1582,7 +1751,7 @@ async fn read(tx: &mut RequestTransaction, id: Uuid) -> Result<(), ApiError> {
 }
 
 async fn seen(db: &Database, headers: &HeaderMap, id: Uuid) -> Result<(), ApiError> {
-    let mut tx = begin_steps(db, headers, &Method::POST).await?;
+    let mut tx = begin(db, headers, &Method::POST).await?;
     read(&mut tx, id).await?;
     tx.commit().await?;
     Ok(())
@@ -1595,8 +1764,7 @@ async fn woken(db: &Database, headers: &HeaderMap, row: &Value) {
         return;
     };
     let told = async {
-        // In the session of her answer, which in a chat window of a desktop is the chat alone (`begin_steps`).
-        let mut tx = begin_steps(db, headers, &Method::POST).await?;
+        let mut tx = begin(db, headers, &Method::POST).await?;
         crate::wake::allowed(&mut tx, turn, db.origin()).await?;
         tx.commit().await?;
         Ok::<_, ApiError>(())

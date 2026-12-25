@@ -106,27 +106,24 @@ pub(crate) async fn authorize(
         .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     let grants = tx.project_resource_grants().await?;
     let allowed = |area: &str| grants.as_ref().is_none_or(|v| v.iter().any(|a| a == area));
-    match tx.session.device {
-        Device::Desktop { id, .. } => {
-            sqlx::query("SELECT lumen_lock_project_chat_device($1,NULL)")
-                .bind(id)
-                .execute(tx.connection())
-                .await
-                .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
-        }
-        Device::Mobile(_) if !allowed("tasks") => {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "Diese Gerätefähigkeit ist nicht freigegeben.",
-            ));
-        }
-        _ => {}
+    if tx.session.device.phone_like() && !allowed("tasks") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Diese Gerätefähigkeit ist nicht freigegeben.",
+        ));
+    }
+    if let Device::Desktop { id, .. } = tx.session.device {
+        sqlx::query("SELECT lumen_lock_project_chat_device($1,NULL)")
+            .bind(id)
+            .execute(tx.connection())
+            .await
+            .map_err(|e| crate::task_read::policy(e, crate::task_read::DENIED))?;
     }
     for source in task["attachments"].as_array().ok_or_else(invalid)? {
         let area = match source["kind"].as_str().ok_or_else(invalid)? {
             "note" => "notes".to_owned(),
             "conversation" => "tasks".to_owned(),
-            "file" if matches!(tx.session.device, Device::Mobile(_)) => {
+            "file" if tx.session.device.phone_like() => {
                 let id = source["id"]
                     .as_str()
                     .and_then(|v| v.parse::<Uuid>().ok())
@@ -222,7 +219,7 @@ async fn offers(
             .transpose()
             .map_err(|_| invalid())?,
     );
-    let mobile = matches!(tx.session.device, Device::Mobile(_));
+    let mobile = tx.session.device.phone_like();
     let drive = allowed("drive");
     let photos = if mobile { allowed("photos") } else { drive };
     let folders:i64=sqlx::query_scalar("SELECT count(*) FROM (SELECT 1 FROM project_collection_links WHERE project_id=$1 AND kind='folder' LIMIT 5001) bounded").bind(project).fetch_one(tx.connection()).await?;

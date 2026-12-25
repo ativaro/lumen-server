@@ -1,87 +1,88 @@
-# Lokale Vertonung
+# Local speech synthesis
 
-Radio bietet eine ausdrücklich installierte CPU-Stimme. Ein fertiges Hörskript
-wird über „Text übernehmen“ in den bearbeitbaren Quelltext kopiert; „Text vertonen“
-startet einen dauerhaften Auftrag. Sprache bewusst wählen: Deutsch, Englisch,
-Französisch, Italienisch, Spanisch, Portugiesisch, Russisch, Chinesisch, Japanisch,
-Koreanisch. Keine wortbasierten Sprachregeln oder heimliche Cloud-TTS-Anbindung.
-Die Audiofassung ist ein eigenes unveränderliches WAV-Artefakt des berechtigten Auftrags;
-Wiedergabe startet durch den Nutzer, Download und Desktop-Übergabe bleiben erhalten.
+Radio offers an explicitly installed CPU voice. A finished audio script is copied
+into the editable source text through “Use text”; “Generate speech” starts a
+durable task. Choose the language deliberately: German, English, French, Italian,
+Spanish, Portuguese, Russian, Chinese, Japanese, Korean. No word-based language
+rules or secret cloud TTS connection.
+The audio version is its own immutable WAV artifact of the authorized task;
+playback is started by the user, download and desktop handover are kept.
 
-## Grenzen und Voraussetzungen
+## Limits and requirements
 
-- Administrativer Download: feste GGUF-Dateien, zusammen rund 1,5 GB, gestreamt,
-  Längen-/SHA-256-Prüfung und atomisches Ersetzen. Keine frei wählbaren Modell-URLs.
-- Modell: Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0), ggml-org-Quantisierung;
-  native llama.cpp b11433 (MIT) aus gepinntem Quellarchiv. Originalhinweise und
-  Inventar liegen im Repository. Keine Qwen-Python-/Transformers-Abhängigkeiten.
-- Mindestens 8 GiB Host-RAM; der ausführende Worker benötigt ein Speicherlimit
-  von mindestens 6 GiB oder kein kleineres hartes Limit. Der aktuelle Compose-
-  Standard beträgt 4 GiB für den Worker und 1 GiB für die API; für Vertonung muss
-  `LUMEN_WORKER_MEMORY` ausdrücklich angepasst werden. Andere Aufträge laufen
-  währenddessen weiter und brauchen ihren Speicher zusätzlich
-  ([Aufträge zugleich](storage.md)). Ein Limit reserviert keinen Arbeitsspeicher.
-  Ohne passende Ausstattung wird die Vertonung abgewiesen; sonstige Apps bleiben
-  nutzbar.
-- Maximal 18.000 Zeichen, 64 MB WAV und 30 Minuten Rechenzeit. Die native
-  Vocoder-Speichernutzung verlangt kurze, begrenzte Unicode-Abschnitte: ganze Sätze
-  bis 100 Zeichen, der erste Satz allein, längere Sätze umbrochen. Datum, Uhrzeit,
-  Zahl und gängige Abkürzung beenden keinen Satz. Übergänge können hörbar sein; kein
-  Echtzeit-Streaming und keine wählbare Personenstimme.
-- Die erste Version verwendet eine synthetische Grundstimme ohne Referenzaufnahme.
-  Keine Sprachklon-Funktion. Sprache ist fest gewählt; Mischsprache ist möglich,
-  aber nicht in gleicher Qualität wie bei einem Sprachwechsel pro Abschnitt.
-  Ausgabe prüfen: generative Sprache kann Worte ungenau aussprechen oder verändern.
+- Administrative download: fixed GGUF files, about 1.5 GB together, streamed,
+  length/SHA-256 check and atomic replacement. No freely selectable model URLs.
+- Model: Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0), ggml-org quantization;
+  native llama.cpp b11433 (MIT) from a pinned source archive. Original notices and
+  inventory are in the repository. No Qwen Python/Transformers dependencies.
+- At least 8 GiB host RAM; the executing worker needs a memory limit of at least
+  6 GiB or no smaller hard limit. The current Compose default is 4 GiB for the
+  worker and 1 GiB for the API; for speech synthesis, `LUMEN_WORKER_MEMORY` has to
+  be adjusted explicitly. Other tasks keep running in the meantime and need their
+  memory in addition
+  ([tasks at the same time](storage.md)). A limit reserves no working memory.
+  Without suitable equipment the speech synthesis is rejected; other apps stay
+  usable.
+- At most 18,000 characters, 64 MB WAV and 30 minutes of computing time. The
+  native vocoder's memory use demands short, limited Unicode sections: whole
+  sentences up to 100 characters, the first sentence alone, longer sentences
+  wrapped. Date, time of day, number and common abbreviation end no sentence.
+  Transitions can be audible; no real-time streaming and no selectable human
+  voice.
+- The first version uses a synthetic base voice without a reference recording.
+  No voice cloning function. The language is fixed by choice; mixed language is
+  possible, but not at the same quality as with a language change per section.
+  Check the output: generative speech can pronounce words imprecisely or change
+  them.
 
-## Zugriff und Ausführung
+## Access and execution
 
-`POST /api/media/speak` nutzt die bestehende idempotente Queue, Nutzer-/Bereichslimits,
-frische Mitgliedschaft, Generation und Lease. `lumen_speak` benötigt die
-Aufgabenfreigabe; der separate Abruf des Artefakts benötigt Artefaktrechte.
-Keine implizite Notiz-/Gedächtnis-/Dienstquelle, kein LLM-Aufruf. Eingereichter Text
-ist eine bewusste Kopie und bleibt beim berechtigten Auftrag erhalten.
+`POST /api/media/speak` uses the existing idempotent queue, user and area limits,
+fresh membership, generation and lease. `lumen_speak` needs the task share;
+retrieving the artifact separately needs artifact rights.
+No implicit note, memory or service source, no LLM call. Submitted text is a
+deliberate copy and stays preserved with the authorized task.
 
-Ein nativer Kindprozess sieht nur den eigenen Arbeitsordner, Systembibliotheken
-und zwei lesbare Modell-Dateien. Landlock und seccomp sperren Netzwerk und andere
-Benutzerdaten. Zeit-/Speicher-/Dateigrenzen gelten je Abschnitt; Abbruch und
-Rechteentzug stoppen den Prozess. Elternausfall beendet ihn durch PDEATHSIG;
-Queue-Recovery entfernt verbliebene temporäre Abschnitte. Erreichen der nativen
-Frame-Grenze gilt als Fehler, nicht als vollständige Vertonung. Die WAV-Datei wird
-erst mit dem erfolgreichen Auftragsabschluss gespeichert, niemals stückweise
-als fertiges Ergebnis angezeigt.
+A native child process sees only its own working folder, system libraries and two
+readable model files. Landlock and seccomp block the network and other user data.
+Time, memory and file limits apply per section; cancel and withdrawal of rights
+stop the process. Failure of the parent ends it through PDEATHSIG; queue recovery
+removes remaining temporary sections. Reaching the native frame limit counts as
+an error, not as a complete speech synthesis. The WAV file is only stored when
+the task completes successfully, never shown piece by piece as a finished result.
 
-Solange ein Auftrag „Text vertonen“ läuft, sind seine fertigen Abschnitte hörbar:
-`GET /api/tasks/{id}/speech` nennt `total` und `ready`, `GET /api/tasks/{id}/speech/{n}`
-liefert Abschnitt n (ab 1) als WAV. Beides nur für, wer den Auftrag lesen darf. Die
-Abschnitte liegen im Arbeitsordner des Laufs und verschwinden mit ihm, auch bei Abbruch;
-vor und nach dem Lauf ist nichts bereit.
+While a “Generate speech” task is running, its finished sections can be heard:
+`GET /api/tasks/{id}/speech` names `total` and `ready`, `GET /api/tasks/{id}/speech/{n}`
+delivers section n (from 1) as WAV. Both only for whoever may read the task. The
+sections lie in the working folder of the run and disappear with it, also on
+cancel; before and after the run nothing is ready.
 
-Referenzen: [llama.cpp TTS](https://github.com/ggml-org/llama.cpp/blob/b11433/tools/tts/README.md),
-[Qwen-Modellkarte](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base),
-[gepinntes GGUF](https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/tree/ca27d74bc954b73dadab5b71ca265d87fc861a7c).
+References: [llama.cpp TTS](https://github.com/ggml-org/llama.cpp/blob/b11433/tools/tts/README.md),
+[Qwen model card](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base),
+[pinned GGUF](https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/tree/ca27d74bc954b73dadab5b71ca265d87fc861a7c).
 
-## Gespräch im Suchfeld
+## Conversation in the search field
 
-Der Mikrofonknopf bietet „Diktieren“ als Standard und „Gespräch“ als bewusste
-Auswahl. Erst „Gespräch starten“ öffnet das Mikrofon. Die Erkennung läuft lokal;
-der erkannte Text geht als normaler Gesprächsauftrag an den eingerichteten
-KI-Anbieter. Ausgewählte Kontexte und der bisherige Gesprächszweig werden
-übernommen. Textentwürfe bleiben erhalten. Antworten und ihre WAV-Fassungen
-bleiben als normale Aufträge/Artefakte des Kontos, die Aufnahme selbst wird
-wie beim Diktat gelöscht. Die Auswahl der gesprochenen Sprache steuert TTS;
-die Erkennung erkennt die Eingabesprache automatisch.
+The microphone button offers “Dictate” as the default and “Conversation” as a
+deliberate choice. Only “Start conversation” opens the microphone. Recognition
+runs locally; the recognized text goes as a normal conversation task to the
+configured AI provider. Selected contexts and the previous conversation branch
+are taken over. Text drafts are kept. Answers and their WAV versions remain as
+normal tasks and artifacts of the account, the recording itself is deleted as
+with dictation. The choice of the spoken language controls TTS; recognition
+detects the input language automatically.
 
-Nach drei Sekunden Stille geht der erkannte Text an Lumen. Während Antwort und
-Vertonung ist das Mikrofon geschlossen. Nach der Wiedergabe hört Lumen erneut
-zu. „Antwort unterbrechen“ startet den nächsten Hörabschnitt; „Gespräch beenden“,
-Escape, Navigation und ein ausgeblendeter Browser-Tab beenden die Schleife.
-Leise/Normal/Laut passt die Sprechschwelle an; zwölf Sekunden ohne Sprache beenden
-den Abschnitt. Dies ist Pegelerkennung, keine perfekte semantische Sprecherkennung.
-Falls der Browser Autoplay verhindert, erscheint „Antwort abspielen“.
+After three seconds of silence the recognized text goes to Lumen. During answer
+and speech synthesis the microphone is closed. After playback, Lumen listens
+again. “Interrupt response” starts the next listening section; “End
+conversation”, Escape, navigation and a hidden browser tab end the loop.
+Quiet/Normal/Loud adjusts the speech threshold; twelve seconds without speech end
+the section. This is level detection, not perfect semantic speaker recognition.
+If the browser prevents autoplay, “Play response” appears.
 
-Freigaben und Fehler beenden den automatischen Ablauf mit einem Hinweis auf
-Aufträge. Ein laufender bekannter Auftrag wird bei Beenden abgebrochen; eine noch
-nicht bestätigte Anlage wird nach Empfang ihrer ID abgebrochen. Bei verlorener
-Verbindung während der Anlage ist das Ergebnis ungewiss und wird ausdrücklich
-gemeldet. CPU-Erkennung, Modellantwort und Vertonung erfolgen nacheinander;
-Antwortlatenz hängt vom Server und Anbieter ab. Kein Echtzeit-Streaming.
+Permissions and errors end the automatic flow with a pointer to Tasks. A running
+known task is cancelled on ending; a creation not yet confirmed is cancelled
+after its ID is received. If the connection is lost during creation, the result
+is uncertain and is explicitly reported. CPU recognition, model answer and speech
+synthesis happen one after the other; answer latency depends on server and
+provider. No real-time streaming.

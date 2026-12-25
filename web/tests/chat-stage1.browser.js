@@ -118,7 +118,7 @@ async page => {
   const rights=page.locator('fieldset.device-rights');
   await rights.waitFor();
   check(await rights.getByRole('checkbox',{name:'Chat & Meet',exact:true}).isChecked(),'rights: "Chat & Meet" is not chosen');
-  check(await rights.getByRole('checkbox',{name:'Benachrichtigungen',exact:true}).isChecked(),'rights: notifications are not chosen');
+  check(await rights.getByRole('checkbox',{name:'Mitteilungen',exact:true}).isChecked(),'rights: notifications are not chosen');
   check(!await rights.getByRole('checkbox',{name:'Projekte synchronisieren',exact:true}).isChecked(),'rights: a data area is chosen');
 
   // --- count: the unread number stands beside the name "Chat & Meet".
@@ -187,24 +187,29 @@ async page => {
   await submit.click();await plan.getByRole('alert').waitFor();await submit.click();await plan.waitFor({state:'detached'});
   check(planned.length===2&&planned[0].key&&JSON.stringify(planned[0])===JSON.stringify(planned[1]),'planning again: '+JSON.stringify(planned));
 
-  // --- "Daraus anlegen": the Server refuses a chat window of Lumen Desktop everything that would be made in another app
-  // (and it cannot show the Tresor), so there the entry is a link to the message, where the browser offers it all.
+  // --- "Daraus anlegen": a chat window of Lumen Desktop holds the rights of its device, so it creates in place as the
+  // browser does; for the Tresor, a page it cannot show, it opens the message in the browser.
   for(const kind of ['desktop','browser']){
     await open(kind,{width:1100,height:800});
     await page.locator('[data-message="'+photo+'"] .ch-more').click();
-    const entry=page.locator('.ch-menu').getByText('Daraus anlegen',{exact:true}),other=page.locator('.ch-menu').getByRole('button',{name:'Weiterleiten'});
-    const seen=await entry.evaluate(e=>({tag:e.tagName,target:e.getAttribute('target'),to:e.getAttribute('href'),line:getComputedStyle(e).textDecorationLine,font:getComputedStyle(e).font,height:e.getBoundingClientRect().height}));
-    const beside=await other.evaluate(e=>({font:getComputedStyle(e).font,height:e.getBoundingClientRect().height}));
-    check(seen.line==='none'&&seen.font===beside.font&&seen.height===beside.height,kind+': the entry looks unlike its neighbours '+JSON.stringify([seen,beside]));
-    if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/anlegen-${kind}.png`});
-    if(kind==='browser'){check(seen.tag==='BUTTON','browser: Daraus anlegen is no button');await entry.click();await page.getByRole('dialog',{name:'Daraus anlegen'}).waitFor();continue;}
-    check(seen.tag==='A'&&seen.target==='_blank'&&seen.to===`/?app=chat&chat=${room}&message=${photo}`,'desktop: Daraus anlegen '+JSON.stringify(seen));
-    const address=page.url(),popup=page.context().waitForEvent('page',{timeout:3000}).catch(()=>null);
+    const entry=page.locator('.ch-menu').getByText('Daraus anlegen',{exact:true});
+    check(await entry.evaluate(e=>e.tagName)==='BUTTON',kind+': Daraus anlegen is no button');
     await entry.click();
-    const other_window=await popup;
-    await page.locator('.ch-menu').waitFor({state:'detached',timeout:3000}).catch(()=>{});
-    check(!!other_window&&page.url()===address&&await page.locator('.ch-head').isVisible()&&await page.locator('.ch-menu').count()===0,'desktop: the message opens elsewhere and the chat stays');
-    await other_window?.close();
+    const dialog=page.getByRole('dialog',{name:'Daraus anlegen'});await dialog.waitFor();
+    check(await dialog.locator('option[value="vault"]').count()===1,kind+': the Tresor entry');
+    if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/anlegen-${kind}.png`});
+    if(!await dialog.locator('option[value="vault"]').count())continue;
+    await dialog.getByRole('combobox',{name:'Was'}).selectOption('vault');
+    if(process.env.BILDER)await page.screenshot({path:`${process.env.BILDER}/tresor-${kind}.png`});
+    check(await dialog.getByRole('button',{name:'Im Tresor öffnen'}).count()===(kind==='desktop'?0:1),kind+': opening the Tresor in place');
+    const away=dialog.getByRole('link',{name:'Im Browser öffnen'});
+    check(await away.count()===(kind==='desktop'?1:0),kind+': the way to the browser');
+    if(kind!=='desktop'||!await away.count())continue;
+    const [outside]=await Promise.all([page.waitForEvent('popup'),away.click()]);
+    const to=new URL(outside.url());
+    check(to.pathname+to.search===`/?app=chat&chat=${room}&message=${photo}`,'the browser gets '+to.pathname+to.search);
+    await outside.close();
+    await dialog.waitFor({state:'detached'});
   }
 
   // --- a Mitteilung of a meeting that is over (a missed call) opens its chat alone, no entrance nobody can pass; of one

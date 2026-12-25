@@ -165,6 +165,10 @@ pub(crate) async fn permissions(
     let mut tx = db
         .begin(&headers, &Method::POST, Scope::Area("memory_sync"))
         .await?;
+    // A confirmed memory instructs her runs from now on. Taking a confirmation back needs no key.
+    if body.confirmed {
+        crate::task_approvals::needs_key(&mut tx).await?;
+    }
     let ids: Vec<_> = ids.into_iter().collect();
     let rows = sqlx::query("SELECT id,(data_owner).user_id AS owner,(data_owner).project_id AS project FROM documents WHERE id=ANY($1) AND kind='memory' AND NOT deleted AND lumen_data_role(data_owner) IN ('manager','editor')")
         .bind(&ids).fetch_all(tx.connection()).await?;

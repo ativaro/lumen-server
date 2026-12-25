@@ -149,7 +149,7 @@ def test_copy_storage_integrity_capacity_and_processing_guards(ready,request,mon
     rust = request.getfixturevalue('rust_server')
     with connection() as db:
         if fault=='processing_busy':
-            for key in (86249067,86249068):
+            for key in (86249070,86249071):
                 db.execute('SELECT pg_advisory_xact_lock(%s)',(key,))
         result = rust.post(path,headers=auth(owner),json=body)
     assert result.status_code == {'hash':409,'too_large':413,'local_destination':409,'unchecked_destination':409,'no_scratch':503,'processing_busy':503}[fault], result.text

@@ -123,7 +123,17 @@ async fn file(
         // Extraction runs without a database transaction; the source is proven again afterwards.
         let location = tx.file_storage(source.id).await?;
         tx.commit().await?;
-        let result = document_source::extract(db, location, &row, &reading, 0, None, resume).await;
+        let result = document_source::extract(
+            db,
+            location,
+            &row,
+            &reading,
+            0,
+            None,
+            resume,
+            crate::waiting::WAIT,
+        )
+        .await;
         tx = db.mcp_actor(actor).await?;
         result
     } else {

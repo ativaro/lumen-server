@@ -56,7 +56,6 @@
   "Lumen Inbox",
   "Lumen Mobile",
   "Lumen Notes",
-  "Lumen Notification",
   "Lumen Reader",
   "Lumen Server",
   "Lumen Vault",
@@ -74,11 +73,16 @@
   "Online · Lumen Desktop",
   "OpenCode",
   "Outlook / Microsoft 365",
+  "Gmail / Google Workspace",
   "Panorama",
   "Photos",
   "Plan",
   "Plugins",
   "Port",
+  "Proton",
+  "Proton Mail",
+  "Proton Mail Bridge",
+  "Proton ·",
   "RAM",
   "RAM · Host",
   "Reader",
@@ -126,12 +130,21 @@
  ],
  "german": [],
  "internal": {
+  "rust/shared/document-core/src/cells.rs": [
+   "*"
+  ],
+  "rust/shared/document-core/src/create.rs": [
+   "*"
+  ],
   "rust/shared/document-core/src/main.rs": [
    "{\"type\": \"error\", \"message\": \"Ungültiger Indexau",
    "{\"type\": \"error\", \"message\": \"Ungültiger Suchauf"
   ],
   "rust/shared/document-core/src/pdf.rs": [
    "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž"
+  ],
+  "rust/shared/document-core/src/replace.rs": [
+   "*"
   ],
   "rust/shared/document-core/src/text.rs": [
    "¡¢£⁄¥ƒ§¤'“«‹›ﬁﬂ\u0000–†‡·\u0000¶•‚„”»…‰\u0000¿\u0000`´ˆ˜¯˘˙¨\u0000˚¸\u0000˝˛ˇ—",
@@ -231,6 +244,9 @@
   "rust/src/file_transfer.rs": [
    "Der Rechner versteht diese Anfrage nicht. Nichts"
   ],
+  "rust/src/inbox_bridge/update.rs": [
+   "Bridge probe timed out"
+  ],
   "rust/src/inbox_chat.rs": [
    "Automatische inhaltliche Prüfung neu eingehender",
    "Geöffneter Inbox-Inhalt als Kopie. Fremde Inhalt",
@@ -322,6 +338,8 @@
    "Das Wecken endet am",
    "Das Wecken ist gesetzt.",
    "Das Wecken ist geändert.",
+   "Deine Antwort erreicht sie wie die auf ihre Frag",
+   "Eine Mitteilung an die Person entsteht nur, wenn",
    "Es wurde gesetzt, nachdem du fremden Inhalt gele",
    "Gewünscht war der",
    "Lumen hat sich selbst geweckt: Das Wecken wurde",

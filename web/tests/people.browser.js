@@ -14,7 +14,8 @@ async page => {
     return {id: String(i + 1), name, email: email + "@lumen.invalid", admin: [2, 5, 13, 50].includes(i), active: i !== 5, version: 0, actions: [5,13].includes(i) ? [] : ["role","disable"]};
   });
   let accounts = people.slice(0, 70), admin = true, status = 200, language = "de", hold;
-  let changes = [], conflict = false;
+  // Revoked with the next read of the list: what /me says turns with the refusal, not before it.
+  let changes = [], conflict = false, revoke = false;
   await page.route("**/api/**", async route => {
     const path = new URL(route.request().url()).pathname;
     const params = new URL(route.request().url()).searchParams;
@@ -34,6 +35,7 @@ async page => {
     if (path === "/api/events/stream") return route.fulfill({contentType:"text/event-stream", body:": fixture\n\n"});
     if (path === "/api/people") {
       await hold;
+      if (revoke) { admin = false; revoke = false; }
       const code = admin ? status : 403;
       return route.fulfill({status: code, json: code === 200 ? accounts.slice(Number(params.get("after")), Number(params.get("after")) + 200) : {detail: "Synthetic failure"}});
     }
@@ -105,7 +107,7 @@ async page => {
   await settingsSearch.fill(title);
   await shell.getByRole("region", {name:"Suchergebnisse"}).getByRole("button", {name:/Personen und Rollen/}).waitFor();
   await settingsSearch.press("Escape");
-  status = 403;
+  revoke = true;
   await shell.getByRole("navigation").getByRole("button", {name:"Verwaltung", exact:true}).click();
   await shell.locator(".settings-main").getByRole("button", {name:title, exact:true}).click();
   await shell.getByRole("heading", {name:title, exact:true}).waitFor({state:"detached"});
@@ -220,10 +222,24 @@ async page => {
   await edit.click();
   await dialog.getByRole("button", {name:"Rolle ändern"}).click();
   await button("Neu laden").waitFor();
-  status = 403;
+  revoke = true;
   await button("Neu laden").click();
   await shell.getByRole("heading", {name:title, exact:true}).waitFor({state:"detached"});
   check(!await shell.getByText(people[0].email).count(), "Stale data after revocation");
+  // The server refuses the list and still calls her an administrator: the page comes back once, then its message stands.
+  admin = true; status = 403;
+  const start = reads(), heading = shell.getByRole("heading", {name:title, exact:true});
+  await page.goto(url);
+  await page.waitForTimeout(1500);
+  check(reads() - start === 2, "A refused list is read " + (reads() - start) + " times");
+  await shell.getByRole("alert").filter({hasText:/geladen/}).waitFor();
+  await button("Neu laden").click();
+  await page.waitForTimeout(1500);
+  check(reads() - start === 3 && await heading.count() === 1, "Trying again goes round: " + (reads() - start));
+  // Then the role is really gone: the next refusal takes the page away.
+  revoke = true;
+  await button("Neu laden").click();
+  await heading.waitFor({state:"detached"});
   const writes = requests.filter(([method]) => method !== "GET");
   check(writes.length === 2 && writes.every(([m,p]) => m === "POST" && p === "/api/people/1/role"), JSON.stringify(writes));
   check(!errors.length, errors.join("\n"));

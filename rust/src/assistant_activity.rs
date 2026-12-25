@@ -15,8 +15,9 @@ use uuid::Uuid;
 
 /// `step` says what became of the change a call held for her yes: of a held change (`acts`) its state, of a plan that
 /// asked (`assistant_tool_calls.decision_state`, a message, a mark or an invitation in a chat) the same words. Her yes
-/// (`queued`) and a call that asked for nothing say none: those the page counts as executed.
-const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',result->'uncertain','step',coalesce((SELECT a.state FROM acts a WHERE a.id=assistant_tool_calls.id),CASE decision_state WHEN 'pending' THEN 'proposed' WHEN 'declined' THEN 'declined' WHEN 'expired' THEN 'declined' WHEN 'changed' THEN 'failed' WHEN 'unreachable' THEN 'failed' END),'remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
+/// (`queued`) and a call that asked for nothing say none: those the page counts as executed. `expired`: nobody answered
+/// in time, nothing was done.
+const RECEIPTS: &str = "SELECT jsonb_build_object('id',id,'name',name,'state',state,'created',created,'finished',finished,'error',error,'uncertain',result->'uncertain','step',coalesce((SELECT CASE WHEN a.state='proposed' AND a.expires<=now() THEN 'expired' ELSE a.state END FROM acts a WHERE a.id=assistant_tool_calls.id),CASE decision_state WHEN 'pending' THEN CASE WHEN decision_expires<=now() THEN 'expired' ELSE 'proposed' END WHEN 'declined' THEN 'declined' WHEN 'expired' THEN 'expired' WHEN 'changed' THEN 'failed' WHEN 'unreachable' THEN 'failed' END),'remote',CASE WHEN jsonb_typeof(source_revisions)='object' AND source_revisions ? '_remote_mcp' THEN coalesce(source_revisions->'_remote_mcp','{}'::jsonb) END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id";
 
 pub(crate) async fn tools(
     State(db): State<Database>,

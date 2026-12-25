@@ -216,7 +216,14 @@ pub(crate) fn snapshot(source: &Value) -> Value {
         out.html.push_str(&format!("</{tag}>"));
     }
     let mut result = serde_json::Map::new();
-    for key in ["reference_id", "subject", "sender", "to", "sent"] {
+    for key in [
+        "reference_id",
+        "account_id",
+        "subject",
+        "sender",
+        "to",
+        "sent",
+    ] {
         result.insert(key.into(), json!(source[key].as_str().unwrap_or("")));
     }
     result.insert(

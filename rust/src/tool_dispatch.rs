@@ -77,8 +77,6 @@ pub(crate) struct Tools {
     /// A request of this run waits for the person's answer: the run starts nothing new and ends
     /// its exchange at the next step boundary to wait with its session.
     pub waiting: AtomicBool,
-    /// Remote connections offered to this run; rechecked with every validation.
-    pub remote: Vec<Value>,
     /// The device the task was started on; a phone needs each tool's own areas.
     pub device: Option<Uuid>,
     pub mobile: bool,
@@ -89,8 +87,8 @@ pub(crate) struct Tools {
     /// run: the rights of the person (`permitted`), this, and whether it has read foreign content
     /// (`outflow`). What a run is offered and may do follows these, not the kind of the run.
     pub watched: bool,
-    /// Whether a member started this run in someone's shared Bestand: it works with the owner's
-    /// rights, but the person who asked is another (`initiator_id` is not the `actor`).
+    /// Whether this run gets only what belongs to a shared Bestand (`bestand_only`): it works with the owner's
+    /// rights, for someone who may not see what is hers.
     pub member: bool,
 }
 
@@ -137,11 +135,18 @@ impl Standing {
     }
 }
 
-/// Whether a member started this task in someone's shared Bestand (`Tools::member`).
-pub(crate) fn asked_by_member(task: &Value, actor: Uuid) -> bool {
-    task["initiator_id"]
-        .as_str()
-        .is_some_and(|initiator| initiator != actor.to_string())
+/// Whether this run gets only what belongs to a shared Bestand and nothing personal of its owner (`Tools::member`):
+/// a member started it there, or the Infrastructure app began it by itself (nobody pressed or asked in its
+/// conversation) and someone else may manage the Bestand, who then reads these runs. The one question behind every
+/// such limit: the tools, the memory given along, other conversations, notes, projects and connections.
+pub(crate) async fn bestand_only(
+    tx: &mut RequestTransaction,
+    task: Uuid,
+) -> Result<bool, ApiError> {
+    Ok(sqlx::query_scalar("SELECT coalesce(t.initiator_id<>t.actor_id,false) OR EXISTS(SELECT 1 FROM infrastructure_shares s WHERE s.owner_id=t.actor_id AND s.role='manage') AND EXISTS(SELECT 1 FROM tasks c JOIN infrastructure_tasks i ON i.task_id=c.id WHERE c.conversation_id=r.conversation_id) AND NOT EXISTS(SELECT 1 FROM tasks c WHERE c.conversation_id=r.conversation_id AND c.asked AND c.created<=r.created) FROM tasks t JOIN tasks r ON r.id=(SELECT lumen_root($1)) WHERE t.id=$1")
+        .bind(task)
+        .fetch_one(tx.connection())
+        .await?)
 }
 
 /// The body's guard as the engine layer expects it.
@@ -158,6 +163,12 @@ enum Fault {
     Told(ApiError, Option<String>),
     /// Anything unexpected: a write may have begun and is never repeated on its own.
     Unknown,
+}
+impl From<crate::document_source::Error> for Fault {
+    fn from(error: crate::document_source::Error) -> Self {
+        let (error, code) = error.told();
+        Self::Told(error, code.map(str::to_owned))
+    }
 }
 impl From<ApiError> for Fault {
     fn from(error: ApiError) -> Self {
@@ -227,17 +238,28 @@ fn resource(name: &str) -> Option<&'static str> {
     })
 }
 
+/// A tool that neither changes anything nor carries anything out: what it began need not run to its end once its
+/// run is over.
+fn only_reads(spec: &Value) -> bool {
+    spec["writes"] != true && spec["carries_out"] != true
+}
+
 /// The isolated mode a tool runs in and its deadline in seconds.
 fn mode(name: &str) -> (&'static str, u64) {
     match name {
         "lumen_wait" | "lumen_tasks_list" | "lumen_conversation_read" => ("task-context", 40),
         "lumen_inbox_draft" => ("inbox-draft", 260),
         "lumen_notes_create" => ("note-create", 20),
+        // A reading ends, its wait for a place of the reader included, before the tool host gives up on the run's
+        // tools (`tool_host::CALL`). A file of Drive or a project, one a chat lets be read and one attached to a mail
+        // go through the same reader, in this process: there its bookmark in a long file lasts from call to call.
         "lumen_files_read"
         | "lumen_files_describe"
         | "lumen_project_source_read"
         | "lumen_project_source_describe"
-        | "lumen_code_material_read" => ("document-read", 275),
+        | "lumen_code_material_read"
+        | "lumen_chat_read"
+        | "lumen_inbox_attachment_read" => ("tool", 170),
         "lumen_drive_pdf_export" => ("pdf-export", 420),
         "lumen_drive_copy" => ("tool", 260),
         "lumen_inbox_task_create" => ("tool", 100),
@@ -270,12 +292,7 @@ pub(crate) async fn device_read(
         "lumen_tasks_list" => ("tool", 40),
         _ => mode(name),
     };
-    let mut invocation =
-        json!({"device": device.to_string(), "name": name, "arguments": arguments});
-    if mode == "document-read" {
-        // The document reader only answers its own parent, as for a task's call.
-        invocation["parent"] = json!(std::process::id());
-    }
+    let invocation = json!({"device": device.to_string(), "name": name, "arguments": arguments});
     match isolated(mode, &invocation, seconds).await {
         Ok(value) => Ok(value),
         Err(Fault::Told(error, _)) => Err(error),
@@ -297,6 +314,13 @@ async fn isolated_with(
     seconds: u64,
     env: &[(&str, std::ffi::OsString)],
 ) -> Result<Value, Fault> {
+    // A helper holds database connections of its own, so it takes one of the places (`database_budget`). The wait
+    // counts for its time; who waits too long is told that nothing was done.
+    let (since, limit) = (std::time::Instant::now(), Duration::from_secs(seconds));
+    let _place = tokio::time::timeout(limit, crate::database_budget::HELPER_PLACES.acquire())
+        .await
+        .map_err(|_| Fault::Told(crate::tool_host::BUSY, None))?
+        .map_err(|_| Fault::Unknown)?;
     let binary = std::env::current_exe().map_err(|_| Fault::Unknown)?;
     let mut child = tokio::process::Command::new(binary)
         .arg(mode)
@@ -314,7 +338,7 @@ async fn isolated_with(
         drop(stdin);
         child.wait_with_output().await
     };
-    let output = tokio::time::timeout(Duration::from_secs(seconds), exchange)
+    let output = tokio::time::timeout(limit.saturating_sub(since.elapsed()), exchange)
         .await
         .map_err(|_| Fault::Unknown)?
         .map_err(|_| Fault::Unknown)?;
@@ -344,7 +368,8 @@ async fn isolated_with(
 }
 
 impl Tools {
-    fn open(&self) -> bool {
+    /// The tool connection is intact.
+    pub(crate) fn open(&self) -> bool {
         !self.failed.load(Ordering::Acquire)
     }
     pub(crate) async fn validate(&self) -> Result<(), ApiError> {
@@ -361,15 +386,8 @@ impl Tools {
             }
             ENDED
         })?;
-        self.connections().await
-    }
-
-    /// The tool connection is intact and every offered remote connection still stands.
-    pub(crate) async fn connections(&self) -> Result<(), ApiError> {
-        if !self.open() {
-            return Err(ENDED);
-        }
-        crate::tool_remote::check(&self.db, self.remote(), &self.remote).await
+        // It may have ended while the check ran.
+        self.open().then_some(()).ok_or(ENDED)
     }
     fn remote(&self) -> crate::tool_remote::Run {
         crate::tool_remote::Run {
@@ -394,14 +412,14 @@ impl Tools {
         let spec = tool_contract::get(name)?;
         // What a subtask may not do is a property of the tool (`parent_only`), not a list of tools.
         crate::subtask::allowed(tx, self.task, name).await?;
-        // A member who asks in someone's shared Bestand started this run; it works with the owner's
+        // A member of someone's shared Bestand started this run with a button; it works with the owner's
         // rights. It gets what belongs to both, the tools of the shared context and those the contract names
         // for members (`members`; the notes tools of a draft, held to a system's collection by the guard of the
         // app), nothing private of the owner and no direct change.
         if self.member && !(spec["shared"] == true || spec["members"] == true) {
             return Err(ApiError(
                 StatusCode::FORBIDDEN,
-                "Diese Frage stellt ein Mitglied im geteilten Bestand des Besitzers. Der Lauf arbeitet mit den Rechten des Besitzers und bekommt darum nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.",
+                "Dieser Lauf arbeitet im gemeinsam betreuten Bestand mit den Rechten des Besitzers und bekommt darum nur die Werkzeuge des geteilten Bestands, nichts Persönliches des Besitzers.",
             ));
         }
         // A tool that works on something only some conversations have exists where that is.
@@ -785,14 +803,14 @@ impl Tools {
     }
 
     /// What the checks of a new call need of the task's earlier calls: no results, and the
-    /// arguments only of a call by the same name or of this very request. The same checks as
-    /// `history`: an interrupted or uncertain call that may have changed something ends the
-    /// connection (a reading call never does), and a remote call's evidence needs its connection's
-    /// current grant (asked once for each connection).
+    /// arguments only of a call by the same name or of this very request. An interrupted or
+    /// uncertain call of Lumen that may have changed something ends the connection (a reading call
+    /// never does). A service's call hands a new call nothing, so a connection changed since locks
+    /// only that service: its answers where they are read, and itself where it is called.
     async fn earlier(&self, name: &str, call: Uuid) -> Result<Vec<Value>, ApiError> {
         let mut tx = self.actor().await?;
         let rows: Vec<SqlJson<Value>> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('id',id,'name',name,'state',state,'uncertain',result->'uncertain','remote',source_revisions->'_remote_mcp','actor_id',actor_id,'arguments',CASE WHEN name=$2 OR id=$3 THEN arguments END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id",
+            "SELECT jsonb_build_object('id',id,'name',name,'state',state,'uncertain',result->'uncertain','remote',jsonb_exists(source_revisions,'_remote_mcp'),'arguments',CASE WHEN name=$2 OR id=$3 THEN arguments END) FROM assistant_tool_calls WHERE task_id=$1 ORDER BY created,id",
         )
         .bind(self.task)
         .bind(name)
@@ -800,24 +818,15 @@ impl Tools {
         .fetch_all(tx.connection())
         .await?;
         tx.commit().await?;
-        let mut connections: Vec<Value> = Vec::new();
         let mut calls = Vec::with_capacity(rows.len());
         for SqlJson(row) in rows {
-            if !row["remote"].is_null() {
-                let reference =
-                    crate::tool_remote::reference(self.remote(), &row["remote"], &row["actor_id"])?;
-                if !connections.contains(&reference) {
-                    connections.push(reference);
-                }
-            } else if !tool_contract::read_only(row["name"].as_str().unwrap_or_default())
+            if row["remote"] != true
+                && !tool_contract::read_only(row["name"].as_str().unwrap_or_default())
                 && (row["state"] == "started" || row["uncertain"] == true)
             {
                 return Err(ENDED);
             }
             calls.push(row);
-        }
-        for reference in &connections {
-            crate::tool_remote::permits(&self.db, self.remote(), reference).await?;
         }
         Ok(calls)
     }
@@ -841,6 +850,12 @@ impl Tools {
         let mut tx = self.actor().await?;
         self.permitted(&mut tx, &mut Standing::default(), name, None)
             .await?;
+        // A picture on Lumen's computer: with the computer's own rights, which are narrower than Drive's.
+        if crate::document_tool::computer_path(name, arguments).is_some() {
+            let computer = "lumen_computer_status";
+            self.permitted(&mut tx, &mut Standing::default(), computer, None)
+                .await?;
+        }
         // Every run alike: after foreign content only seen addresses and short searches go out.
         crate::outflow::guard(&mut tx, self.task, name, arguments).await?;
         tx.commit().await?;
@@ -901,15 +916,23 @@ impl Tools {
             "tool" => {
                 let (db, input) = (self.db.clone(), proof.to_string().into_bytes());
                 // A panic or an overrun deadline leaves an unknown outcome, never a second run.
-                let run = tokio::spawn(async move {
+                let run = async move {
                     tokio::time::timeout(
                         Duration::from_secs(seconds),
                         crate::tool::execute_with(&db, &input, false),
                     )
                     .await
-                });
-                let (value, limit) = run
-                    .await
+                };
+                // What only reads stops with this future (the set aborts it); the rest goes on to its end also
+                // when nobody waits for it any more.
+                let done = if only_reads(spec) {
+                    let mut reading = tokio::task::JoinSet::new();
+                    reading.spawn(run);
+                    reading.join_next().await.ok_or(Fault::Unknown)?
+                } else {
+                    tokio::spawn(run).await
+                };
+                let (value, limit) = done
                     .map_err(|_| Fault::Unknown)?
                     .map_err(|_| Fault::Unknown)??;
                 if serde_json::to_vec(&value)
@@ -928,13 +951,6 @@ impl Tools {
             }
             _ => {
                 proof["parent"] = json!(std::process::id());
-                if mode == "document-read" {
-                    let mut tx = self.actor().await?;
-                    let reference: Option<SqlJson<Value>> = sqlx::query_scalar("SELECT ref FROM tasks t CROSS JOIN LATERAL jsonb_array_elements(t.attachments) ref WHERE t.id=$1 AND ref->>'kind'='file' AND lower(ref->>'id')=lower($2) LIMIT 1")
-                        .bind(self.task).bind(arguments["id"].as_str().unwrap_or("")).fetch_optional(tx.connection()).await?;
-                    tx.commit().await?;
-                    proof["attachment"] = reference.map(|r| r.0).unwrap_or(Value::Null);
-                }
                 isolated(mode, &proof, seconds).await?
             }
         };
@@ -1008,6 +1024,16 @@ impl Tools {
     ) -> Result<(Vec<Value>, Map<String, Value>), ApiError> {
         let mut revisions = Map::new();
         let text = |value: &Value| value.as_str().map(str::to_owned);
+        // What a message let this run read is a source of its own: the thing it opened, and each one a search found.
+        if name == "lumen_chat_read" {
+            let found = result["hits"].as_array().into_iter().flatten();
+            for place in std::iter::once(result)
+                .chain(found)
+                .filter_map(crate::chat_tool::lent_source)
+            {
+                revisions.insert(place, json!(true));
+            }
+        }
         if name == "lumen_conversation_read" {
             let turns: Vec<Value> = result["evidence"]["turns"]
                 .as_array()
@@ -1016,6 +1042,20 @@ impl Tools {
                 .filter(|turn| turn["id"] != self.task.to_string())
                 .cloned()
                 .collect();
+            // What the quoted turns rest on of that kind travels with their words: theirs, and of the turns before
+            // them in their conversations. So a reading of a reading is judged like the first one.
+            let ids: Vec<Uuid> = turns
+                .iter()
+                .filter_map(|turn| turn["id"].as_str().and_then(|id| id.parse().ok()))
+                .collect();
+            let mut tx = self.actor().await?;
+            let places: Vec<String> = sqlx::query_scalar(concat!("SELECT DISTINCT place FROM tasks q JOIN tasks t ON t.conversation_id=q.conversation_id AND (t.created,t.id)<=(q.created,q.id) CROSS JOIN LATERAL (SELECT t.id UNION ALL ", crate::proposal_sources::handed_to!("t.id"), ") of_turn(id) JOIN assistant_tool_calls c ON c.task_id=of_turn.id CROSS JOIN LATERAL jsonb_object_keys(c.source_revisions) place WHERE q.id=ANY($1) AND starts_with(place,$2)"))
+                .bind(&ids)
+                .bind(crate::chat_tool::LENT_SOURCE)
+                .fetch_all(tx.connection())
+                .await?;
+            tx.commit().await?;
+            revisions.extend(places.into_iter().map(|place| (place, json!(true))));
             revisions.insert("_conversation".into(), json!(turns));
         }
         let rows = || result.as_array().into_iter().flatten();
@@ -1132,6 +1172,29 @@ impl Tools {
                 }
             }
         }
+        // A Bestand another shares is a source of its own: of this reading, and of the turns a reading of turns
+        // quotes (theirs and of those before them), so that a reading of a reading is judged like the first one.
+        let bestand = crate::infrastructure_shares::BESTAND_SOURCE;
+        if name == "lumen_infrastructure_read"
+            && let (Some(owner), Some(role)) = (
+                result["bestand"]["owner"].as_str(),
+                result["bestand"]["role"].as_str(),
+            )
+        {
+            revisions.insert(format!("{bestand}{owner}:{role}"), json!(true));
+        }
+        if let Some(turns) = revisions.get("_conversation").and_then(Value::as_array) {
+            let ids: Vec<Uuid> = turns
+                .iter()
+                .map(|turn| uuid(&turn["id"]))
+                .collect::<Result<_, _>>()?;
+            let marks: Vec<String> = sqlx::query_scalar("SELECT DISTINCT mark FROM tasks q JOIN tasks t ON t.conversation_id=q.conversation_id AND (t.created,t.id)<=(q.created,q.id) JOIN assistant_tool_calls c ON c.task_id=t.id CROSS JOIN LATERAL jsonb_object_keys(c.source_revisions) mark WHERE q.id=ANY($1) AND starts_with(mark,$2)")
+                .bind(&ids)
+                .bind(bestand)
+                .fetch_all(tx.connection())
+                .await?;
+            revisions.extend(marks.into_iter().map(|mark| (mark, json!(true))));
+        }
         tx.commit().await?;
         if matches!(
             name,
@@ -1181,6 +1244,25 @@ impl Tools {
         Ok((refs, revisions))
     }
 
+    /// Returns once this call's run is over: stopped, failed, finished or taken over by a later attempt. A run that
+    /// waits (for her, a computer or its turn) is not over, and what cannot be asked counts as not over.
+    async fn over(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Ok(true) = self.ended().await {
+                return;
+            }
+        }
+    }
+
+    async fn ended(&self) -> Result<bool, ApiError> {
+        let mut tx = self.actor().await?;
+        let ended = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND (state IN ('completed','failed','cancelled','interrupted') OR generation<>$2))")
+            .bind(self.task).bind(self.generation).fetch_one(tx.connection()).await?;
+        tx.commit().await?;
+        Ok(ended)
+    }
+
     /// One call under its durable receipt; the receipt commits before the tool runs.
     pub(crate) async fn execute(
         &self,
@@ -1206,9 +1288,20 @@ impl Tools {
         self.changed(&mut tx).await?;
         tx.commit().await?;
         if let Some(error) = hold {
-            return Ok(json!({"error":error}));
+            let mut held = json!({"error":error});
+            unasked(name, arguments, &mut held);
+            return Ok(held);
         }
-        let mut outcome = self.run(name, arguments, call).await;
+        // What only reads is given up once its run is over, and lets go of what it holds, such as a place of the
+        // document reader.
+        let mut outcome = if only_reads(spec) {
+            tokio::select! {
+                outcome = self.run(name, arguments, call) => outcome,
+                () = self.over() => Err(Fault::Unknown),
+            }
+        } else {
+            self.run(name, arguments, call).await
+        };
         let mut refs = vec![];
         let mut revisions = Map::new();
         if let Ok(result) = &mut outcome {
@@ -1221,6 +1314,16 @@ impl Tools {
         // that counts by content says it (`reads_foreign: "content"`), a call that failed delivered nothing.
         let delivered =
             tool_contract::content(name) && outcome.as_ref().is_ok_and(crate::outflow::delivered);
+        // Only what a computer said needs its yes before the model first reads it. Lumen's own words about a call
+        // hold nothing of one, and an absent computer could never say that yes: every error but a computer's own
+        // refusal (409, `own_computer` and `file_transfer`), and the note that no answer came.
+        let own_words = match &outcome {
+            Ok(result) => {
+                *result == json!({"id":result["id"],"unclear":crate::own_computer::SILENT})
+            }
+            Err(Fault::Told(error, _)) => error.0 != StatusCode::CONFLICT,
+            Err(Fault::Unknown) => true,
+        };
         let (mut result, mut error) = match outcome {
             Ok(result) => (result, None),
             Err(Fault::Told(error, code)) => {
@@ -1282,6 +1385,9 @@ impl Tools {
         let whole = cfg!(debug_assertions)
             .then(|| std::env::var_os("LUMEN_TEST_WHOLE_RESULTS").map(|_| result.clone()))
             .flatten();
+        if own_words {
+            unasked(name, arguments, &mut result);
+        }
         let result = kept(result);
         let sealed = if name == "lumen_conversation_read" {
             json!({"_conversation_cipher":crate::file_storage::encrypt_config(python_json(&result).as_bytes())?})
@@ -1304,26 +1410,28 @@ impl Tools {
         crate::drive_edit::event(tx, &self.owner, "task.changed", json!({ "id": self.task })).await
     }
 
-    /// The engine's call: replay rules first, then at most one new execution. `loaded` says that the model named
+    /// The engine's call, with the id of the receipt that keeps its answer, if one does: replay rules first, then at
+    /// most one new execution. `loaded` says that the model named
     /// the tool inside `lumen_tool_call` (`tool_lazy`); from here on nothing differs, only that a name or a tool
     /// this run may not use is told to the model instead of ending the connection: the model had no list that
     /// would have stopped it before.
-    async fn call(&self, data: &Value, loaded: bool) -> Result<Value, ApiError> {
+    async fn call(&self, data: &Value, loaded: bool) -> Result<(Value, Option<Uuid>), ApiError> {
         self.validate().await?;
         let name = data["name"].as_str().ok_or(ENDED)?;
         if self.waiting() && name != SUBTASK {
-            return Ok(json!({"error": WAITING}));
+            return Ok((json!({"error": WAITING}), None));
         }
         let arguments = &data["arguments"];
         if name == tool_lazy::DESCRIBE {
-            return self.describe(arguments).await;
+            return Ok((self.describe(arguments).await?, None));
         }
         let spec = match tool_contract::get(name) {
             Ok(spec) => spec,
             Err(_) if loaded => {
-                return Ok(
+                return Ok((
                     json!({"error":"This tool does not exist. Use a name of the list of lumen_tool_call.","error_code":"unknown_tool"}),
-                );
+                    None,
+                ));
             }
             Err(_) => return Err(ENDED),
         };
@@ -1333,7 +1441,10 @@ impl Tools {
             .await
         {
             return if loaded {
-                Ok(json!({"error":refused.1,"error_code":"not_available"}))
+                Ok((
+                    json!({"error":refused.1,"error_code":"not_available"}),
+                    None,
+                ))
             } else {
                 Err(ENDED)
             };
@@ -1353,7 +1464,8 @@ impl Tools {
             if row["id"] == call.to_string() {
                 // A retried request returns its recorded answer; it may not change its meaning.
                 return if row["name"] == name && &row["arguments"] == arguments {
-                    self.recorded(name, call, arguments).await
+                    let recorded = self.recorded(name, call, arguments).await?;
+                    Ok((recorded, Some(call)))
                 } else {
                     Err(ENDED)
                 };
@@ -1364,9 +1476,10 @@ impl Tools {
                 && &row["arguments"] == arguments
                 && row["state"] == "completed"
             {
-                return Ok(
+                return Ok((
                     json!({"error":format!("Das wurde schon geschrieben: dieselbe Änderung mit denselben Angaben steht unter dem Beleg {}. Sie wurde nicht noch einmal ausgeführt. Prüfe das Ergebnis dieses Belegs (lumen_conversation_read, view=call), oder ändere die Angaben, wenn etwas anderes gemeint ist.", row["id"].as_str().unwrap_or("")),"error_code":"already_written","call":row["id"]}),
-                );
+                    None,
+                ));
             }
             if crate::taskexec_resume::repeats(&carried, row, name, arguments) {
                 return Err(ENDED);
@@ -1388,16 +1501,17 @@ impl Tools {
         // A request of this run waits (one that another call of the same step left, say): nothing
         // new starts, whatever the way out of the call; beside a subtask only another subtask.
         if self.asking(name).await? {
-            return Ok(json!({"error": WAITING}));
+            return Ok((json!({"error": WAITING}), None));
         }
         let result = self.execute(name, arguments, call).await?;
-        if result["uncertain"] == true {
+        // A reader says it of the receipt it shows, not of itself.
+        if result["uncertain"] == true && !tool_contract::read_only(name) {
             return Err(ENDED);
         }
         // The call is answered as usual. If it left a request for the person's answer, the run
         // waits: the exchange ends once the engine's step is over.
         self.asking(name).await?;
-        Ok(result)
+        Ok((result, Some(call)))
     }
 
     /// Whether the call `name` may not start: a request of this run waits for the person's answer, or work was
@@ -1433,7 +1547,51 @@ impl Tools {
         self.waiting.load(Ordering::Acquire)
     }
 
-    /// The answer of one listener operation (`check`, `list`, `call`).
+    /// The results an earlier listener held, as the model reads them, named by their references
+    /// (`tool_host::delivery`): only receipts of this person with a computer to agree, from a run of this engine
+    /// session. A run is its session alone, except a Code turn: its conversation goes on from run to run. What
+    /// became of a result is the session's too: `delivered` to the model service by any of its runs stays so, and
+    /// one that was only ever refused comes without its text.
+    async fn restore(&self, calls: Vec<Uuid>) -> Result<Value, ApiError> {
+        self.validate().await?;
+        let mut tx = self.actor().await?;
+        type Receipt = (Uuid, String, SqlJson<Value>, SqlJson<Value>, Option<bool>);
+        let rows: Vec<Receipt> = sqlx::query_as(
+            "WITH runs AS (SELECT $1::uuid id UNION SELECT other.task_id FROM code_native_turns mine JOIN code_native_turns other USING(entry_id,session_id) WHERE mine.task_id=$1) SELECT c.id,c.name,c.arguments,c.result,(SELECT bool_or((t.engine_trace->'delivery'->>c.id::text)::boolean) FROM tasks t JOIN runs USING(id)) FROM assistant_tool_calls c WHERE c.task_id IN (SELECT id FROM runs) AND c.actor_id=lumen_uid() AND c.id=ANY($2) AND c.result IS NOT NULL",
+        )
+        .bind(self.task)
+        .bind(calls)
+        .fetch_all(tx.connection())
+        .await?;
+        tx.commit().await?;
+        let mut kept = Vec::new();
+        for (call, name, SqlJson(arguments), SqlJson(result), delivered) in rows {
+            let result = answer(call, &arguments, &Self::opened(&name, result)?);
+            let (content, devices) = presented(&name, &arguments, result)?;
+            if !devices.is_empty() {
+                let text = content[0]["text"]
+                    .as_str()
+                    .filter(|_| delivered != Some(false));
+                kept.push(json!({"call":call,"devices":devices,"text":text,"delivered":delivered == Some(true)}));
+            }
+        }
+        Ok(Value::from(kept))
+    }
+
+    /// What became of the first delivery of these results. Delivered once, a result stays delivered.
+    async fn settled(&self, calls: Vec<Uuid>, delivered: bool) -> Result<Value, ApiError> {
+        let mut tx = self.actor().await?;
+        sqlx::query("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{delivery}',coalesce(engine_trace->'delivery','{}'::jsonb)||coalesce((SELECT jsonb_object_agg(call,$3::boolean OR coalesce(engine_trace->'delivery'->>call::text='true',false)) FROM unnest($2::uuid[]) call),'{}'::jsonb)) WHERE id=$1 AND actor_id=lumen_uid()")
+            .bind(self.task)
+            .bind(calls)
+            .bind(delivered)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        Ok(Value::Null)
+    }
+
+    /// The answer of one listener operation (`check`, `list`, `call`, and what it asks about held results).
     pub(crate) async fn dispatch(&self, operation: &str, data: Value) -> Result<Value, ApiError> {
         match operation {
             "confirm" => {
@@ -1447,7 +1605,9 @@ impl Tools {
                 )
                 .await?;
                 self.validate().await?;
-                if answer["current"] != true {
+                // Only her computer's no is a refusal.
+                let current = answer["current"].as_bool();
+                if current == Some(false) {
                     return Ok(json!(false));
                 }
                 // Recheck ownership and device control *after* the desktop round trip.
@@ -1456,17 +1616,31 @@ impl Tools {
                 if !crate::own_computer::her_run(&mut tx, self.task).await?.1 {
                     return Err(ENDED);
                 }
+                // A computer that is not hers any more never agrees again.
+                let owned = crate::mcp_desktop::desktops(&mut tx).await?;
+                if !devices.iter().all(|id| owned.contains_key(id)) {
+                    return Ok(json!(false));
+                }
+                // Without an answer this fails: the result stays back here, and a later listener asks again.
+                if current.is_none() {
+                    return Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, COMPUTER_DOWN));
+                }
                 if let Some(source) = self.device
                     && devices.iter().any(|target| *target != source)
                 {
                     crate::code_content::device(&mut tx, source, &["tasks", "device_control"])
                         .await?;
                 }
-                let owned = crate::mcp_desktop::desktops(&mut tx).await?;
                 tx.commit().await?;
-                Ok(json!(
-                    !devices.is_empty() && devices.iter().all(|id| owned.contains_key(id))
-                ))
+                Ok(json!(true))
+            }
+            "restore" => {
+                self.restore(serde_json::from_value(data).map_err(|_| ENDED)?)
+                    .await
+            }
+            "settled" => {
+                let calls = serde_json::from_value(data["calls"].clone()).map_err(|_| ENDED)?;
+                self.settled(calls, data["delivered"] == true).await
             }
             "check" if !self.open() => Ok(json!(false)),
             "check" => Ok(match (self.check)().await {
@@ -1487,17 +1661,16 @@ impl Tools {
                     json!({"content":[{"type":"text","text":python_json(&json!({"error":error}))}],"isError":true})
                 }
                 Ok((data, loaded)) => match self.call(&data, loaded).await {
-                    Ok(mut result) => {
+                    Ok((result, receipt)) => {
                         let failed = result.get("error").is_some() || result["isError"] == true;
                         let name = data["name"].as_str().ok_or(ENDED)?;
-                        let devices = tool_contract::computers(name, &data["arguments"], &result)?;
-                        if let Some(fields) = result.as_object_mut() {
-                            fields.remove("_confirm_computers");
-                        }
-                        let mut reply = json!({"content":content(name,&result),"isError":failed});
-                        if !devices.is_empty() {
-                            let call =
-                                Uuid::new_v5(&self.identity, python_json(&data["id"]).as_bytes());
+                        let (content, devices) = presented(name, &data["arguments"], result)?;
+                        let mut reply = json!({"content":content,"isError":failed});
+                        // Held only where a receipt keeps the answer, for a later listener to read it
+                        // back from there. An answer without one never ran and holds nothing of a computer.
+                        if let Some(call) = receipt
+                            && !devices.is_empty()
+                        {
                             reply["_delivery"] = json!([call, devices]);
                         }
                         reply
@@ -1602,6 +1775,26 @@ fn delivery_metadata_is_never_text_and_survives_both_cuts() {
         assert_eq!(result["_confirm_computers"], json!([device]));
         assert!(!receipt(&json!({}), &result).0.contains(&device.to_string()));
     }
+}
+
+/// Marks a result that holds nothing of a computer: there is none to ask before the model reads it.
+fn unasked(name: &str, arguments: &Value, result: &mut Value) {
+    if tool_contract::computers(name, arguments, result).is_ok_and(|devices| !devices.is_empty()) {
+        result["_confirm_computers"] = json!([]);
+    }
+}
+
+/// What the model reads of a call's answer, and the computers that have to agree before it does.
+fn presented(
+    name: &str,
+    arguments: &Value,
+    mut result: Value,
+) -> Result<(Value, Vec<Uuid>), ApiError> {
+    let devices = tool_contract::computers(name, arguments, &result)?;
+    if let Some(fields) = result.as_object_mut() {
+        fields.remove("_confirm_computers");
+    }
+    Ok((content(name, &result), devices))
 }
 
 /// MCP content of a result: its JSON text, and page images as image parts.
@@ -1796,9 +1989,34 @@ mod tests {
     fn runtime_and_reader_tools_get_their_own_deadlines() {
         assert_eq!(mode("lumen_notes_search"), ("tool", 20));
         assert_eq!(mode("lumen_code_git"), ("tool", 200));
-        assert_eq!(mode("lumen_files_read"), ("document-read", 275));
+        assert_eq!(mode("lumen_files_read"), ("tool", 170));
+        // A file a chat lets be read is read by the same reader, so its call gets the same time.
+        assert_eq!(mode("lumen_chat_read"), ("tool", 170));
+        // Given up with its run: a reading of files and mail, never what changes something or acts outside.
+        let reads = |name| only_reads(crate::tool_contract::get(name).ok().unwrap());
+        assert!(reads("lumen_chat_read") && reads("lumen_files_read"));
+        assert!(!reads("lumen_drive_copy") && !reads("lumen_infrastructure_run"));
         assert_eq!(mode("lumen_wait"), ("task-context", 40));
         assert_eq!(resource("lumen_media_result"), Some("media_result"));
         assert_eq!(resource("lumen_notes_read"), None);
     }
+}
+
+#[tokio::test]
+async fn without_a_free_place_no_helper_process_starts() {
+    let places = &crate::database_budget::HELPER_PLACES;
+    let held = places
+        .acquire_many(places.available_permits() as u32)
+        .await
+        .unwrap();
+    // The mode is no flag the test binary knows, so a helper that started would end at once without a word.
+    let refused = isolated("--no-helper", &json!({}), 1).await;
+    assert!(
+        matches!(
+            refused,
+            Err(Fault::Told(ApiError(StatusCode::TOO_MANY_REQUESTS, _), _))
+        ),
+        "a helper started anyway"
+    );
+    drop(held);
 }

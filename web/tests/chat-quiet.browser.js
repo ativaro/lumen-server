@@ -153,7 +153,7 @@ async page => {
     runs = [{ task, key: 'r1', message: null, created: at(22), state: 'completed', steps: 1, waiting: 1, question: 'Ich möchte Ruhe', result: 'Ich habe Ruhe vorgeschlagen.' }];
     await page.goto(origin + '/?app=chat&chat=' + moving);
     await page.getByRole('button', { name: 'Lumen öffnen' }).click();
-    await page.getByText('Wartet auf dein Ja im Browser oder am Handy').waitFor();
+    await page.getByText('Wartet auf deine Erlaubnis im Browser oder am Handy').waitFor();
     const side = await page.locator('.ch-side[aria-label=Lumen]').innerText();
     assert(!side.includes('Soll ich das tun?') && !side.includes('Erledigt'), 'no card and no Erledigt: ' + side);
     one.barredHint = true;
@@ -162,7 +162,7 @@ async page => {
     await page.goto(origin + '/?app=chat&chat=' + moving);
     await page.getByRole('button', { name: 'Lumen öffnen' }).click();
     await page.getByText('Nichts zu tun.').waitFor();
-    assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Wartet auf dein Ja'), 'nothing waits, nothing said');
+    assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Wartet auf deine Erlaubnis'), 'nothing waits, nothing said');
     // An answer that did not come (no connection) says nothing of her rights: nothing is told.
     barred = 'net';
     runs = [{ task, key: 'r1', message: null, created: at(22), state: 'completed', steps: 1, waiting: 1, question: 'Ich möchte Ruhe', result: 'Noch ohne Verbindung.' }];
@@ -170,7 +170,7 @@ async page => {
     await page.getByRole('button', { name: 'Lumen öffnen' }).click();
     await page.getByText('Noch ohne Verbindung.').waitFor();
     await page.waitForTimeout(300);
-    assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Wartet auf dein Ja'), 'a lost connection is not a missing right');
+    assert(!(await page.locator('.ch-side[aria-label=Lumen]').innerText()).includes('Wartet auf deine Erlaubnis'), 'a lost connection is not a missing right');
     barred = false;
   }
   // The filter row at every width of the list (320 px wide on a desktop, 264 px from 761 to 1150 px, the window below) in both

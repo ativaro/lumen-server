@@ -1,4 +1,5 @@
 import { AppearanceChoice } from "./appearance";
+import { InstallApp } from "./install-app";
 import { SyncedPreferences } from "./sync-preferences";
 import { MobileLogin } from "./mobile-login";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -17,6 +18,7 @@ import { People } from "./people";
 import { AccountSecurity, AccountInvitations } from "./settings-existing";
 import "./settings.css";
 import about from "../../server/lumen_about.json";
+import { News } from "./news-list";
 import { AccountPhotoSettings } from "./photo-settings";
 import {CodeBuildTargets} from "./code-build-targets";
 import { Devices } from "./devices";
@@ -70,7 +72,7 @@ type Section = (typeof about.settings.sections)[number];
 type Entry = Section | (typeof about.settings.links)[number];
 const management = new Set(about.settings.sections.filter(item => item.scope === "server").map(item => item.id));
 const formerTitles: Record<string, string[]> = {
-  general: ["Allgemein"], notifications: ["Benachrichtigungen"], security: ["Sicherheit"],
+  general: ["Allgemein"], notifications: ["Benachrichtigungen", "Meldungen und Ruhezeit"], security: ["Sicherheit"],
   diagnostics: ["Hilfe & Diagnose"], about: ["Über"], persona: ["Persona"],
   memory: ["Gedächtnis & Lernen"], provider: ["KI & Modelle"], extensions: ["Fähigkeiten & Erweiterungen"],
   automation: ["Automationen"], "search-model": ["Lokale Suche"], projects: ["Projekte & Mitglieder"],
@@ -132,16 +134,27 @@ export function SettingsPage(props: Props) {
     }),
   })).filter(group => group.items.length);
   const { selection, select } = props;
+  const waitingForRole = !profile.user.admin && profile.user.account_role === null &&
+    selection?.kind === "settings" && management.has(selection.id);
   useEffect(() => {
     if (profile.user.admin) return;
     setVisited(old => old.some(id => management.has(id)) ? old.filter(id => !management.has(id)) : old);
-    if (selection?.kind === "settings" && management.has(selection.id))
+    // Hide management immediately. Only a confirmed role change discards the route.
+    if (!waitingForRole && selection?.kind === "settings" && management.has(selection.id))
       select({kind: "settings-group", id: "me"});
-  }, [profile.user.admin, selection, select]);
+  }, [profile.user.admin, waitingForRole, selection, select]);
   const current = selection?.kind === "settings" ? available.find(item => item.id === selection.id) : undefined;
   const group = groups.find(g => current ? g.items.includes(current) : selection?.kind === "settings-group" && g.id === selection.id) ?? groups[0];
   const previousSearch = lastSearch && current?.id === lastSearch.target ? lastSearch.query : "";
   const term = normalize(query);
+  // A restart can temporarily unmount the admin panel. Keep the starting sequence
+  // for this person, also while she looks at another page of the settings.
+  const updateSequence = useRef<number | undefined>(undefined);
+  const followingUpdate = selection?.kind === "settings" && selection.id === "updates" &&
+    !term && (profile.user.admin || waitingForRole);
+  useLayoutEffect(() => {
+    updateSequence.current = undefined;
+  }, [profile.user.id]);
   const tokens = term.split(/\s+/);
   const matchingGroup = groups.find(g => [g.title, tr(g.title)].some(title => normalize(title) === term));
   const results = !term ? [] : groups.flatMap(g => g.items.filter(item => {
@@ -244,6 +257,7 @@ export function SettingsPage(props: Props) {
                 <LanguageSwitch />
               </div>
               {current?.id === "general" && <AppearanceChoice />}
+              {current?.id === "general" && <InstallApp />}
             </section>
             <SyncedPreferences />
             <section className="panel form-panel">
@@ -310,17 +324,17 @@ export function SettingsPage(props: Props) {
             <NotificationPreferences />
             <p>
               {tr(
-                "Servermeldungen findest du über die Glocke. In deiner einen Ruhezeit warten Meldungen und Inbox-Hinweise, und Lumen startet von sich aus nichts; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
+                "Mitteilungen des Servers findest du über die Glocke. In deiner einen Ruhezeit warten Mitteilungen, auch die aus der Inbox, und Lumen startet von sich aus nichts; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
               )}
             </p>
             {destination(
-              "Meldungen",
-              "Meldungen lesen, später erinnern lassen oder archivieren.",
+              "Mitteilungen",
+              "Mitteilungen lesen, später erinnern lassen oder archivieren.",
               "notifications",
             )}
             {destination(
               "Verbundene Geräte",
-              "Desktop-Verbindungen und Benachrichtigungsfreigaben prüfen.",
+              "Desktop-Verbindungen und Freigaben für Mitteilungen prüfen.",
               "devices",
             )}
           </section>
@@ -349,7 +363,7 @@ export function SettingsPage(props: Props) {
             <h2>{tr("Regelmäßig für dich da")}</h2>
             <p>
               {tr(
-                "Jede Routine hat eigene Quellen, Dienstfreigaben und Zeitpläne. In deiner Ruhezeit läuft sie trotzdem; nur ihre Meldung wartet.",
+                "Jede Routine hat eigene Quellen, Dienstfreigaben und Zeitpläne. In deiner Ruhezeit läuft sie trotzdem; nur ihre Mitteilung wartet.",
               )}
             </p>
             {destination(
@@ -405,16 +419,19 @@ export function SettingsPage(props: Props) {
       case "server-backup":
         return <ServerBackup active={current?.id === id && !term} />;
       case "updates":
-        return <ServerUpdates active={current?.id === "updates" && !term} />;
+        return <ServerUpdates active={followingUpdate} before={updateSequence} />;
       case "diagnostics":
         return <DiagnosticsSettings />;
       case "about":
-        return (
+        return (<>
           <section className="panel form-panel">
             <div className="settings-row">
               <span><strong>{tr("Lizenz")}</strong></span>
               <span className="settings-tag">{about.license}</span>
             </div>
+            {profile.revision && <div className="settings-row">
+              <span><strong>{tr("Version {0}").replace("{0}", () => profile.revision!.slice(0, 9))}</strong></span>
+            </div>}
             <a className="settings-destination" href="/notices/SOURCE.txt" target="_blank" rel="noopener noreferrer">
               <span>
                 <strong>{tr("Quellcode")}</strong>
@@ -423,6 +440,8 @@ export function SettingsPage(props: Props) {
               <ArrowUpRight size={19} />
             </a>
           </section>
+          <News />
+        </>
         );
       case "search-model":
         return <MemorySearchStatus />;
@@ -543,8 +562,10 @@ export function SettingsPage(props: Props) {
               {results.map(row => entry(row.item, row.group))}
               {!results.length && <p>{tr("Keine passende Einstellung gefunden. Versuche einen anderen Suchbegriff.")}</p>}
             </section>
+          ) : waitingForRole ? (
+            <p role="status">{tr("Verbindung wird geprüft …")}</p>
           ) : current ? (
-            current.id !== "devices" && <p className="settings-description">{tr(current.description)}</p>
+            current.id !== "devices" && current.id !== "updates" && <p className="settings-description">{tr(current.description)}</p>
           ) : (
             <nav className="settings-overview" aria-label={tr("Einstellungen")}>
               {group.items.map(item => {
@@ -553,6 +574,7 @@ export function SettingsPage(props: Props) {
                     {entry(item)}
                     <div className="settings-row"><strong>{tr("Sprache")}</strong><LanguageSwitch /></div>
                     <AppearanceChoice />
+                    <InstallApp />
                   </div>
                 );
                 if (item.id === "diagnostics") return (

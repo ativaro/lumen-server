@@ -12,9 +12,10 @@ use tokio::{
 fn denied() -> ApiError {
     ApiError(
         StatusCode::BAD_GATEWAY,
-        "Die SMTP-Verbindung konnte nicht geprüft werden.",
+        "Die SMTP-Verbindung ist gescheitert.",
     )
 }
+const TURNED_DOWN: &str = "Der Mailanbieter hat die Anmeldung abgelehnt.";
 async fn reply<T: AsyncBufRead + Unpin>(io: &mut T) -> Result<(u16, Vec<String>), ApiError> {
     let mut lines = Vec::new();
     let mut expected = None;
@@ -146,7 +147,12 @@ async fn auth<T: AsyncBufRead + AsyncWrite + Unpin>(
         return Err(denied());
     };
     if code != 235 {
-        return Err(denied());
+        // 4xx says "not now" (454, 421): the sign-in itself was not turned down.
+        return Err(if (400..500).contains(&code) {
+            denied()
+        } else {
+            ApiError(StatusCode::BAD_GATEWAY, TURNED_DOWN)
+        });
     }
     Ok(())
 }
@@ -206,7 +212,8 @@ async fn connect(
     } else {
         socket
     };
-    let mut io = BufReader::new(crate::mail_transport::secure(socket, host).await?);
+    let secured = crate::mail_transport::secure(socket, host).await;
+    let mut io = BufReader::new(secured.map_err(|_| denied())?);
     if !starttls && reply(&mut io).await?.0 != 220 {
         return Err(denied());
     }
@@ -236,12 +243,17 @@ pub(crate) async fn verify(
 }
 
 pub(crate) enum DeliveryError {
+    /// The provider does not have the mail: the reason, without saying that nothing was sent (`inbox_send` says it).
     Refused(&'static str),
+    /// No way to the provider for now, and nothing of the mail has gone to it: the only case for a later try.
+    Unreached(&'static str),
+    /// It may have it: from the closing dot on, when no answer says which.
     Uncertain,
 }
+/// Every failure before the closing dot. From there on each one is turned into `Uncertain` by hand.
 impl From<ApiError> for DeliveryError {
-    fn from(_: ApiError) -> Self {
-        Self::Uncertain
+    fn from(error: ApiError) -> Self {
+        Self::Refused(error.1)
     }
 }
 
@@ -259,18 +271,26 @@ where
 {
     use crate::mail_outbound::{Segment, encoded};
     use sha2::{Digest, Sha256};
-    tokio::time::timeout(std::time::Duration::from_secs(600),async {
-        let (mut io,features)=tokio::time::timeout(std::time::Duration::from_secs(30),connect(target,credentials.0,credentials.1,credentials.2)).await.map_err(|_|DeliveryError::Uncertain)??;
+    let broken = || DeliveryError::Refused("Ein Anhang konnte nicht vollständig gelesen werden.");
+    // Nothing is handed over in here: without the closing dot the provider holds no mail.
+    let mut io = tokio::time::timeout(std::time::Duration::from_secs(600),async {
+        // Up to the signed-in session the server has nothing of the mail, not even its sender.
+        let session=tokio::time::timeout(std::time::Duration::from_secs(30),connect(target,credentials.0,credentials.1,credentials.2)).await.unwrap_or_else(|_|Err(denied()));
+        let (mut io,features)=match session {
+            Ok(session)=>session,
+            Err(error) if error.1==TURNED_DOWN=>return Err(error.into()),
+            Err(error)=>return Err(DeliveryError::Unreached(error.1)),
+        };
         let size=features.iter().find_map(|v|v.split_once(' ').filter(|(key,_)|key.eq_ignore_ascii_case("SIZE")).map(|(_,value)|value));
         if size.and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v>0 && message.size>v){return Err(DeliveryError::Refused("Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen."));}
         let size_option=if size.is_some(){format!(" SIZE={}",message.size)}else{String::new()};
-        if command(&mut io,&format!("MAIL FROM:<{address}>{size_option}")).await?.0!=250{return Err(DeliveryError::Refused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet."));}
+        if command(&mut io,&format!("MAIL FROM:<{address}>{size_option}")).await?.0!=250{return Err(DeliveryError::Refused("Der Mailanbieter hat den Absender abgelehnt."));}
         for recipient in recipients {
             crate::inbox_identity::address(recipient)?;
-            if !matches!(command(&mut io,&format!("RCPT TO:<{recipient}>")).await?.0,250|251){return Err(DeliveryError::Refused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet."));}
+            if !matches!(command(&mut io,&format!("RCPT TO:<{recipient}>")).await?.0,250|251){return Err(DeliveryError::Refused("Mindestens ein Empfänger wurde abgelehnt."));}
         }
         progress().await?;
-        if command(&mut io,"DATA").await?.0!=354{return Err(DeliveryError::Refused("Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet."));}
+        if command(&mut io,"DATA").await?.0!=354{return Err(DeliveryError::Refused("Der Mailanbieter hat die Übertragung abgelehnt."));}
         let mut sent=0u64;
         while let Some(segment)=message.segments.pop_front(){
             progress().await?;
@@ -279,39 +299,49 @@ where
                 Segment::File(file)=>{
                     let expected=file.row["size"].as_u64().ok_or_else(denied)?;
                     let mut object=crate::file_storage::Object::open(file.location,true).await?;
-                    if object.size!=expected{return Err(DeliveryError::Uncertain);}
+                    if object.size!=expected{return Err(broken());}
                     let mut at=0;let mut carry=Vec::new();let mut digest=Sha256::new();
                     while at<expected {
                         progress().await?;
                         let bytes=object.read(at,57*1024).await?;
-                        if bytes.is_empty() || at+bytes.len() as u64>expected {return Err(DeliveryError::Uncertain);}
+                        if bytes.is_empty() || at+bytes.len() as u64>expected {return Err(broken());}
                         at+=bytes.len() as u64;digest.update(&bytes);carry.extend(bytes);
                         let end=carry.len()/57*57;
                         let encoded=encoded(&carry[..end]);block(&mut io,&encoded).await?;sent+=encoded.len() as u64;carry.drain(..end);
                     }
                     if !carry.is_empty(){let bytes=encoded(&carry);block(&mut io,&bytes).await?;sent+=bytes.len() as u64;}
                     let sha=digest.finalize().iter().map(|v|format!("{v:02x}")).collect::<String>();
-                    if file.row["sha256"]!=sha {return Err(DeliveryError::Uncertain);}
+                    if file.row["sha256"]!=sha {return Err(broken());}
                 }
             }
         }
-        if sent!=message.size{return Err(DeliveryError::Uncertain);}
+        if sent!=message.size{return Err(broken());}
         progress().await?;
-        // All body data is MIME-base64; headers and delimiters cannot start a dot-only line.
-        block(&mut io,b".\r\n").await?;
-        if tokio::time::timeout(std::time::Duration::from_secs(30),reply(&mut io)).await.map_err(|_|DeliveryError::Uncertain)??.0!=250{return Err(DeliveryError::Uncertain);}
-        Ok(())
-    }).await.map_err(|_|DeliveryError::Uncertain)?
+        Ok::<_,DeliveryError>(io)
+    }).await.map_err(|_|denied())??;
+    // All body data is MIME-base64; headers and delimiters cannot start a dot-only line.
+    // From this dot on the provider may have the mail: only its answer says more.
+    block(&mut io, b".\r\n")
+        .await
+        .map_err(|_| DeliveryError::Uncertain)?;
+    match tokio::time::timeout(std::time::Duration::from_secs(30), reply(&mut io)).await {
+        Ok(Ok((250, _))) => Ok(()),
+        // A refusal in so many words: the provider did not take the mail.
+        Ok(Ok((400..=599, _))) => Err(DeliveryError::Refused(
+            "Der Mailanbieter hat die Nachricht abgelehnt.",
+        )),
+        _ => Err(DeliveryError::Uncertain),
+    }
 }
 
-async fn block<T: AsyncWrite + Unpin>(io: &mut T, bytes: &[u8]) -> Result<(), DeliveryError> {
+async fn block<T: AsyncWrite + Unpin>(io: &mut T, bytes: &[u8]) -> Result<(), ApiError> {
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         io.write_all(bytes).await?;
         io.flush().await
     })
     .await
-    .map_err(|_| DeliveryError::Uncertain)?
-    .map_err(|_| DeliveryError::Uncertain)
+    .map_err(|_| denied())?
+    .map_err(|_| denied())
 }
 
 #[cfg(test)]
